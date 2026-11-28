@@ -212,6 +212,10 @@ describe('the settings a text changes beyond its transaction', () => {
     ["SELECT set_config('search_path', 'other', NOT false)"],
     ["SELECT 1; SELECT set_config('a', 'b', false)"],
     ['SELECT 1; SET LOCAL a = 1; SET b = 2'],
+    // A setting named `local.…` is no `SET LOCAL`.
+    ["SET local.theme = 'dark'"],
+    ['SET SESSION local.theme TO dark'],
+    ["SELECT 1; SET local.theme = 'dark'"],
     [String.raw`SELECT U&"set\005fconfig"('search_path', 'other', false)`],
   ])('is changed by `%s`', (statement) => {
     expect(leavesSession(statement, true)).toBe(true);
@@ -220,6 +224,7 @@ describe('the settings a text changes beyond its transaction', () => {
   it.each([
     ['SET LOCAL search_path = other'],
     ['set local statement_timeout to 5000'],
+    ["SET LOCAL local.theme = 'dark'"],
     ['SET TRANSACTION READ ONLY'],
     ["SELECT set_config('search_path', 'other', true)"],
     ["SELECT pg_catalog.set_config('a', f('x', 1), true)"],
@@ -262,6 +267,20 @@ describe('the settings a text changes that the session’s string syntax makes h
   ])('is not changed by `%s` of a syntax known on: %j', (statement, conforming) => {
     expect(leavesSession(statement, conforming)).toBe(false);
   });
+
+  it(
+    'closes a connection given back after a setting named `local.…`, which is no `SET LOCAL`',
+    async () => {
+      const { pool, tracked } = await pooled();
+
+      await checkedOut(tracked, async (held) => {
+        await held.query("SET local.theme = 'dark'");
+      });
+
+      expect(pool.totalCount).toBe(0);
+    },
+    TEST_TIMEOUT_MS,
+  );
 
   it(
     'closes a connection given back after a text of a backslash it could not read before a render',
@@ -427,7 +446,20 @@ describe('a text the pool itself runs on one connection of many', () => {
       await expect(tracked.query({ text: statement })).rejects.toThrow(
         /transaction this leaves open/u,
       );
-      await expect(pool.query('SELECT 1')).resolves.toBeDefined();
+
+      // A connection of the pool that a refused `BEGIN` had run is in its transaction still, which
+      // a query that succeeds in it does not tell: the status of each the pool has idle does.
+      await vi.waitFor(() => {
+        expect(pool.idleCount).toBe(pool.totalCount);
+      });
+      const idle = await Promise.all(
+        Array.from({ length: pool.idleCount }, async () => pool.connect()),
+      );
+      try {
+        expect(idle.map((each) => each.getTransactionStatus())).toStrictEqual(idle.map(() => 'I'));
+      } finally {
+        for (const each of idle) each.release();
+      }
     },
     TEST_TIMEOUT_MS,
   );
@@ -478,12 +510,20 @@ describe('a checkout released twice', () => {
     'is refused the second time, as `pg` refuses it, and touches no other checkout',
     async () => {
       const { pool, tracked } = await pooled();
+      let made = 0;
+      pool.on('connect', () => {
+        made += 1;
+      });
       const first = await tracked.connect();
       first.release();
       const second = await tracked.connect();
       onTestFinished(() => {
         second.release();
       });
+
+      // The pool made one connection, which the second checkout holds: the stale release is the
+      // first's, and reaches it.
+      expect(made).toBe(1);
 
       const listening = second.listenerCount('error');
 
@@ -510,8 +550,10 @@ describe('a `DO` block whose code the lexer reads as a string', () => {
     ['DO LANGUAGE plpgsql $body$ BEGIN RESET ALL; END $body$', true, true],
     ["SELECT 1; DO $$ BEGIN PERFORM set_config('a', 'b', $1); END $$", true, true],
     ['DO $$ BEGIN SET LOCAL statement_timeout = 5000; END $$', true, false],
+    ["DO $$ BEGIN SET local.theme = 'dark'; END $$", true, true],
+    ["DO $$ BEGIN SET LOCAL local.theme = 'dark'; END $$", true, false],
     ["DO $$ BEGIN PERFORM set_config('a', 'b', true); END $$", true, false],
-    ["DO $$ BEGIN EXECUTE format('SET %I = 1', 'application_name'); END $$", false, true],
+    ["DO $$ BEGIN EXECUTE format('SET %I = 1', 'application_name'); END $$", true, true],
     ["DO $$ BEGIN UPDATE tasks SET title = 'x' WHERE id = 'a'; END $$", false, false],
     [
       'DO $$ BEGIN INSERT INTO tasks VALUES (1) ON CONFLICT (id) DO UPDATE SET title = 1; END $$',
@@ -548,15 +590,15 @@ describe('a `DO` block whose code the lexer reads as a string', () => {
       false,
       false,
     ],
-    ["DO $$ BEGIN EXECUTE 'CREATE TABLE staged (id int)'; END $$", false, true],
+    ["DO $$ BEGIN EXECUTE 'CREATE TABLE staged (id int)'; END $$", true, true],
     // A statement built as it runs, wherever the word stands.
     [
       "DO $$ DECLARE r record; BEGIN FOR r IN EXECUTE 'SELECT 1' LOOP NULL; END LOOP; END $$",
-      false,
+      true,
       true,
     ],
-    ["DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'SELECT 1'; END $$", false, true],
-    ["DO $$ BEGIN IF true THEN EXECUTE 'SELECT 1'; END IF; END $$", false, true],
+    ["DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'SELECT 1'; END $$", true, true],
+    ["DO $$ BEGIN IF true THEN EXECUTE 'SELECT 1'; END IF; END $$", true, true],
     // The word is no dynamic statement of a trigger's, or in a string or a comment.
     [
       'DO $$ BEGIN CREATE TRIGGER t AFTER INSERT ON tasks FOR EACH ROW EXECUTE FUNCTION f(); END $$',
@@ -582,7 +624,7 @@ describe('a `DO` block whose code the lexer reads as a string', () => {
   );
 
   it(
-    'is refused by the pool where its code sets a setting, and run where it sets none',
+    'is refused by the pool where its code sets a setting or builds a statement, and run where it sets none',
     async () => {
       const { tracked } = await pooled();
 
@@ -592,9 +634,10 @@ describe('a `DO` block whose code the lexer reads as a string', () => {
       await expect(tracked.query("DO 'BEGIN SET application_name = ''x''; END'")).rejects.toThrow(
         /one connection/u,
       );
+      // What it builds as it runs may be a setting, which the text does not say.
       await expect(
         tracked.query("DO $$ BEGIN EXECUTE 'CREATE TABLE staged (id int)'; END $$"),
-      ).resolves.toBeDefined();
+      ).rejects.toThrow(/one connection/u);
       await expect(tracked.query('DO $$ BEGIN PERFORM 1; END $$')).resolves.toBeDefined();
       await expect(
         tracked.query("DO $$ BEGIN UPDATE tasks SET title = 'y' WHERE id = 'a'; END $$"),
