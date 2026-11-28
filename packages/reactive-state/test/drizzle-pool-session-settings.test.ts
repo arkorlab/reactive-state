@@ -549,6 +549,30 @@ describe('a `DO` block whose code the lexer reads as a string', () => {
       false,
     ],
     ["DO $$ BEGIN EXECUTE 'CREATE TABLE staged (id int)'; END $$", false, true],
+    // A statement built as it runs, wherever the word stands.
+    [
+      "DO $$ DECLARE r record; BEGIN FOR r IN EXECUTE 'SELECT 1' LOOP NULL; END LOOP; END $$",
+      false,
+      true,
+    ],
+    ["DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'SELECT 1'; END $$", false, true],
+    ["DO $$ BEGIN IF true THEN EXECUTE 'SELECT 1'; END IF; END $$", false, true],
+    // The word is no dynamic statement of a trigger's, or in a string or a comment.
+    [
+      'DO $$ BEGIN CREATE TRIGGER t AFTER INSERT ON tasks FOR EACH ROW EXECUTE FUNCTION f(); END $$',
+      false,
+      false,
+    ],
+    [
+      'DO $$ BEGIN CREATE TRIGGER t AFTER INSERT ON tasks FOR EACH ROW EXECUTE PROCEDURE f(); END $$',
+      false,
+      false,
+    ],
+    [
+      "DO $$ BEGIN PERFORM 'EXECUTE x'; /* EXECUTE y */ -- EXECUTE z\n PERFORM 1; END $$",
+      false,
+      false,
+    ],
   ])(
     'is read: `%s`, of the session %j, beyond its transaction %j',
     (statement, changes, leaves) => {
@@ -603,6 +627,7 @@ describe('a `DO` block whose code the lexer reads as a string', () => {
   it.each([
     ["DO 'BEGIN SET application_name = ''x''; END'"],
     ["DO $$ BEGIN EXECUTE 'SET application_name = ''x'''; END $$"],
+    ["DO $$ DECLARE r record; BEGIN FOR r IN EXECUTE 'SELECT 1' LOOP NULL; END LOOP; END $$"],
   ])(
     'closes a connection given back after `%s`, whose code is not read or is built as it runs',
     async (statement) => {
