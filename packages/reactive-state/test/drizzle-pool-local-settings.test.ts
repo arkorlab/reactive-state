@@ -376,6 +376,34 @@ describe('a render through a connection whose `DO` block set one for its transac
   );
 });
 
+describe('a render through a connection whose statements were queued by callback', () => {
+  it(
+    'is refused after the transaction and its `SET LOCAL` were queued behind a slow statement',
+    async () => {
+      const setup = await pooled();
+      const connection = await held(setup);
+      const ofPool = await rendering(setup, setup.tracked);
+      const ofHeld = await rendering(setup, connection);
+
+      await expect(ofPool()).resolves.toContain('a,b');
+
+      const answered = vi.fn();
+
+      // `pg` says the connection idle until `BEGIN` is answered, which waits for the slow one.
+      connection.query('SELECT pg_sleep(0.3)', answered);
+      connection.query('BEGIN', answered);
+      connection.query('SET LOCAL search_path = other', answered);
+
+      await expect(ofHeld()).rejects.toThrow(REFUSED);
+
+      await vi.waitFor(() => {
+        expect(answered).toHaveBeenCalledTimes(3);
+      });
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('a render through a connection whose statements were queued without awaiting each', () => {
   it(
     'is refused after the transaction and its `SET LOCAL` were queued, as when each is awaited',
@@ -439,6 +467,9 @@ describe('a render through a connection whose statements were queued without awa
 describe('the transaction-local settings a text leaves', () => {
   it.each([
     ['SET LOCAL search_path = other', false, true],
+    ["SET local.theme = 'dark'", false, false],
+    ["SET LOCAL local.theme = 'dark'", false, true],
+    ["DO $$ BEGIN SET local.theme = 'dark'; END $$", false, false],
     ["SELECT set_config('search_path', 'other', true)", false, true],
     ['SELECT 1', true, true],
     ['SELECT 1', false, false],

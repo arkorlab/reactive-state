@@ -177,9 +177,12 @@ function blocksIn(sql: string, conforming: boolean): readonly Block[] {
   });
 }
 
-/** Whether a block may change a setting the pool must refuse on one connection of many. */
+/**
+ * Whether a block may change a setting the pool must refuse on one connection of many: one it
+ * sets, or one it may, by a statement it builds as it runs or code that is not read.
+ */
 function changesBlock(block: Block): boolean {
-  return block.beyond || block.local || block.unread;
+  return block.beyond || block.local || block.dynamic || block.unread;
 }
 
 /** Whether a block may leave a setting beyond the transaction, which closes a connection. */
@@ -214,8 +217,8 @@ function changesIn(tokens: readonly string[]): boolean {
  * on a pool's connection may be given to the next to take it, which the text cannot say it leaves
  * as it was. A checked-out connection runs such a text and is closed as it is given back. The code
  * of a `DO` block is read for a statement that changes one (`readBody`), and a block whose code is
- * a string of its own (`DO '…'`) is not read, and refused; what a function of the database's, named
- * by a text, or a statement built at run time does, is not seen.
+ * a string of its own (`DO '…'`), or that builds a statement as it runs (`EXECUTE`), is not read to
+ * its end, and refused; what a function of the database's, named by a text, does is not seen.
  */
 export function changesSession(sql: string, conforming: boolean): boolean {
   const readings = readingsOf(sql, conforming);
@@ -226,9 +229,12 @@ export function changesSession(sql: string, conforming: boolean): boolean {
   );
 }
 
-/** Whether the `SET` at `at` sets for the transaction alone (`SET LOCAL x = 1`). */
+/**
+ * Whether the `SET` at `at` sets for the transaction alone (`SET LOCAL x = 1`): not a setting of
+ * that prefix (`SET local.theme = 'dark'`), which stays.
+ */
 function setsLocal(tokens: readonly string[], at: number): boolean {
-  return tokens[at] === 'set' && tokens[at + 1] === 'local';
+  return tokens[at] === 'set' && tokens[at + 1] === 'local' && tokens[at + 2] !== '.';
 }
 
 /**
@@ -315,7 +321,7 @@ function scopedOver(
     if (opens && endsTransactionAt(tokens, at)) {
       ran = false;
     } else if (
-      (opens && token === 'set' && tokens[at + 1] === 'local') ||
+      (opens && setsLocal(tokens, at)) ||
       (identifierOf(token) === 'set_config' &&
         tokens[at + 1] === '(' &&
         setsForTransaction(tokens, at + 1)) ||
