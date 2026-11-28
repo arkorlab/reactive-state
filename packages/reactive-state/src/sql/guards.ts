@@ -79,6 +79,14 @@ function joined(first: Block, second: Block): Block {
   };
 }
 
+/**
+ * What `EXECUTE` is followed by where it is no statement built as it runs but a trigger's:
+ * `CREATE TRIGGER … EXECUTE FUNCTION f()`, which a block of DDL holds. Anywhere else the word is
+ * the dynamic statement of PL/pgSQL — after `FOR … IN` and `OPEN … FOR` as well as at the start of
+ * a statement.
+ */
+const EXECUTES_TRIGGER: ReadonlySet<string> = new Set(['function', 'procedure']);
+
 /** What a statement of a `DO` block's code may follow: the words that open one in PL/pgSQL. */
 const BODY_STARTS: ReadonlySet<string> = new Set([';', 'begin', 'else', 'loop', 'then']);
 
@@ -98,11 +106,15 @@ function readBody(body: string, conforming: boolean): Block {
       SESSION_COMMANDS.has(token) &&
       !setsTransaction(tokens, at) &&
       !setsConstraints(tokens, at);
-    if (starts && token === 'execute') block = { ...block, dynamic: true };
-    else if (configures && setsForTransaction(tokens, at + 1)) block = { ...block, local: true };
-    else if (token === '`' || configures || (sets && !setsLocal(tokens, at))) {
+    if (token === 'execute' && !EXECUTES_TRIGGER.has(tokens[at + 1] ?? '')) {
+      block = { ...block, dynamic: true };
+    } else if (configures && setsForTransaction(tokens, at + 1)) {
+      block = { ...block, local: true };
+    } else if (token === '`' || configures || (sets && !setsLocal(tokens, at))) {
       block = { ...block, beyond: true };
-    } else if (sets) block = { ...block, local: true };
+    } else if (sets) {
+      block = { ...block, local: true };
+    }
   }
   return block;
 }
