@@ -37,7 +37,7 @@ import {
 import { constantKeys, framedKeyNames, TARGET_WRITES } from './framed-key-names.ts';
 import { framedQuietOperand } from './framed-quiet-operands.ts';
 import { framedQuietCallee, framedQuietValue } from './framed-quiet-values.ts';
-import { storedRange, tupleEntry } from './framed-tuple-entries.ts';
+import { expandsList, startExpansion, storedRange, tupleEntry } from './framed-tuple-entries.ts';
 import {
   APPLICATION_WORK,
   callWorkExposure,
@@ -464,7 +464,7 @@ function storedEntries(
   const selected = isIdentifier(holder) ? frameBindingOf(holder) : undefined;
   if (range === undefined || selected?.keys.length !== 0 || !aliases.has(selected.binding))
     return [];
-  const given = expandedArguments(call);
+  const given = expandedArguments(call, range[0]);
   return [...given.placed.slice(range[0], range[1]), ...given.unplaced];
 }
 
@@ -472,29 +472,30 @@ function storedEntries(
  * The arguments of a call with each spread of a list written in place, or of a constant's, replaced
  * by its elements: those up to the first spread of a list the compile cannot read, at known
  * positions, and those past it, at none. The lists are read as written, without asking whether other
- * code has changed them, which would ask for this call's own writes.
+ * code has changed them, which would ask for this call's own writes (`expandsList` bounds the work).
  */
-function expandedArguments(call: CallExpression): {
+function expandedArguments(
+  call: CallExpression,
+  leading: number,
+): {
   readonly placed: readonly Expression[];
   readonly unplaced: readonly Expression[];
 } {
-  const placed: Expression[] = [];
-  const unplaced: Expression[] = [];
-  let open = false;
+  const state = startExpansion();
   const pending: ArgumentWork[] = [];
   for (const node of call.arguments) pending.unshift({ node, seen: new Set() });
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (isOmittedExpression(each.node)) continue;
     if (!isSpreadElement(each.node)) {
-      (open ? unplaced : placed).push(each.node);
+      (state.open ? state.unplaced : state.placed).push(each.node);
       continue;
     }
     const list = argumentArray(each.node.expression, each.seen, call, true);
-    if (list === undefined) open = true;
-    else
+    if (list === undefined) state.open = true;
+    else if (expandsList(state, leading, list.array))
       for (const node of list.array.elements.toReversed()) pending.push({ node, seen: list.seen });
   }
-  return { placed, unplaced };
+  return state;
 }
 
 /**

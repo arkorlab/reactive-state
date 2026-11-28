@@ -193,6 +193,24 @@ const CASES: readonly Case[] = [
     source: `function frames(error:Error,...unread:object[]){${BOX}const sources:object[]=[{other:1},{other:2}];[sources[1]]=[{inner:error}];Object.assign(box,...unread,...sources);${READ}}`,
     refused: false,
   },
+  // Spellings the compile reads on the safe side or not at all: a method the array replaces is read as
+  // the native one, an argument past a spread of a list it cannot read may be the stored one, and a
+  // hole in a spread list is no argument it places.
+  {
+    id: 'past-unread-spread-entry-pushed-by-a-replaced-method-pin',
+    source: `function frames(error:Error,...unread:object[]){void error;${BOX}const sources:object[]=[{other:1}];sources.push=()=>0;sources.push({inner:error});Object.assign(box,...unread,...sources);return box.inner?.stack;}`,
+    refused: true,
+  },
+  {
+    id: 'past-unread-spread-entries-filled-past-an-unread-list-pin',
+    source: `function frames(error:Error,bounds:number[],...unread:object[]){${BOX}const sources:object[]=[{other:1}];sources.fill({inner:{stack:'fixed'}},...bounds,{inner:error} as never);Object.assign(box,...unread,...sources);${READ}}`,
+    refused: true,
+  },
+  {
+    id: 'past-unread-spread-entry-spliced-in-past-a-hole-limit',
+    source: `function frames(error:Error,...unread:object[]){${BOX}const sources:object[]=[{other:1},{other:2}];sources.splice(...[,0] as never,{inner:error});Object.assign(box,...unread,...sources);${READ}}`,
+    refused: false,
+  },
   // A limit as well: what replaces the first entry, whose value an assign takes for its target, is
   // no target the compile records writes to, whether it is assigned or stored.
   {

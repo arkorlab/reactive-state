@@ -1,4 +1,9 @@
-import { type Expression, isElementAccessExpression, isIdentifier } from 'typescript/ast';
+import {
+  type ArrayLiteralExpression,
+  type Expression,
+  isElementAccessExpression,
+  isIdentifier,
+} from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { type FrameBinding, frameBindingOf } from './framed-bindings.ts';
@@ -49,4 +54,42 @@ export function tupleEntry(
   const holder = unwrapped(value.expression);
   const selected = isIdentifier(holder) ? frameBindingOf(holder) : undefined;
   return selected?.keys.length === 0 && aliases.has(selected.binding);
+}
+
+/** How many lists the arguments of a call may expand while the places of its first arguments are told. */
+const EXPANSION_WORK = 256;
+
+/** The arguments of a call that a storing method reads, as they are expanded. */
+export interface Expansion {
+  readonly placed: Expression[];
+  readonly unplaced: Expression[];
+  /** The lists expanded once the places of the leading arguments are told or given up. */
+  readonly expanded: Set<ArrayLiteralExpression>;
+  /** Whether a list the compile cannot read, or the work spent, ended the places told. */
+  open: boolean;
+  lists: number;
+}
+
+/**
+ * Whether a list spread in the arguments is to be expanded. The places of the first `leading`
+ * arguments are told by expanding each list, up to a number of them (`EXPANSION_WORK`), and given up
+ * past it; once they are told, or given up, a list reached again adds nothing and is expanded once, as
+ * `writtenPast` expands each.
+ */
+export function expandsList(
+  state: Expansion,
+  leading: number,
+  list: ArrayLiteralExpression,
+): boolean {
+  state.lists += 1;
+  if (state.lists > EXPANSION_WORK && state.placed.length < leading) state.open = true;
+  if (!state.open && state.placed.length < leading) return true;
+  if (state.expanded.has(list)) return false;
+  state.expanded.add(list);
+  return true;
+}
+
+/** An expansion that has told no place and read no list. */
+export function startExpansion(): Expansion {
+  return { placed: [], unplaced: [], expanded: new Set(), open: false, lists: 0 };
 }
