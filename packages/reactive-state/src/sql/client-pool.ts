@@ -283,10 +283,9 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
       };
       // eslint-disable-next-line unicorn/prefer-then-catch -- the caller must see it at once
       void answered.then(left, left);
-    } else {
-      // No answer to wait for: a callback or a submittable, whose end this cannot tell.
-      pending -= 1;
     }
+    // Of no promise — a callback, a submittable — it is left counted: its end is not told, and the
+    // state of the connection is not to be trusted for the rest of the checkout.
     return answered;
   };
   const outside = (name: PropertyKey, args: readonly unknown[]): unknown =>
