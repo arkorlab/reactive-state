@@ -439,6 +439,9 @@ describe('a render through a connection whose statements were queued without awa
 describe('the transaction-local settings a text leaves', () => {
   it.each([
     ['SET LOCAL search_path = other', false, true],
+    ["SET local.theme = 'dark'", false, false],
+    ["SET LOCAL local.theme = 'dark'", false, true],
+    ["DO $$ BEGIN SET local.theme = 'dark'; END $$", false, false],
     ["SELECT set_config('search_path', 'other', true)", false, true],
     ['SELECT 1', true, true],
     ['SELECT 1', false, false],
