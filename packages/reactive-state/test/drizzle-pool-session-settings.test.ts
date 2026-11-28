@@ -447,7 +447,19 @@ describe('a text the pool itself runs on one connection of many', () => {
         /transaction this leaves open/u,
       );
 
-      await expect(pool.query('SELECT 1')).resolves.toBeDefined();
+      // A connection of the pool that a refused `BEGIN` had run is in its transaction still, which
+      // a query that succeeds in it does not tell: the status of each the pool has idle does.
+      await vi.waitFor(() => {
+        expect(pool.idleCount).toBe(pool.totalCount);
+      });
+      const idle = await Promise.all(
+        Array.from({ length: pool.idleCount }, async () => pool.connect()),
+      );
+      try {
+        expect(idle.map((each) => each.getTransactionStatus())).toStrictEqual(idle.map(() => 'I'));
+      } finally {
+        for (const each of idle) each.release();
+      }
     },
     TEST_TIMEOUT_MS,
   );
@@ -498,12 +510,20 @@ describe('a checkout released twice', () => {
     'is refused the second time, as `pg` refuses it, and touches no other checkout',
     async () => {
       const { pool, tracked } = await pooled();
+      let made = 0;
+      pool.on('connect', () => {
+        made += 1;
+      });
       const first = await tracked.connect();
       first.release();
       const second = await tracked.connect();
       onTestFinished(() => {
         second.release();
       });
+
+      // The pool made one connection, which the second checkout holds: the stale release is the
+      // first's, and reaches it.
+      expect(made).toBe(1);
 
       const listening = second.listenerCount('error');
 
