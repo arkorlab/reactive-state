@@ -466,6 +466,17 @@ describe('the transaction-local settings a text leaves', () => {
     ["DO $$ BEGIN PERFORM set_config('a', 'b', true); END $$", false, true],
     ["DO 'BEGIN SET LOCAL a = 1; END'", false, true],
     ["DO $$ BEGIN EXECUTE 'SET LOCAL a = 1'; END $$", false, true],
+    [
+      "DO $$ DECLARE r record; BEGIN FOR r IN EXECUTE 'SELECT 1' LOOP NULL; END LOOP; END $$",
+      false,
+      true,
+    ],
+    ["DO $$ DECLARE c refcursor; BEGIN OPEN c FOR EXECUTE 'SELECT 1'; END $$", false, true],
+    [
+      'DO $$ BEGIN CREATE TRIGGER t AFTER INSERT ON tasks FOR EACH ROW EXECUTE FUNCTION f(); END $$',
+      false,
+      false,
+    ],
     ['DO $$ BEGIN PERFORM 1; END $$', false, false],
     ['DO $$ BEGIN CREATE TABLE IF NOT EXISTS staged (id int); END $$', false, false],
     ['DO $$ BEGIN SET LOCAL a = 1; END $$; COMMIT', false, false],
