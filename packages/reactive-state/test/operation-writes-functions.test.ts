@@ -330,6 +330,42 @@ describe.each(WAYS)(
 );
 
 describe.each(WAYS)(
+  'an operation that reads through syntax that is no call, before the functions are known, through %s',
+  (way) => {
+    it.each([
+      "select id from tasks where id in ('a', 'b')",
+      "select id from tasks where id = any (array['a'])",
+      "select id from tasks where exists (select 1 from tasks where id = 'a')",
+      "select coalesce(title, 'none') from tasks",
+      'with r as (select id from tasks) select * from r join tasks on (tasks.id = r.id)',
+    ])(
+      'answers a refusal where its code throws after it, not a failure: `%s`',
+      async (statement) => {
+        const setup = await opened(way);
+        const { engine, session } = await engineSure(
+          setup,
+          (_props, $) => $.h('p', null, 'shown'),
+          {
+            [MODULE]: {
+              read: async (): Promise<void> => {
+                await setup.orm.execute(raw.raw(statement));
+                throw new Error('after the read');
+              },
+            },
+          },
+          { timeoutMs: PATIENT_MS },
+        );
+
+        const refused = await rejection(engine.operate(session, callOf('read')));
+
+        expect(refused).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      },
+      TEST_TIMEOUT_MS,
+    );
+  },
+);
+
+describe.each(WAYS)(
   'the functions of the application’s own that a schema’s change brings, through %s',
   (way) => {
     it(
