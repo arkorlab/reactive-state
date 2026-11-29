@@ -718,6 +718,40 @@ describe('an operation whose PGlite transaction was rolled back by a text of the
     TEST_TIMEOUT_MS,
   );
 
+  it.each([
+    ['/* said */ ROLLBACK'],
+    ['-- said\nROLLBACK'],
+    ['/* said /* in two */ parts */ abort;'],
+  ])(
+    'answers a failure of a write after `%s`, which no transaction holds, where the callback throws',
+    async (ending) => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            rolled: async (): Promise<void> => {
+              await setup.orm.transaction(async (tx) => {
+                await tx.insert(tasks).values({ id: 't2', title: 'Undone' });
+                await tx.execute(raw.raw(ending));
+                await tx.insert(tasks).values({ id: 't3', title: 'Kept' });
+                throw new Error('after the write');
+              });
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('rolled')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldByPglite(setup.pg)).resolves.toStrictEqual(['t1', 't3']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   it(
     'answers the refusal of what a transaction wrote before its own `ROLLBACK`, where nothing is written after it',
     async () => {
@@ -817,7 +851,14 @@ describe('an operation whose transaction on a checked-out connection began by a 
 });
 
 describe('an operation whose transaction on a checked-out connection ended by a `ROLLBACK` of one statement', () => {
-  it.each([['ROLLBACK;'], ['ABORT'], ['rollback work'], ['ROLLBACK TRANSACTION;']])(
+  it.each([
+    ['ROLLBACK;'],
+    ['ABORT'],
+    ['rollback work'],
+    ['ROLLBACK TRANSACTION;'],
+    ['/* said */ ROLLBACK'],
+    ['-- said\nROLLBACK;'],
+  ])(
     'answers the refusal of what it wrote, where `%s` ends it and the code throws',
     async (ending) => {
       const setup = await pooled();

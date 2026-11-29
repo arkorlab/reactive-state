@@ -136,6 +136,9 @@ export function rollsBack(sql: string): boolean {
   });
 }
 
+/** The word a rollback holds wherever it stands: a comment may come before it, which `rollsBack` reads past. */
+const ROLLBACK_WORD = /\b(?:abort|rollback)\b/iu;
+
 /**
  * Whether `sql` is one statement that rolls the whole transaction back and opens none: `ROLLBACK` or
  * `ABORT`, with `WORK` or `TRANSACTION` and a `;`, not with `AND CHAIN`, which opens the next as it
@@ -143,7 +146,7 @@ export function rollsBack(sql: string): boolean {
  */
 export function rollsBackAlone(sql: string): boolean {
   return (
-    UNDOES.test(sql) &&
+    ROLLBACK_WORD.test(sql) &&
     rollsBack(sql) &&
     [true, false].every(
       (conforming) => !/(?:^| )and chain$/u.test(readOf(sql, conforming)?.[0]?.join(' ') ?? ''),
