@@ -396,6 +396,39 @@ describe.each(WAYS)(
   },
 );
 
+describe('an operation whose statements are sent together before the functions are asked', () => {
+  it(
+    'is answered by each in the order it was called in, a setting set and then shown',
+    async () => {
+      const setup = await opened('a PGlite');
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            together: async (): Promise<unknown> => {
+              const shown = (
+                await Promise.all([
+                  setup.orm.execute(raw`select count(*) from tasks`),
+                  setup.orm.execute(raw`select set_config('app.mode', 'on', false)`),
+                  setup.orm.execute(raw`show "app.mode"`),
+                ])
+              )[2];
+              return (shown as { readonly rows: readonly unknown[] }).rows;
+            },
+          },
+        },
+        { timeoutMs: TIME.timeoutMs },
+      );
+
+      const receipt = await engine.operate(session, callOf('together'));
+
+      expect(receipt.result).toStrictEqual([{ 'app.mode': 'on' }]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('an operation that sends a statement through a callback before the functions are asked', () => {
   it(
     'is not sent again after a fault of its time, as any call may write until they are',
