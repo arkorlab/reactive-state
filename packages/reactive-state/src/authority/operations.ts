@@ -17,6 +17,7 @@ import {
 } from './evaluation.ts';
 import type { Core, Session } from './model.ts';
 import { operationResult } from './operation-results.ts';
+import { sessionLasts, sessionRevoked } from './sessions.ts';
 import { Transaction } from './transaction.ts';
 import { scopeOf } from './views.ts';
 
@@ -387,7 +388,8 @@ export class Running {
    * the application's own: before the first, its record is made, which a resend finds — and the
    * operation runs no more — and how each ends says what its answer may be. An attempt whose answer
    * is a fault's, or of an outcome unknown, sends no more of them; one whose answer was kept sends
-   * them as before. A run apart from the queue sends none once its session was ended (`#revoked`).
+   * them as before. A run apart from the queue sends none once its session was ended
+   * (`sessionRevoked`).
    */
   #externalWrite(sql: string): (ended: ExternalWriteEnd) => void {
     if (this.#settled === 'kept') {
@@ -404,7 +406,7 @@ export class Running {
     // Apart from the queue a logout completes while the code awaits: what its session's end leaves
     // of the run is what was sent before it. The refusal is the call's outcome, whatever the code
     // does with it.
-    if (!this.#queued && this.#revoked()) {
+    if (!this.#queued && sessionRevoked(this.#core, this.#session)) {
       throw this.#timer.faulted(signInFirst());
     }
     if (!this.#marked) {
@@ -431,7 +433,7 @@ export class Running {
   #mark(): void {
     // After a commit, its record says it committed already, which a resend answers as unsettled.
     // A session that was ended makes none: nothing would sweep it, and no resend is presented.
-    if (this.#committed === null && this.#lasting()) {
+    if (this.#committed === null && sessionLasts(this.#core, this.#session)) {
       const { db } = this.#core;
       const revision = db.revision();
       this.#core.sweep();
@@ -560,32 +562,9 @@ export class Running {
     return result;
   }
 
-  /**
-   * Whether the operation's record is wanted: an asserted session keeps it whatever became of its
-   * assertion, which may be asserted anew and present the same id; a demo session keeps it while
-   * its row exists, expired or not, and nothing once it was ended, which no resend can present.
-   */
-  #lasting(): boolean {
-    const { id, key } = this.#session;
-    return key !== undefined || this.#core.db.session(id) !== undefined;
-  }
-
-  /**
-   * Whether the session was ended since the run began — a demo session's row gone, an asserted
-   * session's key ended: its expiry is no end, a call that began while it lasted runs on — which
-   * the queue's order spared a run that held it, whose logout waited behind it.
-   */
-  #revoked(): boolean {
-    const { id, key } = this.#session;
-    const { clock, db } = this.#core;
-    if (key === undefined) return db.session(id) === undefined;
-    const until = db.endedUntil(key);
-    return until !== undefined && until > clock();
-  }
-
   /** Where it is asked: whether the answer is kept, which a session that was ended forgoes. */
   #alive(checkSession: boolean): void {
-    if (checkSession && !this.#lasting()) {
+    if (checkSession && !sessionLasts(this.#core, this.#session)) {
       this.#keeping = false;
     }
   }
