@@ -16,6 +16,12 @@ import { keptAnswer, type Running, runningOf, runOperation } from './operations.
  *   that a call that waited always wakes.
  *
  * A field update of the same session and operation id waits for a run under way as well (`write`).
+ *
+ * Runs apart from the queue run beside one another, and beside renders. A PGlite has one session,
+ * which each of them shares: a transaction on it is opened with `db.transaction`, which takes
+ * PGlite's lock, and not by a `BEGIN` statement, which takes none — a run beside that one reads and
+ * writes inside it, and its `ROLLBACK` takes their writes with it. A pool's connections and D1 share
+ * no session.
  */
 
 /** What the first entry of the queue found. */

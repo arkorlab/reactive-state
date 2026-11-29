@@ -77,7 +77,8 @@ describe('a server operation apart from the queue, in a Durable Object', () => {
     const rendered = await within(stub.render(session, ROOT), WAIT.answeredMs);
     apart.open = true;
 
-    expect(rendered).not.toBe('waiting');
+    // Answered in time, and a page: a refusal also answers at once.
+    expect(rendered).toMatchObject({ ok: true });
     await expect(running).resolves.toMatchObject({ ok: true, value: { result: 'done' } });
   });
 

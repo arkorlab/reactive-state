@@ -404,17 +404,17 @@ export class Running {
       );
     }
     // Apart from the queue a logout completes while the code awaits: what its session's end leaves
-    // of the run is what was sent before it. The refusal is the call's outcome, whatever the code
-    // does with it.
-    if (!this.#queued && sessionRevoked(this.#core, this.#session)) {
-      throw this.#timer.faulted(signInFirst());
-    }
-    if (!this.#marked) {
-      try {
-        this.#mark();
-      } catch (error) {
-        throw this.#timer.faulted(error instanceof Error ? error : new Error(String(error)));
+    // of the run is what was sent before it. The refusal, and a storage that fails the look at the
+    // session or the record, are the call's outcome, whatever the code does with the error.
+    try {
+      if (!this.#queued && sessionRevoked(this.#core, this.#session)) {
+        throw signInFirst();
       }
+      if (!this.#marked) {
+        this.#mark();
+      }
+    } catch (error) {
+      throw this.#timer.faulted(error instanceof Error ? error : new Error(String(error)));
     }
     this.#writing += 1;
     let told = false;

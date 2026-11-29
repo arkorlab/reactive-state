@@ -48,6 +48,7 @@ export function instructionsOf(result: unknown): readonly Instruction[] {
       p1: row['p1'],
       p2: row['p2'],
       p3: row['p3'],
+      p4: row['p4'],
     };
   });
 }
