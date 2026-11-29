@@ -30,7 +30,8 @@ export interface Volatile {
   /**
    * Whether `sql` may call a function of the application's own that writes. Of the set not asked
    * yet, a statement that `wait`s is answered once it is — a promise — and one that cannot (a
-   * callback, a submittable) is answered as a statement that calls any function does.
+   * callback, a submittable, one of a transaction) is answered as a statement that calls any
+   * function does.
    */
   readonly calls: (sql: string, wait: boolean) => boolean | Promise<boolean>;
 }
