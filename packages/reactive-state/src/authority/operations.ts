@@ -215,7 +215,13 @@ class Running {
    * a statement, the record is let go of, and it may be sent again: it sends no more.
    */
   #faulted(thrown: unknown): unknown {
-    if (this.#committed === null && this.#marked) {
+    if (this.#committed !== null) {
+      // Its record says it committed, which a resend answers as unsettled: so is its first answer
+      // where a write of the application's own tables may have landed beside the commit. An
+      // operation that wrote none of them is answered as its fault, as before.
+      return this.#mayHaveWritten() ? unsettled(this.#committed) : thrown;
+    }
+    if (this.#marked) {
       if (this.#mayHaveWritten()) {
         return unsettled(this.#core.db.revision(), true);
       }

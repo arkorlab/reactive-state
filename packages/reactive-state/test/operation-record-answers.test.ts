@@ -1,0 +1,127 @@
+import { pgTable, text } from 'drizzle-orm/pg-core';
+import { describe, expect, it } from 'vitest';
+
+import type { OperationCall } from '../src/program.ts';
+import { database, table, text as field } from '../src/server/schema.ts';
+import { engineOf, openedWith } from './support/drizzle.ts';
+
+/**
+ * What the authority answers, and keeps, of an operation that writes the application's own tables
+ * and the authority's records both, or that is answered before a statement of it has run: the
+ * answer is unsettled at once where a write may have landed with a commit of the authority's, a
+ * refusal that was kept lets no later statement through, and a refusal that could not be kept
+ * leaves no record of a write that was refused.
+ */
+
+const tasks = pgTable('tasks', { id: text().primaryKey(), title: text().notNull() });
+const schema = { tasks };
+const DDL = `
+  CREATE TABLE tasks (id text PRIMARY KEY, title text NOT NULL);
+  INSERT INTO tasks VALUES ('t1', 'Write docs');
+`;
+const BUILD = 'b_drizzle';
+const MODULE = 'actions/answers';
+/** How long a call may run in a test of its time, and how long one waits that runs past it. */
+const TIME = { pastMs: 600, timeoutMs: 200 } as const;
+/** Each test makes a PGlite of its own, as long as a second and more under load. */
+const TEST_TIMEOUT_MS = 30_000;
+
+/** What `promise` was rejected with; a test fails when it was not. */
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error('It was not rejected.');
+}
+
+/** Waits `ms` on a timer. */
+async function wait(ms: number): Promise<void> {
+  await new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/** The call of `name` of the test's module, under an id of its own. */
+function callOf(name: string): OperationCall {
+  return { args: [], build: BUILD, module: MODULE, name, operationId: crypto.randomUUID() };
+}
+
+/** What the message of `error` is, of an error or none. */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A database of the tables a PGlite holds and a table of the authority's own. */
+async function setupOf() {
+  const setup = await openedWith(schema, DDL);
+  const declared = database({
+    ...setup.follow.tables,
+    notes: table({ body: field({ maxLength: 64 }) }),
+  });
+  return { declared, setup };
+}
+
+describe('an operation that wrote the application’s tables and committed the authority’s, and ran past its time', () => {
+  it(
+    'is answered as unsettled at once, as a resend is, where a write may have landed',
+    async () => {
+      const { declared, setup } = await setupOf();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            both: async (): Promise<void> => {
+              await setup.orm.insert(tasks).values({ id: 't2', title: 'Written' });
+              await declared.transaction(async () => {
+                await declared.notes.insert({ body: 'noted' });
+              });
+              await wait(TIME.pastMs);
+            },
+          },
+        },
+        { database: declared, timeoutMs: TIME.timeoutMs },
+      );
+      const call = callOf('both');
+
+      const first = await rejection(engine.operate(session, call));
+      const again = await rejection(engine.operate(session, call));
+
+      expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
+      expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'is answered as its fault where it committed the authority’s alone, and as unsettled on a resend',
+    async () => {
+      const { declared, setup } = await setupOf();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            only: async (): Promise<void> => {
+              await declared.transaction(async () => {
+                await declared.notes.insert({ body: 'noted' });
+              });
+              await wait(TIME.pastMs);
+            },
+          },
+        },
+        { database: declared, timeoutMs: TIME.timeoutMs },
+      );
+      const call = callOf('only');
+
+      const first = await rejection(engine.operate(session, call));
+      const again = await rejection(engine.operate(session, call));
+
+      expect(messageOf(first)).toContain('did not settle');
+      expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
