@@ -1,6 +1,6 @@
 import { raw, sql as fragment } from '@electric-sql/pglite/template';
 import { pgTable, text } from 'drizzle-orm/pg-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { OperationCall } from '../src/program.ts';
 import { templateText } from '../src/sql/client-writes.ts';
@@ -23,6 +23,8 @@ const BUILD = 'b_drizzle';
 const MODULE = 'actions/templates';
 /** Each test makes a PGlite of its own, as long as a second and more under load. */
 const TEST_TIMEOUT_MS = 20_000;
+/** How long an operation may run where none is meant to be cut short, and what a poll waits for. */
+const PATIENT_MS = 10_000;
 
 /** What `promise` was rejected with; a test fails when it was not. */
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -237,6 +239,79 @@ describe('an operation whose `sql` template holds a nested fragment of PGlite’
 
       expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
       await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+describe('an operation whose `sql` template binds a value in a comment of a rollback', () => {
+  it(
+    'answers a failure of what it wrote, where PostgreSQL refused the text and the code recovered at a savepoint',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            refused: async (): Promise<void> => {
+              await setup.orm.$client.transaction(async (tx) => {
+                await tx.sql(template("INSERT INTO tasks VALUES ('t2', 'Kept')"));
+                await tx.sql(template('SAVEPOINT sp'));
+                try {
+                  // It binds a parameter a statement that ends a transaction does not take.
+                  await tx.sql(template2('ROLLBACK /* ', ' */'), 'said');
+                } catch {
+                  // PostgreSQL refused it: nothing was rolled back, and the transaction is aborted.
+                }
+                await tx.sql(template('ROLLBACK TO SAVEPOINT sp'));
+              });
+              throw new Error('after the commit');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('refused')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+describe('an operation that reads through the `sql` template on a catalog that is warm', () => {
+  it(
+    'is told of its reads as reads once the functions are known: a read moves no generation',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            probe: async (): Promise<void> => {
+              await setup.orm.$client.sql(template('SELECT count(*) FROM tasks'));
+              await setup.orm.$client.sql(template('SELECT count(*) FROM tasks'));
+              throw new Error('after the reads');
+            },
+          },
+        },
+        { timeoutMs: PATIENT_MS },
+      );
+
+      // The set is asked beside the first statement, which is told as a write meanwhile; once it is
+      // known the reads are reads, and an operation that throws after them is refused.
+      await vi.waitFor(
+        async () => {
+          const answer = await rejection(engine.operate(session, callOf('probe')));
+
+          expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+        },
+        { interval: 50, timeout: 4000 },
+      );
     },
     TEST_TIMEOUT_MS,
   );

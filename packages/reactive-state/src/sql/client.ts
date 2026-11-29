@@ -17,6 +17,7 @@ import {
   rollsBack,
   rollsBackAlone,
   sendingTo,
+  templateParameters,
   templateText,
   TransactionWrites,
 } from './client-writes.ts';
@@ -116,12 +117,23 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
     const sql = name === 'sql' ? templateText(args) : args[0];
     const opening = name === 'sql' ? '' : STATEMENTS.get(name);
     const text = typeof sql === 'string' && opening !== undefined;
-    const raw = name === 'sql' || (typeof name === 'string' && name.startsWith('execProtocol'));
+    // What has no text is raw: the protocol, and a template of a fragment of a shape not known.
+    const raw =
+      (name === 'sql' && sql === undefined) ||
+      (typeof name === 'string' && name.startsWith('execProtocol'));
     const answered = () => retainedReceiver(called(connection, name, args), connection, client);
     // A transaction's `rollback` leaves nothing it wrote, whatever it answers, unless a text of the
     // code's own committed it before (`COMMIT`, `END`), which no throw of the callback undoes.
     if (name === 'rollback') grouped?.undone();
-    if (opening === '' && typeof sql === 'string') ending(sql);
+    // A statement that ends a transaction takes no parameter: a template that binds one is refused by
+    // PostgreSQL, whatever its text reads as, and ends nothing.
+    if (
+      opening === '' &&
+      typeof sql === 'string' &&
+      !(name === 'sql' && templateParameters(args) > 0)
+    ) {
+      ending(sql);
+    }
     const run = () => sending(name, args, answered, grouped);
     if (name === 'execProtocolRawSync') return plans.outsideContextNow(run);
     return raw || (text && plans.observesContext(`${opening}${sql}`))
