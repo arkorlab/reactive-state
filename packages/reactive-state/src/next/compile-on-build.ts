@@ -162,7 +162,7 @@ type Unread = 'node_modules' | `.${string}`;
  * (`Passed`). And each is a name the walk of the components leaves out itself (`Unread`), so that
  * none hides a component that walk would find.
  */
-const NOT_SOURCES: ReadonlySet<string> = new Set<Unread>([
+export const NOT_SOURCES: ReadonlySet<string> = new Set<Unread>([
   '.arkor',
   '.git',
   '.next',
