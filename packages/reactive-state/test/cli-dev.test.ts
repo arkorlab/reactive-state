@@ -64,15 +64,19 @@ function seedOf(run: () => unknown) {
 }
 
 describe('what a development start prepares', () => {
-  const { pglite } = { pglite: process.env['PGLITE_DIR'] };
+  const environment = { database: process.env['DATABASE_URL'], pglite: process.env['PGLITE_DIR'] };
 
   beforeEach(() => {
+    // Of no server: one the process was given would be the database each of these opens.
+    delete process.env['DATABASE_URL'];
     process.env['PGLITE_DIR'] = 'memory://';
   });
 
   afterEach(() => {
-    if (pglite === undefined) delete process.env['PGLITE_DIR'];
-    else process.env['PGLITE_DIR'] = pglite;
+    if (environment.database === undefined) delete process.env['DATABASE_URL'];
+    else process.env['DATABASE_URL'] = environment.database;
+    if (environment.pglite === undefined) delete process.env['PGLITE_DIR'];
+    else process.env['PGLITE_DIR'] = environment.pglite;
   });
 
   it(
