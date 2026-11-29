@@ -20,9 +20,9 @@ describe('the names a text calls', () => {
     ['select bump()', ['bump']],
     ['select public.bump(1)', ['bump']],
     ['select "Bump"()', ['Bump']],
-    ['select count(*), lower(title) from tasks where id in (1, 2)', ['count', 'lower', 'in']],
-    ['values (bump())', ['values', 'bump']],
-    ['with r as (select bump()) select * from r', ['as', 'bump']],
+    ['select count(*), lower(title) from tasks where id in (1, 2)', ['count', 'lower']],
+    ['values (bump())', ['bump']],
+    ['with r as (select bump()) select * from r', ['bump']],
     ['select a.b.c.fn ( 1 )', ['fn']],
     ['select 1', []],
     ['select name from tasks', []],
@@ -30,6 +30,64 @@ describe('the names a text calls', () => {
     ['select $$ bump() $$', []],
     [String.raw`select U&"b\0075mp"()`, ['\0']],
   ])('is read: `%s`', (statement, names) => {
+    expect([...namesCalled(statement)].toSorted(byName)).toStrictEqual([...names].toSorted(byName));
+  });
+
+  it.each([
+    ['a name of the longest PostgreSQL keeps', `select ${'a'.repeat(63)}()`, ['a'.repeat(63)]],
+    ['a name of one byte more', `select ${'a'.repeat(64)}()`, ['\0']],
+    ['a quoted name of one byte more', `select "${'a'.repeat(64)}"()`, ['\0']],
+    ['a name of 21 letters of three bytes', `select ${'あ'.repeat(21)}()`, ['あ'.repeat(21)]],
+    ['a name of 22 letters of three bytes', `select ${'あ'.repeat(22)}()`, ['\0']],
+    ['a name of 16 letters of four bytes', `select "${'😀'.repeat(16)}"()`, ['\0']],
+    ['a name of 15 letters of four bytes', `select "${'😀'.repeat(15)}"()`, ['😀'.repeat(15)]],
+  ])('reads %s', (_what, statement, names) => {
+    expect([...namesCalled(statement)]).toStrictEqual(names);
+  });
+
+  it('takes a name PostgreSQL cuts for any that the catalog holds, and for none where it holds none', async () => {
+    const cut = `select ${'a'.repeat(70)}()`;
+    const some = clientAt(() => answer('a'.repeat(63)));
+    const none = clientAt(() => answer());
+
+    await expect(knownOf(some.volatile, cut)).resolves.toBe(true);
+    await expect(knownOf(none.volatile, cut)).resolves.toBe(false);
+  });
+
+  it.each([
+    'select * from tasks where id in (1, 2) and title not in (select title from tasks)',
+    'select * from tasks where id = any ($1) or id = some (array[1]) or id <> all ($2)',
+    'select exists (select 1), not exists (select 2), array(select 1), row(1, 2), (1, 2) in ((1, 2))',
+    'values (1, 2), (3, 4)',
+    'with r as (select 1), s as materialized (select 2) select * from r join s on (r.a = s.a)',
+    'select * from a join b using (id) left join c on (c.id = a.id)',
+    'select * from (select 1) as sub (a), lateral (select 2) as l',
+    'select * from t where (a) is not null group by (y) having (count) > 1 order by (z)',
+    'select coalesce(a, 1), nullif(a, b), greatest(a, 1), least(a, 1), cast(a as numeric(10, 2))',
+    'select a::varchar(10), a::timestamptz(3), a::bit(2), interval (3), time (0), timestamp (6)',
+    'select current_timestamp(3), localtime(0), substring(a from 1), trim(both from a)',
+    'select * from t where a between (1) and (2) and d is distinct from (e)',
+    '(select 1) union (select 2) except (select 3)',
+    'select * from tasks as t (c)',
+  ])('holds no call where it stands for syntax alone: `%s`', (statement) => {
+    expect([...namesCalled(statement)]).toStrictEqual([]);
+  });
+
+  it.each([
+    ['select * from tasks where id = 1 and bump()', ['bump']],
+    ['select distinct bump() from t where not bump()', ['bump']],
+    ['select case when bump() then 1 else lower(a) end from t', ['bump', 'lower']],
+    ['select * from a join b on bump(a.id)', ['bump']],
+    ['select x in (bump(), 1), y = any (lower(z))', ['bump', 'lower']],
+    ['select "in"(1), "values"(2), "As"(3)', ['in', 'values', 'As']],
+    ['select s.in(1), s.values(2), s.exists(3), s.as(4)', ['in', 'values', 'exists', 'as']],
+    [
+      'select left(a, 1), right(a, 1), like(a), join(a), over(a), by(a), filter(a)',
+      ['left', 'right', 'like', 'join', 'over', 'by', 'filter'],
+    ],
+    ['select * from f() as t (c)', ['f']],
+    ['select sum(x) over (w), bump() filter (where y)', ['sum', 'bump']],
+  ])('holds the call that stands beside syntax: `%s`', (statement, names) => {
     expect([...namesCalled(statement)].toSorted(byName)).toStrictEqual([...names].toSorted(byName));
   });
 });
