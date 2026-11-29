@@ -13,9 +13,9 @@ import { leadingWord, namesPragmaFunction, readsAlone, soleStatement } from './w
  * text, a constraint, a value it holds not — says the statement wrote nothing, and of a batch,
  * which D1 runs as one transaction, that none of it did; any other — a connection lost, D1's own
  * (`internal error; reference = …`) — that it may have. So may an `exec` of several lines, which
- * D1 sends one by one, or of several statements, whatever it answers, and a statement of `OR FAIL`,
- * which keeps the rows it wrote before the one that failed: one that holds the word `FAIL`
- * anywhere, a comment between `OR` and it too.
+ * D1 sends one by one, or of several statements, whatever it answers, and a statement of `OR FAIL`
+ * that runs alone, which keeps the rows it wrote before the one that failed: one that holds the
+ * word `FAIL` anywhere, a comment between `OR` and it too. A batch's is rolled back with the rest.
  */
 
 /** A statement that begins with `SELECT`, which writes nothing in SQLite. */
@@ -64,6 +64,14 @@ export function sessionText(statement: unknown): string | undefined {
 }
 
 /**
+ * Keeps `text` as the text of `statement`, D1's own, which the tracked binding made: a session is
+ * given it to run in a batch, and is told by the texts of the statements it is given.
+ */
+export function keepText(statement: WeakKey, text: string): void {
+  TEXTS.set(statement, text);
+}
+
+/**
  * `send`, which runs the statements of `texts` — one, or a batch's — as the server operation under
  * way sends them: told to it first where one may write. `whole`: whether what D1 refused of them
  * left all of them unwritten.
@@ -74,7 +82,11 @@ export function sentToD1<T>(
   whole = true,
 ): T {
   if (texts.every((text) => text !== undefined && readsOnly(text))) return send();
-  const refusable = whole && texts.every((text) => text !== undefined && !KEEPS_PART.test(text));
+  // A batch is one transaction, which D1 rolls back whole whatever one of its statements keeps of
+  // itself: `OR FAIL` leaves rows of a statement that runs alone.
+  const [only] = texts;
+  const keeps = texts.length === 1 && only !== undefined && KEEPS_PART.test(only);
+  const refusable = whole && !keeps && texts.every((text) => text !== undefined);
   const shown = texts.map((text) => text ?? UNSEEN).join('; ');
   // Every method of D1's is async: a refusal rejects.
   return sentAsWrite(
