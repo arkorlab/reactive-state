@@ -187,13 +187,9 @@ export interface SentOptions<T = unknown> {
   readonly unwritten?: ((answered: unknown) => boolean | Promise<boolean>) | undefined;
 }
 
-/**
- * The server operation under way, as what stands for it — its evaluation — where it is told the
- * statements that may write: none outside one.
- */
-export function operationUnderway(): WeakKey | undefined {
-  const evaluation = storage().getStore()?.evaluation;
-  return evaluation?.externalWrite === undefined ? undefined : evaluation;
+/** Whether the server operation under way is told the statements that may write (`beganWrite`). */
+export function writesTold(): boolean {
+  return storage().getStore()?.evaluation.externalWrite !== undefined;
 }
 
 /**

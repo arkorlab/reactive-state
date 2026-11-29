@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Plans } from '../src/sql/client-plans.ts';
 import { volatileOf } from '../src/sql/volatility.ts';
@@ -33,14 +33,18 @@ describe.skipIf(SERVER_URL === undefined)(
         }
         const plans = { generation: () => 0 } as unknown as Plans;
         const volatile = volatileOf(plans, owner);
-        const calls = async (statement: string) => volatile.calls(statement, true);
+        // Asked beside the first statement, which is taken for one that may write until it is known.
+        await vi.waitFor(() => {
+          expect(volatile.calls('select calm()')).toBe(false);
+        });
+        const calls = (statement: string) => volatile.calls(statement);
 
-        await expect(calls('select mine()')).resolves.toBe(true);
-        await expect(calls('select other.elsewhere()')).resolves.toBe(true);
-        await expect(calls('select calm(), fixed()')).resolves.toBe(false);
-        await expect(calls('call routine()')).resolves.toBe(false);
-        await expect(calls('select gen_random_uuid(), random(), nextval(1)')).resolves.toBe(false);
-        await expect(calls("select gen_salt('md5')")).resolves.toBe(false);
+        expect(calls('select mine()')).toBe(true);
+        expect(calls('select other.elsewhere()')).toBe(true);
+        expect(calls('select calm(), fixed()')).toBe(false);
+        expect(calls('call routine()')).toBe(false);
+        expect(calls('select gen_random_uuid(), random(), nextval(1)')).toBe(false);
+        expect(calls("select gen_salt('md5')")).toBe(false);
       },
       SERVER_TIMEOUT_MS,
     );
