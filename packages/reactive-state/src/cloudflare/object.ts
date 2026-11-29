@@ -328,9 +328,11 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   }
 
   /**
-   * Has the change log made again beside the call, once, of an object that made it before: the first
-   * render is what reads it. Where it cannot be, it is said, and the next call that asks makes it, as
-   * of a log never made.
+   * Has the change log made again beside the call, once, of an object that made it before, after the
+   * first render has asked D1 for what it reads: the making is a batch of writes, which what the render
+   * asks would wait behind on the same database. A change made between the two is seen all the same:
+   * the making logs an entry of each table, which what read the table renders again for. Where it
+   * cannot be made it is said, and the next call that asks makes it, as of a log never made.
    */
   #remadeAt(): void {
     const host = this.#host;
@@ -478,8 +480,8 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     caller?: Caller,
   ): Promise<Result<RenderResult>> {
     await this.#opened();
-    this.#remadeAt();
     const answered = await answer(async () => this.#engine.render(session, rootOf(root)));
+    this.#remadeAt();
     await this.#delivery.noteCaller(caller);
     return answered;
   }
@@ -552,8 +554,8 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     caller?: Caller,
   ): Promise<Result<SharedRenderAnswer>> {
     await this.#opened();
-    this.#remadeAt();
     const answered = await answer(async () => this.#engine.renderShared(session, request));
+    this.#remadeAt();
     await this.#delivery.noteCaller(caller);
     return answered;
   }
