@@ -103,6 +103,69 @@ describe.skipIf(SERVER_URL === undefined)(
     );
 
     it(
+      'are called by no word after `AS` or `::`, which the grammar reads as an alias or a type',
+      async () => {
+        const { owner } = await databaseOf(DDL);
+        const plans = { generation: () => 0 } as unknown as Plans;
+        const volatile = volatileOf(plans, owner);
+        await vi.waitFor(
+          () => {
+            expect(volatile.calls('select calm()')).toBe(false);
+          },
+          { interval: 50, timeout: SERVER_TIMEOUT_MS },
+        );
+
+        await expect(owner.query('select 1 as mine(1)')).rejects.toMatchObject({ code: '42601' });
+        await expect(owner.query('select 1::mine(1)')).rejects.toMatchObject({ code: '42704' });
+        expect(volatile.calls('select 1 as mine(1)')).toBe(false);
+        expect(volatile.calls('select 1::mine(1)')).toBe(false);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
+      'are called by a word after a `)`, which the server runs: `DISTINCT ON (…)`, `OPERATOR(…)`',
+      async () => {
+        const { owner } = await databaseOf(DDL);
+        const plans = { generation: () => 0 } as unknown as Plans;
+        const volatile = volatileOf(plans, owner);
+        await vi.waitFor(
+          () => {
+            expect(volatile.calls('select calm()')).toBe(false);
+          },
+          { interval: 50, timeout: SERVER_TIMEOUT_MS },
+        );
+
+        await expect(owner.query('select distinct on (1) mine()')).resolves.toBeDefined();
+        await expect(owner.query('select 1 operator(pg_catalog.+) mine()')).resolves.toBeDefined();
+        expect(volatile.calls('select distinct on (1) mine()')).toBe(true);
+        expect(volatile.calls('select 1 operator(pg_catalog.+) mine()')).toBe(true);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
+      'are called by a name of Unicode escapes that has an UESCAPE clause, which the server runs',
+      async () => {
+        const { owner } = await databaseOf(DDL);
+        const plans = { generation: () => 0 } as unknown as Plans;
+        const volatile = volatileOf(plans, owner);
+        await vi.waitFor(
+          () => {
+            expect(volatile.calls('select calm()')).toBe(false);
+          },
+          { interval: 50, timeout: SERVER_TIMEOUT_MS },
+        );
+        const call = 'select U&"m!0069ne" UESCAPE \'!\'()';
+
+        await expect(owner.query(call)).resolves.toBeDefined();
+        expect(volatile.calls(call)).toBe(true);
+        expect(volatile.calls('select U&"c!0061lm" UESCAPE \'!\'()')).toBe(true);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
       'are seen where a word of the syntax names one: quoted, or qualified, or no word the server reserves',
       async () => {
         const { owner } = await databaseOf(WORDS_DDL);
