@@ -14,8 +14,9 @@ import { identifierOf, sqlTokens } from './lex.ts';
  *
  * What a text names is read from its tokens: a word, quoted or not, that a `(` follows. A word that
  * only stands where a function might asks nothing: a keyword PostgreSQL reserves, or will not take
- * for a function (`IN (`, `VALUES (`, `EXISTS (`, `COALESCE (`), one after a `)` (`OVER (`) or after
- * `AS` or `::` (an alias, a type). A quoted name, or one after a `.`, is a name whatever it spells;
+ * for a function (`IN (`, `VALUES (`, `EXISTS (`, `COALESCE (`), or one after `AS` or `::` (an alias,
+ * a type), where the grammar has no call. A quoted name, or one after a `.`, is a name whatever it
+ * spells, as is one after a `)`: a call may follow `DISTINCT ON (…)` or `OPERATOR(…)`;
  * one longer than PostgreSQL keeps (63 bytes) may be any.
  * What a function's name is not (an operator, a cast, a view, a rule, a trigger) is not seen, and a function of the same
  * name as a volatile one, in another schema or of other arguments, is taken for it, which is the
@@ -76,9 +77,11 @@ export const NO_CALL: ReadonlySet<string> = new Set(
 const BY_FOLLOWS: ReadonlySet<string> = new Set(['group', 'order', 'partition']);
 
 /**
- * Whether the word at `at` of `tokens`, which a `(` follows, only stands where a call might. After
- * a `)` it opens a clause (`OVER (`, `FILTER (`) or names an alias; after `AS`, an alias, a type or
- * a table's name (`AS t (a)`, `AS numeric (10)`); after `::`, a type. A word after a `.` is
+ * Whether the word at `at` of `tokens`, which a `(` follows, only stands where a call might: a word
+ * the grammar reads another way there, so that no function is called by it. After `AS` it is an
+ * alias, a table's name or a type (`AS t (a)`, `AS numeric (10)`), after `::` a type, after
+ * `GROUP`, `ORDER` or `PARTITION` the `BY` of a clause. A word after a `)` is no such: a call may
+ * follow `DISTINCT ON (…)` or `OPERATOR(…)` there, so it is a name. A word after a `.` is
  * qualified, and names a function whatever it spells.
  */
 function standsForSyntax(tokens: readonly string[], at: number): boolean {
@@ -86,7 +89,7 @@ function standsForSyntax(tokens: readonly string[], at: number): boolean {
   if (before === '.') return false;
   const token = tokens[at];
   if (token !== undefined && NO_CALL.has(token)) return true;
-  if (before === ')' || before === 'as') return true;
+  if (before === 'as') return true;
   if (before === ':' && tokens[at - 2] === ':') return true;
   return token === 'by' && before !== undefined && BY_FOLLOWS.has(before);
 }
@@ -108,10 +111,22 @@ export interface Volatile {
  */
 export const CALLS_ANY: Volatile = { calls: (sql) => namesCalled(sql).size > 0 };
 
+/** What follows a name of Unicode escapes that has an `UESCAPE` clause, up to the `(` of its call. */
+const UESCAPE_TAIL = ['uescape', "'", '('] as const;
+
+/**
+ * Whether a `(` follows the word at `at` of `tokens`: at once, or after the `UESCAPE '…'` that a
+ * name of Unicode escapes (`U&"b!0075mp" UESCAPE '!'`, read as one word) may have.
+ */
+function parenAfter(tokens: readonly string[], at: number): boolean {
+  if (tokens[at + 1] === '(') return true;
+  return tokens[at] === '`' && UESCAPE_TAIL.every((word, index) => tokens[at + 1 + index] === word);
+}
+
 /** The name the word at `at` of `tokens` calls, which a `(` follows: none where it stands for syntax. */
 function calledAt(tokens: readonly string[], at: number): string | undefined {
   const token = tokens[at];
-  if (tokens[at + 1] !== '(' || standsForSyntax(tokens, at)) return undefined;
+  if (!parenAfter(tokens, at) || standsForSyntax(tokens, at)) return undefined;
   const name = token === '`' ? UNKNOWN : identifierOf(token);
   // A name PostgreSQL cuts is known by the cut one: it may be any of the catalog's.
   return name !== undefined && overlong(name) ? UNKNOWN : name;
