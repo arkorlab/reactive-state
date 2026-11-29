@@ -101,6 +101,7 @@ describe('an operation that wrote the application’s tables and committed the a
     'is answered as unsettled at once, as a resend is, where a write may have landed',
     async () => {
       const { declared, setup } = await setupOf();
+      const noted: { id?: string } = {};
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -109,9 +110,15 @@ describe('an operation that wrote the application’s tables and committed the a
             both: async (): Promise<void> => {
               await setup.orm.insert(tasks).values({ id: 't2', title: 'Written' });
               await declared.transaction(async () => {
-                await declared.notes.insert({ body: 'noted' });
+                const record = await declared.notes.insert({ body: 'noted' });
+                noted.id = record.id;
               });
               await wait(TIME.pastMs);
+            },
+            // What the authority holds of the record `both` committed, read by another operation.
+            observed: async (): Promise<string | null> => {
+              const record = await declared.notes.get(String(noted.id));
+              return record?.body ?? null;
             },
           },
         },
@@ -121,7 +128,11 @@ describe('an operation that wrote the application’s tables and committed the a
 
       const first = await rejection(engine.operate(session, call));
       const again = await rejection(engine.operate(session, call));
+      const observed = await engine.operate(session, callOf('observed'));
 
+      // The commit landed: the record is there, so the record of the operation was settled into it.
+      expect(noted.id).toBeTypeOf('string');
+      expect(observed.result).toBe('noted');
       expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
       expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
       // What the record says is said the first time: it was made before the commit.
