@@ -33,6 +33,8 @@ const TEST_TIMEOUT_MS = 60_000;
 const WAIT = { interval: 50, timeout: 30_000 } as const;
 /** Longer than a change takes to reach a compile that finds nothing to do. */
 const SETTLED_MS = 1500;
+/** What a stop may take past the time a process is given to end: the command's own end. */
+const SHUTDOWN_MARGIN_MS = 8000;
 const COMPONENT = 'src/components/hello.reactive.tsx';
 /** Says `.env` holds the port, so that none is given the process. */
 const PORT_IN_ENV_FILE = 'port.in-env';
@@ -672,6 +674,22 @@ describe('`reactive dev`', () => {
       child.kill('SIGTERM');
 
       await expect.poll(() => alive(starts()[0]?.pid ?? 0), WAIT).toBe(false);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'ends `next dev` that is deaf to the signal, past the time the authority’s process is given',
+    async () => {
+      const root = application({ 'next.slow': '' });
+      const { child } = await run(root);
+      const next = linesOf<Start>(root, 'next.log')[0]?.pid ?? 0;
+
+      child.kill('SIGTERM');
+      const ending = await endsWithin(child, ENDS_WITHIN_MS + SHUTDOWN_MARGIN_MS);
+
+      expect(ending).toBe('ended');
+      expect(alive(next)).toBe(false);
     },
     TEST_TIMEOUT_MS,
   );
