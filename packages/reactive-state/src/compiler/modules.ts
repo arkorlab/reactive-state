@@ -161,10 +161,13 @@ export class Modules implements Disposable {
   #cycled = false;
   /** What makes each shared file answer otherwise as it runs, read once: none of a settled one. */
   readonly #unsettled = new Map<string, { readonly reason: string | undefined }>();
-  /** What makes each file's own code answer otherwise, keyed with the type-session revision. */
+  /**
+   * What makes each file's own code answer otherwise, keyed with the type-session revision when
+   * analysis consulted the checker (`undefined` when it did not).
+   */
   readonly #ownUnsettled = new Map<
     string,
-    { readonly reason: string | undefined; readonly revision: number }
+    { readonly reason: string | undefined; readonly revision: number | undefined }
   >();
   /** Direct runtime shared-module imports of each file, read once per compile. */
   readonly #sharedEdges = new Map<string, readonly string[]>();
@@ -235,15 +238,20 @@ export class Modules implements Disposable {
     return aliases;
   }
 
-  /** What makes `file`'s own code answer otherwise, cached per type-session revision. */
+  /** What makes `file`'s own code answer otherwise, cached across unrelated checker rebuilds. */
   #ownUnsettledOf(file: string, sourceFile: SourceFile): string | undefined {
     const revision = this.#types.revision();
     const known = this.#ownUnsettled.get(file);
-    if (known?.revision === revision) {
+    if (known !== undefined && (known.revision === undefined || known.revision === revision)) {
       return known.reason;
     }
+    const queriesBefore = this.#types.queries();
     const reason = unsettledIn(sourceFile);
-    this.#ownUnsettled.set(file, { reason, revision: this.#types.revision() });
+    const usedTypes = this.#types.queries() !== queriesBefore;
+    this.#ownUnsettled.set(file, {
+      reason,
+      revision: usedTypes ? this.#types.revision() : undefined,
+    });
     return reason;
   }
 

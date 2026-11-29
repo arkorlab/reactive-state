@@ -126,6 +126,8 @@ export class TypeSession implements Disposable {
   readonly #resolving: RecordResolution | undefined;
   /** The files whose imports were recorded, each once: a text is the same in every program. */
   readonly #resolved = new Set<string>();
+  /** Incremented on every `checked()` call so callers can tell if an analysis queried the checker. */
+  #queries = 0;
   /** Incremented whenever a checker program is built or rebuilt. */
   #revision = 0;
 
@@ -241,6 +243,11 @@ export class TypeSession implements Disposable {
     PARSED.set(sourceFile, { session: this, file, text });
   }
 
+  /** Monotonic count of `checked()` calls made against this session. */
+  queries(): number {
+    return this.#queries;
+  }
+
   /** Monotonic revision incremented whenever a checker program is built or rebuilt. */
   revision(): number {
     return this.#revision;
@@ -251,6 +258,7 @@ export class TypeSession implements Disposable {
    * `tsconfig.json`, made again where the file was read since it was made.
    */
   checked(file: string, text: string): Checked {
+    this.#queries += 1;
     const config = this.#configOf(file);
     const known = this.#programs.get(config);
     if (known?.texts.get(file) === text) return known;
