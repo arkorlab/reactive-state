@@ -173,6 +173,10 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   /** The object's storage, and the build it runs: what notes the log it made (`LOG_MADE`). */
   readonly #storage: DurableObjectStorage;
   readonly #buildId: string | undefined;
+  /** Where the object keeps what runs on beside a call (`waitUntil`). */
+  readonly #keep: (work: Promise<void>) => void;
+  /** Whether the log was made before, and its making again is owed to the first render. */
+  #owed = false;
   /** Whether the database's change log is made, and its making under way, and since when. */
   #open = false;
   #opening: Promise<void> | undefined;
@@ -187,6 +191,9 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     this.#host = hostOf(setup.database);
     this.#storage = ctx.storage;
     this.#buildId = setup.buildId;
+    this.#keep = (work) => {
+      ctx.waitUntil(work);
+    };
     // Before the start below, which asks the log of the alarm, not after: a runtime that calls
     // `blockConcurrencyWhile`'s callback at once, and not once the constructor ends as workerd
     // does, would else find none.
@@ -194,13 +201,13 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     this.#alarm = alarm;
     const host = this.#host;
     if (host !== undefined) {
-      // A log this object made for this build is there: it is made again beside the calls, as a
-      // migration may have dropped what makes it log, and no call waits for a round trip of D1's
-      // before its first byte. It is taken for unmade where that fails, and asked for as it was.
+      // A log this object made for this build is there: no call waits for a round trip of D1's
+      // before its first byte. It is made again beside the first render (`#remadeAt`), as a
+      // migration may have dropped what makes it log, and an alarm that wakes the object with no
+      // page to render leaves it be.
       if (setup.buildId !== undefined && ctx.storage.kv.get(LOG_MADE) === setup.buildId) {
         this.#open = true;
-        // eslint-disable-next-line sonarjs/no-async-constructor -- begun here, ended beside the calls
-        ctx.waitUntil(this.#remade(host));
+        this.#owed = true;
       }
       // As Cloudflare starts an object: each call waits for what `blockConcurrencyWhile` runs, and
       // `#opened` rejects nothing, which would reset the object, nor waits past the time Cloudflare
@@ -259,9 +266,18 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   }
 
   /**
-   * Makes the change log again, of an object that made it before: say where it cannot, and have the
-   * next call that asks for it make it, as of a log never made.
+   * Has the change log made again beside the call, once, of an object that made it before: the first
+   * render is what reads it. Where it cannot be, it is said, and the next call that asks makes it, as
+   * of a log never made.
    */
+  #remadeAt(): void {
+    const host = this.#host;
+    if (host === undefined || !this.#owed) return;
+    this.#owed = false;
+    this.#keep(this.#remade(host));
+  }
+
+  /** Makes the change log again, of an object that made it before: say where it cannot. */
   async #remade(host: DatabaseHost): Promise<void> {
     try {
       await host.open();
@@ -396,6 +412,7 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     caller?: Caller,
   ): Promise<Result<RenderResult>> {
     await this.#opened();
+    this.#remadeAt();
     const answered = await answer(async () => this.#engine.render(session, rootOf(root)));
     await this.#delivery.noteCaller(caller);
     return answered;
@@ -469,6 +486,7 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     caller?: Caller,
   ): Promise<Result<SharedRenderAnswer>> {
     await this.#opened();
+    this.#remadeAt();
     const answered = await answer(async () => this.#engine.renderShared(session, request));
     await this.#delivery.noteCaller(caller);
     return answered;
