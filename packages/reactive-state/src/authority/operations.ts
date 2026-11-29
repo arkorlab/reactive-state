@@ -131,12 +131,16 @@ class Running {
   #committed: number | null = null;
   /** Whether its record was made before a write of the application's own tables. */
   #marked = false;
+  /** Whether its record says it may have written them (`external`), as a resend is answered. */
+  #external = false;
   /** How many writes of the application's own tables it began that have not ended. */
   #writing = 0;
   /** Whether a write of the application's own tables ended landed, or of an outcome unknown. */
   #wrote = false;
   /** What became of its answer: kept for a resend, or answered as of an outcome unknown. */
   #settled: 'abandoned' | 'kept' | undefined;
+  /** Whether the answer that was kept is a refusal, which says no write of it happened. */
+  #refusalKept = false;
 
   constructor(core: Core, session: Session, call: OperationCall, fingerprint: string) {
     this.#core = core;
@@ -190,7 +194,9 @@ class Running {
         this.#keep({ refusal: { code, message, status } });
       } catch (error) {
         // Not kept, the refusal is no answer: the operation's outcome is unknown, and it may be
-        // sent again.
+        // sent again. The record made before a statement that was refused says it may have
+        // written, which it did not: it is let go of, so that a resend runs it as one never made.
+        this.#withdrawIfRefused();
         return error;
       }
     } else if (this.#marked) {
@@ -215,7 +221,13 @@ class Running {
    * a statement, the record is let go of, and it may be sent again: it sends no more.
    */
   #faulted(thrown: unknown): unknown {
-    if (this.#committed === null && this.#marked) {
+    if (this.#committed !== null) {
+      // Its record says it committed, which a resend answers as unsettled: so is its first answer,
+      // in the words of the record, where a write of the application's own tables may have landed
+      // beside the commit. An operation that wrote none of them is answered as its fault, as before.
+      return this.#mayHaveWritten() ? unsettled(this.#committed, this.#external) : thrown;
+    }
+    if (this.#marked) {
       if (this.#mayHaveWritten()) {
         return unsettled(this.#core.db.revision(), true);
       }
@@ -233,15 +245,17 @@ class Running {
    * the application's own: before the first, its record is made, which a resend finds — and the
    * operation runs no more — and how each ends says what its answer may be. An attempt whose answer
    * is a fault's, or of an outcome unknown, sends no more of them; one whose answer was kept sends
-   * them as before.
+   * them as before, but for one whose answer is a refusal.
    */
   #externalWrite(sql: string): (ended: ExternalWriteEnd) => void {
-    if (this.#settled === 'kept') {
+    if (this.#settled === 'kept' && !this.#refusalKept) {
       return () => {
         // Its answer is kept: a resend answers that, whatever this statement does.
       };
     }
-    if (this.#settled === 'abandoned' || this.#timer.fault !== undefined) {
+    // A refusal that was kept says nothing was written: a statement that begins after it, of code
+    // that did not wait for it, would make the refusal untrue.
+    if (this.#settled !== undefined || this.#timer.fault !== undefined) {
       throw new Error(
         `The server operation ${this.#call.module}#${this.#call.name} has an outcome other than its code's, and sends no more statements: ${sql.slice(0, SHOWN_STATEMENT)}`,
       );
@@ -282,8 +296,19 @@ class Running {
         revision,
         sessionId: this.#session.id,
       });
+      this.#external = true;
     }
     this.#marked = true;
+  }
+
+  /** `#withdraw`, where its record is held and no write may have landed; the record stays where that fails. */
+  #withdrawIfRefused(): void {
+    if (!this.#marked || this.#mayHaveWritten()) return;
+    try {
+      this.#withdraw();
+    } catch {
+      // The storage fails still: the record stays, which a resend answers as unsettled.
+    }
   }
 
   /** Lets go of the record `#mark` made: each write it was made for was refused as a statement. */
@@ -314,6 +339,7 @@ class Running {
       db.settleOperation(sessionId, operationId, JSON.stringify(outcome));
     }
     this.#settled = 'kept';
+    this.#refusalKept = 'refusal' in outcome;
   }
 
   /**
@@ -376,6 +402,9 @@ class Running {
         },
       });
       this.#committed = event.revision;
+      // A record made before the commit says, as it settles into the commit's, that the
+      // application's own tables may have been written.
+      if (this.#marked) this.#external = true;
     });
     return result;
   }
