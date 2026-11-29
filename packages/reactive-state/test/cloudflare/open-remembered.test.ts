@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { SessionId } from '../../src/client/contract.ts';
 import type { AuthorityObject } from '../../src/cloudflare/object.ts';
 import { type AuthorityStub, inObject, valueOf } from './helpers.ts';
-import { asked, hung, ZC_MIGRATION, zcProgram } from './zero-config-fixture.ts';
+import { asked, hung, ZC_MIGRATION, zcOrm, zcProgram, zcTasks } from './zero-config-fixture.ts';
 
 /**
  * An object that made its database's change log for this build makes it again as it starts beside
@@ -100,6 +100,59 @@ describe('the change log of an object that made it before', () => {
 
       expect(asked.indexOf('read')).toBeGreaterThanOrEqual(0);
       expect(asked.indexOf('read')).toBeLessThan(asked.indexOf('log'));
+    },
+  );
+
+  it(
+    'is made again with an entry of each table, which shows a view a write that no trigger logged',
+    { timeout: 40_000 },
+    async () => {
+      const stub = objectOf();
+      const session = { expires: Date.now() + LIFETIME_MS, id: 'zero-config', user: 'alice' };
+      valueOf(await stub.render(session, ROOT));
+      // A migration has dropped what makes the log, as one that makes the table again does.
+      const names = await db
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger'")
+        .all<{ name: string }>();
+      await db.batch(
+        names.results.map(({ name }) => db.prepare(`DROP TRIGGER IF EXISTS "${name}"`)),
+      );
+      const { promise: released, resolve } = Promise.withResolvers<undefined>();
+      hung.gate = released;
+      onTestFinished(() => {
+        hung.gate = undefined;
+        resolve(undefined);
+      });
+
+      const shown = await inObject(stub, async (instance, state) => {
+        const Start = instance.constructor as new (
+          ctx: DurableObjectState,
+          environment: typeof env,
+        ) => AuthorityObject;
+        const fresh = new Start(state, env);
+        valueOf(await fresh.render(session, ROOT));
+        // The log is read as it stands, the making held back: its position is the log's end.
+        valueOf(await fresh.poke());
+        const before = (await fresh.stats()).revision;
+        await zcOrm.insert(zcTasks).values({ id: 'a', title: 'Written with no trigger' });
+        resolve(undefined);
+        await vi.waitFor(async () => {
+          const made = await db
+            .prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger'")
+            .first<number>('n');
+
+          expect(made).toBeGreaterThan(0);
+        });
+        valueOf(await fresh.poke());
+        const rendered = valueOf(await fresh.render(session, ROOT));
+        return {
+          moved: (await fresh.stats()).revision > before,
+          tree: JSON.stringify(rendered.tree),
+        };
+      });
+
+      expect(shown.moved).toBe(true);
+      expect(shown.tree).toContain('Written with no trigger');
     },
   );
 
