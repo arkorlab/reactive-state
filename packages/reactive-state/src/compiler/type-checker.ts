@@ -126,6 +126,8 @@ export class TypeSession implements Disposable {
   readonly #resolving: RecordResolution | undefined;
   /** The files whose imports were recorded, each once: a text is the same in every program. */
   readonly #resolved = new Set<string>();
+  /** Incremented whenever a checker program is built or rebuilt. */
+  #revision = 0;
 
   constructor(api: API, written?: string, resolving?: RecordResolution) {
     this.#api = api;
@@ -239,6 +241,11 @@ export class TypeSession implements Disposable {
     PARSED.set(sourceFile, { session: this, file, text });
   }
 
+  /** Monotonic revision incremented whenever a checker program is built or rebuilt. */
+  revision(): number {
+    return this.#revision;
+  }
+
   /**
    * The program that holds `file` as `text`: the one made of the session's texts under the file's
    * `tsconfig.json`, made again where the file was read since it was made.
@@ -250,6 +257,7 @@ export class TypeSession implements Disposable {
     known?.dispose();
     const made = this.#made(config);
     this.#programs.set(config, made);
+    this.#revision += 1;
     return made;
   }
 

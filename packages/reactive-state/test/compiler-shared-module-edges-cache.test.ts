@@ -180,4 +180,41 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
       /^`unsettled\.ts`, which it imports,/u,
     );
   });
+
+  it('re-evaluates cached own diagnostic when TypeSession rebuilds for a later wrapper', () => {
+    const dir = path.join(tempDir, 'type-session-rebuild');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { strict: true } }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'global-box.ts'),
+      'export {};\ndeclare global { interface GlobalBox { readonly stack: string; } }\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'helper.ts'),
+      "export function f(entries: readonly [string, GlobalBox][]) { const m = new Map<string, GlobalBox>(entries); return m.get('a')?.stack; }\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'wrapper1.ts'),
+      "import { f } from './helper.ts';\nexport const w1 = f;\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'wrapper2.ts'),
+      "import type {} from './global-box.ts';\nimport { f } from './helper.ts';\nexport function w2(entries: readonly [string, GlobalBox][]) { const m = new Map<string, GlobalBox>(entries); return m.get('a')?.stack ?? f(entries); }\n",
+      'utf8',
+    );
+
+    using modules = new Modules(api, dir);
+
+    expect(modules.targetOf('./wrapper1.ts', path.join(dir, 'entry.ts')).unsettled).toMatch(
+      /^`helper\.ts`, which it imports,/u,
+    );
+    expect(modules.targetOf('./wrapper2.ts', path.join(dir, 'entry.ts')).unsettled).toBeUndefined();
+  });
 });

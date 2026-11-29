@@ -161,8 +161,11 @@ export class Modules implements Disposable {
   #cycled = false;
   /** What makes each shared file answer otherwise as it runs, read once: none of a settled one. */
   readonly #unsettled = new Map<string, { readonly reason: string | undefined }>();
-  /** What makes each file's own code answer otherwise, read once per compile. */
-  readonly #ownUnsettled = new Map<string, { readonly reason: string | undefined }>();
+  /** What makes each file's own code answer otherwise, keyed with the type-session revision. */
+  readonly #ownUnsettled = new Map<
+    string,
+    { readonly reason: string | undefined; readonly revision: number }
+  >();
   /** Direct runtime shared-module imports of each file, read once per compile. */
   readonly #sharedEdges = new Map<string, readonly string[]>();
   /** The compile's programs, which the checker reads the modules' declared types in. */
@@ -232,14 +235,15 @@ export class Modules implements Disposable {
     return aliases;
   }
 
-  /** What makes `file`'s own code answer otherwise, read once per compile. */
+  /** What makes `file`'s own code answer otherwise, cached per type-session revision. */
   #ownUnsettledOf(file: string, sourceFile: SourceFile): string | undefined {
+    const revision = this.#types.revision();
     const known = this.#ownUnsettled.get(file);
-    if (known !== undefined) {
+    if (known?.revision === revision) {
       return known.reason;
     }
     const reason = unsettledIn(sourceFile);
-    this.#ownUnsettled.set(file, { reason });
+    this.#ownUnsettled.set(file, { reason, revision: this.#types.revision() });
     return reason;
   }
 
