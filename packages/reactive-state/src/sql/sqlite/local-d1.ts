@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import {
   DatabaseSync,
@@ -427,6 +427,19 @@ function took(lock: DatabaseSync): boolean {
 }
 
 /**
+ * Where `file` is, whatever it is named by: a link to a file is the file, which has the one lock
+ * (`aloneOf`) of all the names it has.
+ */
+function placeOf(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    // Not made yet: no link leads to it.
+    return path.resolve(file);
+  }
+}
+
+/**
  * Runs `work` once no other process runs its own of `file`: of two that start on one file at once,
  * one migrates and seeds it. By a lock of SQLite's of a file beside it (`<file>.lock`), which the
  * system lets go of as the process that holds it ends, however it ends. One of memory alone is no
@@ -438,7 +451,7 @@ export async function aloneOf(file: string, work: () => Promise<void>): Promise<
     return;
   }
   // Its connection's end, as the call ends, lets go of the lock.
-  using lock = new DatabaseSync(`${file}.lock`);
+  using lock = new DatabaseSync(`${placeOf(file)}.lock`);
   // Asked again a while later, rather than waited for, as a wait of SQLite's holds the process.
   while (!took(lock)) await sleep(LOCK_RETRY_MS);
   await work();
