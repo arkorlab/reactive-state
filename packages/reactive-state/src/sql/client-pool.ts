@@ -20,6 +20,7 @@ import {
 import {
   answersRollback,
   endsTransaction,
+  rollsBackAlone,
   sendingTo,
   sentToPostgres,
   textOf,
@@ -322,7 +323,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
       writes?.ended('unknown');
       writes = new TransactionWrites();
     }
-    if (ROLLBACK.test(statement.text)) {
+    if (ROLLBACK.test(statement.text) || rollsBackAlone(statement.text)) {
       writes?.undone();
       writes = undefined;
     }
@@ -343,7 +344,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     if (
       checkedOut &&
       statement !== undefined &&
-      TRANSACTION.some((form) => form.test(statement.text))
+      (TRANSACTION.some((form) => form.test(statement.text)) || rollsBackAlone(statement.text))
     ) {
       return marking(statement.text, () => transacted(statement));
     }

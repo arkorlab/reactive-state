@@ -748,6 +748,74 @@ describe('an operation whose PGlite transaction was rolled back by a text of the
   );
 });
 
+describe('an operation whose transaction on a checked-out connection ended by a `ROLLBACK` of one statement', () => {
+  it.each([['ROLLBACK;'], ['ABORT'], ['rollback work'], ['ROLLBACK TRANSACTION;']])(
+    'answers the refusal of what it wrote, where `%s` ends it and the code throws',
+    async (ending) => {
+      const setup = await pooled();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            rolled: async (): Promise<void> => {
+              const connection = await setup.tracked.connect();
+              try {
+                await connection.query('BEGIN');
+                await connection.query("INSERT INTO tasks VALUES ('t2', 'Undone')");
+                await connection.query(ending);
+              } finally {
+                connection.release();
+              }
+              throw new Error('after the rollback');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('rolled')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'answers a failure where a text of its own rolls it back and writes after it, which no transaction holds',
+    async () => {
+      const setup = await pooled();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            rolled: async (): Promise<void> => {
+              const connection = await setup.tracked.connect();
+              try {
+                await connection.query('BEGIN');
+                await connection.query("INSERT INTO tasks VALUES ('t2', 'Undone')");
+                await connection.query("ROLLBACK; INSERT INTO tasks VALUES ('t3', 'Kept')");
+              } finally {
+                connection.release();
+              }
+              throw new Error('after the write');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('rolled')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't3']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('the statements that roll a whole transaction back', () => {
   it.each([['ROLLBACK'], ['abort;'], ['ROLLBACK WORK'], ['ROLLBACK AND CHAIN'], ['  rollback  ']])(
     'is rolled back by `%s`',
