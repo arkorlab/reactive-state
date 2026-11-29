@@ -753,6 +753,39 @@ describe('an operation whose PGlite transaction was rolled back by a text of the
   );
 
   it(
+    'answers the refusal of a write PostgreSQL refused after its own `ROLLBACK`, which nothing holds',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            rolled: async (): Promise<void> => {
+              await setup.orm.transaction(async (tx) => {
+                await tx.insert(tasks).values({ id: 't2', title: 'Undone' });
+                await tx.execute(raw`ROLLBACK`);
+                // Outside any transaction, and refused: nothing of it persisted.
+                await tx.insert(tasks).values({ id: 't1', title: 'Again' });
+              });
+            },
+          },
+        },
+        {},
+      );
+      const call = callOf('rolled');
+
+      const first = await rejection(engine.operate(session, call));
+      const again = await rejection(engine.operate(session, call));
+
+      expect(first).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      expect(again).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldByPglite(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     'answers the refusal of what a transaction wrote before its own `ROLLBACK`, where nothing is written after it',
     async () => {
       const setup = await openedWith(schema, DDL);
