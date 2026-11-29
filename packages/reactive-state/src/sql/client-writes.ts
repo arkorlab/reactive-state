@@ -106,6 +106,16 @@ export function templateText(args: readonly unknown[]): string | undefined {
   return expandedText(strings, values, { count: 0 });
 }
 
+/**
+ * How many parameters a call of `sql` with a template binds, nested fragments counted: none of a
+ * call that is no template, or whose fragment is of a shape not known.
+ */
+export function templateParameters(args: readonly unknown[]): number {
+  const [strings, ...values] = args;
+  const parameters = { count: 0 };
+  return expandedText(strings, values, parameters) === undefined ? 0 : parameters.count;
+}
+
 /** The statements of `tokens`, a text's, past their `;`s: those of no token left out. */
 function statementsOf(tokens: readonly string[]): readonly (readonly string[])[] {
   const statements: string[][] = [[]];

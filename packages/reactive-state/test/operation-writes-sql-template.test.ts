@@ -244,6 +244,44 @@ describe('an operation whose `sql` template holds a nested fragment of PGlite’
   );
 });
 
+describe('an operation whose `sql` template binds a value in a comment of a rollback', () => {
+  it(
+    'answers a failure of what it wrote, where PostgreSQL refused the text and the code recovered at a savepoint',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            refused: async (): Promise<void> => {
+              await setup.orm.$client.transaction(async (tx) => {
+                await tx.sql(template("INSERT INTO tasks VALUES ('t2', 'Kept')"));
+                await tx.sql(template('SAVEPOINT sp'));
+                try {
+                  // It binds a parameter a statement that ends a transaction does not take.
+                  await tx.sql(template2('ROLLBACK /* ', ' */'), 'said');
+                } catch {
+                  // PostgreSQL refused it: nothing was rolled back, and the transaction is aborted.
+                }
+                await tx.sql(template('ROLLBACK TO SAVEPOINT sp'));
+              });
+              throw new Error('after the commit');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('refused')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('an operation that reads through the `sql` template on a catalog that is warm', () => {
   it(
     'is told of its reads as reads once the functions are known: a read moves no generation',

@@ -17,6 +17,7 @@ import {
   rollsBack,
   rollsBackAlone,
   sendingTo,
+  templateParameters,
   templateText,
   TransactionWrites,
 } from './client-writes.ts';
@@ -124,8 +125,15 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
     // A transaction's `rollback` leaves nothing it wrote, whatever it answers, unless a text of the
     // code's own committed it before (`COMMIT`, `END`), which no throw of the callback undoes.
     if (name === 'rollback') grouped?.undone();
-    if (opening === '' && typeof sql === 'string') ending(sql);
-
+    // A statement that ends a transaction takes no parameter: a template that binds one is refused by
+    // PostgreSQL, whatever its text reads as, and ends nothing.
+    if (
+      opening === '' &&
+      typeof sql === 'string' &&
+      !(name === 'sql' && templateParameters(args) > 0)
+    ) {
+      ending(sql);
+    }
     const run = () => sending(name, args, answered, grouped);
     if (name === 'execProtocolRawSync') return plans.outsideContextNow(run);
     return raw || (text && plans.observesContext(`${opening}${sql}`))
