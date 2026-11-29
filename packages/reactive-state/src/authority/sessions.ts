@@ -4,7 +4,7 @@ import { assertedSessionOf } from '../asserted.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND } from '../status.ts';
 import type { Database } from './database.ts';
 import { refusal } from './errors.ts';
-import type { Session } from './model.ts';
+import type { Core, Session } from './model.ts';
 import { DEMO_USERS } from './schema.ts';
 
 /**
@@ -65,6 +65,30 @@ function assertedId(key: string, user: string): string {
 /** The resource a commit names to end every stream of `session` (`Watched.dependsOn`). */
 export function endedResource(session: Session): string {
   return session.key === undefined ? `session:${session.id}` : `session-key:${session.key}`;
+}
+
+/**
+ * Whether the record of an operation `session` made is wanted: an asserted session keeps it
+ * whatever became of its assertion, which may be asserted anew and present the same id; a demo
+ * session keeps it while its row exists, expired or not, and nothing once it was ended, which no
+ * resend can present.
+ */
+export function sessionLasts({ db }: Pick<Core, 'db'>, { id, key }: Session): boolean {
+  return key !== undefined || db.session(id) !== undefined;
+}
+
+/**
+ * Whether `session` was ended since a run began — a demo session's row gone, an asserted session's
+ * key ended: its expiry is no end, a call that began while it lasted runs on — which the queue's
+ * order spared a run that held it, whose logout waited behind it.
+ */
+export function sessionRevoked(
+  { clock, db }: Pick<Core, 'clock' | 'db'>,
+  { id, key }: Session,
+): boolean {
+  if (key === undefined) return db.session(id) === undefined;
+  const until = db.endedUntil(key);
+  return until !== undefined && until > clock();
 }
 
 /** The sessions an authority admits, as its mode says, over its database. */
