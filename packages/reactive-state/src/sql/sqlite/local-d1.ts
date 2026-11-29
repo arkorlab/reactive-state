@@ -95,6 +95,7 @@ const LIMITS = {
   column: 100,
   compoundSelect: 5,
   functionArg: 127,
+  length: 2_000_000,
   likePatternLength: 50,
   triggerDepth: 10,
   variableNumber: 100,
