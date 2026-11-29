@@ -1,0 +1,184 @@
+import { pgTable, text } from 'drizzle-orm/pg-core';
+import { describe, expect, it } from 'vitest';
+
+import type { OperationCall } from '../src/program.ts';
+import { templateText } from '../src/sql/client-writes.ts';
+import { engineOf, openedWith } from './support/drizzle.ts';
+
+/**
+ * What a server operation is told of the statements a PGlite runs through its `sql` template
+ * (`` tx.sql`…` ``), whose text is the strings of the template with a place for each value: a
+ * `COMMIT` or a `ROLLBACK` sent so ends the transaction as one of `query` and `exec` does, and a read
+ * sent so is a read.
+ */
+
+const tasks = pgTable('tasks', { id: text().primaryKey(), title: text().notNull() });
+const schema = { tasks };
+const DDL = `
+  CREATE TABLE tasks (id text PRIMARY KEY, title text NOT NULL);
+  INSERT INTO tasks VALUES ('t1', 'Write docs');
+`;
+const BUILD = 'b_drizzle';
+const MODULE = 'actions/templates';
+/** Each test makes a PGlite of its own, as long as a second and more under load. */
+const TEST_TIMEOUT_MS = 20_000;
+
+/** What `promise` was rejected with; a test fails when it was not. */
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error('It was not rejected.');
+}
+
+/** The call of `name` of the test's module. */
+function callOf(name: string): OperationCall {
+  return { args: [], build: BUILD, module: MODULE, name, operationId: crypto.randomUUID() };
+}
+
+/** The strings of a template of `statement`, which a tag is called with, of no value. */
+function template(statement: string): TemplateStringsArray {
+  return Object.assign([statement], { raw: [statement] });
+}
+
+/** The ids of the tasks the database holds, in order. */
+async function heldIds(pg: {
+  readonly query: (sql: string) => Promise<{ readonly rows: readonly unknown[] }>;
+}): Promise<readonly unknown[]> {
+  const { rows } = await pg.query('SELECT id FROM tasks ORDER BY id');
+  return rows.map((row) => (row as { readonly id: unknown }).id);
+}
+
+describe('the text of a call of `sql`', () => {
+  it('is its strings with `$n` where each value stands', () => {
+    const strings = Object.assign(['INSERT INTO t VALUES (', ', ', ')'], { raw: [] });
+
+    expect(templateText([strings, 'a', 'b'])).toBe('INSERT INTO t VALUES ($1, $2)');
+  });
+
+  it.each([['a text'], [undefined], [['a', 1]], [{}]])('is none of `%j`', (first) => {
+    expect(templateText([first])).toBeUndefined();
+  });
+});
+
+describe('an operation whose PGlite transaction ran a `COMMIT` or a `ROLLBACK` through the `sql` template', () => {
+  it.each([['COMMIT'], ['END'], ['commit;'], ['/* said */ COMMIT']])(
+    'answers a failure, not a refusal, where `%s` committed what it wrote and the callback threw',
+    async (ending) => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            ended: async (): Promise<void> => {
+              await setup.orm.$client.transaction(async (tx) => {
+                await tx.sql(template("INSERT INTO tasks VALUES ('t2', 'Kept')"));
+                await tx.sql(template(ending));
+                throw new Error('after the commit');
+              });
+            },
+          },
+        },
+        {},
+      );
+      const call = callOf('ended');
+
+      const first = await rejection(engine.operate(session, call));
+      const again = await rejection(engine.operate(session, call));
+
+      expect(first).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      expect(again).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'answers the refusal of what it wrote before a `ROLLBACK` of its own, where nothing follows',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            rolled: async (): Promise<void> => {
+              await setup.orm.$client.transaction(async (tx) => {
+                await tx.sql(template("INSERT INTO tasks VALUES ('t2', 'Undone')"));
+                await tx.sql(template('ROLLBACK'));
+                throw new Error('after the rollback');
+              });
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('rolled')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'answers a failure of a write after a `ROLLBACK` of its own, which no transaction holds',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            rolled: async (): Promise<void> => {
+              await setup.orm.$client.transaction(async (tx) => {
+                await tx.sql(template("INSERT INTO tasks VALUES ('t2', 'Undone')"));
+                await tx.sql(template('ROLLBACK'));
+                await tx.sql(template("INSERT INTO tasks VALUES ('t3', 'Kept')"));
+                throw new Error('after the write');
+              });
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('rolled')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't3']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+describe('an operation that reads through the `sql` template', () => {
+  it(
+    'answers the refusal where its code throws after a read, as it does for `query`',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            read: async (): Promise<void> => {
+              await setup.orm.$client.sql(template('SELECT id FROM tasks'));
+              throw new Error('after the read');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('read')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+    },
+    TEST_TIMEOUT_MS,
+  );
+});

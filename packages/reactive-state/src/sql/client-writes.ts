@@ -48,6 +48,20 @@ export function textOf(first: unknown): unknown {
   return typeof first === 'object' && first !== null ? Reflect.get(first, 'text') : first;
 }
 
+/**
+ * The text of a call of `sql` with a template: its strings with `$n` where each value stands, as
+ * PGlite sends it, which a text of any other call reads as it is. None of a call that is no
+ * template. The values never enter the text.
+ */
+export function templateText(args: readonly unknown[]): string | undefined {
+  const [strings] = args;
+  if (!Array.isArray(strings) || strings.some((part) => typeof part !== 'string')) {
+    return undefined;
+  }
+  const parts = strings as readonly string[];
+  return parts.map((part, at) => (at === 0 ? part : `$${String(at)}${part}`)).join('');
+}
+
 /** The statements of `tokens`, a text's, past their `;`s: those of no token left out. */
 function statementsOf(tokens: readonly string[]): readonly (readonly string[])[] {
   const statements: string[][] = [[]];
@@ -314,7 +328,7 @@ export function sendingTo(
 ) => unknown {
   return (name, args, run, writes) => {
     if (typeof name !== 'string' || SENDS.every((form) => !form.test(name))) return run();
-    const text = name === 'sql' ? undefined : textOf(args[0]);
+    const text = name === 'sql' ? templateText(args) : textOf(args[0]);
     const sql = typeof text === 'string' ? text : undefined;
     // A transaction's own statement — its options, a savepoint, its rollback — writes nothing.
     const own = sql !== undefined && (OWN.some((form) => form.test(sql)) || undoes(sql));
