@@ -26,8 +26,8 @@ import { clientOf } from './support/frames.ts';
 /**
  * What an operation apart from the queue keeps of its answer, by its session: an asserted session
  * keeps it though its assertion expired while the code ran; a demo session keeps it while its row
- * exists, and writes no record once it was ended. A field update of the id of a run under way waits
- * for the run.
+ * exists, and writes no record once it was ended, which refuses the writes the code sends after.
+ * A field update of the id of a run under way waits for the run.
  */
 
 const BUILD = 'b_drizzle';
@@ -151,8 +151,10 @@ describe.each([
 );
 
 describe('a demo session that ended while the code ran', () => {
+  // The write is refused: the logout completed while the code awaited, and what a session's end
+  // leaves of a run is what was sent before it (`operation-off-queue-revoked`).
   it(
-    'writes no record of its operation, and its write lands',
+    'writes no record of its operation, and its write is refused',
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const setup = await inPglite();
@@ -178,12 +180,12 @@ describe('a demo session that ended while the code ran', () => {
 
       await within(engine.logout(session), WAIT.answeredMs);
       gate.resolve(undefined);
-      const answered = await settled(running);
+      const answered = await outcome(settled(running));
       const stats = await engine.stats();
 
-      expect(answered).toMatchObject({ deduplicated: false, result: 'done' });
+      expect(answered).toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
       expect(stats.operations).toBe(0);
-      await expect(heldIds(setup)).resolves.toStrictEqual(['a', 'late']);
+      await expect(heldIds(setup)).resolves.toStrictEqual(['a']);
     },
   );
 });
