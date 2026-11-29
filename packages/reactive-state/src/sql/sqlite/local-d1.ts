@@ -386,6 +386,11 @@ function statementOf(
   };
 }
 
+/** What a database says it is held to: none, of a Node whose `node:sqlite` has no limits. */
+function limitsOf(db: DatabaseSync): unknown {
+  return Reflect.get(db, 'limits');
+}
+
 /**
  * The database in `file`, made where it is not there yet, or of memory alone for `:memory:`. Its
  * foreign keys are kept, as D1 keeps them and `node:sqlite` does unless told otherwise, a text in
@@ -395,6 +400,14 @@ function statementOf(
 export function localD1(file: string): LocalD1 {
   if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file, { enableDoubleQuotedStringLiterals: true, limits: LIMITS });
+  // An older Node ignores the option, and would run what D1 refuses (`limits` is read as it opens,
+  // and shown by `db.limits`, from Node 24.15): refused rather than guessed at.
+  if (limitsOf(db) === undefined) {
+    db.close();
+    throw new Error(
+      `A D1 file takes Node 24.15 or later, whose \`node:sqlite\` holds a database to D1's limits: this is Node ${process.versions.node}.`,
+    );
+  }
   // The wait first: making the file WAL's takes a lock of it too.
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL');
   const counts = db.prepare('SELECT total_changes() AS total, last_insert_rowid() AS id');
