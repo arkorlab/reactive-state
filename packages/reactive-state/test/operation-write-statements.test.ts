@@ -515,7 +515,7 @@ function statementOf(answer: () => Promise<unknown>) {
 }
 
 /** A binding of no database, whose session's batch answers `answer`, and the binding tracked. */
-function bindingOf(answer: () => Promise<unknown>) {
+function sessionBindingOf(answer: () => Promise<unknown>) {
   const session = {
     batch: answer,
     prepare: () => statementOf(answer),
@@ -537,7 +537,7 @@ describe('what a batch of a D1 session tells the operation', () => {
     [['select "id" from "tasks"', 'insert into "tasks" values (?)'], ['none']],
   ])('is told of a session’s batch of %j that it ended %j of a refusal', async (texts, ended) => {
     const { told, within } = operation();
-    const tracked = bindingOf(() => Promise.reject(d1Error(UNIQUE)));
+    const tracked = sessionBindingOf(() => Promise.reject(d1Error(UNIQUE)));
 
     await settled(
       within(() => {
