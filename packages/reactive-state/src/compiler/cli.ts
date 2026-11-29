@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -86,6 +87,10 @@ function main(argv: readonly string[]): number {
     return EXIT_USAGE;
   }
   const { run } = parsed;
+  if (statSync(path.resolve(run.srcDir), { throwIfNoEntry: false })?.isDirectory() !== true) {
+    write(`<srcDir> must name an existing directory: ${JSON.stringify(run.srcDir)}`);
+    return EXIT_USAGE;
+  }
   const compiled = compileApp({
     appDir: run.app,
     outDir: run.out,
