@@ -27,7 +27,7 @@ import {
 } from './client-writes.ts';
 import type { Followed } from './keys.ts';
 import { boundOf } from './serialized.ts';
-import { volatileOf } from './volatility.ts';
+import { CALLS_ANY, volatileOf } from './volatility.ts';
 
 /**
  * A `pg.Pool`, as the application's Drizzle queries through it, whose queries in a render note what
@@ -276,7 +276,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     // state of the connection is not to be trusted for the rest of the checkout.
     return answered;
   };
-  const sending = sendingTo(volatileOf(plans, connection));
+  const sending = sendingTo(checkedOut ? CALLS_ANY : volatileOf(plans, connection));
   const outside = (name: PropertyKey, args: readonly unknown[]): unknown =>
     retainedReceiver(called(connection, name, args), connection, client);
   const refusedInRender = (name: PropertyKey) => {
