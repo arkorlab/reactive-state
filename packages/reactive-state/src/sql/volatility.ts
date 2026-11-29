@@ -107,9 +107,22 @@ class Names {
     return false;
   }
 
-  /** Whether `named` may hold a volatile function's name, once `loading` ends. */
-  async #after(loading: Promise<void>, named: ReadonlySet<string>): Promise<boolean> {
+  /**
+   * Whether `named` may hold a volatile function's name, once `loading` ends. A lookup begun before
+   * the schema's generation moved, which `loading` may be, holds the names of the one before: a
+   * function a migration made is not in them, so a statement of the new generation that names one
+   * asks again, as one that finds the set of an older generation does.
+   */
+  async #after(
+    loading: Promise<void>,
+    named: ReadonlySet<string>,
+    ask: () => Promise<unknown>,
+    generation: number,
+  ): Promise<boolean> {
     await loading;
+    if (named.size > 0 && this.#names !== undefined && this.#generation !== generation) {
+      await this.#load(ask, generation);
+    }
     return this.#may(named);
   }
 
@@ -129,7 +142,7 @@ class Names {
       void this.#load(ask, generation).catch(ignored);
       return named.size > 0;
     }
-    return this.#after(this.#load(ask, generation), named);
+    return this.#after(this.#load(ask, generation), named, ask, generation);
   }
 }
 
