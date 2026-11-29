@@ -372,9 +372,13 @@ export async function reactiveDb<S extends Readonly<Record<string, unknown>>>(
   // Before anything is opened: a schema it refuses (a table named as the database's own methods are)
   // leaves no connection, nor a directory held, which a corrected schema would find taken.
   const db = database<DrizzleFollow<S>['tables']>(follow.tables);
+  // A blank value is none, as a template of `.env` leaves it: `pg` would take it for a server of its
+  // defaults (this machine's, or the environment's own `PG*`), and write the application's tables there.
   const url = process.env['DATABASE_URL'];
   const connected =
-    url === undefined ? await inProcess(schema, follow) : await onServer(url, schema, follow);
+    url === undefined || url === ''
+      ? await inProcess(schema, follow)
+      : await onServer(url, schema, follow);
   hostDatabase(db, connected.host);
   return { db, orm: connected.orm as ReactiveDb<S>['orm'] };
 }
