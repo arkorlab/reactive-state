@@ -369,10 +369,12 @@ export async function reactiveDb<S extends Readonly<Record<string, unknown>>>(
       "reactiveDb(): a schema of SQLite's tables is D1's, which a Worker's binding opens: follow it with `followDrizzle`.",
     );
   }
+  // Before anything is opened: a schema it refuses (a table named as the database's own methods are)
+  // leaves no connection, nor a directory held, which a corrected schema would find taken.
+  const db = database<DrizzleFollow<S>['tables']>(follow.tables);
   const url = process.env['DATABASE_URL'];
   const connected =
     url === undefined ? await inProcess(schema, follow) : await onServer(url, schema, follow);
-  const db = database<DrizzleFollow<S>['tables']>(follow.tables);
   hostDatabase(db, connected.host);
   return { db, orm: connected.orm as ReactiveDb<S>['orm'] };
 }

@@ -130,6 +130,22 @@ describe('a PGlite directory', () => {
   );
 
   it(
+    'is not held by a database that is refused, which a corrected schema opens at once',
+    async () => {
+      directory();
+      delete process.env['DATABASE_URL'];
+      const reserved = { transaction: schema.tasks };
+
+      await expect(reactiveDb(reserved)).rejects.toThrow(/reserved|transaction/iu);
+
+      const { db } = await reactiveDb(schema);
+
+      await expect(hostOf(db)?.close()).resolves.toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     'is named by a URL of PGlite alone, which no lock stands for',
     async () => {
       const previous = process.env['PGLITE_DIR'];
