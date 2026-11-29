@@ -239,6 +239,8 @@ const WRITING = {
   quoted: 'select "Bump"()',
   values: 'values (bump())',
   withed: 'with r as (select bump()) select * from r',
+  afterDistinctOn: 'select distinct on (1) bump()',
+  afterOperator: 'select 1 operator(pg_catalog.+) bump()',
 } as const;
 
 describe.each(WAYS)('an operation that reads through a function that writes, through %s', (way) => {
@@ -344,6 +346,27 @@ describe.each(WAYS)(
     );
   },
 );
+
+describe('an operation that calls a function by a name of Unicode escapes with an UESCAPE clause, through a PGlite', () => {
+  it(
+    'is not sent again after a fault of its time',
+    async () => {
+      const setup = await opened('a PGlite');
+      const texts = { escaped: 'select U&"b!0075mp" UESCAPE \'!\'()' };
+      const { engine, session, tally } = await engineWith(setup, texts, 'wait');
+
+      const first = await rejection(engine.operate(session, callOf('escaped')));
+      const again = await rejection(engine.operate(session, callOf('escaped')));
+
+      expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED' });
+      expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED' });
+      expect(tally.runs).toBe(1);
+
+      await bumpedOnce(setup);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
 
 describe.each(WAYS)(
   'an operation that reads through syntax that is no call, before the functions are known, through %s',
