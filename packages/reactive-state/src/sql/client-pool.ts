@@ -20,12 +20,14 @@ import {
 import {
   answersRollback,
   endsTransaction,
+  sendingTo,
   sentToPostgres,
   textOf,
   TransactionWrites,
 } from './client-writes.ts';
 import type { Followed } from './keys.ts';
 import { boundOf } from './serialized.ts';
+import { volatileOf } from './volatility.ts';
 
 /**
  * A `pg.Pool`, as the application's Drizzle queries through it, whose queries in a render note what
@@ -274,6 +276,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     // state of the connection is not to be trusted for the rest of the checkout.
     return answered;
   };
+  const sending = sendingTo(volatileOf(plans, connection));
   const outside = (name: PropertyKey, args: readonly unknown[]): unknown =>
     retainedReceiver(called(connection, name, args), connection, client);
   const refusedInRender = (name: PropertyKey) => {
@@ -366,7 +369,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     }
     const args = [first, ...rest];
     if (checkedOut && typeof text === 'string' && endsTransaction(text)) writes?.endedUnseen();
-    return marking(text, () => sentToPostgres('query', args, () => outside('query', args), writes));
+    return marking(text, () => sending('query', args, () => outside('query', args), writes));
   };
   const checkOut = async (args: readonly unknown[]): Promise<PoolConnection> =>
     tracked((await called(connection, 'connect', args)) as PoolConnection, plans, true);

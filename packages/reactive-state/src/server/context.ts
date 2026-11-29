@@ -162,6 +162,11 @@ export function beganWrite(sql: string): ((ended: ExternalWriteEnd) => void) | u
   return storage().getStore()?.evaluation.externalWrite?.(sql);
 }
 
+/** Whether the server operation under way is told the statements that may write (`beganWrite`). */
+export function writesTold(): boolean {
+  return storage().getStore()?.evaluation.externalWrite !== undefined;
+}
+
 /**
  * Sends `send`, a statement of `sql` that may write a table of the application's own and ends as it
  * is answered, as the operation under way sends it (`beganWrite`): `refused` says which of its errors
