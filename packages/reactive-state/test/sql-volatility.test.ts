@@ -29,6 +29,10 @@ describe('the names a text calls', () => {
     ["select 'bump(' as note -- bump(\n, /* bump( */ 1", []],
     ['select $$ bump() $$', []],
     [String.raw`select U&"b\0075mp"()`, ['\0']],
+    ['select U&"b!0075mp" UESCAPE \'!\'()', ['\0']],
+    ['select u&"b!0075mp"  uescape  E\'!\'  (1), lower(a)', ['\0', 'lower']],
+    ['select U&"b!0075mp" /* c */ UESCAPE \'!\' -- c\n()', ['\0']],
+    [String.raw`select U&"b\0075mp" UESCAPE '!'`, []],
   ])('is read: `%s`', (statement, names) => {
     expect([...namesCalled(statement)].toSorted(byName)).toStrictEqual([...names].toSorted(byName));
   });

@@ -111,10 +111,22 @@ export interface Volatile {
  */
 export const CALLS_ANY: Volatile = { calls: (sql) => namesCalled(sql).size > 0 };
 
+/** What follows a name of Unicode escapes that has an `UESCAPE` clause, up to the `(` of its call. */
+const UESCAPE_TAIL = ['uescape', "'", '('] as const;
+
+/**
+ * Whether a `(` follows the word at `at` of `tokens`: at once, or after the `UESCAPE '…'` that a
+ * name of Unicode escapes (`U&"b!0075mp" UESCAPE '!'`, read as one word) may have.
+ */
+function parenAfter(tokens: readonly string[], at: number): boolean {
+  if (tokens[at + 1] === '(') return true;
+  return tokens[at] === '`' && UESCAPE_TAIL.every((word, index) => tokens[at + 1 + index] === word);
+}
+
 /** The name the word at `at` of `tokens` calls, which a `(` follows: none where it stands for syntax. */
 function calledAt(tokens: readonly string[], at: number): string | undefined {
   const token = tokens[at];
-  if (tokens[at + 1] !== '(' || standsForSyntax(tokens, at)) return undefined;
+  if (!parenAfter(tokens, at) || standsForSyntax(tokens, at)) return undefined;
   const name = token === '`' ? UNKNOWN : identifierOf(token);
   // A name PostgreSQL cuts is known by the cut one: it may be any of the catalog's.
   return name !== undefined && overlong(name) ? UNKNOWN : name;

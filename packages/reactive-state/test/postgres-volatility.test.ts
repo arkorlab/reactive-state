@@ -145,6 +145,27 @@ describe.skipIf(SERVER_URL === undefined)(
     );
 
     it(
+      'are called by a name of Unicode escapes that has an UESCAPE clause, which the server runs',
+      async () => {
+        const { owner } = await databaseOf(DDL);
+        const plans = { generation: () => 0 } as unknown as Plans;
+        const volatile = volatileOf(plans, owner);
+        await vi.waitFor(
+          () => {
+            expect(volatile.calls('select calm()')).toBe(false);
+          },
+          { interval: 50, timeout: SERVER_TIMEOUT_MS },
+        );
+        const call = 'select U&"m!0069ne" UESCAPE \'!\'()';
+
+        await expect(owner.query(call)).resolves.toBeDefined();
+        expect(volatile.calls(call)).toBe(true);
+        expect(volatile.calls('select U&"c!0061lm" UESCAPE \'!\'()')).toBe(true);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
       'are seen where a word of the syntax names one: quoted, or qualified, or no word the server reserves',
       async () => {
         const { owner } = await databaseOf(WORDS_DDL);
