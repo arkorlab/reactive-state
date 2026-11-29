@@ -69,40 +69,61 @@ export function followChanges(
       return undefined;
     }
   };
-  const migrations = path.join(layout.projectDir, MIGRATIONS);
-  let migrating: FSWatcher | undefined;
   // A watch is of a folder as it was made: one replaced (deleted and made again, or moved over)
-  // hears nothing of the one that took its place. So the folder is followed anew each time the root
-  // says its name changed, the watch of what went let go of.
-  const followMigrations = (): void => {
-    if (migrating !== undefined) {
-      migrating.close();
-      watchers.splice(watchers.indexOf(migrating), 1);
-      migrating = undefined;
+  // hears nothing of the one that took its place. So a folder that is a child of the root is
+  // followed anew each time the root says its name changed, the watch of what went let go of.
+  const replaceable = new Map<string, { again: () => void; change: Change }>();
+  const keep = (
+    directory: string,
+    change: Change,
+    listener: (event: string, name: string | null) => void,
+    optional = false,
+  ): void => {
+    let held: FSWatcher | undefined;
+    const again = (): void => {
+      if (held !== undefined) {
+        held.close();
+        watchers.splice(watchers.indexOf(held), 1);
+        held = undefined;
+      }
+      if (!optional || existsSync(directory)) held = follow(directory, true, listener);
+    };
+    if (path.dirname(directory) === layout.projectDir) {
+      replaceable.set(path.basename(directory), { again, change });
     }
-    if (!existsSync(migrations)) return;
-    migrating = follow(migrations, true, () => {
-      told('start');
-    });
+    again();
   };
-  follow(layout.srcDir, true, (_event, name) => {
+  keep(layout.srcDir, 'compile', (_event, name) => {
     // No compile reads the seed, which the authority's start alone runs.
     told(name === SEED ? 'start' : 'compile');
   });
-  if (existsSync(layout.appDir) && !within(layout.srcDir, layout.appDir)) {
-    follow(layout.appDir, true, () => {
-      told('compile');
-    });
+  if (!within(layout.srcDir, layout.appDir)) {
+    keep(
+      layout.appDir,
+      'compile',
+      () => {
+        told('compile');
+      },
+      true,
+    );
   }
-  follow(layout.projectDir, false, (_event, name) => {
-    if (name === MIGRATIONS) {
-      followMigrations();
+  keep(
+    path.join(layout.projectDir, MIGRATIONS),
+    'start',
+    () => {
       told('start');
+    },
+    true,
+  );
+  follow(layout.projectDir, false, (_event, name) => {
+    const replaced = name === null ? undefined : replaceable.get(name);
+    if (replaced !== undefined) {
+      replaced.again();
+      told(replaced.change);
     } else if (name !== null && ROOT_FILES.test(name)) {
       told('start');
     }
   });
-  followMigrations();
   return () => {
     for (const watcher of watchers) watcher.close();
   };
