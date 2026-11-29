@@ -1,7 +1,7 @@
 import { existsSync, type FSWatcher, watch } from 'node:fs';
 import path from 'node:path';
 
-import type { ProjectLayout } from '../next/compile-on-build.ts';
+import { NOT_SOURCES, type ProjectLayout } from '../next/compile-on-build.ts';
 
 /**
  * What `reactive dev` follows of an application: the components, and what the authority reads as it
@@ -19,6 +19,13 @@ export const SEED = 'seed.ts';
  * (`registerPaths`) — that file alone, of no build's `tsconfig.tsbuildinfo` beside it.
  */
 const ROOT_FILES = /^(?:next\.config\.|\.env|tsconfig\.json$)/u;
+
+/**
+ * The folders of the root that hold no source and are written all the while the application runs:
+ * where the components are the root's own (`src: '.'`), the authority's state and PGlite's files, the
+ * installs', Next.js's cache and git's are among what a recursive watch of it hears.
+ */
+const WRITTEN = new Set([...NOT_SOURCES, '.data']);
 
 /** What a change asks: a compile, or to start again what was read as it started. */
 export type Change = 'compile' | 'start';
@@ -93,7 +100,14 @@ export function followChanges(
     }
     again();
   };
+  const writtenTo = layout.outDir === layout.srcDir ? undefined : layout.outDir;
   keep(layout.srcDir, 'compile', (_event, name) => {
+    if (name !== null) {
+      const file = path.join(layout.srcDir, name);
+      // What the compile and the application write, not what is written of them.
+      if (WRITTEN.has(name.split(path.sep)[0] ?? '')) return;
+      if (writtenTo !== undefined && within(writtenTo, file)) return;
+    }
     // No compile reads the seed, which the authority's start alone runs.
     told(name === SEED ? 'start' : 'compile');
   });
