@@ -26,6 +26,8 @@ declare global {
       readonly ARM_FAILS: DurableObjectNamespace<AuthorityObject>;
       /** The object whose render fault its `onError` reports (`ReportingAuthority`). */
       readonly REPORTING: DurableObjectNamespace<AuthorityObject>;
+      /** The object whose database fails each prune of its log, told to its `onError` (`PruneReportingAuthority`). */
+      readonly PRUNE_REPORTING: DurableObjectNamespace<AuthorityObject>;
       /** The application's own D1, with trigger-based change capture. */
       readonly REACTIVE_D1: D1Database;
     }

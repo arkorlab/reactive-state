@@ -1,4 +1,4 @@
-import { tableReads, usedConnection } from '../server/context.ts';
+import { inThisContext, tableReads, usedConnection } from '../server/context.ts';
 import type { Connection } from './client-plans.ts';
 
 /** What `result` settles to, the receiver's facade where it settles to the receiver. */
@@ -36,12 +36,16 @@ function submittable(
   );
 }
 
-/** `callback`, wrapped to call `over` first and then run as it was: its receiver, arguments, answer. */
+/**
+ * `callback`, wrapped to call `over` first and then run as it was: its receiver, arguments, answer.
+ * It runs in the context it was wrapped in, the operation's: `pg` calls it from its connection's
+ * socket, whose context is that of the run that opened the connection, not of this one.
+ */
 function calling(callback: unknown, over: () => void): (...answer: unknown[]) => unknown {
-  return function calls(this: unknown, ...answer: unknown[]): unknown {
+  return inThisContext(function calls(this: unknown, ...answer: unknown[]): unknown {
     over();
     return Reflect.apply(callback as (...all: unknown[]) => unknown, this, answer);
-  };
+  });
 }
 
 /**
@@ -81,10 +85,10 @@ function overAtAnswer(args: readonly unknown[], over: () => void): readonly unkn
   }
   const callback = callbackOf(first, rest);
   if (typeof callback !== 'function') return undefined;
-  const wrapped = (...answer: unknown[]): unknown => {
+  const wrapped = inThisContext((...answer: unknown[]): unknown => {
     over();
     return Reflect.apply(callback, undefined, answer);
-  };
+  });
   if (rest.includes(callback))
     return [first, ...rest.map((each) => (each === callback ? wrapped : each))];
   return [{ ...(first as Record<string, unknown>), callback: wrapped }, ...rest];
