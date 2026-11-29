@@ -71,8 +71,16 @@ export function followChanges(
   };
   const migrations = path.join(layout.projectDir, MIGRATIONS);
   let migrating: FSWatcher | undefined;
+  // A watch is of a folder as it was made: one replaced (deleted and made again, or moved over)
+  // hears nothing of the one that took its place. So the folder is followed anew each time the root
+  // says its name changed, the watch of what went let go of.
   const followMigrations = (): void => {
-    if (migrating !== undefined || !existsSync(migrations)) return;
+    if (migrating !== undefined) {
+      migrating.close();
+      watchers.splice(watchers.indexOf(migrating), 1);
+      migrating = undefined;
+    }
+    if (!existsSync(migrations)) return;
     migrating = follow(migrations, true, () => {
       told('start');
     });
