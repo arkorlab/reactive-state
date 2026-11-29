@@ -3,7 +3,13 @@ import { DurableObject } from 'cloudflare:workers';
 import { type DatabaseHost, hostOf } from '../authority/database-host.ts';
 import { diagnosticsEveryOf } from '../authority/diagnostics.ts';
 import { AuthorityEngine } from '../authority/engine.ts';
-import type { AuthorityErrorEvent, FaultOptions, OnError } from '../authority/error-hook.ts';
+import {
+  type AuthorityErrorEvent,
+  type FaultOptions,
+  type OnError,
+  type Report,
+  reporterOf,
+} from '../authority/error-hook.ts';
 import { AuthorityError, describeThrown } from '../authority/errors.ts';
 import type { ExternalStores } from '../authority/external.ts';
 import type { Application, AuthorityEngineOptions, Stats } from '../authority/model.ts';
@@ -232,6 +238,8 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   readonly #alarm: ObjectAlarm;
   /** What the application's database brings, of one of `reactiveDb`'s: its stores and its log. */
   readonly #host: DatabaseHost | undefined;
+  /** How the object tells the application's `onError` of what its own work of the log meets. */
+  readonly #report: Report;
   /** The object's storage, and the build it runs: what notes the log it made (`LOG_MADE`). */
   readonly #storage: DurableObjectStorage;
   readonly #buildId: string | undefined;
@@ -247,6 +255,9 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   constructor(ctx: DurableObjectState, env: AuthorityEnv, setup: AuthoritySetup) {
     super(ctx, env);
     this.#host = hostOf(setup.database);
+    const onError =
+      setup.onError === undefined ? undefined : waitingFor(ctx, setup.onError, env as StoreEnv);
+    this.#report = reporterOf(onError);
     this.#storage = ctx.storage;
     this.#buildId = setup.buildId;
     // Before the start below, which asks the log of the alarm, not after: a runtime that calls
@@ -293,9 +304,7 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
       programs: setup.programs,
       routes: setup.routes,
       ...(setup.sessions !== undefined && { sessions: setup.sessions }),
-      ...(setup.onError !== undefined && {
-        onError: waitingFor(ctx, setup.onError, env as StoreEnv),
-      }),
+      ...(onError !== undefined && { onError }),
       ...(sharing !== undefined && { shareViews: sharing }),
       diagnosticsEveryMs: diagnosticsEveryOf(env.REACTIVE_DIAGNOSTICS),
       externalPollMs: setup.externalPollMs,
@@ -391,7 +400,8 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
 
   /**
    * Prunes the change log of the database the object opened, at most every `PRUNE_EVERY_MS`: a
-   * failure is said, and the next prune is the next one due.
+   * failure is told to the application's `onError`, or logged where it has none, and the next prune
+   * is the next one due.
    */
   async #pruned(): Promise<void> {
     const host = this.#host;
@@ -401,8 +411,11 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     try {
       await host.prune();
     } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error(`Pruning the change log failed: ${describeThrown(error)}`);
+      this.#report(
+        error,
+        { kind: 'log' },
+        `Pruning the change log failed: ${describeThrown(error)}`,
+      );
     }
   }
 
