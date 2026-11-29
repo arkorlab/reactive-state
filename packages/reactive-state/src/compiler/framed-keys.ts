@@ -7,12 +7,14 @@ import {
   isArrayLiteralExpression,
   isBinaryExpression,
   isBindingElement,
+  isCallExpression,
   isComputedPropertyName,
   isElementAccessExpression,
   isIdentifier,
   isObjectBindingPattern,
   isOmittedExpression,
   isParameterDeclaration,
+  isPropertyAccessExpression,
   isSourceFile,
   isSpreadElement,
   isVariableDeclaration,
@@ -35,6 +37,7 @@ import {
 import { constantKeys, framedKeyNames, TARGET_WRITES } from './framed-key-names.ts';
 import { framedQuietOperand } from './framed-quiet-operands.ts';
 import { framedQuietCallee, framedQuietValue } from './framed-quiet-values.ts';
+import { expandsList, startExpansion, storedRange, tupleEntry } from './framed-tuple-entries.ts';
 import {
   APPLICATION_WORK,
   callWorkExposure,
@@ -43,7 +46,6 @@ import {
   tupleBindingExposure,
 } from './framed-tuple-work.ts';
 import { framedPossibleBranch, repeatedBodyRead, repeatedFrameRead } from './framed-writes.ts';
-import { constantValue } from './numbers.ts';
 
 export { framedKeyNames } from './framed-key-names.ts';
 
@@ -77,6 +79,12 @@ interface ArgumentPrefix {
   readonly values: readonly Expression[];
   readonly unknown: boolean;
   readonly alternatives?: readonly Expression[];
+  /**
+   * What is written past the place the prefix ends at, where that is a spread the compile cannot
+   * read or one of an array other code may have changed (`writtenPast`): its value is known, its
+   * position is not. None where nothing is written there.
+   */
+  readonly past?: readonly Expression[];
 }
 
 interface ArgumentArray {
@@ -92,8 +100,10 @@ interface ArgumentArray {
  * next pass — and an exposed prefix keeps its original and written targets. A spread past code the
  * call itself may run first ends the prefix (`readInOrder`), since that code may change the array in
  * any way, and keeps what the positions from it may hold as alternatives
- * (`reorderedArgumentPrefix`). A reader whose proof an exposure drops passes `reached` false, to
- * count only uses that run before it as written or in a body that repeats it.
+ * (`reorderedArgumentPrefix`). A prefix that ends at a spread the compile cannot read, or at an
+ * exposed one, keeps what is written past it (`past`): `Object.assign(box, ...sources, { inner })`
+ * still writes `inner`, whatever `sources` holds. A reader whose proof an exposure drops passes
+ * `reached` false, to count only uses that run before it as written or in a body that repeats it.
  */
 export function framedArgumentPrefix(
   call: CallExpression | NewExpression,
@@ -133,7 +143,8 @@ function argumentPrefix(
     }
     const { expression } = each.node;
     const selected = argumentArray(expression, each.seen, call, context.reached);
-    if (selected === undefined) return { values, unknown: true };
+    if (selected === undefined)
+      return endedPrefix({ values, unknown: true }, writtenPast(call, pending, context.reached));
     if (context.ordered && !readInOrder(call, each.node, expression, context.reached)) {
       const rest = [...selected.array.elements, ...pending.toReversed().map((work) => work.node)];
       return reorderedArgumentPrefix(values, rest, call, {
@@ -142,11 +153,59 @@ function argumentPrefix(
         spread: each.node,
       });
     }
-    if (selected.exposed) return exposedArgumentPrefix(values, selected, call, each.node);
+    if (selected.exposed) {
+      const ended = { call, spread: each.node, pending, reached: context.reached };
+      return exposedArgumentPrefix(values, selected, ended);
+    }
     for (const node of selected.array.elements.toReversed())
       pending.push({ node, seen: selected.seen });
   }
   return { values, unknown: false };
+}
+
+/**
+ * What is written past the place a prefix ends at: each argument still `pending` there, and what
+ * the array of a later spread was written with — the rest of an exposed array first — and, of an
+ * exposed one, what was written into any of its entries (`tupleTargetWrites`). A spread among them
+ * that the compile cannot read supplies nothing it can name, and a hole writes nothing. What a
+ * spread before them holds comes first, so none of them stands at a known position: an array that
+ * several spreads reach adds what it was written with once.
+ */
+function writtenPast(
+  call: CallExpression | NewExpression,
+  pending: ArgumentWork[],
+  reached: boolean,
+): readonly Expression[] {
+  const past: Expression[] = [];
+  const expanded = new Set<ArrayLiteralExpression>();
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    if (isOmittedExpression(each.node)) continue;
+    if (!isSpreadElement(each.node)) {
+      past.push(each.node);
+      continue;
+    }
+    const selected = argumentArray(each.node.expression, each.seen, call, reached);
+    if (selected === undefined || expanded.has(selected.array)) continue;
+    expanded.add(selected.array);
+    const written = selected.array.elements.toReversed();
+    for (const node of written) pending.push({ node, seen: selected.seen });
+    if (selected.exposed) past.push(...tupleTargetWrites(selected.seen, call, each.node, 'any'));
+  }
+  return past;
+}
+
+/** A prefix that ends early, with what is written past its end where anything is. */
+function endedPrefix(prefix: ArgumentPrefix, past: readonly Expression[]): ArgumentPrefix {
+  return past.length === 0 ? prefix : { ...prefix, past };
+}
+
+/**
+ * What the positions past a prefix's end may hold, as far as the source writes it: its alternatives,
+ * and what is written past a spread it ends at (`past`). A reader for which a position decides the
+ * meaning — a key, an index, a descriptor — takes each as possible there.
+ */
+export function framedPossibleArguments(prefix: ArgumentPrefix): readonly Expression[] {
+  return [...(prefix.alternatives ?? []), ...(prefix.past ?? [])];
 }
 
 interface ReorderedContext {
@@ -171,7 +230,7 @@ function reorderedArgumentPrefix(
   const later = argumentPrefix(call, rest, Infinity, { reached: context.reached, ordered: false });
   const alternatives = [
     ...later.values,
-    ...(later.alternatives ?? []),
+    ...framedPossibleArguments(later),
     ...tupleTargetWrites(context.aliases, call, context.spread),
   ];
   return { values, unknown: true, alternatives };
@@ -288,28 +347,53 @@ function quietArgument(
   return !argumentPrefix(call, [node], Infinity, { reached, ordered: false }).unknown;
 }
 
-/** An exposed array retains its original and written replacement targets, but proves no key. */
+interface ExposedContext {
+  readonly call: CallExpression | NewExpression;
+  /** The spread the prefix ends at. */
+  readonly spread: Node;
+  /** The arguments past that spread, which the prefix did not reach. */
+  readonly pending: ArgumentWork[];
+  readonly reached: boolean;
+}
+
+/**
+ * An exposed array retains its original and written replacement targets, but proves no key. What
+ * it was written with beside that target, and each argument past it, stays possible in no known
+ * position (`writtenPast`).
+ */
 function exposedArgumentPrefix(
   values: Expression[],
   selected: ArgumentArray,
-  call: CallExpression | NewExpression,
-  spread: Node,
+  context: ExposedContext,
 ): ArgumentPrefix {
-  const alternatives = values.length === 0 ? tupleTargetWrites(selected.seen, call, spread) : [];
-  const first = selected.array.elements[0];
-  if (first !== undefined && values.length === 0 && !isSpreadElement(first)) values.push(first);
-  return { values, unknown: true, alternatives };
+  const { call, pending } = context;
+  const alternatives =
+    values.length === 0 ? tupleTargetWrites(selected.seen, call, context.spread) : [];
+  const [first, ...others] = selected.array.elements;
+  let unplaced: readonly Expression[] = selected.array.elements;
+  if (first !== undefined && values.length === 0 && !isSpreadElement(first)) {
+    values.push(first);
+    unplaced = others;
+  }
+  for (const node of unplaced.toReversed()) pending.push({ node, seen: selected.seen });
+  const written = tupleTargetWrites(selected.seen, call, context.spread, 'any');
+  const named = new Set(alternatives);
+  const later = written.filter((node) => !named.has(node));
+  const past = [...later, ...writtenPast(call, pending, context.reached)];
+  return endedPrefix({ values, unknown: true, alternatives }, past);
 }
 
 /**
  * A tuple's written first-entry replacements remain possible receivers after its proof is lost:
  * those written before the `spread` that reads it, in the call's own work too, and those a later
- * pass or another owner may run first.
+ * pass or another owner may run first. Where an `'any'` entry is asked, the replacements of each
+ * entry, which stay possible values of the array among what is written past the prefix.
  */
 function tupleTargetWrites(
   aliases: ReadonlySet<FrameBinding>,
   call: CallExpression | NewExpression,
   spread: Node,
+  entries: 'any' | 'first' = 'first',
 ): readonly Expression[] {
   const values: Expression[] = [];
   const owner = executionOwner(call);
@@ -320,9 +404,16 @@ function tupleTargetWrites(
       TARGET_WRITES.has(node.operatorToken.kind) &&
       (node.end <= spread.pos || tupleWriteBefore(node, call, aliases, owner)) &&
       framedPossibleBranch(node) &&
-      firstTupleEntry(node.left, aliases)
+      tupleEntry(node.left, aliases, entries)
     )
       values.push(node.right);
+    if (
+      entries === 'any' &&
+      isCallExpression(node) &&
+      (node.end <= spread.pos || tupleWriteBefore(node, call, aliases, owner)) &&
+      framedPossibleBranch(node)
+    )
+      values.push(...storedEntries(node, aliases));
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -354,15 +445,57 @@ function tupleWriteBefore(
   return false;
 }
 
-/** Only slot zero of the same lexical tuple or resolved constant alias supplies its receiver. */
-function firstTupleEntry(target: Expression, aliases: ReadonlySet<FrameBinding>): boolean {
-  const value = unwrapped(target);
-  if (!isElementAccessExpression(value)) return false;
-  const index = constantValue(value.argumentExpression);
-  if (index !== 0 && index !== '0') return false;
-  const holder = unwrapped(value.expression);
+/**
+ * What a call of `push`, `unshift`, `splice` or `fill` on the same lexical tuple or resolved constant
+ * alias stores in it: each argument it names, past the ones the method takes for other things, read
+ * after the arguments it spreads from a list written in place or a constant's are expanded
+ * (`expandedArguments`). What stands past a spread of a list the compile cannot read is at no known
+ * position, and so may be stored.
+ */
+function storedEntries(
+  call: CallExpression,
+  aliases: ReadonlySet<FrameBinding>,
+): readonly Expression[] {
+  const member = unwrapped(call.expression);
+  if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return [];
+  const name = frameMemberName(member);
+  const range = name === undefined ? undefined : storedRange(name);
+  const holder = unwrapped(member.expression);
   const selected = isIdentifier(holder) ? frameBindingOf(holder) : undefined;
-  return selected?.keys.length === 0 && aliases.has(selected.binding);
+  if (range === undefined || selected?.keys.length !== 0 || !aliases.has(selected.binding))
+    return [];
+  const given = expandedArguments(call, range[0]);
+  return [...given.placed.slice(range[0], range[1]), ...given.unplaced];
+}
+
+/**
+ * The arguments of a call with each spread of a list written in place, or of a constant's, replaced
+ * by its elements: those up to the first spread of a list the compile cannot read, at known
+ * positions, and those past it, at none. The lists are read as written, without asking whether other
+ * code has changed them, which would ask for this call's own writes (`expandsList` bounds the work).
+ */
+function expandedArguments(
+  call: CallExpression,
+  leading: number,
+): {
+  readonly placed: readonly Expression[];
+  readonly unplaced: readonly Expression[];
+} {
+  const state = startExpansion();
+  const pending: ArgumentWork[] = [];
+  for (const node of call.arguments) pending.unshift({ node, seen: new Set() });
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    if (isOmittedExpression(each.node)) continue;
+    if (!isSpreadElement(each.node)) {
+      (state.open ? state.unplaced : state.placed).push(each.node);
+      continue;
+    }
+    const list = argumentArray(each.node.expression, each.seen, call, true);
+    if (list === undefined) state.open = true;
+    else if (expandsList(state, leading, list.array))
+      for (const node of list.array.elements.toReversed()) pending.push({ node, seen: list.seen });
+  }
+  return state;
 }
 
 /**
