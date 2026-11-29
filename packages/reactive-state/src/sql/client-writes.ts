@@ -40,8 +40,6 @@ const LOCKING: ReadonlySet<string> = new Set(['key', 'no', 'share', 'update']);
 const RUNS_CODE: ReadonlySet<string> = new Set(['call', 'do']);
 /** An SQLSTATE: five digits or capitals. */
 const SQLSTATE = /^[\dA-Z]{5}$/u;
-/** A statement that undoes a transaction, which writes nothing, and is never refused. */
-const UNDOES = /^\s*(?:abort|rollback)\b/iu;
 /** The methods of a connection's that run a statement: a text, a template, the raw protocol. */
 const SENDS: readonly RegExp[] = [/^(?:exec|query|sql)$/u, /^execProtocol/u];
 
@@ -171,7 +169,14 @@ function soleStatement(sql: string): boolean {
 
 /** Whether `sql` is one statement that rolls a transaction back, however its strings are read. */
 function undoes(sql: string): boolean {
-  return UNDOES.test(sql) && soleStatement(sql);
+  return (
+    ROLLBACK_WORD.test(sql) &&
+    [true, false].every((conforming) => {
+      const statements = readOf(sql, conforming);
+      const [only] = statements ?? [];
+      return statements?.length === 1 && (only?.[0] === 'rollback' || only?.[0] === 'abort');
+    })
+  );
 }
 
 /** Whether `sql` runs code of its own, a procedure's or a block's, which may commit before it fails. */
