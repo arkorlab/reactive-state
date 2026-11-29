@@ -15,7 +15,7 @@ import { trackedPool } from './client-pool.ts';
 import { endsTransaction, rollsBack, sendingTo, TransactionWrites } from './client-writes.ts';
 import type { Followed } from './keys.ts';
 import { boundOf } from './serialized.ts';
-import { volatileOf } from './volatility.ts';
+import { CALLS_ANY, volatileOf } from './volatility.ts';
 
 /**
  * A PGlite connection, as the application's Drizzle queries through it, whose queries in a render
@@ -114,7 +114,7 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
       return answerOf(await called(connection, 'exec', [text]), catalog);
     },
   };
-  const sending = sendingTo(volatileOf(plans, connection));
+  const sending = sendingTo(transaction ? CALLS_ANY : volatileOf(plans, connection));
   /** A method a render may not call: a fault of the render's, whatever its code does with it. */
   const outside = (name: PropertyKey, args: readonly unknown[]): unknown => {
     const sql = args[0];

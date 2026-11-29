@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type Evaluation, evaluate } from '../src/server/context.ts';
 import type { Plans } from '../src/sql/client-plans.ts';
 import { sendingTo, TransactionWrites } from '../src/sql/client-writes.ts';
-import { namesCalled, volatileOf } from '../src/sql/volatility.ts';
+import { CALLS_ANY, namesCalled, volatileOf } from '../src/sql/volatility.ts';
 
 /**
  * What a statement says of the volatile functions of the application's own it calls: the names a
@@ -52,114 +52,69 @@ function clientAt(answered: () => unknown) {
   };
 }
 
-/** A lookup begun at generation 0 that is held, and the answers of those asked after it. */
-function movingAt(...later: (() => unknown)[]) {
-  const held = Promise.withResolvers<unknown>();
-  const answers: (() => unknown)[] = [() => held.promise, ...later];
-  return { ...clientAt(() => answers.shift()?.()), release: held.resolve };
+/** What the set says of `statement` once it is known: the answer of the first that is not a guess. */
+async function knownOf(volatile: { calls: (sql: string) => boolean }, statement: string) {
+  // `count` is no function the catalog holds: it says `false` once the set is known, and `true` before.
+  await vi.waitFor(() => {
+    expect(volatile.calls('select count(*) from tasks')).toBe(false);
+  });
+  return volatile.calls(statement);
 }
 
 describe('the set of volatile functions', () => {
-  it('is asked of the catalog once, whatever statements wait for it', async () => {
+  it('is asked of the catalog once, whatever statements are sent before it is known', async () => {
     const { query, volatile } = clientAt(() => answer('bump'));
 
-    const calls = await Promise.all([
-      volatile.calls('select bump()', true),
-      volatile.calls('select count(*) from tasks', true),
-      volatile.calls('select 1', true),
-    ]);
-    const after = volatile.calls('select bump()', true);
+    const before = [
+      volatile.calls('select bump()'),
+      volatile.calls('select count(*) from tasks'),
+      volatile.calls('select 1'),
+    ];
 
-    expect(calls).toStrictEqual([true, false, false]);
-    expect(after).toBe(true);
+    expect(before).toStrictEqual([true, true, false]);
+    await expect(knownOf(volatile, 'select bump()')).resolves.toBe(true);
+    expect(volatile.calls('select count(*) from tasks')).toBe(false);
+    expect(volatile.calls('select 1')).toBe(false);
     expect(query).toHaveBeenCalledTimes(1);
   });
 
   it('is asked of no statement that calls nothing, before it is known', () => {
     const { query, volatile } = clientAt(() => answer('bump'));
 
-    expect(volatile.calls('select 1', true)).toBe(false);
-    expect(volatile.calls('select name from tasks', false)).toBe(false);
+    expect(volatile.calls('select 1')).toBe(false);
+    expect(volatile.calls('select name from tasks')).toBe(false);
     expect(query).not.toHaveBeenCalled();
   });
 
-  it('is answered at once, of what calls anything, to a statement that cannot wait, and asked for', async () => {
-    const { query, volatile } = clientAt(() => answer());
-
-    expect(volatile.calls('select count(*) from tasks', false)).toBe(true);
-
-    await vi.waitFor(() => {
-      expect(query).toHaveBeenCalledTimes(1);
-    });
-    await vi.waitFor(() => {
-      expect(volatile.calls('select count(*) from tasks', false)).toBe(false);
-    });
-  });
-
-  it('holds a statement behind the one that is asking, though it calls nothing', async () => {
-    const { volatile } = clientAt(() => answer('bump'));
-
-    const first = volatile.calls('select bump()', true);
-    const second = volatile.calls('select 1', true);
-
-    expect(first).toBeInstanceOf(Promise);
-    expect(second).toBeInstanceOf(Promise);
-    await expect(Promise.all([first, second])).resolves.toStrictEqual([true, false]);
-  });
-
-  it('is asked again as the generation of the schema moves', async () => {
+  it('is asked again as the generation of the schema moves, and a statement is taken for one that writes meanwhile', async () => {
     let held = answer('bump');
     const { move, query, volatile } = clientAt(() => held);
 
-    await expect(volatile.calls('select later()', true)).resolves.toBe(false);
+    await expect(knownOf(volatile, 'select later()')).resolves.toBe(false);
 
     held = answer('bump', 'later');
     move();
 
-    await expect(volatile.calls('select later()', true)).resolves.toBe(true);
+    expect(volatile.calls('select later()')).toBe(true);
+    expect(volatile.calls('select count(*) from tasks')).toBe(true);
+    await expect(knownOf(volatile, 'select later()')).resolves.toBe(true);
     expect(query).toHaveBeenCalledTimes(2);
   });
 
-  describe('asked while the generation of the schema moves', () => {
-    it('is asked again for a statement that waited for a lookup begun before, which holds the names it knew', async () => {
-      const { move, query, release, volatile } = movingAt(() => answer('bump', 'later'));
-      const before = volatile.calls('select count(*) from tasks', true);
-      move();
-      const after = volatile.calls('select later()', true);
+  it('is of the generation it was asked for: a lookup begun before a move holds the names of the one before', async () => {
+    const held = Promise.withResolvers<unknown>();
+    const answers = [() => held.promise, () => answer('bump', 'later')];
+    const { move, query, volatile } = clientAt(() => answers.shift()?.());
 
-      release(answer('bump'));
+    volatile.calls('select count(*) from tasks');
+    move();
+    held.resolve(answer('bump'));
 
-      await expect(before).resolves.toBe(false);
-      await expect(after).resolves.toBe(true);
-      expect(query).toHaveBeenCalledTimes(2);
-    });
-
-    it('is asked again for no statement that calls nothing, which no names change', async () => {
-      const { move, query, release, volatile } = movingAt(() => answer('bump', 'later'));
-      const before = volatile.calls('select bump()', true);
-      move();
-      const after = volatile.calls('select 1', true);
-
-      release(answer('bump'));
-
-      await expect(before).resolves.toBe(true);
-      await expect(after).resolves.toBe(false);
-      expect(query).toHaveBeenCalledTimes(1);
-    });
-
-    it('takes a statement for one that calls a function that writes where the lookup it asks again fails', async () => {
-      const { move, release, volatile } = movingAt(() =>
-        Promise.reject(new Error('The catalog was not answered.')),
-      );
-      const before = volatile.calls('select count(*) from tasks', true);
-      move();
-      const after = volatile.calls('select later()', true);
-
-      release(answer('bump'));
-
-      await expect(before).resolves.toBe(false);
-      await expect(after).resolves.toBe(true);
-    });
+    // The lookup that ended is of the generation before, so each statement of this one is a guess
+    // until it is asked again; a function the migration made is in the second.
+    expect(volatile.calls('select later()')).toBe(true);
+    await expect(knownOf(volatile, 'select later()')).resolves.toBe(true);
+    expect(query).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -171,19 +126,25 @@ describe('the set of volatile functions', () => {
     async (_what, given) => {
       const { query, volatile } = clientAt(given);
 
-      await expect(volatile.calls('select count(*) from tasks', true)).resolves.toBe(true);
-      expect(volatile.calls('select 1', true)).toBe(false);
-      await expect(volatile.calls('select count(*) from tasks', true)).resolves.toBe(true);
-      expect(query.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(volatile.calls('select count(*) from tasks')).toBe(true);
+
+      await vi.waitFor(() => {
+        expect(query).toHaveBeenCalledTimes(1);
+      });
+      await vi.waitFor(() => {
+        expect(volatile.calls('select count(*) from tasks')).toBe(true);
+        expect(query.mock.calls.length).toBeGreaterThanOrEqual(2);
+      });
     },
   );
 
   it('answers a statement that names a function by Unicode escapes as one that may write, where any is', async () => {
     const some = clientAt(() => answer('bump'));
     const none = clientAt(() => answer());
+    const escaped = String.raw`select U&"b\0075mp"()`;
 
-    await expect(some.volatile.calls(String.raw`select U&"b\0075mp"()`, true)).resolves.toBe(true);
-    await expect(none.volatile.calls(String.raw`select U&"b\0075mp"()`, true)).resolves.toBe(false);
+    await expect(knownOf(some.volatile, escaped)).resolves.toBe(true);
+    await expect(knownOf(none.volatile, escaped)).resolves.toBe(false);
   });
 });
 
@@ -212,84 +173,84 @@ function ended(): void {
   // The rows ask the order the statements went in, not how they ended.
 }
 
-/** A connection whose statements note their label as each goes, a read held by its lookup. */
-function sending() {
-  const moving = movingAt(() => answer('bump'));
-  const order: string[] = [];
-  const run = (label: string) => {
+/** A statement that notes its label as it goes. */
+function noting(order: string[]) {
+  return (label: string) => {
     return (): string => {
       order.push(label);
       return label;
     };
   };
-  return { ...moving, order, run, send: sendingTo(moving.volatile) };
 }
 
-describe('the statements of an operation on one connection, while the functions are asked', () => {
-  it('go in the order they were sent, of a statement whose names the lookup begun before has not', async () => {
-    const { move, order, release, run, send } = sending();
+describe('the statements of an operation, before the functions are known', () => {
+  it('are sent as they are called, in the order they were called in, none held for the set', async () => {
+    const { move, volatile } = clientAt(() => answer('bump'));
+    const order: string[] = [];
+    const run = noting(order);
+    const send = sendingTo(volatile);
     const { within } = operation();
 
     await within(async () => {
-      const first = send('query', ['select count(*) from tasks'], run('first'));
+      const sent = [
+        send('query', ['select count(*) from tasks'], run('first')),
+        send('query', ["select set_config('app.mode', 'on', false)"], run('second')),
+        send('query', ['insert into tasks values (1)'], run('third')),
+      ];
       move();
-      const second = send('query', ["select set_config('app.mode', 'on', false)"], run('second'));
-      const third = send('query', ['show app.mode'], run('third'));
-      release(answer('bump'));
-      await Promise.all([first, second, third]);
+      sent.push(send('query', ['show app.mode'], run('fourth')));
+      await Promise.resolve();
+
+      // Each answered at once, as `run` answers: none was held for a lookup.
+      expect(sent).toStrictEqual(['first', 'second', 'third', 'fourth']);
     });
 
-    expect(order).toStrictEqual(['first', 'second', 'third']);
+    expect(order).toStrictEqual(['first', 'second', 'third', 'fourth']);
   });
 
-  it('go in the order they were sent, of a write after a read that waits', async () => {
-    const { order, release, run, send } = sending();
-    const { within } = operation();
+  it('are told as writes where they name a function, and a read that names none is not', async () => {
+    const { volatile } = clientAt(() => answer('bump'));
+    const told: string[] = [];
+    const evaluation = {
+      externalWrite: (sql: string) => {
+        told.push(sql);
+        return ended;
+      },
+    } as unknown as Evaluation;
+    const send = sendingTo(volatile);
 
-    await within(async () => {
-      const read = send('query', ['select bump()'], run('read'));
-      const write = send('query', ['insert into tasks values (1)'], run('write'));
-      release(answer('bump'));
-      await Promise.all([read, write]);
+    await evaluate(evaluation, async () => {
+      await Promise.resolve(send('query', ['select count(*) from tasks'], () => 'counted'));
+      await Promise.resolve(send('query', ['select name from tasks'], () => 'read'));
     });
 
-    expect(order).toStrictEqual(['read', 'write']);
+    expect(told).toStrictEqual(['select count(*) from tasks']);
   });
+});
 
-  it('go at once where none is held back, and again once the held ones are sent', async () => {
-    const { order, release, run, send } = sending();
-    const { within } = operation();
+describe('the statements of a transaction, or of a connection checked out', () => {
+  it('take every function they name for one that may write, and ask the catalog of nothing', async () => {
+    const { query } = clientAt(() => answer());
+    const told: string[] = [];
+    const evaluation = {
+      externalWrite: (sql: string) => {
+        told.push(sql);
+        return ended;
+      },
+    } as unknown as Evaluation;
+    const send = sendingTo(CALLS_ANY);
 
-    await within(async () => {
-      expect(send('query', ['insert into tasks values (1)'], run('before'))).toBe('before');
-
-      const read = send('query', ['select bump()'], run('read'));
-      release(answer('bump'));
-      await read;
-
-      expect(send('query', ['select bump()'], run('after'))).toBe('after');
-      expect(send('query', ['insert into tasks values (2)'], run('last'))).toBe('last');
+    await evaluate(evaluation, async () => {
+      await Promise.resolve(send('query', ['select count(*) from tasks'], () => 'counted'));
+      await Promise.resolve(send('query', ['select name from tasks'], () => 'read'));
+      await Promise.resolve(
+        send('query', ['select made()'], () => 'made', new TransactionWrites()),
+      );
     });
 
-    expect(order).toStrictEqual(['before', 'read', 'after', 'last']);
-  });
-
-  it('are not held behind a read that waits, of a statement of a transaction, a callback, or another operation', async () => {
-    const { order, release, run, send } = sending();
-    const { within } = operation();
-    const other = operation();
-
-    await within(async () => {
-      const read = send('query', ['select bump()'], run('read'));
-      send('query', ['insert into tasks values (1)'], run('transaction'), new TransactionWrites());
-      send('query', ['select 1', ended], run('callback'));
-      await other.within(async () => {
-        await Promise.resolve(send('query', ['insert into tasks values (2)'], run('other')));
-      });
-      release(answer('bump'));
-      await read;
-    });
-
-    expect(order).toStrictEqual(['transaction', 'callback', 'other', 'read']);
+    expect(told).toStrictEqual(['select count(*) from tasks', 'select made()']);
+    expect(query).not.toHaveBeenCalled();
+    expect(CALLS_ANY.calls('select made()')).toBe(true);
+    expect(CALLS_ANY.calls('select 1')).toBe(false);
   });
 });

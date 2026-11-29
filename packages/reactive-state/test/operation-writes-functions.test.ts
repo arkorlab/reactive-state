@@ -35,6 +35,8 @@ const TIME = { pastMs: 600, timeoutMs: 200 } as const;
 const TEST_TIMEOUT_MS = 30_000;
 /** Long enough that a statement sent beside a transaction has asked for what it waits for. */
 const SETTLE_MS = 50;
+/** Long enough that the set of functions, asked beside a statement, is known. */
+const KNOWN_MS = 300;
 /** A pool's connections, and those of the store's client and of the socket's spare. */
 const CONNECTIONS = { pool: 3, served: 5 } as const;
 
@@ -153,9 +155,19 @@ async function engineWith(
   const rendering = await engineOf(
     setup,
     (_props, $) => $.h('p', null, 'shown'),
-    { [MODULE]: operationsOf(setup, tally, texts, then) },
+    {
+      [MODULE]: {
+        ...operationsOf(setup, tally, texts, then),
+        warm: async (): Promise<void> => {
+          await setup.orm.execute(raw`select count(*) from tasks`);
+        },
+      },
+    },
     { timeoutMs: TIME.timeoutMs },
   );
+  // The set is asked beside the first statement, which is taken for one that may write meanwhile.
+  await rendering.engine.operate(rendering.session, callOf('warm'));
+  await wait(KNOWN_MS);
   return { ...rendering, tally };
 }
 
@@ -331,7 +343,7 @@ describe.each(WAYS)(
     );
 
     it(
-      'is not held by the functions that another statement of the connection waits to be asked',
+      'is not held by what another statement of the connection asks of the functions',
       async () => {
         const setup = await opened(way);
         const { engine, session } = await engineOf(
@@ -428,6 +440,91 @@ describe('an operation whose statements are sent together before the functions a
     TEST_TIMEOUT_MS,
   );
 });
+
+describe('an operation that sends a transaction of a form the pool does not read, through a pg.Pool', () => {
+  it(
+    'rolls back a statement sent after a read that names a function, whatever the functions are yet',
+    async () => {
+      const setup = await opened('a pg.Pool');
+      const tracked = (setup as unknown as Awaited<ReturnType<typeof pooled>>).tracked;
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            unread: async (): Promise<void> => {
+              const client = await tracked.connect();
+              try {
+                await client.query('BEGIN;');
+                // Sent together, as `pg` queues them: the rollback is the fourth.
+                await Promise.all([
+                  client.query('select count(*) from tasks'),
+                  client.query("INSERT INTO tasks VALUES ('t2', 'Undone')"),
+                  client.query('ROLLBACK'),
+                ]);
+              } finally {
+                client.release();
+              }
+            },
+          },
+        },
+        { timeoutMs: TIME.timeoutMs },
+      );
+
+      await engine.operate(session, callOf('unread'));
+
+      await expect(
+        (setup.pg as { query: (statement: string) => Promise<unknown> }).query(
+          'SELECT id FROM tasks',
+        ),
+      ).resolves.toMatchObject({ rows: [] });
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+describe.each(WAYS)(
+  'the functions of the application’s own that a transaction that rolled back left, through %s',
+  (way) => {
+    it(
+      'are not taken from what the transaction saw: a function it dropped is told again',
+      async () => {
+        const setup = await opened(way);
+        const tally = { runs: 0 };
+        const { engine, session } = await engineOf(
+          setup,
+          (_props, $) => $.h('p', null, 'shown'),
+          {
+            [MODULE]: {
+              dropped: async (): Promise<void> => {
+                await setup.orm.transaction(async (tx) => {
+                  await tx.execute(raw`drop function bump()`);
+                  await tx.execute(raw`select count(*) from tasks`);
+                  throw new Error('no room');
+                });
+              },
+              later: async (): Promise<void> => {
+                tally.runs += 1;
+                await setup.orm.execute(raw`select bump()`);
+                await wait(TIME.pastMs);
+              },
+            },
+          },
+          { timeoutMs: TIME.timeoutMs },
+        );
+
+        await rejection(engine.operate(session, callOf('dropped')));
+        const first = await rejection(engine.operate(session, callOf('later')));
+        const again = await rejection(engine.operate(session, callOf('later')));
+
+        expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED' });
+        expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED' });
+        expect(tally.runs).toBe(1);
+      },
+      TEST_TIMEOUT_MS,
+    );
+  },
+);
 
 describe('an operation that sends a statement through a callback before the functions are asked', () => {
   it(

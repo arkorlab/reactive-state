@@ -113,4 +113,47 @@ describe('the migrations of a database that was followed', () => {
       ),
     ).resolves.toStrictEqual([{ name: '_rsd_ab_insert' }, { name: 'users_audit' }]);
   });
+
+  it('that fail leave the log’s triggers let go, which the next start makes again with an entry of each table', async () => {
+    const made = mkdtempSync(path.join(tmpdir(), 'reactive-d1-migrate-'));
+    onTestFinished(() => {
+      rmSync(made, { force: true, recursive: true });
+    });
+    const folder = path.join(made, 'drizzle');
+    mkdirSync(path.join(folder, 'meta'), { recursive: true });
+    writeFileSync(path.join(folder, '0000_step.sql'), FIRST);
+    writeFileSync(path.join(folder, 'meta/_journal.json'), JSON.stringify(journalOf(1)));
+    process.env['D1_FILE'] = path.join(made, 'd1.sqlite');
+    const { db, orm } = await reactiveDb({ users });
+    const host = hostOf(db);
+    onTestFinished(async () => {
+      await host?.close();
+    });
+    await host?.migrate(folder);
+    await host?.open();
+    writeFileSync(path.join(folder, '0001_step.sql'), 'SELECT * FROM no_such_table;');
+    writeFileSync(path.join(folder, 'meta/_journal.json'), JSON.stringify(journalOf(2)));
+    const triggers = sql`SELECT count(*) AS n FROM sqlite_schema WHERE type = 'trigger'`;
+    const entries = sql`SELECT count(*) AS n FROM _rs_changes WHERE tbl = 'users' AND id = ''`;
+    const logged = async (count: typeof triggers) =>
+      ((await orm.all(count)) as readonly { readonly n: number }[])[0]?.n;
+
+    await expect(host?.migrate(folder)).rejects.toThrow('no_such_table');
+
+    const letGo = await logged(triggers);
+    // Written while none is there: no entry of it, and no authority runs to read the log.
+    await orm.insert(users).values({ email: 'a@example.com', id: 'a' });
+    const before = await logged(entries);
+    await host?.open();
+
+    expect({
+      letGo,
+      remade: (await logged(triggers)) !== 0,
+      grown: (await logged(entries)) === (before ?? 0) + 1,
+    }).toStrictEqual({
+      grown: true,
+      letGo: 0,
+      remade: true,
+    });
+  });
 });
