@@ -51,7 +51,7 @@ catalog:
   # The workspace's TypeScript: typescript-eslint's type-aware rules and knip read its JavaScript API,
   # which TypeScript 7 does not have.
   typescript: 6.0.3
-  typescript-eslint: 8.72.1
+  typescript-eslint: 8.74.0
   # A required peer of Vitest and of the React plugin; named so both resolve the same copy.
   vite: 8.3.5
   vitest: 5.0.5
