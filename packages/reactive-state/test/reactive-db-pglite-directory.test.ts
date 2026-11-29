@@ -105,6 +105,7 @@ describe('a PGlite directory', () => {
   it.each([
     ['with a slash at its end', (at: string) => `${at}/`],
     ['by a path from the working directory', (at: string) => path.relative(process.cwd(), at)],
+    ['by a file URL, as PGlite reads one', (at: string) => `file://${at}`],
     [
       'by a link to it',
       (at: string) => {
@@ -124,6 +125,22 @@ describe('a PGlite directory', () => {
       await expect(reactiveDb(schema)).rejects.toThrow(/open already/u);
 
       await expect(hostOf(first.db)?.close()).resolves.toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'is not held by a database that is refused, which a corrected schema opens at once',
+    async () => {
+      directory();
+      delete process.env['DATABASE_URL'];
+      const reserved = { transaction: schema.tasks };
+
+      await expect(reactiveDb(reserved)).rejects.toThrow(/reserved|transaction/iu);
+
+      const { db } = await reactiveDb(schema);
+
+      await expect(hostOf(db)?.close()).resolves.toBeUndefined();
     },
     TEST_TIMEOUT_MS,
   );
