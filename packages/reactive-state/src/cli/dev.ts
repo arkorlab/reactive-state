@@ -14,7 +14,7 @@ import {
 } from '../next/compile-on-build.ts';
 import { type Change, followChanges, followFiles, outsideOf } from './changes.ts';
 import type { ProjectRead } from './project.ts';
-import { Supervisor } from './supervisor.ts';
+import { ENDS_WITHIN_MS, Supervisor } from './supervisor.ts';
 
 /**
  * `reactive dev`: the components compiled, the authority and `next dev` beside it, through the
@@ -48,7 +48,10 @@ export async function readProject(
       resolve(read as unknown as ProjectRead);
     });
     reading.once('error', reject);
-    reading.once('exit', (code) => {
+    // Of `close`, not `exit`: it comes once the channel the answer is sent through has ended, so
+    // an answer sent as the process ended is heard first, and the process is not taken to have
+    // failed that sent it.
+    reading.once('close', (code) => {
       reject(new Error(`The application's config was not read: exit code ${String(code)}.`));
     });
   });
@@ -123,6 +126,7 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
     restarting: Promise<void>;
     stopping?: Promise<void>;
     timer?: ReturnType<typeof setTimeout>;
+    killing?: ReturnType<typeof setTimeout>;
     unfollow: () => void;
     outside: { files: string; unfollow: () => void };
   } = {
@@ -188,6 +192,8 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
         running.unfollow = followChanges(layoutOf(running.read.project), told, say);
       }
       await compileProject(running.read.project);
+      // A stop that came as it compiled has ended the watches: none is made after it.
+      if (authority.stopped()) return;
       const record = recordOf(running.read.project);
       following(told);
       if (again || record !== running.record || !authority.running) {
@@ -224,6 +230,17 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
   const stop = (): void => {
     running.stopping ??= authority.stop();
     next.kill('SIGTERM');
+    // One that is deaf to the signal is killed past the time the authority's process is given, as a
+    // command that waits for it for good is never ended by a signal that is sent again.
+    running.killing ??= setTimeout(() => {
+      next.kill('SIGKILL');
+    }, ENDS_WITHIN_MS);
+    // What is followed and read is of no use once the command stops: ended as it begins, not once
+    // `next dev` has taken its time.
+    reading.abort();
+    running.unfollow();
+    running.outside.unfollow();
+    clearTimeout(running.timer);
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
@@ -232,6 +249,7 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
   });
   // A signal `stop` did not send is a failure of `next dev`'s, which ended it with no code.
   process.exitCode = code ?? (running.stopping === undefined ? 1 : 0);
+  clearTimeout(running.killing);
   const stopped = running.stopping ?? authority.stop();
   reading.abort();
   running.unfollow();

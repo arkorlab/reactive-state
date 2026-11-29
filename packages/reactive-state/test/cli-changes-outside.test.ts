@@ -43,6 +43,12 @@ describe('the modules of a compile that no watch of the application reaches', ()
     expect(outsideOf(beside, reads)).toStrictEqual([path.join(ROOT, 'lib/helper.ts')]);
   });
 
+  it('leave out a file of a folder whose name begins with two dots, which is under the components', () => {
+    const reads = ['src/..generated/schema.ts', 'src/app/..private/page.tsx'];
+
+    expect(outsideOf(layout, reads)).toStrictEqual([]);
+  });
+
   it('leave out the packages of `node_modules`, which an install changes', () => {
     const reads = ['node_modules/pkg/index.js', '../shared/node_modules/pkg/index.js'];
 
