@@ -24,10 +24,14 @@ export const { db: zcDatabase, orm: zcOrm } = await reactiveDb({ zcTasks });
 export const ZC_MIGRATION =
   'CREATE TABLE zc_tasks (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL)';
 
+/** What the object asked of D1, in the order it asked: a read of the table, and the log's making. */
+export const asked: ('log' | 'read')[] = [];
+
 export const zcProgram: ComponentProgram = {
   buildId: 'b_zero_config',
   component: 'components/zc-tasks',
   evaluate: async (_props, $) => {
+    asked.push('read');
     const rows = await zcOrm.select().from(zcTasks).orderBy(asc(zcTasks.id));
     return $.h('p', null, rows.map((row) => row.title).join(', '));
   },
@@ -88,6 +92,7 @@ export const hung: { mode: 'fail' | 'hang' | 'make'; made: number } = { made: 0,
 
 const hungDatabase = await rehosted(async (host) => {
   hung.made += 1;
+  asked.push('log');
   if (hung.mode === 'hang') {
     await never();
   } else if (hung.mode === 'fail') {
