@@ -599,6 +599,78 @@ describe('an operation whose PGlite transaction aborted, and whose `COMMIT` PGli
   );
 });
 
+describe.each(['a PGlite', 'a pg.Pool'] as const)(
+  'an operation whose nested transaction released its savepoint, and whose outer transaction rolled back, through %s',
+  (way) => {
+    it(
+      'answers the refusal of what the inner one wrote, to the call and to its resend',
+      async () => {
+        const setup = way === 'a PGlite' ? await openedWith(schema, DDL) : await pooled();
+        const held = async () => {
+          return way === 'a PGlite'
+            ? heldByPglite(setup.pg as PGlite)
+            : heldIds(setup.pg as unknown as Client);
+        };
+        const { engine, session } = await engineOf(
+          setup,
+          (_props, $) => $.h('p', null, 'shown'),
+          {
+            [MODULE]: {
+              nested: async (): Promise<void> => {
+                await setup.orm.transaction(async (tx) => {
+                  await tx.transaction(async (inner) => {
+                    await inner.insert(tasks).values({ id: 't2', title: 'Inner' });
+                  });
+                  throw new Error('the outer one fails');
+                });
+              },
+            },
+          },
+          {},
+        );
+        const call = callOf('nested');
+
+        const first = await rejection(engine.operate(session, call));
+        const again = await rejection(engine.operate(session, call));
+
+        expect(first).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+        expect(again).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+        await expect(held()).resolves.toStrictEqual(['t1']);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      'answers a failure of what the inner one wrote where the outer one committed it',
+      async () => {
+        const setup = way === 'a PGlite' ? await openedWith(schema, DDL) : await pooled();
+        const { engine, session } = await engineOf(
+          setup,
+          (_props, $) => $.h('p', null, 'shown'),
+          {
+            [MODULE]: {
+              committed: async (): Promise<void> => {
+                await setup.orm.transaction(async (tx) => {
+                  await tx.transaction(async (inner) => {
+                    await inner.insert(tasks).values({ id: 't2', title: 'Inner' });
+                  });
+                });
+                throw new Error('after the commit');
+              },
+            },
+          },
+          {},
+        );
+
+        const answer = await rejection(engine.operate(session, callOf('committed')));
+
+        expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      },
+      TEST_TIMEOUT_MS,
+    );
+  },
+);
+
 describe('the statements that roll a whole transaction back', () => {
   it.each([['ROLLBACK'], ['abort;'], ['ROLLBACK WORK'], ['ROLLBACK AND CHAIN'], ['  rollback  ']])(
     'is rolled back by `%s`',
