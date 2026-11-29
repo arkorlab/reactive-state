@@ -29,6 +29,10 @@ describe('the names a text calls', () => {
     ["select 'bump(' as note -- bump(\n, /* bump( */ 1", []],
     ['select $$ bump() $$', []],
     [String.raw`select U&"b\0075mp"()`, ['\0']],
+    ['select U&"b!0075mp" UESCAPE \'!\'()', ['\0']],
+    ['select u&"b!0075mp"  uescape  E\'!\'  (1), lower(a)', ['\0', 'lower']],
+    ['select U&"b!0075mp" /* c */ UESCAPE \'!\' -- c\n()', ['\0']],
+    [String.raw`select U&"b\0075mp" UESCAPE '!'`, []],
   ])('is read: `%s`', (statement, names) => {
     expect([...namesCalled(statement)].toSorted(byName)).toStrictEqual([...names].toSorted(byName));
   });
@@ -86,7 +90,11 @@ describe('the names a text calls', () => {
       ['left', 'right', 'like', 'join', 'over', 'by', 'filter'],
     ],
     ['select * from f() as t (c)', ['f']],
-    ['select sum(x) over (w), bump() filter (where y)', ['sum', 'bump']],
+    ['select distinct on (id) bump() from t', ['bump']],
+    ['select distinct on (1, 2) bump(), lower(a) from t', ['bump', 'lower']],
+    ['select 1 operator(pg_catalog.+) bump()', ['operator', 'bump']],
+    ['select (a) bump(), (b) over(c) from t', ['bump', 'over']],
+    ['select sum(x) over (w), bump() filter (where y)', ['sum', 'bump', 'over', 'filter']],
   ])('holds the call that stands beside syntax: `%s`', (statement, names) => {
     expect([...namesCalled(statement)].toSorted(byName)).toStrictEqual([...names].toSorted(byName));
   });
