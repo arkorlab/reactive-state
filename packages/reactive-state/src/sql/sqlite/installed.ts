@@ -231,7 +231,7 @@ const WORDS = { from: /\bfrom\b/giu, raise: /\braise\b/iu } as const;
  * that append to the log alone, reading the trigger's own table alone (`FROM "<table>" AS c`), of
  * no `RAISE` outside its strings and names. Of any other text, it is the application's.
  */
-function logTrigger(row: Readonly<Record<string, unknown>>): boolean {
+export function logTrigger(row: Readonly<Record<string, unknown>>): boolean {
   const [name, table, sql] = [String(row['name']), String(row['tbl_name']), row['sql']];
   const event = LOG_TRIGGER.exec(name)?.groups?.['event'];
   const time = event === undefined ? undefined : LOG_EVENTS.get(event);

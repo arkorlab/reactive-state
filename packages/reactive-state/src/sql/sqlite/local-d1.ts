@@ -95,6 +95,7 @@ const LIMITS = {
   column: 100,
   compoundSelect: 5,
   functionArg: 127,
+  length: 2_000_000,
   likePatternLength: 50,
   triggerDepth: 10,
   variableNumber: 100,
@@ -400,18 +401,25 @@ function limitsOf(db: DatabaseSync): unknown {
 export function localD1(file: string): LocalD1 {
   if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file, { enableDoubleQuotedStringLiterals: true, limits: LIMITS });
-  // An older Node ignores the option, and would run what D1 refuses (`limits` is read as it opens,
-  // and shown by `db.limits`, from Node 24.15): refused rather than guessed at.
-  if (limitsOf(db) === undefined) {
+  // Closed where what follows refuses it, which the caller that is refused holds nothing to close:
+  // an older Node ignores the limits (`limits` is read as it opens, and shown by `db.limits`, from
+  // Node 24.15) and would run what D1 refuses, so it is refused rather than guessed at; and a file
+  // that is no database is refused as it is first read.
+  let counts: StatementSync;
+  try {
+    if (limitsOf(db) === undefined) {
+      throw new Error(
+        `A D1 file takes Node 24.15 or later, whose \`node:sqlite\` holds a database to D1's limits: this is Node ${process.versions.node}.`,
+      );
+    }
+    // The wait first: making the file WAL's takes a lock of it too.
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL');
+    counts = db.prepare('SELECT total_changes() AS total, last_insert_rowid() AS id');
+    counts.setReadBigInts(true);
+  } catch (error) {
     db.close();
-    throw new Error(
-      `A D1 file takes Node 24.15 or later, whose \`node:sqlite\` holds a database to D1's limits: this is Node ${process.versions.node}.`,
-    );
+    throw error;
   }
-  // The wait first: making the file WAL's takes a lock of it too.
-  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL');
-  const counts = db.prepare('SELECT total_changes() AS total, last_insert_rowid() AS id');
-  counts.setReadBigInts(true);
   let open = true;
   return {
     batch: async (statements) => {
