@@ -33,6 +33,8 @@ const MODULE = 'actions/functions';
 const TIME = { pastMs: 600, timeoutMs: 200 } as const;
 /** Each test makes a PGlite of its own, as long as a second and more under load. */
 const TEST_TIMEOUT_MS = 30_000;
+/** Long enough that a statement sent beside a transaction has asked for what it waits for. */
+const SETTLE_MS = 50;
 /** A pool's connections, and those of the store's client and of the socket's spare. */
 const CONNECTIONS = { pool: 3, served: 5 } as const;
 
@@ -53,6 +55,11 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
     return error;
   }
   throw new Error('It was not rejected.');
+}
+
+/** What a statement the code does not wait for is let end with: nothing, of its outcome. */
+function ignored(): void {
+  // The test asks what the database holds, not what the statement answered.
 }
 
 /** Waits `ms` on a timer. */
@@ -286,6 +293,103 @@ describe.each(WAYS)(
         expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED' });
         expect(tally.runs).toBe(1);
         await expect(bumped(setup)).resolves.toBe(1);
+      },
+      TEST_TIMEOUT_MS,
+    );
+  },
+);
+
+describe.each(WAYS)(
+  'an operation whose transaction calls a function before the functions are asked, through %s',
+  (way) => {
+    it(
+      'sends the statement at once, and is answered as a write where its code throws after it',
+      async () => {
+        const setup = await opened(way);
+        const { engine, session } = await engineOf(
+          setup,
+          (_props, $) => $.h('p', null, 'shown'),
+          {
+            [MODULE]: {
+              committed: async (): Promise<void> => {
+                await setup.orm.transaction(async (tx) => {
+                  await tx.execute(raw`select bump()`);
+                });
+                throw new Error('after the commit');
+              },
+            },
+          },
+          { timeoutMs: TIME.timeoutMs },
+        );
+
+        const committed = await rejection(engine.operate(session, callOf('committed')));
+
+        expect(committed).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+        await expect(bumped(setup)).resolves.toBe(1);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      'is not held by the functions that another statement of the connection waits to be asked',
+      async () => {
+        const setup = await opened(way);
+        const { engine, session } = await engineOf(
+          setup,
+          (_props, $) => $.h('p', null, 'shown'),
+          {
+            [MODULE]: {
+              meanwhile: async (): Promise<void> => {
+                let beside: Promise<unknown> | undefined;
+                await setup.orm.transaction(async (tx) => {
+                  // Asked of the connection, which a PGlite's transaction holds until it ends.
+                  beside = Promise.resolve(setup.orm.execute(raw`select count(*) from tasks`));
+                  await wait(SETTLE_MS);
+                  await tx.execute(raw`select bump()`);
+                });
+                await beside;
+                throw new Error('after the commit');
+              },
+            },
+          },
+          { timeoutMs: TIME.timeoutMs },
+        );
+
+        const meanwhile = await rejection(engine.operate(session, callOf('meanwhile')));
+
+        expect(meanwhile).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+        expect((meanwhile as Error).message).toContain('may have written');
+        await expect(bumped(setup)).resolves.toBe(1);
+      },
+      TEST_TIMEOUT_MS,
+    );
+
+    it(
+      'rolls back a statement that its code does not wait for, where it throws',
+      async () => {
+        const setup = await opened(way);
+        const { engine, session } = await engineOf(
+          setup,
+          (_props, $) => $.h('p', null, 'shown'),
+          {
+            [MODULE]: {
+              unawaited: async (): Promise<void> => {
+                await setup.orm.transaction((tx) => {
+                  void tx.execute(raw`select bump()`).catch(ignored);
+                  return Promise.reject(new Error('no room'));
+                });
+              },
+            },
+          },
+          { timeoutMs: TIME.timeoutMs },
+        );
+
+        const unawaited = await rejection(engine.operate(session, callOf('unawaited')));
+        // A statement the rollback overtook runs after it; give it the time it takes.
+        await wait(TIME.timeoutMs);
+
+        expect(unawaited).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+        await expect(bumped(setup)).resolves.toBe(0);
       },
       TEST_TIMEOUT_MS,
     );

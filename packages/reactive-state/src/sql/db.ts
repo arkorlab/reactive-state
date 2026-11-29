@@ -356,6 +356,9 @@ async function onServer<S extends Readonly<Record<string, unknown>>>(
   return {
     host: {
       alone: async (work) => {
+        // A server the package cannot follow is refused before anything of the application's is
+        // written to it: the migrations and the seed this runs come before `open`'s own check.
+        await checkServer(queryable);
         const held = await pool.connect();
         held.on('error', failed);
         try {
@@ -442,9 +445,13 @@ export async function reactiveDb<S extends Readonly<Record<string, unknown>>>(
     hostedDb(follow, connected.host, connected.store, db);
     return { db, orm: connected.orm } as unknown as ReactiveDb<S>;
   }
+  // A blank value is none, as a template of `.env` leaves it: `pg` would take it for a server of its
+  // defaults (this machine's, or the environment's own `PG*`), and write the application's tables there.
   const url = process.env['DATABASE_URL'];
   const connected =
-    url === undefined ? await inProcess(schema, follow) : await onServer(url, schema, follow);
+    url === undefined || url === ''
+      ? await inProcess(schema, follow)
+      : await onServer(url, schema, follow);
   hostedDb(follow, connected.host, connected.store, db);
   return { db, orm: connected.orm } as unknown as ReactiveDb<S>;
 }

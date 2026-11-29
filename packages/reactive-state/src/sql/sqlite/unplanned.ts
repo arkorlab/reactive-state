@@ -61,14 +61,25 @@ function callTokens(sql: string): readonly string[] {
 }
 
 /**
- * How many of SQLite's table functions of JSON (`JSON_TABLES`) the words of `sql` call, as a
- * text read plainly or not: each such word, unquoted, before a `(`, outside a string, a quoted name
- * and a comment. A call quoted, or of a text of a named parameter, is not counted, so the count is
- * of no more than the text calls — but where a table or a `WITH` takes the function's name.
+ * Which of SQLite's table functions of JSON (`JSON_TABLES`) the words of `sql` call, as a text read
+ * plainly or not: each such word, unquoted, before a `(`, outside a string, a quoted name and a
+ * comment. A call quoted, or of a text of a named parameter, is not named, so the set is of no more
+ * than the text calls — but where a table or a `WITH` takes the function's name.
  */
-export function jsonTablesIn(sql: string): number {
+function jsonTablesIn(sql: string): ReadonlySet<string> {
   const tokens = callTokens(sql);
-  return tokens.filter((token, at) => JSON_TABLES.has(token) && tokens[at + 1] === '(').length;
+  return new Set(tokens.filter((token, at) => JSON_TABLES.has(token) && tokens[at + 1] === '('));
+}
+
+/**
+ * How many of SQLite's table functions of JSON `sql`'s words call, each by its name once: of a text
+ * read plainly (`scoped`), the functions its sources are, else those its words call
+ * (`jsonTablesIn`). A virtual table is counted once however often a statement opens it
+ * (`bytecodeReads`), and a function a `WITH` reads twice is opened twice: what a plan's virtual
+ * tables are counted against.
+ */
+export function jsonTablesCalled(sql: string, scoped: StatementRead | undefined): number {
+  return scoped === undefined ? jsonTablesIn(sql).size : new Set(scoped.functions).size;
 }
 
 /**

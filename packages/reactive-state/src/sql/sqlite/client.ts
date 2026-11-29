@@ -17,7 +17,7 @@ import {
 } from './reads.ts';
 import { planSchemaSql } from './schema-read.ts';
 import type { StatementRead } from './scopes.ts';
-import { READS_ONLY, sentBy, sentCall, sessionText } from './sent.ts';
+import { keepText, READS_ONLY, sentBy, sentCall, sessionText } from './sent.ts';
 import {
   COLLATED,
   type ColumnTypes,
@@ -26,7 +26,7 @@ import {
   type TableSource,
 } from './sources.ts';
 import { TRACKED } from './tracked.ts';
-import { jsonTablesIn, type StatementText, textOf, unplannedRead } from './unplanned.ts';
+import { jsonTablesCalled, type StatementText, textOf, unplannedRead } from './unplanned.ts';
 import { holdsKind } from './values.ts';
 import { leadingWord, readsAlone, type Term } from './where.ts';
 import { refusalOf, writes } from './words.ts';
@@ -288,7 +288,7 @@ class SqlitePlans {
     // Each b-tree it opens is a followed table's, or a fault; a virtual table its words call not —
     // an FTS table, one inside a view — reads what no plan says.
     const tables = [...read.tables].map((name) => this.#declared(name));
-    const called = read.virtuals === 0 ? 0 : (scoped?.functions.length ?? jsonTablesIn(sql));
+    const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, scoped);
     if (read.virtuals > called) return this.#unplanned(sql, text);
     const columns = new Map(
       named.map((table, at) => [table, columnTypesOf(answers[at + PLAN_ANSWERS])]),
@@ -583,7 +583,10 @@ function sessionOwn(value: unknown): unknown {
 function ownStatement(statement: unknown): unknown {
   const prepared =
     typeof statement === 'object' && statement !== null ? PREPARED.get(statement) : undefined;
-  return prepared === undefined ? sessionOwn(statement) : prepared.statement;
+  if (prepared === undefined) return sessionOwn(statement);
+  // A session told by the texts of a batch's statements is given D1's own: it keeps this one's.
+  keepText(prepared.statement, prepared.sql);
+  return prepared.statement;
 }
 
 /** `value` as D1's own, or each of a list of them, as a batch is given them. */

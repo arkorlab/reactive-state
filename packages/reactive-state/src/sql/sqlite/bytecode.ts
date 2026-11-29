@@ -12,6 +12,8 @@ export interface Instruction {
   readonly p1: unknown;
   readonly p2: unknown;
   readonly p3: unknown;
+  /** Of a virtual table's opening, the table: `vtab:` and the address of its own object. */
+  readonly p4?: unknown;
 }
 
 /** A row of `sqlite_schema` of a table or an index: its name, its table's, its root page. */
@@ -28,7 +30,10 @@ export type BytecodeReads =
   | {
       readonly kind: 'reads';
       readonly tables: ReadonlySet<string>;
-      /** How many virtual tables it opens, whose reads no root page names. */
+      /**
+       * How many virtual tables it opens, whose reads no root page names: a table once, however
+       * often its cursor is opened — a function of JSON read twice is opened twice.
+       */
       readonly virtuals: number;
     }
   | { readonly kind: 'writes' }
@@ -47,6 +52,8 @@ const READS = new Set(['OpenRead', 'ReopenIdx']);
 const WRITES = new Set(['AutoCommit', 'OpenWrite', 'Savepoint', 'SqlExec', 'Vacuum', 'VUpdate']);
 /** The opcode that opens a virtual table, whose reads no root page names. */
 const VIRTUAL = 'VOpen';
+/** How an open names its table, by the address of the table's own object: one table, one name. */
+const VIRTUAL_NAME = 'vtab:';
 /** The opcode every program of SQLite's ends at: one of none is not read as SQLite's. */
 const END = 'Halt';
 
@@ -77,6 +84,21 @@ function openedBy(
 }
 
 /**
+ * How many virtual tables `instructions` open: a table once, however often its cursor is opened,
+ * by the name its opens give it; an open that names none is a table of its own.
+ */
+function virtualsOf(instructions: readonly Instruction[]): number {
+  const named = new Set<string>();
+  let unnamed = 0;
+  for (const { opcode, p4 } of instructions) {
+    if (opcode !== VIRTUAL) continue;
+    if (typeof p4 === 'string' && p4.startsWith(VIRTUAL_NAME)) named.add(p4);
+    else unnamed += 1;
+  }
+  return named.size + unnamed;
+}
+
+/**
  * The tables `instructions` read, by the names `schema` gives their root pages: none where they
  * write anywhere — a write transaction, a b-tree opened to write, a virtual table's update, after
  * what is read not plainly too (an FTS5 table's update opens it first) — and no answer where they
@@ -90,13 +112,11 @@ export function bytecodeReads(
   const byPage = new Map(schema.map((entry) => [entry.rootpage, entry]));
   const tables = new Set<string>();
   let unread: string | undefined;
-  let virtuals = 0;
   for (const instruction of instructions) {
     const { opcode, p2 } = instruction;
     if (WRITES.has(opcode) || (opcode === 'Transaction' && whole(p2) !== 0)) {
       return { kind: 'writes' };
     }
-    if (opcode === VIRTUAL) virtuals += 1;
     const opened = openedBy(instruction, byPage);
     if (opened !== undefined && 'why' in opened) unread ??= opened.why;
     if (opened !== undefined && 'table' in opened) tables.add(opened.table);
@@ -105,6 +125,6 @@ export function bytecodeReads(
     return { kind: 'unread', why: 'its bytecode is of no Halt' };
   }
   return unread === undefined
-    ? { kind: 'reads', tables, virtuals }
+    ? { kind: 'reads', tables, virtuals: virtualsOf(instructions) }
     : { kind: 'unread', why: unread };
 }
