@@ -1116,6 +1116,36 @@ describe('its command line', () => {
     expect(ran.stderr).toContain(said);
   });
 
+  it.each([
+    { args: [], mode: 'write' },
+    { args: ['--check'], mode: 'check' },
+  ])('refuses a file as --app in $mode mode without writing outputs', async ({ args }) => {
+    const app = await application();
+    apps.push(app);
+    const file = path.join(app.root, 'not-an-app');
+    await writeFile(file, 'not an app directory');
+
+    const ran = cli(app.src, '--out', app.out, '--app', file, ...args);
+
+    expect(ran.status).toBe(1);
+    expect(ran.stderr.trim()).toBe(`--app: \`${file}\` is not a directory.`);
+    expect(existsSync(app.out)).toBe(false);
+    await expect(readFile(file, 'utf8')).resolves.toBe('not an app directory');
+  });
+
+  it('creates the route in a missing --app directory', async () => {
+    const app = await application();
+    apps.push(app);
+    const directory = path.join(app.root, 'new-app');
+
+    expect(existsSync(directory)).toBe(false);
+
+    const ran = cli(app.src, '--out', app.out, '--app', directory);
+
+    expect(ran.status).toBe(0);
+    expect(existsSync(path.join(directory, 'api/reactive-state/[...path]/route.ts'))).toBe(true);
+  });
+
   it(
     'writes the build, says it is current, then which of it is stale and what is left over',
     async () => {
