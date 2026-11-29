@@ -161,6 +161,10 @@ export class Modules implements Disposable {
   #cycled = false;
   /** What makes each shared file answer otherwise as it runs, read once: none of a settled one. */
   readonly #unsettled = new Map<string, { readonly reason: string | undefined }>();
+  /** What makes each file's own code answer otherwise, read once per compile. */
+  readonly #ownUnsettled = new Map<string, { readonly reason: string | undefined }>();
+  /** Direct runtime shared-module imports of each file, read once per compile. */
+  readonly #sharedEdges = new Map<string, readonly string[]>();
   /** The compile's programs, which the checker reads the modules' declared types in. */
   readonly #types: TypeSession;
 
@@ -228,12 +232,29 @@ export class Modules implements Disposable {
     return aliases;
   }
 
+  /** What makes `file`'s own code answer otherwise, read once per compile. */
+  #ownUnsettledOf(file: string, sourceFile: SourceFile): string | undefined {
+    const known = this.#ownUnsettled.get(file);
+    if (known !== undefined) {
+      return known.reason;
+    }
+    const reason = unsettledIn(sourceFile);
+    this.#ownUnsettled.set(file, { reason });
+    return reason;
+  }
+
   /** The application's shared modules `file` imports as it runs, not as types alone. */
   #sharedImports(file: string, sourceFile: SourceFile): readonly string[] {
-    return dependenciesOf(sourceFile).flatMap((dependency) => {
+    const known = this.#sharedEdges.get(file);
+    if (known !== undefined) {
+      return known;
+    }
+    const edges = dependenciesOf(sourceFile).flatMap((dependency) => {
       const target = dependency.typeOnly ? undefined : this.resolve(dependency.specifier, file);
       return target !== undefined && this.kindOf(target) === 'shared' ? [target] : [];
     });
+    this.#sharedEdges.set(file, edges);
+    return edges;
   }
 
   [Symbol.dispose](): void {
@@ -322,7 +343,7 @@ export class Modules implements Disposable {
     let reason: string | undefined;
     for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
       const { name, sourceFile } = this.parse(next, false);
-      const own = unsettledIn(sourceFile);
+      const own = this.#ownUnsettledOf(next, sourceFile);
       if (own !== undefined) {
         reason = next === file ? `its code ${own}` : `\`${name}\`, which it imports, ${own}`;
         break;
@@ -343,9 +364,13 @@ export class Modules implements Disposable {
    * `tsconfig.json` — as TypeScript resolves it; none for a package's.
    */
   resolve(specifier: string, importer: string): string | undefined {
+    const key = JSON.stringify([importer, specifier]);
+    const known = this.#resolutions.get(key);
+    if (known !== undefined) {
+      return known.file ?? undefined;
+    }
     const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
-    const resolution = { importer, specifier, file: file ?? null };
-    this.#resolutions.set(JSON.stringify(resolution), resolution);
+    this.#resolutions.set(key, { file: file ?? null, importer, specifier });
     return file;
   }
 

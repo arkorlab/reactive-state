@@ -1,0 +1,183 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import type { API } from 'typescript/sync';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import { Modules } from '../src/compiler/modules.ts';
+import { openTypeScript } from '../src/compiler/typescript.ts';
+
+const CHAIN = { count: 12, maxPerEdge: 2 } as const;
+
+describe('per-compile caching of shared module edges and own diagnostics', () => {
+  let api: API;
+  let tempDir: string;
+
+  beforeAll(() => {
+    api = openTypeScript();
+    tempDir = mkdtempSync(path.join(os.tmpdir(), 'rs-shared-edges-cache-'));
+  });
+
+  afterAll(() => {
+    rmSync(tempDir, { force: true, recursive: true });
+    api[Symbol.dispose]();
+  });
+
+  it('caches shared chain edges across multiple entry wrappers without quadratic resolutions', () => {
+    const dir = path.join(tempDir, 'shared-chain');
+    const chainDir = path.join(dir, 'chain');
+    const wrappersDir = path.join(dir, 'wrappers');
+    mkdirSync(chainDir, { recursive: true });
+    mkdirSync(wrappersDir, { recursive: true });
+
+    for (let index = 0; index < CHAIN.count; index += 1) {
+      const body =
+        index === CHAIN.count - 1
+          ? `export function step${String(index)}(value: number): number { return value + 1; }\n`
+          : `import { step${String(index + 1)} } from './c-${String(index + 1)}.ts';\nexport function step${String(index)}(value: number): number { return step${String(index + 1)}(value) + 1; }\n`;
+      writeFileSync(path.join(chainDir, `c-${String(index)}.ts`), body, 'utf8');
+    }
+
+    for (let index = 0; index < CHAIN.count; index += 1) {
+      writeFileSync(
+        path.join(wrappersDir, `w-${String(index)}.ts`),
+        `import { step0 } from '../chain/c-0.ts';\nexport function wrap${String(index)}(value: number): number { return step0(value) + ${String(index)}; }\n`,
+        'utf8',
+      );
+    }
+
+    using modules = new Modules(api, dir);
+    const resolveSpy = vi.spyOn(modules, 'resolve');
+
+    for (let index = 0; index < CHAIN.count; index += 1) {
+      const result = modules.targetOf(
+        `./wrappers/w-${String(index)}.ts`,
+        path.join(dir, 'entry.ts'),
+      );
+
+      expect(result.kind).toBe('shared');
+      expect(result.unsettled).toBeUndefined();
+    }
+
+    const chainResolves = resolveSpy.mock.calls.filter(([, importer]) =>
+      importer.startsWith(chainDir),
+    );
+    const chainEdges = CHAIN.count - 1;
+
+    expect(chainResolves.length).toBeLessThanOrEqual(chainEdges * CHAIN.maxPerEdge);
+
+    const recordedChainEdges = modules
+      .resolutions()
+      .filter((resolution) => resolution.importer.startsWith(chainDir));
+
+    expect(recordedChainEdges).toHaveLength(chainEdges);
+  });
+
+  it('preserves breadth-first attribution and self-attribution after caching shared nodes', () => {
+    const dir = path.join(tempDir, 'bfs-attribution');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'deep-bad.ts'), 'export const a = Math.random();\n', 'utf8');
+    writeFileSync(path.join(dir, 'direct-bad.ts'), 'export const b = Math.random();\n', 'utf8');
+    writeFileSync(
+      path.join(dir, 'branch.ts'),
+      "import { a } from './deep-bad.ts';\nexport const x = a;\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'entry.ts'),
+      "import { x } from './branch.ts';\nimport { b } from './direct-bad.ts';\nexport const y = x + b;\n",
+      'utf8',
+    );
+
+    using modules = new Modules(api, dir);
+
+    // Warm the cache on `branch` first so `branch` and `deep-bad` are already analyzed.
+    expect(modules.unsettledOf(path.join(dir, 'branch.ts'))).toMatch(
+      /^`deep-bad\.ts`, which it imports,/u,
+    );
+    // BFS from `entry` must still attribute the closer direct import `direct-bad.ts`.
+    expect(modules.unsettledOf(path.join(dir, 'entry.ts'))).toMatch(
+      /^`direct-bad\.ts`, which it imports,/u,
+    );
+    // Querying `direct-bad.ts` directly must still use self-attribution (`its code ...`).
+    expect(modules.unsettledOf(path.join(dir, 'direct-bad.ts'))).toMatch(/^its code /u);
+  });
+
+  it('handles shared cycles and caches their edges across multiple entry points', () => {
+    const dir = path.join(tempDir, 'shared-cycles');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'cycle-a.ts'),
+      "import { b } from './cycle-b.ts';\nexport const a = (n: number): number => (n > 0 ? b(n - 1) : 0);\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'cycle-b.ts'),
+      "import { a } from './cycle-a.ts';\nexport const b = (n: number): number => (n > 0 ? a(n - 1) : 1);\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'unsettled-cycle-a.ts'),
+      "import { b } from './unsettled-cycle-b.ts';\nexport const a = (): number => b();\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'unsettled-cycle-b.ts'),
+      "import { a } from './unsettled-cycle-a.ts';\nexport const b = (): number => Math.random() + (a ? 0 : 1);\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'wrap-1.ts'),
+      "import { a } from './cycle-a.ts';\nexport const w1 = a;\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'wrap-2.ts'),
+      "import { a } from './cycle-a.ts';\nexport const w2 = a;\n",
+      'utf8',
+    );
+
+    using modules = new Modules(api, dir);
+
+    expect(modules.targetOf('./wrap-1.ts', path.join(dir, 'entry.ts'))).toMatchObject({
+      kind: 'shared',
+      unsettled: undefined,
+    });
+    expect(modules.targetOf('./wrap-2.ts', path.join(dir, 'entry.ts'))).toMatchObject({
+      kind: 'shared',
+      unsettled: undefined,
+    });
+    expect(modules.unsettledOf(path.join(dir, 'unsettled-cycle-a.ts'))).toMatch(
+      /^`unsettled-cycle-b\.ts`, which it imports,/u,
+    );
+    expect(modules.unsettledOf(path.join(dir, 'unsettled-cycle-b.ts'))).toMatch(/^its code /u);
+  });
+
+  it('keeps type-only imports erased and inline type specifiers as runtime shared edges', () => {
+    const dir = path.join(tempDir, 'type-only-edges');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'unsettled.ts'),
+      'export type T = number;\nexport const stamp = Math.random();\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'erased.ts'),
+      "import type { T } from './unsettled.ts';\nexport type { T as U } from './unsettled.ts';\nexport const value: T = 1;\n",
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'inline-type.ts'),
+      "import { type T } from './unsettled.ts';\nexport const value: T = 1;\n",
+      'utf8',
+    );
+
+    using modules = new Modules(api, dir);
+
+    expect(modules.unsettledOf(path.join(dir, 'erased.ts'))).toBeUndefined();
+    expect(modules.unsettledOf(path.join(dir, 'inline-type.ts'))).toMatch(
+      /^`unsettled\.ts`, which it imports,/u,
+    );
+  });
+});
