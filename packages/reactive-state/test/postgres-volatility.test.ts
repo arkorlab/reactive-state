@@ -34,9 +34,12 @@ describe.skipIf(SERVER_URL === undefined)(
         const plans = { generation: () => 0 } as unknown as Plans;
         const volatile = volatileOf(plans, owner);
         // Asked beside the first statement, which is taken for one that may write until it is known.
-        await vi.waitFor(() => {
-          expect(volatile.calls('select calm()')).toBe(false);
-        });
+        await vi.waitFor(
+          () => {
+            expect(volatile.calls('select calm()')).toBe(false);
+          },
+          { interval: 50, timeout: SERVER_TIMEOUT_MS },
+        );
         const calls = (statement: string) => volatile.calls(statement);
 
         expect(calls('select mine()')).toBe(true);
