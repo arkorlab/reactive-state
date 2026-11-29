@@ -109,17 +109,18 @@ export function followedDb<F extends readonly [Follow, ...Follow[]]>(
 
 /**
  * The database of `follow` that a host holding its own connections gives its authority
- * (`reactiveDb`): of the follow's tables, of `host`, which opens, listens to and prunes the log,
- * and of `store`, which reads the log through the connection the host holds for it — not the one
- * the follow's `client` was given — made as the authority starts.
+ * (`reactiveDb`): of the follow's tables — `db`, where the host made it before it opened anything,
+ * so that a schema the database refuses leaves nothing open — of `host`, which opens, listens to
+ * and prunes the log, and of `store`, which reads the log through the connection the host holds
+ * for it — not the one the follow's `client` was given — made as the authority starts.
  */
 export function hostedDb(
   follow: unknown,
   host: DatabaseHost,
   store: () => ExternalStore,
+  db: AnyDatabase = database(ownInternals(follow).tables),
 ): AnyDatabase {
-  const { storeName, tables } = ownInternals(follow);
-  const db = database(tables);
+  const { storeName } = ownInternals(follow);
   hostDatabase(db, host);
   bringStores(definitionOf(db), new Map([[storeName, store]]));
   return db;
