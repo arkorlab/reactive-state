@@ -41,7 +41,7 @@ describe.each([
         const setup = await inPglite();
         const gate = Promise.withResolvers<undefined>();
         const started = Promise.withResolvers<undefined>();
-        const failing = { on: false };
+        const failing = { left: 0 };
         const told: unknown[] = [];
         let runs = 0;
         const real = nodeSql(':memory:');
@@ -80,7 +80,8 @@ describe.each([
           sql: {
             ...real,
             get: (query, ...parameters) => {
-              if (failing.on && query.startsWith('SELECT * FROM sessions')) {
+              if (failing.left > 0 && query.startsWith('SELECT * FROM sessions')) {
+                failing.left -= 1;
                 throw new Error('disk I/O error');
               }
               return real.get(query, ...parameters);
@@ -88,7 +89,7 @@ describe.each([
           },
         });
         onTestFinished(async () => {
-          failing.on = false;
+          failing.left = 0;
           await engine.close();
         });
         openedAtEnd(gate);
@@ -102,11 +103,11 @@ describe.each([
         };
         const first = outcome(engine.operate(sessionId, call));
         await settled(started.promise);
-        failing.on = true;
+        // Only the read before the first write fails: the last look at the session, after it, works.
+        failing.left = 1;
         gate.resolve(undefined);
 
         const answer = await settled(first);
-        failing.on = false;
         await wait(HOOK_MS);
         const again = await settled(outcome(engine.operate(sessionId, call)));
 
