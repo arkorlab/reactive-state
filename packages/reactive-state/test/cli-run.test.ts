@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { type AddressInfo, createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { readProject } from '../src/cli/dev.ts';
+import { ENDS_WITHIN_MS } from '../src/cli/supervisor.ts';
 import { LOADER } from '../src/next/config.ts';
 
 /**
@@ -32,6 +33,8 @@ const TEST_TIMEOUT_MS = 60_000;
 const WAIT = { interval: 50, timeout: 30_000 } as const;
 /** Longer than a change takes to reach a compile that finds nothing to do. */
 const SETTLED_MS = 1500;
+/** What a stop may take past the time a process is given to end: the command's own end. */
+const SHUTDOWN_MARGIN_MS = 8000;
 const COMPONENT = 'src/components/hello.reactive.tsx';
 /** Says `.env` holds the port, so that none is given the process. */
 const PORT_IN_ENV_FILE = 'port.in-env';
@@ -187,6 +190,19 @@ async function ended(child: ChildProcess): Promise<void> {
   await new Promise((resolve) => {
     child.once('exit', resolve);
   });
+}
+
+/** Whether `child` ended within `ms`, or is still there past it. */
+async function endsWithin(child: ChildProcess, ms: number): Promise<'ended' | 'hung'> {
+  const ending = async (): Promise<'ended'> => {
+    await ended(child);
+    return 'ended';
+  };
+  const waiting = async (): Promise<'hung'> => {
+    await sleep(ms);
+    return 'hung';
+  };
+  return Promise.race([ending(), waiting()]);
 }
 
 interface Start {
@@ -658,6 +674,62 @@ describe('`reactive dev`', () => {
       child.kill('SIGTERM');
 
       await expect.poll(() => alive(starts()[0]?.pid ?? 0), WAIT).toBe(false);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'ends `next dev` that is deaf to the signal, past the time the authority’s process is given',
+    async () => {
+      const root = application({ 'next.slow': '' });
+      const { child } = await run(root);
+      const next = linesOf<Start>(root, 'next.log')[0]?.pid ?? 0;
+
+      child.kill('SIGTERM');
+      const ending = await endsWithin(child, ENDS_WITHIN_MS + SHUTDOWN_MARGIN_MS);
+
+      expect(ending).toBe('ended');
+      expect(alive(next)).toBe(false);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'ends as it is told to stop in the middle of a compile that reads a module it did not before',
+    async () => {
+      const root = application({
+        '../shared/greeting.ts': "export const GREETING = 'Hello';\n",
+        'tsconfig.json': JSON.stringify({
+          compilerOptions: {
+            jsx: 'react-jsx',
+            paths: { '@/*': ['./src/*'], '@shared/*': ['../shared/*'] },
+          },
+        }),
+      });
+      const { child } = await run(root);
+      // The compile waits for the lock of another process, as one of a build that runs beside does.
+      const lock = path.join(root, '.reactive/.lock');
+      mkdirSync(lock, { recursive: true });
+      writeFileSync(path.join(lock, 'held'), `${String(process.pid)} ${hostname()} held\n`);
+      writeFileSync(
+        path.join(root, COMPONENT),
+        [
+          "import { GREETING } from '@shared/greeting';",
+          '',
+          'export default function Hello({ name }: { readonly name: string }) {',
+          '  return <p>{GREETING}, {name}</p>;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+      await sleep(SETTLED_MS);
+
+      child.kill('SIGTERM');
+      await sleep(SETTLED_MS);
+      rmSync(lock, { force: true, recursive: true });
+      const ending = await endsWithin(child, ENDS_WITHIN_MS);
+
+      expect(ending).toBe('ended');
     },
     TEST_TIMEOUT_MS,
   );
