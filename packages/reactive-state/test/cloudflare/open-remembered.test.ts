@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { SessionId } from '../../src/client/contract.ts';
 import type { AuthorityObject } from '../../src/cloudflare/object.ts';
 import { type AuthorityStub, inObject, valueOf } from './helpers.ts';
-import { hung, ZC_MIGRATION, zcProgram } from './zero-config-fixture.ts';
+import { asked, hung, ZC_MIGRATION, zcProgram } from './zero-config-fixture.ts';
 
 /**
  * An object that made its database's change log for this build makes it again as it starts beside
@@ -81,6 +81,25 @@ describe('the change log of an object that made it before', () => {
 
       expect(took).toBeLessThan(PROMPT_MS);
       expect(revision).toBe(0);
+    },
+  );
+
+  it(
+    'is made again once the render has asked D1 for what it reads, which the log’s making would hold up',
+    { timeout: 40_000 },
+    async () => {
+      const stub = objectOf();
+      const session = { expires: Date.now() + LIFETIME_MS, id: 'zero-config', user: 'alice' };
+      valueOf(await stub.render(session, ROOT));
+      asked.length = 0;
+
+      await restarted(stub, session);
+      await vi.waitFor(() => {
+        expect(asked).toContain('log');
+      });
+
+      expect(asked.indexOf('read')).toBeGreaterThanOrEqual(0);
+      expect(asked.indexOf('read')).toBeLessThan(asked.indexOf('log'));
     },
   );
 
