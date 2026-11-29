@@ -105,6 +105,7 @@ describe('a PGlite directory', () => {
   it.each([
     ['with a slash at its end', (at: string) => `${at}/`],
     ['by a path from the working directory', (at: string) => path.relative(process.cwd(), at)],
+    ['by a file URL, as PGlite reads one', (at: string) => `file://${at}`],
     [
       'by a link to it',
       (at: string) => {

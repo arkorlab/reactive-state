@@ -23,6 +23,8 @@ import { type DrizzleFollow, followDrizzle, type FollowDrizzleOptions } from './
 
 /** Where PGlite keeps a database between runs. */
 const PGLITE_DIR = '.data/pglite';
+/** What PGlite reads as the path of a directory of the file system that follows it. */
+const FILE_URL = 'file://';
 /** How long the change log keeps an entry: a follower further behind renders everything again. */
 const LOG = { keptMs: 3_600_000 } as const;
 /** The SQLSTATE of a role that may not do what it asked. */
@@ -199,8 +201,10 @@ async function inProcess<S extends Readonly<Record<string, unknown>>>(
     import('drizzle-orm/pglite'),
     import('drizzle-orm/pglite/migrator'),
   ]);
-  const directory = process.env['PGLITE_DIR'] ?? PGLITE_DIR;
-  // A URL of PGlite's (`memory://`) is of no directory, and one open of it is of its own.
+  const named = process.env['PGLITE_DIR'] ?? PGLITE_DIR;
+  // A file URL is the directory it names, which PGlite opens as it does the path; any other URL of
+  // PGlite's (`memory://`) is of no directory, and one open of it is of its own.
+  const directory = named.startsWith(FILE_URL) ? named.slice(FILE_URL.length) : named;
   const onDisk = !directory.includes('://');
   // PGlite makes its own directory, not the directories above it.
   if (onDisk) mkdirSync(path.dirname(directory), { recursive: true });
