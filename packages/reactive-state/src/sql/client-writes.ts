@@ -1,7 +1,8 @@
-import { beganWrite, type ExternalWriteEnd, sentAsWrite } from '../server/context.ts';
+import { beganWrite, type ExternalWriteEnd, sentAsWrite, writesTold } from '../server/context.ts';
 import { callbackOf, rejection } from './client-objects.ts';
 import { codeOf, OWN } from './client-plans.ts';
 import { sqlTokens } from './lex.ts';
+import type { Volatile } from './volatility.ts';
 
 /**
  * What a server operation's statements to PostgreSQL tell the authority, which runs an operation at
@@ -10,7 +11,8 @@ import { sqlTokens } from './lex.ts';
  * `WITH` and holds no word of a write — `INSERT`, `UPDATE`, `DELETE`, `MERGE`, nor `INTO` of a
  * table made or `FOR` of rows locked — read alike whether or not the session's strings take `\` as
  * an escape; any other may write, and so may what runs no text of its own: the raw protocol, a
- * template. A function of the database's that writes, called in a read, is not seen.
+ * template. So may a read that calls a function of the application's own that writes — a volatile
+ * one, asked of the catalog (`volatility.ts`) — by its name, with a schema before it or none.
  *
  * An error of an SQLSTATE of a statement refused — its text, a value, a constraint, a transaction
  * that could not go on, a function's `RAISE` — says it wrote nothing, a text of one statement's;
@@ -191,9 +193,9 @@ export class TransactionWrites {
     }
   }
 
-  /** Notes `sql`, a statement of the transaction's, before it goes: of one that may write. */
-  sent(sql: string): void {
-    if (readsOnly(sql)) return;
+  /** Notes `sql`, a statement of the transaction's, before it goes: of one that may write, or `calls` one that does. */
+  sent(sql: string, calls = false): void {
+    if (!calls && readsOnly(sql)) return;
     const ended = beganWrite(sql);
     if (ended !== undefined) this.#ends.push(ended);
   }
@@ -259,34 +261,64 @@ function refusalAs(name: string, args: readonly unknown[]): (error: unknown) => 
   };
 }
 
+/** Whether a call of `name` with `args` answers at once or through a callback, which cannot wait. */
+function answersAtOnce(name: string, args: readonly unknown[]): boolean {
+  const [first, ...rest] = args;
+  const submits =
+    typeof first === 'object' &&
+    first !== null &&
+    typeof Reflect.get(first, 'submit') === 'function';
+  return (
+    name.startsWith('execProtocol') || submits || typeof callbackOf(first, rest) === 'function'
+  );
+}
+
 /**
- * `run`, a call of `name` with `args` of a connection's, as the server operation under way sends
- * it: what it runs that may write told to it first — of a transaction under way, to `writes`, which
- * ends it as the transaction ends. A method that runs no statement runs as it is.
+ * What sends a call of `name` with `args` of a connection's — `run` — as the server operation under
+ * way sends it: what it runs that may write told to it first — of a transaction under way, to
+ * `writes`, which ends it as the transaction ends — and a read that `volatile` says may call a
+ * function that writes, as one that writes. A method that runs no statement runs as it is.
  */
-export function sentToPostgres(
+export function sendingTo(
+  volatile: Volatile | undefined,
+): (
   name: PropertyKey,
   args: readonly unknown[],
   run: () => unknown,
   writes?: TransactionWrites,
-): unknown {
-  if (typeof name !== 'string' || SENDS.every((form) => !form.test(name))) return run();
-  const text = name === 'sql' ? undefined : textOf(args[0]);
-  const sql = typeof text === 'string' ? text : undefined;
-  // A transaction's own statement — its options, a savepoint, its rollback — writes nothing.
-  const own = sql !== undefined && (OWN.some((form) => form.test(sql)) || undoes(sql));
-  if (own || (sql !== undefined && readsOnly(sql))) return run();
-  const shown = sql ?? `(${name})`;
-  const answer = refusalAs(name, args);
-  if (writes !== undefined) {
-    try {
-      writes.sent(shown);
-    } catch (error) {
-      return answer(error);
+) => unknown {
+  return (name, args, run, writes) => {
+    if (typeof name !== 'string' || SENDS.every((form) => !form.test(name))) return run();
+    const text = name === 'sql' ? undefined : textOf(args[0]);
+    const sql = typeof text === 'string' ? text : undefined;
+    // A transaction's own statement — its options, a savepoint, its rollback — writes nothing.
+    const own = sql !== undefined && (OWN.some((form) => form.test(sql)) || undoes(sql));
+    if (own) return run();
+    const shown = sql ?? `(${name})`;
+    const answer = refusalAs(name, args);
+    const send = (calls: boolean): unknown => {
+      if (!calls && sql !== undefined && readsOnly(sql)) return run();
+      if (writes !== undefined) {
+        try {
+          writes.sent(shown, calls);
+        } catch (error) {
+          return answer(error);
+        }
+        return run();
+      }
+      // A procedure or a `DO` block can `COMMIT` before it raises.
+      const whole = sql !== undefined && soleStatement(sql) && !runsCode(sql);
+      return sentAsWrite(shown, run, (error) => whole && refusedByPostgres(error), answer);
+    };
+    if (sql === undefined || volatile === undefined || !readsOnly(sql) || !writesTold()) {
+      return send(false);
     }
-    return run();
-  }
-  // A procedure or a `DO` block can `COMMIT` before it raises.
-  const whole = sql !== undefined && soleStatement(sql) && !runsCode(sql);
-  return sentAsWrite(shown, run, (error) => whole && refusedByPostgres(error), answer);
+    const calls = volatile.calls(sql, !answersAtOnce(name, args));
+    if (typeof calls === 'boolean') return send(calls);
+    const sentOnceKnown = async (): Promise<unknown> => send(await calls);
+    return sentOnceKnown();
+  };
 }
+
+/** `sendingTo` of no function the application's own: a text read by its words alone. */
+export const sentToPostgres = sendingTo(undefined);

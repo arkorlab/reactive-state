@@ -12,9 +12,10 @@ import {
   refusedCall,
 } from './client-plans.ts';
 import { trackedPool } from './client-pool.ts';
-import { endsTransaction, rollsBack, sentToPostgres, TransactionWrites } from './client-writes.ts';
+import { endsTransaction, rollsBack, sendingTo, TransactionWrites } from './client-writes.ts';
 import type { Followed } from './keys.ts';
 import { boundOf } from './serialized.ts';
+import { volatileOf } from './volatility.ts';
 
 /**
  * A PGlite connection, as the application's Drizzle queries through it, whose queries in a render
@@ -83,6 +84,7 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
       return answerOf(await called(connection, 'exec', [text]), catalog);
     },
   };
+  const sending = sendingTo(volatileOf(plans, connection));
   /** A method a render may not call: a fault of the render's, whatever its code does with it. */
   const outside = (name: PropertyKey, args: readonly unknown[]): unknown => {
     const sql = args[0];
@@ -98,7 +100,7 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
       if (rollsBack(sql)) writes.undone();
       else if (endsTransaction(sql)) writes.endedUnseen();
     }
-    const run = () => sentToPostgres(name, args, answered, writes);
+    const run = () => sending(name, args, answered, writes);
     if (name === 'execProtocolRawSync') return plans.outsideContextNow(run);
     return raw || (text && plans.observesContext(`${opening}${sql}`))
       ? plans.outsideContext(run)
