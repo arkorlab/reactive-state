@@ -63,7 +63,7 @@ import { CALLS_ANY, volatileOf } from './volatility.ts';
  */
 
 /** What opens a checked-out connection's transaction, and ends it, in the forms Drizzle writes. */
-const BEGIN = /^\s*begin(?:\s+[a-z]+)*\s*$/iu;
+const BEGIN = /^\s*begin(?:\s+[a-z]+)*\s*(?:;\s*)?$/iu;
 const COMMIT = /^\s*commit\s*$/iu;
 const ROLLBACK = /^\s*rollback\s*$/iu;
 /** What a checked-out connection's transaction runs of its own: what opens and ends it, too. */

@@ -748,6 +748,74 @@ describe('an operation whose PGlite transaction was rolled back by a text of the
   );
 });
 
+describe('an operation whose transaction on a checked-out connection began by a `BEGIN` with a terminator', () => {
+  it.each([['BEGIN;'], ['  begin ;  '], ['BEGIN ISOLATION LEVEL SERIALIZABLE;']])(
+    'answers the refusal of what it wrote, where `%s` began it, `ROLLBACK` ended it and the code threw',
+    async (beginning) => {
+      const setup = await pooled();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            begun: async (): Promise<void> => {
+              const connection = await setup.tracked.connect();
+              try {
+                await connection.query(beginning);
+                await connection.query("INSERT INTO tasks VALUES ('t2', 'Undone')");
+                await connection.query('ROLLBACK');
+              } finally {
+                connection.release();
+              }
+              throw new Error('after the rollback');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('begun')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'answers a failure of what it wrote, where `BEGIN;` began it and `COMMIT` ended it',
+    async () => {
+      const setup = await pooled();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            begun: async (): Promise<void> => {
+              const connection = await setup.tracked.connect();
+              try {
+                await connection.query('BEGIN;');
+                await connection.query("INSERT INTO tasks VALUES ('t2', 'Kept')");
+                await connection.query('COMMIT');
+              } finally {
+                connection.release();
+              }
+              throw new Error('after the commit');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('begun')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('an operation whose transaction on a checked-out connection ended by a `ROLLBACK` of one statement', () => {
   it.each([['ROLLBACK;'], ['ABORT'], ['rollback work'], ['ROLLBACK TRANSACTION;']])(
     'answers the refusal of what it wrote, where `%s` ends it and the code throws',
