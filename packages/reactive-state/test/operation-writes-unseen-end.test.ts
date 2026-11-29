@@ -884,19 +884,63 @@ describe('an operation whose transaction on a checked-out connection ended by a 
   );
 });
 
-describe('the statements that roll a whole transaction back', () => {
-  it.each([['ROLLBACK'], ['abort;'], ['ROLLBACK WORK'], ['ROLLBACK AND CHAIN'], ['  rollback  ']])(
-    'is rolled back by `%s`',
-    (sql) => {
-      expect(rollsBack(sql)).toBe(true);
+describe('an operation whose PGlite transaction ran a `ROLLBACK` that PostgreSQL refused', () => {
+  it(
+    'answers a failure of what it wrote, where the code recovered at a savepoint and committed',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            refused: async (): Promise<void> => {
+              await setup.orm.transaction(async (tx) => {
+                await tx.insert(tasks).values({ id: 't2', title: 'Kept' });
+                await tx.execute(raw`SAVEPOINT sp`);
+                try {
+                  await tx.execute(raw`ROLLBACK garbage`);
+                } catch {
+                  // PostgreSQL refused it: the transaction is aborted, and nothing was rolled back.
+                }
+                await tx.execute(raw`ROLLBACK TO SAVEPOINT sp`);
+              });
+              throw new Error('after the commit');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('refused')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldByPglite(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
     },
+    TEST_TIMEOUT_MS,
   );
+});
+
+describe('the statements that roll a whole transaction back', () => {
+  it.each([
+    ['ROLLBACK'],
+    ['abort;'],
+    ['ROLLBACK WORK'],
+    ['ROLLBACK AND CHAIN'],
+    ['ROLLBACK TRANSACTION AND NO CHAIN'],
+    ['  rollback  '],
+  ])('is rolled back by `%s`', (sql) => {
+    expect(rollsBack(sql)).toBe(true);
+  });
 
   it.each([
     ['COMMIT'],
     ['ROLLBACK TO sp'],
     ['ROLLBACK TO SAVEPOINT sp;'],
     ['ROLLBACK; COMMIT'],
+    ['ROLLBACK garbage'],
+    ['ROLLBACK WORK garbage'],
+    ['ABORT AND'],
     ["ROLLBACK PREPARED 'x'"],
     ["SELECT 'rollback'"],
   ])('is not rolled back by `%s`', (sql) => {

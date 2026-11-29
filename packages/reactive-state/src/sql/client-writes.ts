@@ -112,8 +112,15 @@ export function endsTransaction(sql: string): boolean {
 }
 
 /**
+ * What follows `ROLLBACK` or `ABORT` of a whole rollback, in the syntax PostgreSQL reads: `WORK` or
+ * `TRANSACTION`, and `AND [NO] CHAIN`. Any other word makes it a statement PostgreSQL refuses.
+ */
+const ROLLBACK_REST = /^(?:(?:work|transaction)(?: |$))?(?:and (?:no )?chain)?$/u;
+
+/**
  * Whether `sql` is one statement that rolls the whole transaction back — `ROLLBACK`, `ABORT`, with
- * `WORK` or `AND CHAIN` — however its strings are read: not a rollback to a savepoint.
+ * `WORK` or `TRANSACTION` and `AND [NO] CHAIN`, and no other word — however its strings are read: not
+ * a rollback to a savepoint, nor a text PostgreSQL refuses.
  */
 export function rollsBack(sql: string): boolean {
   return [true, false].every((conforming) => {
@@ -123,7 +130,8 @@ export function rollsBack(sql: string): boolean {
       statements?.length === 1 &&
       only !== undefined &&
       (only[0] === 'rollback' || only[0] === 'abort') &&
-      endsIn(only)
+      endsIn(only) &&
+      ROLLBACK_REST.test(only.slice(1).join(' '))
     );
   });
 }
@@ -137,7 +145,9 @@ export function rollsBackAlone(sql: string): boolean {
   return (
     UNDOES.test(sql) &&
     rollsBack(sql) &&
-    [true, false].every((conforming) => !(readOf(sql, conforming)?.[0] ?? []).includes('chain'))
+    [true, false].every(
+      (conforming) => !/(?:^| )and chain$/u.test(readOf(sql, conforming)?.[0]?.join(' ') ?? ''),
+    )
   );
 }
 
