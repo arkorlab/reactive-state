@@ -48,7 +48,10 @@ export async function readProject(
       resolve(read as unknown as ProjectRead);
     });
     reading.once('error', reject);
-    reading.once('exit', (code) => {
+    // Of `close`, not `exit`: it comes once the channel the answer is sent through has ended, so
+    // an answer sent as the process ended is heard first, and the process is not taken to have
+    // failed that sent it.
+    reading.once('close', (code) => {
       reject(new Error(`The application's config was not read: exit code ${String(code)}.`));
     });
   });
