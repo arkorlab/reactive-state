@@ -1,3 +1,4 @@
+import { raw, sql as fragment } from '@electric-sql/pglite/template';
 import { pgTable, text } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 
@@ -43,6 +44,11 @@ function template(statement: string): TemplateStringsArray {
   return Object.assign([statement], { raw: [statement] });
 }
 
+/** The strings of a template of `parts`, which a tag is called with: the values stand between them. */
+function template2(...parts: string[]): TemplateStringsArray {
+  return Object.assign([...parts], { raw: [...parts] });
+}
+
 /** The ids of the tasks the database holds, in order. */
 async function heldIds(pg: {
   readonly query: (sql: string) => Promise<{ readonly rows: readonly unknown[] }>;
@@ -60,6 +66,24 @@ describe('the text of a call of `sql`', () => {
 
   it.each([['a text'], [undefined], [['a', 1]], [{}]])('is none of `%j`', (first) => {
     expect(templateText([first])).toBeUndefined();
+  });
+
+  it('has a nested fragment expanded into it, its values numbered in the order they go', () => {
+    const inner = fragment(template2('INSERT INTO t VALUES (', ', ', ') RETURNING id'), 'a', 'b');
+    const strings = template2('WITH x AS (', ') SELECT id, ', ' FROM x');
+
+    expect(templateText([strings, inner, 'c'])).toBe(
+      'WITH x AS (INSERT INTO t VALUES ($1, $2) RETURNING id) SELECT id, $3 FROM x',
+    );
+  });
+
+  it('has a `raw` part spliced as it is, and a fragment of an unknown shape make it none', () => {
+    const strings = template2('', ' INTO t VALUES (', ')');
+
+    expect(templateText([strings, raw`INSERT`, 'a'])).toBe('INSERT INTO t VALUES ($1)');
+    expect(
+      templateText([strings, { _templateType: 'container', strings: 'no', values: [] }, 'a']),
+    ).toBeUndefined();
   });
 });
 
@@ -151,6 +175,68 @@ describe('an operation whose PGlite transaction ran a `COMMIT` or a `ROLLBACK` t
 
       expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
       await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't3']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+describe('an operation whose `sql` template holds a nested fragment of PGlite’s own helpers', () => {
+  it(
+    'answers a failure of a write the fragment makes in a statement that reads, where the callback throws',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            nested: async (): Promise<void> => {
+              const insert = fragment`INSERT INTO tasks VALUES (${'t2'}, ${'Kept'}) RETURNING id`;
+              await setup.orm.$client.sql`WITH x AS (${insert}) SELECT id FROM x`;
+              throw new Error('after the write');
+            },
+          },
+        },
+        {},
+      );
+      const call = callOf('nested');
+
+      const first = await rejection(engine.operate(session, call));
+      const again = await rejection(engine.operate(session, call));
+
+      expect(first).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      expect(again).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'answers a failure where a `raw` part is the `COMMIT` that ended its transaction',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            ended: async (): Promise<void> => {
+              await setup.orm.$client.transaction(async (tx) => {
+                await tx.sql(template("INSERT INTO tasks VALUES ('t2', 'Kept')"));
+                const commit = raw`COMMIT`;
+                await tx.sql`${commit}`;
+                throw new Error('after the commit');
+              });
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('ended')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
     },
     TEST_TIMEOUT_MS,
   );
