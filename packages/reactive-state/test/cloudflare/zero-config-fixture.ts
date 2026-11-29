@@ -88,7 +88,12 @@ async function never(): Promise<void> {
  * held behind a deploy's long migration would not; refuses it (`fail`); or makes it. A test lets one
  * be made, and counts the makings.
  */
-export const hung: { mode: 'fail' | 'hang' | 'make'; made: number } = { made: 0, mode: 'hang' };
+export const hung: {
+  mode: 'fail' | 'hang' | 'make';
+  made: number;
+  /** What a making that is let be waits for first, which a test holds back to write meanwhile. */
+  gate?: Promise<undefined> | undefined;
+} = { made: 0, mode: 'hang' };
 
 const hungDatabase = await rehosted(async (host) => {
   hung.made += 1;
@@ -98,6 +103,7 @@ const hungDatabase = await rehosted(async (host) => {
   } else if (hung.mode === 'fail') {
     throw new Error('The database refused the log.');
   }
+  await hung.gate;
   await host.open();
 });
 
