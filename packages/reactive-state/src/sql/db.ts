@@ -8,7 +8,7 @@ import type { Client as PgClient, ClientConfig } from 'pg';
 import { type DatabaseHost, hostOf, LOG } from '../authority/database-host.ts';
 import { describeThrown, messageOf } from '../authority/errors.ts';
 import { type ExternalStore, TAIL } from '../authority/external.ts';
-import type { AnyDatabase } from '../server/schema.ts';
+import { type AnyDatabase, database } from '../server/schema.ts';
 import { logOf, seededSql } from './capture.ts';
 import { codeOf } from './client-plans.ts';
 import { checkServer } from './compat.ts';
@@ -39,6 +39,8 @@ import { ownChanges } from './sqlite/own-changes.ts';
 
 /** Where PGlite keeps a database between runs. */
 const PGLITE_DIR = '.data/pglite';
+/** What PGlite reads as the path of a directory of the file system that follows it. */
+const FILE_URL = 'file://';
 /** The SQLSTATE of a role that may not do what it asked. */
 const PRIVILEGE = '42501';
 /**
@@ -233,8 +235,10 @@ async function inProcess<S extends Readonly<Record<string, unknown>>>(
     import('drizzle-orm/pglite'),
     import('drizzle-orm/pglite/migrator'),
   ]);
-  const directory = process.env['PGLITE_DIR'] ?? PGLITE_DIR;
-  // A URL of PGlite's (`memory://`) is of no directory, and one open of it is of its own.
+  const named = process.env['PGLITE_DIR'] ?? PGLITE_DIR;
+  // A file URL is the directory it names, which PGlite opens as it does the path; any other URL of
+  // PGlite's (`memory://`) is of no directory, and one open of it is of its own.
+  const directory = named.startsWith(FILE_URL) ? named.slice(FILE_URL.length) : named;
   const onDisk = !directory.includes('://');
   // PGlite makes its own directory, not the directories above it.
   if (onDisk) mkdirSync(path.dirname(directory), { recursive: true });
@@ -426,19 +430,22 @@ export async function reactiveDb<S extends Readonly<Record<string, unknown>>>(
   const follow = followDrizzle(schema, followed) as unknown as
     | DrizzleFollow<S>
     | DrizzleD1Follow<S>;
+  // Before anything is opened: a schema it refuses (a table named as the database's own methods are)
+  // leaves no connection, nor a directory held, which a corrected schema would find taken.
+  const db = database(ownInternals(follow).tables);
   if (!('channel' in follow)) {
     const published = publishedD1(name);
     const connected =
       published === undefined
         ? await inSqliteFile(schema, follow, LOG.keptMs)
         : await onPublishedD1(published, schema, follow);
-    const db = hostedDb(follow, connected.host, connected.store);
+    hostedDb(follow, connected.host, connected.store, db);
     return { db, orm: connected.orm } as unknown as ReactiveDb<S>;
   }
   const url = process.env['DATABASE_URL'];
   const connected =
     url === undefined ? await inProcess(schema, follow) : await onServer(url, schema, follow);
-  const db = hostedDb(follow, connected.host, connected.store);
+  hostedDb(follow, connected.host, connected.store, db);
   return { db, orm: connected.orm } as unknown as ReactiveDb<S>;
 }
 
