@@ -562,6 +562,43 @@ describe('the statements that end a transaction in a form its client does not re
   });
 });
 
+describe('an operation whose PGlite transaction aborted, and whose `COMMIT` PGlite rolled back', () => {
+  it(
+    'answers the refusal of a transaction PGlite rejects for it, of an error the code caught',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            aborted: async (): Promise<void> => {
+              await setup.orm.transaction(async (tx) => {
+                await tx.insert(tasks).values({ id: 't2', title: 'Undone' });
+                try {
+                  await tx.execute(raw`SELECT 1 / 0`);
+                } catch {
+                  // The transaction is aborted: PGlite's `COMMIT` of it is a `ROLLBACK`, which it rejects.
+                }
+              });
+            },
+          },
+        },
+        {},
+      );
+      const call = callOf('aborted');
+
+      const first = await rejection(engine.operate(session, call));
+      const again = await rejection(engine.operate(session, call));
+
+      expect(first).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      expect(again).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldByPglite(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('the statements that roll a whole transaction back', () => {
   it.each([['ROLLBACK'], ['abort;'], ['ROLLBACK WORK'], ['ROLLBACK AND CHAIN'], ['  rollback  ']])(
     'is rolled back by `%s`',
