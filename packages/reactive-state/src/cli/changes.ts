@@ -89,7 +89,7 @@ export function followChanges(
     // No compile reads the seed, which the authority's start alone runs.
     told(name === SEED ? 'start' : 'compile');
   });
-  if (existsSync(layout.appDir) && path.relative(layout.srcDir, layout.appDir).startsWith('..')) {
+  if (existsSync(layout.appDir) && !within(layout.srcDir, layout.appDir)) {
     follow(layout.appDir, true, () => {
       told('compile');
     });
@@ -108,9 +108,14 @@ export function followChanges(
   };
 }
 
-/** Whether `file` is under `directory`. */
+/**
+ * Whether `file` is `directory` or under it: not where the way from one to the other goes up a
+ * folder (`..` whole, not a name that begins with the two dots), nor where it is absolute, as it is
+ * between two drives of Windows.
+ */
 function within(directory: string, file: string): boolean {
-  return !path.relative(directory, file).startsWith('..');
+  const relative = path.relative(directory, file);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 /**
