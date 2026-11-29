@@ -131,6 +131,8 @@ class Running {
   #committed: number | null = null;
   /** Whether its record was made before a write of the application's own tables. */
   #marked = false;
+  /** Whether its record says it may have written them (`external`), as a resend is answered. */
+  #external = false;
   /** How many writes of the application's own tables it began that have not ended. */
   #writing = 0;
   /** Whether a write of the application's own tables ended landed, or of an outcome unknown. */
@@ -220,10 +222,10 @@ class Running {
    */
   #faulted(thrown: unknown): unknown {
     if (this.#committed !== null) {
-      // Its record says it committed, which a resend answers as unsettled: so is its first answer
-      // where a write of the application's own tables may have landed beside the commit. An
-      // operation that wrote none of them is answered as its fault, as before.
-      return this.#mayHaveWritten() ? unsettled(this.#committed) : thrown;
+      // Its record says it committed, which a resend answers as unsettled: so is its first answer,
+      // in the words of the record, where a write of the application's own tables may have landed
+      // beside the commit. An operation that wrote none of them is answered as its fault, as before.
+      return this.#mayHaveWritten() ? unsettled(this.#committed, this.#external) : thrown;
     }
     if (this.#marked) {
       if (this.#mayHaveWritten()) {
@@ -294,6 +296,7 @@ class Running {
         revision,
         sessionId: this.#session.id,
       });
+      this.#external = true;
     }
     this.#marked = true;
   }
@@ -399,6 +402,9 @@ class Running {
         },
       });
       this.#committed = event.revision;
+      // A record made before the commit says, as it settles into the commit's, that the
+      // application's own tables may have been written.
+      if (this.#marked) this.#external = true;
     });
     return result;
   }

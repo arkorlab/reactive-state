@@ -124,6 +124,41 @@ describe('an operation that wrote the application’s tables and committed the a
 
       expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
       expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
+      // What the record says is said the first time: it was made before the commit.
+      expect(messageOf(first)).toBe(messageOf(again));
+      expect(messageOf(first)).toContain("may have written the application's own tables");
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'is answered as unsettled in the words of its resend where it committed the authority’s first',
+    async () => {
+      const { declared, setup } = await setupOf();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            afterwards: async (): Promise<void> => {
+              await declared.transaction(async () => {
+                await declared.notes.insert({ body: 'noted' });
+              });
+              await setup.orm.insert(tasks).values({ id: 't2', title: 'Written' });
+              await wait(TIME.pastMs);
+            },
+          },
+        },
+        { database: declared, timeoutMs: TIME.timeoutMs },
+      );
+      const call = callOf('afterwards');
+
+      const first = await rejection(engine.operate(session, call));
+      const again = await rejection(engine.operate(session, call));
+
+      expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
+      expect(messageOf(first)).toBe(messageOf(again));
+      expect(messageOf(first)).toContain('committed at revision');
     },
     TEST_TIMEOUT_MS,
   );
