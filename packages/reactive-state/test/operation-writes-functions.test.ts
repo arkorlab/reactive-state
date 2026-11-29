@@ -182,6 +182,22 @@ async function bumped(setup: { readonly pg: unknown }): Promise<unknown> {
   return rows[0]?.n;
 }
 
+/** How many functions of `name` the database holds: one where a drop was rolled back. */
+async function functionsNamed(setup: { readonly pg: unknown }, name: string): Promise<unknown> {
+  const { pg } = setup as {
+    readonly pg: {
+      readonly query: (
+        statement: string,
+        values: string[],
+      ) => Promise<{ readonly rows: readonly { n: number }[] }>;
+    };
+  };
+  const { rows } = await pg.query('SELECT count(*)::int AS n FROM pg_proc WHERE proname = $1', [
+    name,
+  ]);
+  return rows[0]?.n;
+}
+
 /** An engine of the operations of `texts`, sent as `then` says, of a short time to answer in. */
 async function engineWith(
   setup: Opened,
@@ -597,7 +613,21 @@ describe.each(WAYS)(
           { timeoutMs: TIME.timeoutMs },
         );
 
-        await rejection(engine.operate(session, callOf('dropped')));
+        // The drop and the read ran, and the throw rolled them back: that is why it is rejected, not
+        // a drop or a read that failed, nor its time. A run cut short by a loaded machine is made again.
+        await vi.waitFor(
+          async () => {
+            const call = callOf('dropped', crypto.randomUUID());
+            const dropped = await rejection(engine.operate(session, call));
+
+            expect(dropped).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+            expect((dropped as Error).message).toContain('no room');
+          },
+          { interval: 50, timeout: PATIENT_MS },
+        );
+
+        await expect(functionsNamed(setup, 'bump')).resolves.toBe(1);
+
         const first = await rejection(engine.operate(session, callOf('later')));
         const again = await rejection(engine.operate(session, callOf('later')));
 
