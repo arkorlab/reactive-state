@@ -683,6 +683,71 @@ describe.each(['a PGlite', 'a pg.Pool'] as const)(
   },
 );
 
+describe('an operation whose PGlite transaction was rolled back by a text of the code’s own', () => {
+  it.each([['ROLLBACK'], ['abort;'], ['ROLLBACK WORK']])(
+    'answers a failure, not a refusal, of a write after `%s`, which no transaction holds, where the callback throws',
+    async (ending) => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            rolled: async (): Promise<void> => {
+              await setup.orm.transaction(async (tx) => {
+                await tx.insert(tasks).values({ id: 't2', title: 'Undone' });
+                await tx.execute(raw.raw(ending));
+                // The transaction is over: this autocommits, and no throw of the callback undoes it.
+                await tx.insert(tasks).values({ id: 't3', title: 'Kept' });
+                throw new Error('after the write');
+              });
+            },
+          },
+        },
+        {},
+      );
+      const call = callOf('rolled');
+
+      const first = await rejection(engine.operate(session, call));
+      const again = await rejection(engine.operate(session, call));
+
+      expect(first).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      expect(again).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldByPglite(setup.pg)).resolves.toStrictEqual(['t1', 't3']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'answers the refusal of what a transaction wrote before its own `ROLLBACK`, where nothing is written after it',
+    async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            rolled: async (): Promise<void> => {
+              await setup.orm.transaction(async (tx) => {
+                await tx.insert(tasks).values({ id: 't2', title: 'Undone' });
+                await tx.execute(raw`ROLLBACK`);
+                throw new Error('after the rollback');
+              });
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('rolled')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldByPglite(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('the statements that roll a whole transaction back', () => {
   it.each([['ROLLBACK'], ['abort;'], ['ROLLBACK WORK'], ['ROLLBACK AND CHAIN'], ['  rollback  ']])(
     'is rolled back by `%s`',

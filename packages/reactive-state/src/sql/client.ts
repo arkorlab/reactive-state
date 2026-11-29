@@ -12,7 +12,13 @@ import {
   refusedCall,
 } from './client-plans.ts';
 import { trackedPool } from './client-pool.ts';
-import { endsTransaction, rollsBack, sendingTo, TransactionWrites } from './client-writes.ts';
+import {
+  endsTransaction,
+  rollsBack,
+  rollsBackAlone,
+  sendingTo,
+  TransactionWrites,
+} from './client-writes.ts';
 import type { Followed } from './keys.ts';
 import { boundOf } from './serialized.ts';
 import { CALLS_ANY, volatileOf } from './volatility.ts';
@@ -96,9 +102,13 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
     // code's own committed it before (`COMMIT`, `END`), which no throw of the callback undoes.
     if (name === 'rollback') writes?.undone();
     if (writes !== undefined && opening === '' && typeof sql === 'string') {
-      // A transaction's options and savepoints end nothing, nor does a rollback to one.
-      if (rollsBack(sql)) writes.undone();
-      else if (endsTransaction(sql)) writes.endedUnseen();
+      // A transaction's options and savepoints end nothing, nor does a rollback to one. A rollback
+      // that opens no other leaves PGlite's callback with no transaction: what it writes after it
+      // autocommits, which no throw of the callback undoes.
+      if (rollsBack(sql)) {
+        writes.undone();
+        if (rollsBackAlone(sql)) writes.endedUnseen();
+      } else if (endsTransaction(sql)) writes.endedUnseen();
     }
     const run = () => sending(name, args, answered, writes);
     if (name === 'execProtocolRawSync') return plans.outsideContextNow(run);

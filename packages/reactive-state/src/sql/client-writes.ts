@@ -129,6 +129,19 @@ export function rollsBack(sql: string): boolean {
 }
 
 /**
+ * Whether `sql` is one statement that rolls the whole transaction back and opens none: `ROLLBACK` or
+ * `ABORT`, with `WORK` or `TRANSACTION` and a `;`, not with `AND CHAIN`, which opens the next as it
+ * ends this one. What follows it is no transaction's: it autocommits, whatever the code does after.
+ */
+export function rollsBackAlone(sql: string): boolean {
+  return (
+    UNDOES.test(sql) &&
+    rollsBack(sql) &&
+    [true, false].every((conforming) => !(readOf(sql, conforming)?.[0] ?? []).includes('chain'))
+  );
+}
+
+/**
  * Whether `answer` is a `pg` result of a command PostgreSQL ran as a `ROLLBACK`: the answer to the
  * `COMMIT` of an aborted transaction, which it rolls back and raises no error of.
  */
