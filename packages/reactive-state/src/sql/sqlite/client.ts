@@ -26,7 +26,7 @@ import {
   type TableSource,
 } from './sources.ts';
 import { TRACKED } from './tracked.ts';
-import { jsonTablesIn, type StatementText, textOf, unplannedRead } from './unplanned.ts';
+import { jsonTablesCalled, type StatementText, textOf, unplannedRead } from './unplanned.ts';
 import { holdsKind } from './values.ts';
 import { leadingWord, readsAlone, type Term } from './where.ts';
 import { refusalOf, writes } from './words.ts';
@@ -288,7 +288,7 @@ class SqlitePlans {
     // Each b-tree it opens is a followed table's, or a fault; a virtual table its words call not —
     // an FTS table, one inside a view — reads what no plan says.
     const tables = [...read.tables].map((name) => this.#declared(name));
-    const called = read.virtuals === 0 ? 0 : (scoped?.functions.length ?? jsonTablesIn(sql));
+    const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, scoped);
     if (read.virtuals > called) return this.#unplanned(sql, text);
     const columns = new Map(
       named.map((table, at) => [table, columnTypesOf(answers[at + PLAN_ANSWERS])]),
