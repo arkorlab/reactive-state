@@ -324,6 +324,9 @@ async function onServer<S extends Readonly<Record<string, unknown>>>(
   return {
     host: {
       alone: async (work) => {
+        // A server the package cannot follow is refused before anything of the application's is
+        // written to it: the migrations and the seed this runs come before `open`'s own check.
+        await checkServer(queryable);
         const held = await pool.connect();
         held.on('error', failed);
         try {

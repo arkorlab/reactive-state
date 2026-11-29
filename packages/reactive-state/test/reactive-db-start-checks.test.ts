@@ -2,6 +2,8 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { sql } from 'drizzle-orm';
 import { pgTable, text } from 'drizzle-orm/pg-core';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -50,6 +52,33 @@ describe('the database `reactiveDb` selects', () => {
 
       expect(existsSync(directory)).toBe(true);
       await expect(hostOf(db)?.close()).resolves.toBeUndefined();
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'is refused of a server it cannot follow before the migrations and the seed run on it',
+    async () => {
+      const pg = await PGlite.create();
+      const server = new PGLiteSocketServer({ db: pg, host: '127.0.0.1', port: 0 });
+      await server.start();
+      onTestFinished(async () => {
+        await server.stop();
+        await pg.close();
+      });
+      const port = server.getServerConn().split(':').at(-1) ?? '';
+      process.env['DATABASE_URL'] = `postgres://postgres@127.0.0.1:${port}/postgres`;
+      const compat = await import('../src/sql/compat.ts');
+      vi.spyOn(compat, 'checkServer').mockRejectedValue(new Error('This server is PostgreSQL 15.'));
+      const work = vi.fn().mockResolvedValue(undefined);
+      const { db } = await reactiveDb(schema);
+      onTestFinished(async () => {
+        await hostOf(db)?.close();
+      });
+
+      await expect(hostOf(db)?.alone(work)).rejects.toThrow('PostgreSQL 15');
+
+      expect(work).not.toHaveBeenCalled();
     },
     TEST_TIMEOUT_MS,
   );
