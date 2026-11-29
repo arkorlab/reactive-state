@@ -217,4 +217,27 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
     );
     expect(modules.targetOf('./wrapper2.ts', path.join(dir, 'entry.ts')).unsettled).toBeUndefined();
   });
+
+  it('reuses cached resolution results on repeated resolve calls without re-hitting the filesystem', () => {
+    const dir = path.join(tempDir, 'resolve-fs-cache');
+    mkdirSync(dir, { recursive: true });
+    const entry = path.join(dir, 'entry.ts');
+    const target = path.join(dir, 'target.ts');
+    const missing = path.join(dir, 'missing.ts');
+    writeFileSync(target, 'export const value = 1;\n', 'utf8');
+
+    using modules = new Modules(api, dir);
+
+    const firstResolved = modules.resolve('./target.ts', entry);
+    const firstMissing = modules.resolve('./missing.ts', entry);
+
+    rmSync(target, { force: true });
+    writeFileSync(missing, 'export const value = 2;\n', 'utf8');
+
+    expect(firstResolved).toBeDefined();
+    expect(firstMissing).toBeUndefined();
+    expect(modules.resolve('./target.ts', entry)).toBe(firstResolved);
+    expect(modules.resolve('./missing.ts', entry)).toBeUndefined();
+    expect(modules.resolutions()).toHaveLength(2);
+  });
 });
