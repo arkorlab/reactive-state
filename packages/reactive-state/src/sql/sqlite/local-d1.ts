@@ -179,7 +179,9 @@ function boundOf(value: unknown): SQLInputValue {
   if (typeof value === 'number') return carried(value);
   if (typeof value === 'boolean') return value ? 1 : 0;
   if (Array.isArray(value) && value.every((byte) => isByte(byte))) return Uint8Array.from(value);
-  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  // Copied as it is bound, as D1 does (`Array.from(new Uint8Array(buffer))`): a view of it would store
+  // what the caller writes into the buffer before the statement runs.
+  if (value instanceof ArrayBuffer) return Uint8Array.from(new Uint8Array(value));
   if (ArrayBuffer.isView(value)) {
     // Of a `DataView`, none: it has no elements to list.
     return Uint8Array.from(value as unknown as ArrayLike<number>);
