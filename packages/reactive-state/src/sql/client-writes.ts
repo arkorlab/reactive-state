@@ -1,4 +1,9 @@
-import { beganWrite, type ExternalWriteEnd, sentAsWrite, writesTold } from '../server/context.ts';
+import {
+  beganWrite,
+  type ExternalWriteEnd,
+  operationUnderway,
+  sentAsWrite,
+} from '../server/context.ts';
 import { callbackOf, rejection } from './client-objects.ts';
 import { codeOf, OWN } from './client-plans.ts';
 import { sqlTokens } from './lex.ts';
@@ -274,12 +279,49 @@ function answersAtOnce(name: string, args: readonly unknown[]): boolean {
 }
 
 /**
+ * What keeps the statements a server operation sends on one connection, outside a transaction, in
+ * the order it sent them where one waits: for the set of volatile functions to be asked, or for the
+ * statement before it. The one that waits is held back, and each that follows is sent after it.
+ */
+class Ordered {
+  /** The turn of the last statement held back, by operation: its statement is sent once it ends. */
+  readonly #turns = new WeakMap<WeakKey, Promise<undefined>>();
+
+  /** Whether a statement of `operation` is held back, which the next one is sent after. */
+  held(operation: WeakKey): boolean {
+    return this.#turns.has(operation);
+  }
+
+  /** `send`, once the statement held back before it is sent and `known` says how it is sent. */
+  async next(
+    operation: WeakKey,
+    known: boolean | Promise<boolean>,
+    send: (calls: boolean) => unknown,
+  ): Promise<unknown> {
+    const before = this.#turns.get(operation);
+    const { promise: turn, resolve } = Promise.withResolvers<undefined>();
+    this.#turns.set(operation, turn);
+    let sent: unknown;
+    try {
+      if (before !== undefined) await before;
+      sent = send(await known);
+    } finally {
+      // Its turn ends as the statement is sent, not as it is answered: the next goes behind it.
+      resolve(undefined);
+      if (this.#turns.get(operation) === turn) this.#turns.delete(operation);
+    }
+    return sent;
+  }
+}
+
+/**
  * What sends a call of `name` with `args` of a connection's — `run` — as the server operation under
  * way sends it: what it runs that may write told to it first — of a transaction under way, to
  * `writes`, which ends it as the transaction ends — and a read that `volatile` says may call a
  * function that writes, as one that writes. A statement outside a transaction that calls a
- * function waits for the set of them to be asked; one in a transaction, or that cannot wait, is
- * told as a write if it calls any until it is. A method that runs no statement runs as it is.
+ * function waits for the set of them to be asked, and the operation's statements after it are sent
+ * after it; one in a transaction, or that cannot wait, is told as a write if it calls any until it
+ * is. A method that runs no statement runs as it is.
  */
 export function sendingTo(
   volatile: Volatile | undefined,
@@ -289,6 +331,7 @@ export function sendingTo(
   run: () => unknown,
   writes?: TransactionWrites,
 ) => unknown {
+  const ordered = new Ordered();
   return (name, args, run, writes) => {
     if (typeof name !== 'string' || SENDS.every((form) => !form.test(name))) return run();
     const text = name === 'sql' ? undefined : textOf(args[0]);
@@ -312,16 +355,20 @@ export function sendingTo(
       const whole = sql !== undefined && soleStatement(sql) && !runsCode(sql);
       return sentAsWrite(shown, run, (error) => whole && refusedByPostgres(error), answer);
     };
-    if (sql === undefined || volatile === undefined || !readsOnly(sql) || !writesTold()) {
-      return send(false);
-    }
+    const operation = operationUnderway();
+    if (operation === undefined) return send(false);
     // A statement of a transaction goes as it is called, whatever the set is yet: one that waited
     // would be sent after what the code sends next, a rollback, and run outside the transaction;
     // and the set may be asked of a connection that cannot answer until the transaction ends.
-    const calls = volatile.calls(sql, writes === undefined && !answersAtOnce(name, args));
-    if (typeof calls === 'boolean') return send(calls);
-    const sentOnceKnown = async (): Promise<unknown> => send(await calls);
-    return sentOnceKnown();
+    const inOrder = writes === undefined && !answersAtOnce(name, args);
+    const calls =
+      sql !== undefined && volatile !== undefined && readsOnly(sql)
+        ? volatile.calls(sql, inOrder)
+        : false;
+    // Sent in the order it was called in: behind a statement of the operation held back, and held
+    // back itself where it waits for the set.
+    if (typeof calls === 'boolean' && !(inOrder && ordered.held(operation))) return send(calls);
+    return ordered.next(operation, calls, send);
   };
 }
 
