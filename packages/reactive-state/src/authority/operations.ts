@@ -7,7 +7,7 @@ import {
   HTTP_UNPROCESSABLE,
 } from '../status.ts';
 import { digest } from './canonical.ts';
-import { AuthorityError, isAuthorityError, messageOf, refusal } from './errors.ts';
+import { AuthorityError, isAuthorityError, messageOf, refusal, signInFirst } from './errors.ts';
 import {
   Call,
   operationEvaluation,
@@ -141,6 +141,8 @@ export class Running {
   readonly #call: OperationCall;
   readonly #fingerprint: string;
   readonly #timer: Call;
+  /** Whether the run holds the authority's queue while its code runs, which holds back a logout. */
+  readonly #queued: boolean;
   #transacted = false;
   /** The revision its transaction committed at; `null` until one did. */
   #committed: number | null = null;
@@ -184,6 +186,7 @@ export class Running {
     this.#session = session;
     this.#call = call;
     this.#fingerprint = fingerprintOf(call);
+    this.#queued = queued;
     this.#timer = new Call(
       `The server operation ${call.module}#${call.name}`,
       core.timeoutMs,
@@ -374,7 +377,7 @@ export class Running {
    * the application's own: before the first, its record is made, which a resend finds — and the
    * operation runs no more — and how each ends says what its answer may be. An attempt whose answer
    * is a fault's, or of an outcome unknown, sends no more of them; one whose answer was kept sends
-   * them as before.
+   * them as before. A run apart from the queue sends none once its session was ended (`#revoked`).
    */
   #externalWrite(sql: string): (ended: ExternalWriteEnd) => void {
     if (this.#settled === 'kept') {
@@ -387,6 +390,12 @@ export class Running {
       throw new Error(
         `The server operation ${this.#call.module}#${this.#call.name} has an outcome other than its code's, and sends no more statements: ${sql.slice(0, SHOWN_STATEMENT)}`,
       );
+    }
+    // Apart from the queue a logout completes while the code awaits: what its session's end leaves
+    // of the run is what was sent before it. The refusal is the call's outcome, whatever the code
+    // does with it.
+    if (!this.#queued && this.#revoked()) {
+      throw this.#timer.faulted(signInFirst());
     }
     if (!this.#marked) {
       try {
@@ -549,6 +558,19 @@ export class Running {
   #lasting(): boolean {
     const { id, key } = this.#session;
     return key !== undefined || this.#core.db.session(id) !== undefined;
+  }
+
+  /**
+   * Whether the session was ended since the run began — a demo session's row gone, an asserted
+   * session's key ended: its expiry is no end, a call that began while it lasted runs on — which
+   * the queue's order spared a run that held it, whose logout waited behind it.
+   */
+  #revoked(): boolean {
+    const { id, key } = this.#session;
+    const { clock, db } = this.#core;
+    if (key === undefined) return db.session(id) === undefined;
+    const until = db.endedUntil(key);
+    return until !== undefined && until > clock();
   }
 
   /** Where it is asked: whether the answer is kept, which a session that was ended forgoes. */
