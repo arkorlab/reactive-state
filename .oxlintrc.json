@@ -19,7 +19,7 @@
     "examples/*/.reactive/**",
     "examples/*/{app,src/app}/api/reactive-state/**",
     "fixtures/next-project-todo/**",
-    "packages/reactive-state/.reactive-state-compiler-*/**",
+    "packages/reactive-state/.reactive-state-*/**",
     "packages/reactive-state/.operation-stub-types-*/**",
     "examples/drizzle/src/{actions,reactive}/**",
     "examples/drizzle/src/{db,permissions,schema}.ts"

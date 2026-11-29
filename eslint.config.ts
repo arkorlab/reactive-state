@@ -113,7 +113,7 @@ export default defineConfig([
     // The application the package's tests compile, kept byte for byte, since that it compiles as
     // written is the point.
     'fixtures/next-project-todo/**',
-    'packages/reactive-state/.reactive-state-compiler-*/**',
+    'packages/reactive-state/.reactive-state-*/**',
     'packages/reactive-state/.operation-stub-types-*/**',
     // An application as a developer writes it with Drizzle, which is what the example shows: its
     // frame — pages, scripts — is linted as usual.
