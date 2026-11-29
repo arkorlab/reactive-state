@@ -64,6 +64,14 @@ export function sessionText(statement: unknown): string | undefined {
 }
 
 /**
+ * Keeps `text` as the text of `statement`, D1's own, which the tracked binding made: a session is
+ * given it to run in a batch, and is told by the texts of the statements it is given.
+ */
+export function keepText(statement: WeakKey, text: string): void {
+  TEXTS.set(statement, text);
+}
+
+/**
  * `send`, which runs the statements of `texts` — one, or a batch's — as the server operation under
  * way sends them: told to it first where one may write. `whole`: whether what D1 refused of them
  * left all of them unwritten.

@@ -15,7 +15,7 @@ import {
   wheresTogether,
 } from './reads.ts';
 import { type StatementRead, statementRead } from './scopes.ts';
-import { READS_ONLY, sentBy, sentToD1, sessionText } from './sent.ts';
+import { keepText, READS_ONLY, sentBy, sentToD1, sessionText } from './sent.ts';
 import {
   COLLATED,
   type ColumnTypes,
@@ -565,7 +565,10 @@ function sessionOwn(value: unknown): unknown {
 function ownStatement(statement: unknown): unknown {
   const prepared =
     typeof statement === 'object' && statement !== null ? PREPARED.get(statement) : undefined;
-  return prepared === undefined ? sessionOwn(statement) : prepared.statement;
+  if (prepared === undefined) return sessionOwn(statement);
+  // A session told by the texts of a batch's statements is given D1's own: it keeps this one's.
+  keepText(prepared.statement, prepared.sql);
+  return prepared.statement;
 }
 
 /** `value` as D1's own, or each of a list of them, as a batch is given them. */

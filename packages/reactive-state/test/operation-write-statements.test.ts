@@ -12,6 +12,7 @@ import {
   sentToPostgres,
   TransactionWrites,
 } from '../src/sql/client-writes.ts';
+import { type D1Binding, trackedD1 } from '../src/sql/sqlite/client.ts';
 import {
   readsOnly as readsOnlyInD1,
   refusedByD1,
@@ -475,5 +476,53 @@ describe('what an operation is told of its statements', () => {
       expect(threw).toBe(true);
       expect(String(thrown)).toContain('sends no more statements');
     });
+  });
+});
+
+/** A statement of D1's of no database: it answers `answer` where it runs, and binds to itself. */
+function statementOf(answer: () => Promise<unknown>) {
+  const statement = {
+    all: answer,
+    bind: () => statement,
+    first: answer,
+    raw: answer,
+    run: answer,
+  };
+  return statement;
+}
+
+/** A binding of no database, whose session's batch answers `answer`, and the binding tracked. */
+function bindingOf(answer: () => Promise<unknown>) {
+  const session = {
+    batch: answer,
+    prepare: () => statementOf(answer),
+  };
+  const binding = {
+    batch: answer,
+    prepare: () => statementOf(answer),
+    withSession: () => session,
+  };
+  return trackedD1(
+    binding as unknown as D1Binding & { withSession: (bookmark: string) => D1Binding },
+    { byName: new Map() } as never,
+  );
+}
+
+describe('what a batch of a D1 session tells the operation', () => {
+  it.each([
+    [['select "id" from "tasks"', 'select count(*) from "tasks"'], []],
+    [['select "id" from "tasks"', 'insert into "tasks" values (?)'], ['none']],
+  ])('is told of a session’s batch of %j that it ended %j of a refusal', async (texts, ended) => {
+    const { told, within } = operation();
+    const tracked = bindingOf(() => Promise.reject(d1Error(UNIQUE)));
+
+    await settled(
+      within(() => {
+        const statements = texts.map((text) => tracked.prepare(text));
+        return tracked.withSession('first-primary').batch(statements);
+      }),
+    );
+
+    expect(told.map((each) => each.ended)).toStrictEqual(ended);
   });
 });
