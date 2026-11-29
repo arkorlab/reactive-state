@@ -599,6 +599,14 @@ describe('an operation whose PGlite transaction aborted, and whose `COMMIT` PGli
   );
 });
 
+/** The ids of the tasks the database holds, through the client the way of the test reads with. */
+async function heldThrough(
+  way: 'a PGlite' | 'a pg.Pool',
+  setup: { readonly pg: unknown },
+): Promise<readonly unknown[]> {
+  return way === 'a PGlite' ? heldByPglite(setup.pg as PGlite) : heldIds(setup.pg as Client);
+}
+
 describe.each(['a PGlite', 'a pg.Pool'] as const)(
   'an operation whose nested transaction released its savepoint, and whose outer transaction rolled back, through %s',
   (way) => {
@@ -606,11 +614,8 @@ describe.each(['a PGlite', 'a pg.Pool'] as const)(
       'answers the refusal of what the inner one wrote, to the call and to its resend',
       async () => {
         const setup = way === 'a PGlite' ? await openedWith(schema, DDL) : await pooled();
-        const held = async () => {
-          return way === 'a PGlite'
-            ? heldByPglite(setup.pg as PGlite)
-            : heldIds(setup.pg as unknown as Client);
-        };
+        // What the outer transaction saw once the inner one had released its savepoint.
+        const seen: unknown[] = [];
         const { engine, session } = await engineOf(
           setup,
           (_props, $) => $.h('p', null, 'shown'),
@@ -621,6 +626,8 @@ describe.each(['a PGlite', 'a pg.Pool'] as const)(
                   await tx.transaction(async (inner) => {
                     await inner.insert(tasks).values({ id: 't2', title: 'Inner' });
                   });
+                  const rows = await tx.select({ id: tasks.id }).from(tasks).orderBy(tasks.id);
+                  seen.push(...rows.map((row) => row.id));
                   throw new Error('the outer one fails');
                 });
               },
@@ -633,9 +640,12 @@ describe.each(['a PGlite', 'a pg.Pool'] as const)(
         const first = await rejection(engine.operate(session, call));
         const again = await rejection(engine.operate(session, call));
 
+        // The inner insert ran and was released, and the outer transaction's own throw rolled it back.
+        expect(seen).toStrictEqual(['t1', 't2']);
         expect(first).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+        expect((first as Error).message).toContain('the outer one fails');
         expect(again).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
-        await expect(held()).resolves.toStrictEqual(['t1']);
+        await expect(heldThrough(way, setup)).resolves.toStrictEqual(['t1']);
       },
       TEST_TIMEOUT_MS,
     );
@@ -665,6 +675,8 @@ describe.each(['a PGlite', 'a pg.Pool'] as const)(
         const answer = await rejection(engine.operate(session, callOf('committed')));
 
         expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+        expect((answer as Error).message).toContain('after the commit');
+        await expect(heldThrough(way, setup)).resolves.toStrictEqual(['t1', 't2']);
       },
       TEST_TIMEOUT_MS,
     );
