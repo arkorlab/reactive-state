@@ -48,6 +48,64 @@ export function textOf(first: unknown): unknown {
   return typeof first === 'object' && first !== null ? Reflect.get(first, 'text') : first;
 }
 
+/** What PGlite's template helpers make of a fragment: a part is spliced as it is, a container is nested. */
+interface Fragment {
+  readonly _templateType?: unknown;
+  readonly str?: unknown;
+  readonly strings?: unknown;
+  readonly values?: unknown;
+}
+
+/** The text one value of a template stands for: a part its own, a container its expansion, else `$n`. */
+function valueText(value: unknown, parameters: { count: number }): string | undefined {
+  const fragment: Fragment | undefined =
+    typeof value === 'object' && value !== null ? value : undefined;
+  if (fragment?._templateType === 'part') {
+    return typeof fragment.str === 'string' ? fragment.str : undefined;
+  }
+  if (fragment?._templateType === 'container') {
+    return expandedText(fragment.strings, fragment.values, parameters);
+  }
+  parameters.count += 1;
+  return `$${String(parameters.count)}`;
+}
+
+/**
+ * The text of `strings` and the `values` that stand between them, as PGlite makes it: a value that
+ * is a part (`raw`, `identifier`) is its own text, one that is a container (a nested `sql`) is its
+ * strings and values in turn, and any other is a parameter, `$n` in the order they go. None where a
+ * fragment is not one of the shapes the helpers make.
+ */
+function expandedText(
+  strings: unknown,
+  values: unknown,
+  parameters: { count: number },
+): string | undefined {
+  if (!Array.isArray(strings) || !Array.isArray(values)) return undefined;
+  let text = '';
+  for (const [at, part] of (strings as readonly unknown[]).entries()) {
+    if (typeof part !== 'string') return undefined;
+    text += part;
+    if (at < values.length) {
+      const stands = valueText((values as readonly unknown[])[at], parameters);
+      if (stands === undefined) return undefined;
+      text += stands;
+    }
+  }
+  return text;
+}
+
+/**
+ * The text of a call of `sql` with a template: its strings with `$n` where each value stands, as
+ * PGlite sends it, nested fragments (`sql`, `raw`, `identifier` of its template helpers) expanded
+ * into it, which a text of any other call reads as it is. None of a call that is no template, or
+ * whose fragment is of a shape not known. The values never enter the text.
+ */
+export function templateText(args: readonly unknown[]): string | undefined {
+  const [strings, ...values] = args;
+  return expandedText(strings, values, { count: 0 });
+}
+
 /** The statements of `tokens`, a text's, past their `;`s: those of no token left out. */
 function statementsOf(tokens: readonly string[]): readonly (readonly string[])[] {
   const statements: string[][] = [[]];
@@ -314,7 +372,7 @@ export function sendingTo(
 ) => unknown {
   return (name, args, run, writes) => {
     if (typeof name !== 'string' || SENDS.every((form) => !form.test(name))) return run();
-    const text = name === 'sql' ? undefined : textOf(args[0]);
+    const text = name === 'sql' ? templateText(args) : textOf(args[0]);
     const sql = typeof text === 'string' ? text : undefined;
     // A transaction's own statement — its options, a savepoint, its rollback — writes nothing.
     const own = sql !== undefined && (OWN.some((form) => form.test(sql)) || undoes(sql));

@@ -353,7 +353,7 @@ describe('what an operation is told of its statements', () => {
     ]);
   });
 
-  it('is told of what runs no text of its own, as a write', async () => {
+  it('is told of a template by the text its strings make, and of what runs no text of its own, as a write', async () => {
     const { told, within } = operation();
 
     await within(() =>
@@ -364,7 +364,7 @@ describe('what an operation is told of its statements', () => {
     );
 
     expect(told).toStrictEqual([
-      { ended: 'landed', sql: '(sql)' },
+      { ended: 'landed', sql: 'insert $1' },
       { ended: 'landed', sql: '(execProtocol)' },
     ]);
   });
