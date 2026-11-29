@@ -77,6 +77,32 @@ describe.skipIf(SERVER_URL === undefined)(
     );
 
     it(
+      'are seen by the name the server keeps, which it cuts to 63 bytes of the one a text spells',
+      async () => {
+        const long = `${'f'.repeat(40)}_${'x'.repeat(40)}`;
+        const wide = 'あ'.repeat(30);
+        const { owner } = await databaseOf(`
+          CREATE FUNCTION ${long}() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+          CREATE FUNCTION "${wide}"() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+          CREATE FUNCTION calm() RETURNS int LANGUAGE sql STABLE AS $$ SELECT 1 $$;
+        `);
+        const plans = { generation: () => 0 } as unknown as Plans;
+        const volatile = volatileOf(plans, owner);
+        await vi.waitFor(
+          () => {
+            expect(volatile.calls('select calm()')).toBe(false);
+          },
+          { interval: 50, timeout: SERVER_TIMEOUT_MS },
+        );
+
+        expect(volatile.calls(`select ${long}()`)).toBe(true);
+        expect(volatile.calls(`select "${wide}"()`)).toBe(true);
+        expect(volatile.calls('select calm()')).toBe(false);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
       'are seen where a word of the syntax names one: quoted, or qualified, or no word the server reserves',
       async () => {
         const { owner } = await databaseOf(WORDS_DDL);

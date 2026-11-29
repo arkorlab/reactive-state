@@ -15,7 +15,8 @@ import { identifierOf, sqlTokens } from './lex.ts';
  * What a text names is read from its tokens: a word, quoted or not, that a `(` follows. A word that
  * only stands where a function might asks nothing: a keyword PostgreSQL reserves, or will not take
  * for a function (`IN (`, `VALUES (`, `EXISTS (`, `COALESCE (`), one after a `)` (`OVER (`) or after
- * `AS` or `::` (an alias, a type). A quoted name, or one after a `.`, is a name whatever it spells.
+ * `AS` or `::` (an alias, a type). A quoted name, or one after a `.`, is a name whatever it spells;
+ * one longer than PostgreSQL keeps (63 bytes) may be any.
  * What a function's name is not (an operator, a cast, a view, a rule, a trigger) is not seen, and a function of the same
  * name as a volatile one, in another schema or of other arguments, is taken for it, which is the
  * safe side. A function made after the set was asked is seen where the generation moves.
@@ -34,6 +35,21 @@ const VOLATILE_FUNCTIONS = `SELECT DISTINCT p.proname AS name FROM pg_catalog.pg
 
 /** What stands for a name no reading gives, of a function named by Unicode escapes. */
 const UNKNOWN = '\0';
+/**
+ * The most bytes of UTF-8 a name has in PostgreSQL (`NAMEDATALEN` less one): it cuts a longer one,
+ * quoted or not, so the catalog holds a function by the cut name, and the text's is another.
+ */
+const NAME_BYTES = 63;
+/** The bytes of a name. */
+const ENCODER = new TextEncoder();
+
+/** The most bytes of UTF-8 a unit of a name takes. */
+const UNIT_BYTES = 3;
+
+/** Whether `name` is longer than PostgreSQL keeps one: below a third of it in units, it is not. */
+function overlong(name: string): boolean {
+  return name.length > NAME_BYTES / UNIT_BYTES && ENCODER.encode(name).length > NAME_BYTES;
+}
 
 /**
  * The words that stand before a parenthesis without a call, which no function is named by unquoted:
@@ -92,15 +108,23 @@ export interface Volatile {
  */
 export const CALLS_ANY: Volatile = { calls: (sql) => namesCalled(sql).size > 0 };
 
+/** The name the word at `at` of `tokens` calls, which a `(` follows: none where it stands for syntax. */
+function calledAt(tokens: readonly string[], at: number): string | undefined {
+  const token = tokens[at];
+  if (tokens[at + 1] !== '(' || standsForSyntax(tokens, at)) return undefined;
+  const name = token === '`' ? UNKNOWN : identifierOf(token);
+  // A name PostgreSQL cuts is known by the cut one: it may be any of the catalog's.
+  return name !== undefined && overlong(name) ? UNKNOWN : name;
+}
+
 /** The names `sql` calls: each word, quoted or not, that a `(` follows, by both readings of its strings. */
 export function namesCalled(sql: string): ReadonlySet<string> {
   const names = new Set<string>();
   for (const conforming of [true, false]) {
     const tokens = sqlTokens(sql, conforming);
     if (tokens === undefined) continue;
-    for (const [at, token] of tokens.entries()) {
-      if (tokens[at + 1] !== '(' || standsForSyntax(tokens, at)) continue;
-      const name = token === '`' ? UNKNOWN : identifierOf(token);
+    for (let at = 0; at < tokens.length; at += 1) {
+      const name = calledAt(tokens, at);
       if (name !== undefined) names.add(name);
     }
   }

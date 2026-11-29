@@ -34,6 +34,27 @@ describe('the names a text calls', () => {
   });
 
   it.each([
+    ['a name of the longest PostgreSQL keeps', `select ${'a'.repeat(63)}()`, ['a'.repeat(63)]],
+    ['a name of one byte more', `select ${'a'.repeat(64)}()`, ['\0']],
+    ['a quoted name of one byte more', `select "${'a'.repeat(64)}"()`, ['\0']],
+    ['a name of 21 letters of three bytes', `select ${'あ'.repeat(21)}()`, ['あ'.repeat(21)]],
+    ['a name of 22 letters of three bytes', `select ${'あ'.repeat(22)}()`, ['\0']],
+    ['a name of 16 letters of four bytes', `select "${'😀'.repeat(16)}"()`, ['\0']],
+    ['a name of 15 letters of four bytes', `select "${'😀'.repeat(15)}"()`, ['😀'.repeat(15)]],
+  ])('reads %s', (_what, statement, names) => {
+    expect([...namesCalled(statement)]).toStrictEqual(names);
+  });
+
+  it('takes a name PostgreSQL cuts for any that the catalog holds, and for none where it holds none', async () => {
+    const cut = `select ${'a'.repeat(70)}()`;
+    const some = clientAt(() => answer('a'.repeat(63)));
+    const none = clientAt(() => answer());
+
+    await expect(knownOf(some.volatile, cut)).resolves.toBe(true);
+    await expect(knownOf(none.volatile, cut)).resolves.toBe(false);
+  });
+
+  it.each([
     'select * from tasks where id in (1, 2) and title not in (select title from tasks)',
     'select * from tasks where id = any ($1) or id = some (array[1]) or id <> all ($2)',
     'select exists (select 1), not exists (select 2), array(select 1), row(1, 2), (1, 2) in ((1, 2))',
