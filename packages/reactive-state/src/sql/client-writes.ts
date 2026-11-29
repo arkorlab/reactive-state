@@ -277,7 +277,9 @@ function answersAtOnce(name: string, args: readonly unknown[]): boolean {
  * What sends a call of `name` with `args` of a connection's — `run` — as the server operation under
  * way sends it: what it runs that may write told to it first — of a transaction under way, to
  * `writes`, which ends it as the transaction ends — and a read that `volatile` says may call a
- * function that writes, as one that writes. A method that runs no statement runs as it is.
+ * function that writes, as one that writes. A statement outside a transaction that calls a
+ * function waits for the set of them to be asked; one in a transaction, or that cannot wait, is
+ * told as a write if it calls any until it is. A method that runs no statement runs as it is.
  */
 export function sendingTo(
   volatile: Volatile | undefined,
@@ -313,7 +315,10 @@ export function sendingTo(
     if (sql === undefined || volatile === undefined || !readsOnly(sql) || !writesTold()) {
       return send(false);
     }
-    const calls = volatile.calls(sql, !answersAtOnce(name, args));
+    // A statement of a transaction goes as it is called, whatever the set is yet: one that waited
+    // would be sent after what the code sends next, a rollback, and run outside the transaction;
+    // and the set may be asked of a connection that cannot answer until the transaction ends.
+    const calls = volatile.calls(sql, writes === undefined && !answersAtOnce(name, args));
     if (typeof calls === 'boolean') return send(calls);
     const sentOnceKnown = async (): Promise<unknown> => send(await calls);
     return sentOnceKnown();
