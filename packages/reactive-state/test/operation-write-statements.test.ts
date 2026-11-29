@@ -13,8 +13,8 @@ import {
   sentToPostgres,
   TransactionWrites,
 } from '../src/sql/client-writes.ts';
-import { logTrigger } from '../src/sql/sqlite/installed.ts';
 import { type D1Binding, trackedD1 } from '../src/sql/sqlite/client.ts';
+import { logTrigger } from '../src/sql/sqlite/installed.ts';
 import {
   readsOnly as readsOnlyInD1,
   refusedByD1,
