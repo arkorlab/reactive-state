@@ -137,6 +137,8 @@ class Running {
   #wrote = false;
   /** What became of its answer: kept for a resend, or answered as of an outcome unknown. */
   #settled: 'abandoned' | 'kept' | undefined;
+  /** Whether the answer that was kept is a refusal, which says no write of it happened. */
+  #refusalKept = false;
 
   constructor(core: Core, session: Session, call: OperationCall, fingerprint: string) {
     this.#core = core;
@@ -239,15 +241,17 @@ class Running {
    * the application's own: before the first, its record is made, which a resend finds — and the
    * operation runs no more — and how each ends says what its answer may be. An attempt whose answer
    * is a fault's, or of an outcome unknown, sends no more of them; one whose answer was kept sends
-   * them as before.
+   * them as before, but for one whose answer is a refusal.
    */
   #externalWrite(sql: string): (ended: ExternalWriteEnd) => void {
-    if (this.#settled === 'kept') {
+    if (this.#settled === 'kept' && !this.#refusalKept) {
       return () => {
         // Its answer is kept: a resend answers that, whatever this statement does.
       };
     }
-    if (this.#settled === 'abandoned' || this.#timer.fault !== undefined) {
+    // A refusal that was kept says nothing was written: a statement that begins after it, of code
+    // that did not wait for it, would make the refusal untrue.
+    if (this.#settled !== undefined || this.#timer.fault !== undefined) {
       throw new Error(
         `The server operation ${this.#call.module}#${this.#call.name} has an outcome other than its code's, and sends no more statements: ${sql.slice(0, SHOWN_STATEMENT)}`,
       );
@@ -320,6 +324,7 @@ class Running {
       db.settleOperation(sessionId, operationId, JSON.stringify(outcome));
     }
     this.#settled = 'kept';
+    this.#refusalKept = 'refusal' in outcome;
   }
 
   /**

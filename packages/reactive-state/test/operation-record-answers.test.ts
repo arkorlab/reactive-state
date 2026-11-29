@@ -23,6 +23,8 @@ const BUILD = 'b_drizzle';
 const MODULE = 'actions/answers';
 /** How long a call may run in a test of its time, and how long one waits that runs past it. */
 const TIME = { pastMs: 600, timeoutMs: 200 } as const;
+/** How long a statement the code did not wait for is let to begin. */
+const LATE_MS = 100;
 /** Each test makes a PGlite of its own, as long as a second and more under load. */
 const TEST_TIMEOUT_MS = 30_000;
 
@@ -48,9 +50,32 @@ function callOf(name: string): OperationCall {
   return { args: [], build: BUILD, module: MODULE, name, operationId: crypto.randomUUID() };
 }
 
+/** The ids of the tasks the database holds, in order. */
+async function heldIds(pg: {
+  readonly query: (sql: string) => Promise<{ readonly rows: readonly unknown[] }>;
+}): Promise<readonly unknown[]> {
+  const { rows } = await pg.query('SELECT id FROM tasks ORDER BY id');
+  return rows.map((row) => (row as { readonly id: unknown }).id);
+}
+
 /** What the message of `error` is, of an error or none. */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** What `error` says, with what caused it: Drizzle's error of a query holds the one it was refused with. */
+function said(error: unknown): string {
+  return error instanceof Error ? `${error.message} ${String(error.cause)}` : String(error);
+}
+
+/** What `insert` does `LATE_MS` on, of code that did not wait for it: what it is refused with is noted. */
+async function later(insert: () => Promise<unknown>, noted: { error?: unknown }): Promise<void> {
+  await wait(LATE_MS);
+  try {
+    await insert();
+  } catch (error) {
+    noted.error = error;
+  }
 }
 
 /** A database of the tables a PGlite holds and a table of the authority's own. */
@@ -121,6 +146,44 @@ describe('an operation that wrote the application’s tables and committed the a
 
       expect(messageOf(first)).toContain('did not settle');
       expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+describe('an operation whose refusal was kept before a statement of it ran', () => {
+  it(
+    'lets that statement through no more, and answers the refusal to a resend',
+    async () => {
+      const { declared, setup } = await setupOf();
+      const late: { error?: unknown; done?: Promise<void> } = {};
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            hurried: (): Promise<void> => {
+              // Not awaited: it begins after the operation has answered.
+              late.done = later(
+                async () => setup.orm.insert(tasks).values({ id: 't2', title: 'Late' }),
+                late,
+              );
+              return Promise.reject(new Error('no room'));
+            },
+          },
+        },
+        { database: declared, timeoutMs: TIME.timeoutMs },
+      );
+      const call = callOf('hurried');
+
+      const first = await rejection(engine.operate(session, call));
+      await late.done;
+      const again = await rejection(engine.operate(session, call));
+
+      expect(first).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      expect(said(late.error)).toContain('sends no more statements');
+      expect(again).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1']);
     },
     TEST_TIMEOUT_MS,
   );
