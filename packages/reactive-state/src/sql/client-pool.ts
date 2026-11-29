@@ -20,6 +20,7 @@ import {
 import {
   answersRollback,
   endsTransaction,
+  rollsBackAlone,
   sendingTo,
   sentToPostgres,
   textOf,
@@ -62,7 +63,7 @@ import { CALLS_ANY, volatileOf } from './volatility.ts';
  */
 
 /** What opens a checked-out connection's transaction, and ends it, in the forms Drizzle writes. */
-const BEGIN = /^\s*begin(?:\s+[a-z]+)*\s*$/iu;
+const BEGIN = /^\s*begin(?:\s+[a-z]+)*\s*(?:;\s*)?$/iu;
 const COMMIT = /^\s*commit\s*$/iu;
 const ROLLBACK = /^\s*rollback\s*$/iu;
 /** What a checked-out connection's transaction runs of its own: what opens and ends it, too. */
@@ -317,12 +318,14 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
    */
   const transacted = (statement: Statement): unknown => {
     const run = () => called(connection, 'query', statement.run);
-    if (BEGIN.test(statement.text)) {
-      // A transaction whose end went unseen (`END`, `COMMIT AND CHAIN`) may have written.
+    // A `BEGIN` sent in a transaction that may be open is a warning of PostgreSQL's, which keeps the
+    // transaction: its writes stay together. One after an end that went unseen (`END`, `COMMIT AND
+    // CHAIN`) opens another, and what the first wrote may have landed.
+    if (BEGIN.test(statement.text) && writes?.open !== true) {
       writes?.ended('unknown');
       writes = new TransactionWrites();
     }
-    if (ROLLBACK.test(statement.text)) {
+    if (ROLLBACK.test(statement.text) || rollsBackAlone(statement.text)) {
       writes?.undone();
       writes = undefined;
     }
@@ -343,7 +346,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     if (
       checkedOut &&
       statement !== undefined &&
-      TRANSACTION.some((form) => form.test(statement.text))
+      (TRANSACTION.some((form) => form.test(statement.text)) || rollsBackAlone(statement.text))
     ) {
       return marking(statement.text, () => transacted(statement));
     }

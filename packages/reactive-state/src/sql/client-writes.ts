@@ -40,8 +40,6 @@ const LOCKING: ReadonlySet<string> = new Set(['key', 'no', 'share', 'update']);
 const RUNS_CODE: ReadonlySet<string> = new Set(['call', 'do']);
 /** An SQLSTATE: five digits or capitals. */
 const SQLSTATE = /^[\dA-Z]{5}$/u;
-/** A statement that undoes a transaction, which writes nothing, and is never refused. */
-const UNDOES = /^\s*(?:abort|rollback)\b/iu;
 /** The methods of a connection's that run a statement: a text, a template, the raw protocol. */
 const SENDS: readonly RegExp[] = [/^(?:exec|query|sql)$/u, /^execProtocol/u];
 
@@ -112,8 +110,15 @@ export function endsTransaction(sql: string): boolean {
 }
 
 /**
+ * What follows `ROLLBACK` or `ABORT` of a whole rollback, in the syntax PostgreSQL reads: `WORK` or
+ * `TRANSACTION`, and `AND [NO] CHAIN`. Any other word makes it a statement PostgreSQL refuses.
+ */
+const ROLLBACK_REST = /^(?:(?:work|transaction)(?: |$))?(?:and (?:no )?chain)?$/u;
+
+/**
  * Whether `sql` is one statement that rolls the whole transaction back — `ROLLBACK`, `ABORT`, with
- * `WORK` or `AND CHAIN` — however its strings are read: not a rollback to a savepoint.
+ * `WORK` or `TRANSACTION` and `AND [NO] CHAIN`, and no other word — however its strings are read: not
+ * a rollback to a savepoint, nor a text PostgreSQL refuses.
  */
 export function rollsBack(sql: string): boolean {
   return [true, false].every((conforming) => {
@@ -123,9 +128,28 @@ export function rollsBack(sql: string): boolean {
       statements?.length === 1 &&
       only !== undefined &&
       (only[0] === 'rollback' || only[0] === 'abort') &&
-      endsIn(only)
+      endsIn(only) &&
+      ROLLBACK_REST.test(only.slice(1).join(' '))
     );
   });
+}
+
+/** The word a rollback holds wherever it stands: a comment may come before it, which `rollsBack` reads past. */
+const ROLLBACK_WORD = /\b(?:abort|rollback)\b/iu;
+
+/**
+ * Whether `sql` is one statement that rolls the whole transaction back and opens none: `ROLLBACK` or
+ * `ABORT`, with `WORK` or `TRANSACTION` and a `;`, not with `AND CHAIN`, which opens the next as it
+ * ends this one. What follows it is no transaction's: it autocommits, whatever the code does after.
+ */
+export function rollsBackAlone(sql: string): boolean {
+  return (
+    ROLLBACK_WORD.test(sql) &&
+    rollsBack(sql) &&
+    [true, false].every(
+      (conforming) => !/(?:^| )and chain$/u.test(readOf(sql, conforming)?.[0]?.join(' ') ?? ''),
+    )
+  );
 }
 
 /**
@@ -145,7 +169,14 @@ function soleStatement(sql: string): boolean {
 
 /** Whether `sql` is one statement that rolls a transaction back, however its strings are read. */
 function undoes(sql: string): boolean {
-  return UNDOES.test(sql) && soleStatement(sql);
+  return (
+    ROLLBACK_WORD.test(sql) &&
+    [true, false].every((conforming) => {
+      const statements = readOf(sql, conforming);
+      const [only] = statements ?? [];
+      return statements?.length === 1 && (only?.[0] === 'rollback' || only?.[0] === 'abort');
+    })
+  );
 }
 
 /** Whether `sql` runs code of its own, a procedure's or a block's, which may commit before it fails. */
@@ -213,6 +244,11 @@ export class TransactionWrites {
   /** Notes that the transaction ended, or may have, in a form its client did not read (`COMMIT;`, `END`). */
   endedUnseen(): void {
     this.#unseen = true;
+  }
+
+  /** Whether the transaction may be open still: none of its ends went unseen. */
+  get open(): boolean {
+    return !this.#unseen;
   }
 
   /**

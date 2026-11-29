@@ -12,7 +12,13 @@ import {
   refusedCall,
 } from './client-plans.ts';
 import { trackedPool } from './client-pool.ts';
-import { endsTransaction, rollsBack, sendingTo, TransactionWrites } from './client-writes.ts';
+import {
+  endsTransaction,
+  rollsBack,
+  rollsBackAlone,
+  sendingTo,
+  TransactionWrites,
+} from './client-writes.ts';
 import type { Followed } from './keys.ts';
 import { boundOf } from './serialized.ts';
 import { CALLS_ANY, volatileOf } from './volatility.ts';
@@ -64,6 +70,8 @@ function rebinds(options: unknown): boolean {
  */
 function tracked<C extends Connection>(connection: C, plans: Plans, writes?: TransactionWrites): C {
   const transaction = writes !== undefined;
+  /** What the transaction's statements are grouped with: none once a rollback of the code's own ended it. */
+  let grouped = writes;
   let client = connection;
   const planner: Planner = {
     owner: connection,
@@ -94,13 +102,18 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
     const answered = () => retainedReceiver(called(connection, name, args), connection, client);
     // A transaction's `rollback` leaves nothing it wrote, whatever it answers, unless a text of the
     // code's own committed it before (`COMMIT`, `END`), which no throw of the callback undoes.
-    if (name === 'rollback') writes?.undone();
-    if (writes !== undefined && opening === '' && typeof sql === 'string') {
-      // A transaction's options and savepoints end nothing, nor does a rollback to one.
-      if (rollsBack(sql)) writes.undone();
-      else if (endsTransaction(sql)) writes.endedUnseen();
+    if (name === 'rollback') grouped?.undone();
+    if (grouped !== undefined && opening === '' && typeof sql === 'string') {
+      // A transaction's options and savepoints end nothing, nor does a rollback to one. A rollback
+      // that opens no other leaves PGlite's callback with no transaction: what it writes after it
+      // autocommits, each statement of its own, which no throw of the callback undoes and a
+      // refusal leaves unwritten.
+      if (rollsBack(sql)) {
+        grouped.undone();
+        if (rollsBackAlone(sql)) grouped = undefined;
+      } else if (endsTransaction(sql)) grouped.endedUnseen();
     }
-    const run = () => sending(name, args, answered, writes);
+    const run = () => sending(name, args, answered, grouped);
     if (name === 'execProtocolRawSync') return plans.outsideContextNow(run);
     return raw || (text && plans.observesContext(`${opening}${sql}`))
       ? plans.outsideContext(run)
