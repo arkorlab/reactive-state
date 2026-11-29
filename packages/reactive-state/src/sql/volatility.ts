@@ -17,6 +17,14 @@ import { identifierOf, sqlTokens } from './lex.ts';
  * is not (an operator, a cast, a view, a rule, a trigger) is not seen, and a function of the same
  * name as a volatile one, in another schema or of other arguments, is taken for it, which is the
  * safe side. A function made after the set was asked is seen where the generation moves.
+ *
+ * No statement waits for the set. Until it is known for the schema's generation — at the first
+ * statement, and as the generation moves — a statement that names a function is taken for one that
+ * may write, and the set is asked beside it for the statements after: a statement is sent as it is
+ * called, in the order it was called in. The set is asked of the client's own connection, never of
+ * a transaction's or a checked-out connection's, whose catalog may hold what the transaction made
+ * or dropped and is not the database's; the statements of those take every function they name for
+ * one that may write (`CALLS_ANY`), as a transaction can make a function of its own.
  */
 
 /** The application's own volatile functions' names: of no schema of PostgreSQL's, nor an extension's. */
@@ -25,16 +33,22 @@ const VOLATILE_FUNCTIONS = `SELECT DISTINCT p.proname AS name FROM pg_catalog.pg
 /** What stands for a name no reading gives, of a function named by Unicode escapes. */
 const UNKNOWN = '\0';
 
-/** What a statement says of the volatile functions it calls: of a connection, as it asks. */
+/** What a statement says of the volatile functions it calls. */
 export interface Volatile {
   /**
-   * Whether `sql` may call a function of the application's own that writes. Of the set not asked
-   * yet, a statement that `wait`s is answered once it is — a promise — and one that cannot (a
-   * callback, a submittable, one of a transaction) is answered as a statement that calls any
-   * function does.
+   * Whether `sql` may call a function of the application's own that writes: at once, of the set
+   * known for the schema's generation by what it names; of one not known yet, as of a statement
+   * that names any function, the set being asked for the statements after it.
    */
-  readonly calls: (sql: string, wait: boolean) => boolean | Promise<boolean>;
+  readonly calls: (sql: string) => boolean;
 }
+
+/**
+ * What the statements of a transaction, or of a connection checked out, say: each function they
+ * name may write, whatever the catalog says. A transaction can make a function of its own, or drop
+ * one, which no set of the database's holds.
+ */
+export const CALLS_ANY: Volatile = { calls: (sql) => namesCalled(sql).size > 0 };
 
 /** The names `sql` calls: each word, quoted or not, that a `(` follows, by both readings of its strings. */
 export function namesCalled(sql: string): ReadonlySet<string> {
@@ -51,9 +65,9 @@ export function namesCalled(sql: string): ReadonlySet<string> {
   return names;
 }
 
-/** What a load that nothing awaits does of its failure: nothing, as it holds none. */
+/** What a lookup that nothing awaits does of its failure: nothing, as it holds none. */
 function ignored(): void {
-  // `Names#load` ends in what it found, and never rejects.
+  // `Names#find` ends in what it found, and never rejects.
 }
 
 /** The names `answered`, the rows of the catalog's answer, holds: none where it is no such answer. */
@@ -75,83 +89,52 @@ function namesOf(answered: unknown): ReadonlySet<string> | undefined {
 class Names {
   #names: ReadonlySet<string> | undefined;
   #generation = -1;
-  #loading: Promise<void> | undefined;
+  #asking = false;
 
-  /** Asks the catalog, once at a time: the set of names, or none where it could not be asked. */
-  #load(ask: () => Promise<unknown>, generation: number): Promise<void> {
-    if (this.#loading !== undefined) return this.#loading;
-    const loading = (async () => {
-      try {
-        this.#names = namesOf(await ask());
-        this.#generation = generation;
-      } catch {
-        // Not asked: every call may write until it is.
-        this.#names = undefined;
-      } finally {
-        this.#loading = undefined;
-      }
-    })();
-    this.#loading = loading;
-    return loading;
-  }
-
-  /** Whether `named` may hold a name of a volatile function: any, where the set is not known. */
-  #may(named: ReadonlySet<string>): boolean {
-    const names = this.#names;
-    if (names === undefined) return named.size > 0;
-    if (names.size === 0) return false;
-    if (named.has(UNKNOWN)) return true;
-    for (const each of named) {
-      if (names.has(each)) return true;
+  /** Asks the catalog: the set of names, or none where it could not be asked. It never rejects. */
+  async #find(ask: () => Promise<unknown>, generation: number): Promise<void> {
+    try {
+      this.#names = namesOf(await ask());
+      this.#generation = generation;
+    } catch {
+      // Not asked: every call may write until it is.
+      this.#names = undefined;
+    } finally {
+      this.#asking = false;
     }
-    return false;
   }
 
-  /**
-   * Whether `named` may hold a volatile function's name, once `loading` ends. A lookup begun before
-   * the schema's generation moved, which `loading` may be, holds the names of the one before: a
-   * function a migration made is not in them, so a statement of the new generation that names one
-   * asks again, as one that finds the set of an older generation does.
-   */
-  async #after(
-    loading: Promise<void>,
-    named: ReadonlySet<string>,
-    ask: () => Promise<unknown>,
-    generation: number,
-  ): Promise<boolean> {
-    await loading;
-    if (named.size > 0 && this.#names !== undefined && this.#generation !== generation) {
-      await this.#load(ask, generation);
-    }
-    return this.#may(named);
+  /** Asks the catalog, once at a time; what it finds is held for the statements after this one. */
+  #ask(ask: () => Promise<unknown>, generation: number): void {
+    if (this.#asking) return;
+    this.#asking = true;
+    void this.#find(ask, generation).catch(ignored);
   }
 
-  // eslint-disable-next-line sonarjs/function-return-type -- of the set known, or a statement that cannot wait, at once; else once it is
-  calls(
-    sql: string,
-    wait: boolean,
-    ask: () => Promise<unknown>,
-    generation: number,
-  ): boolean | Promise<boolean> {
+  /** Whether `named` may hold a name of a volatile function, of the set known for `generation`. */
+  calls(sql: string, ask: () => Promise<unknown>, generation: number): boolean {
     const named = namesCalled(sql);
-    if (this.#names !== undefined && this.#generation === generation) return this.#may(named);
-    // Asked again while one is under way, so that a statement does not pass one sent before it.
-    if (named.size === 0 && this.#loading === undefined) return false;
-    if (!wait) {
-      // What it finds is held for the statements after this one: nothing awaits it.
-      void this.#load(ask, generation).catch(ignored);
-      return named.size > 0;
+    const names = this.#names;
+    if (names !== undefined && this.#generation === generation) {
+      if (names.size === 0) return false;
+      if (named.has(UNKNOWN)) return true;
+      for (const each of named) {
+        if (names.has(each)) return true;
+      }
+      return false;
     }
-    return this.#after(this.#load(ask, generation), named, ask, generation);
+    if (named.size === 0) return false;
+    this.#ask(ask, generation);
+    return true;
   }
 }
 
 const NAMES = new WeakMap<Plans, Names>();
 
 /**
- * What the statements of `connection`, one of `plans`' clients, say of the volatile functions they
- * call: the set is asked of the connection (a statement of its own, which no operation is told of)
- * once for each generation of the schema, whichever of the clients asks first.
+ * What the statements of `connection`, a client of `plans` that is no transaction's nor a checked-out
+ * connection's, say of the volatile functions they call: the set is asked of the connection (a
+ * statement of its own, which no operation is told of) once for each generation of the schema.
  */
 export function volatileOf(plans: Plans, connection: Connection): Volatile {
   let names = NAMES.get(plans);
@@ -162,5 +145,5 @@ export function volatileOf(plans: Plans, connection: Connection): Volatile {
   const shared = names;
   const ask = (): Promise<unknown> =>
     Promise.resolve(called(connection, 'query', [VOLATILE_FUNCTIONS]));
-  return { calls: (sql, wait) => shared.calls(sql, wait, ask, plans.generation()) };
+  return { calls: (sql) => shared.calls(sql, ask, plans.generation()) };
 }
