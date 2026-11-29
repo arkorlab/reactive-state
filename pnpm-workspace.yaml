@@ -74,8 +74,8 @@ strictPeerDependencies: true
 overrides:
   # GHSA-g3hv-75wg-m249: these lint dependencies use the maintained matcher API. import-x alone needs
   # its removed `makeRe` calls adapted, which the exact-version patch below does.
-  'eslint>minimatch': 11.0.3
-  '@eslint/config-array>minimatch': 11.0.3
+  'eslint>minimatch': 11.0.9
+  '@eslint/config-array>minimatch': 11.0.9
   '@typescript-eslint/typescript-estree>minimatch': 11.0.3
   'eslint-plugin-import-x>minimatch': 11.0.3
   'eslint-plugin-sonarjs>minimatch': 11.0.3
