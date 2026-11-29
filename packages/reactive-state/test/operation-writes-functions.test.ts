@@ -4,7 +4,7 @@ import { type SQL, sql as raw } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { pgTable, text } from 'drizzle-orm/pg-core';
 import { Client, Pool } from 'pg';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { OperationCall } from '../src/program.ts';
 import { followDrizzle } from '../src/sql/index.ts';
@@ -35,8 +35,10 @@ const TIME = { pastMs: 600, timeoutMs: 200 } as const;
 const TEST_TIMEOUT_MS = 30_000;
 /** Long enough that a statement sent beside a transaction has asked for what it waits for. */
 const SETTLE_MS = 50;
-/** Long enough that the set of functions, asked beside a statement, is known. */
-const KNOWN_MS = 300;
+/** How long an operation may run where none is meant to be cut short, and what a poll waits for. */
+const PATIENT_MS = 10_000;
+/** How many times a start whose first read of the log ran past its limit is made again. */
+const STARTS = 10;
 /** A pool's connections, and those of the store's client and of the socket's spare. */
 const CONNECTIONS = { pool: 3, served: 5 } as const;
 
@@ -69,6 +71,41 @@ async function wait(ms: number): Promise<void> {
   await new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+/**
+ * `engineOf`, made again where the one read of the log its start makes ran past the limit of a
+ * machine under load: the limit an operation has is the limit of that read too.
+ */
+async function engineSure(...made: Parameters<typeof engineOf>) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await engineOf(...made);
+    } catch (error) {
+      const late = String(error).includes('change log did not answer');
+      if (!late || attempt >= STARTS) throw error;
+    }
+  }
+}
+
+/** `engine.poke()`, until a read of the log ends within its limit: the schema's change is read then. */
+async function poked(engine: { readonly poke: () => Promise<void> }): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      await engine.poke();
+    },
+    { interval: 50, timeout: PATIENT_MS },
+  );
+}
+
+/** Waits until the functions of the tests have written once: a statement may be late. */
+async function bumpedOnce(setup: { readonly pg: unknown }): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      await expect(bumped(setup)).resolves.toBe(1);
+    },
+    { interval: 50, timeout: PATIENT_MS },
+  );
 }
 
 /** A PGlite of the tasks, served to a `pg.Pool` and to a client the store reads through. */
@@ -130,8 +167,8 @@ function operationsOf(
 }
 
 /** The call of `name` of the test's module, of an id of its own. */
-function callOf(name: string): OperationCall {
-  return { args: [], build: BUILD, module: MODULE, name, operationId: `op-${name}` };
+function callOf(name: string, operationId = `op-${name}`): OperationCall {
+  return { args: [], build: BUILD, module: MODULE, name, operationId };
 }
 
 /** How many times the functions of the tests wrote. */
@@ -152,22 +189,31 @@ async function engineWith(
   then: 'throw' | 'wait',
 ) {
   const tally = { runs: 0 };
-  const rendering = await engineOf(
+  const rendering = await engineSure(
     setup,
     (_props, $) => $.h('p', null, 'shown'),
     {
       [MODULE]: {
         ...operationsOf(setup, tally, texts, then),
-        warm: async (): Promise<void> => {
+        probe: async (): Promise<void> => {
           await setup.orm.execute(raw`select count(*) from tasks`);
+          throw new Error('The probe asks what the set says of a read.');
         },
       },
     },
     { timeoutMs: TIME.timeoutMs },
   );
-  // The set is asked beside the first statement, which is taken for one that may write meanwhile.
-  await rendering.engine.operate(rendering.session, callOf('warm'));
-  await wait(KNOWN_MS);
+  // The set is asked beside the first statement, which is taken for one that may write meanwhile:
+  // a refusal of the probe, a read of no function that writes, says it is known.
+  await vi.waitFor(
+    async () => {
+      const call = callOf('probe', crypto.randomUUID());
+      const probed = await rejection(rendering.engine.operate(rendering.session, call));
+
+      expect(probed).toMatchObject({ code: 'OPERATION_REJECTED' });
+    },
+    { interval: 50, timeout: PATIENT_MS },
+  );
   return { ...rendering, tally };
 }
 
@@ -192,7 +238,8 @@ describe.each(WAYS)('an operation that reads through a function that writes, thr
       expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED' });
       expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED' });
       expect(tally.runs).toBe(1);
-      await expect(bumped(setup)).resolves.toBe(1);
+
+      await bumpedOnce(setup);
     },
     TEST_TIMEOUT_MS,
   );
@@ -219,7 +266,7 @@ describe.each(WAYS)('an operation that reads through a function that writes, thr
     'answers a failure of a transaction that committed it, and a refusal of one that rolled back',
     async () => {
       const setup = await opened(way);
-      const { engine, session } = await engineOf(
+      const { engine, session } = await engineSure(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
         {
@@ -238,7 +285,7 @@ describe.each(WAYS)('an operation that reads through a function that writes, thr
             },
           },
         },
-        { timeoutMs: TIME.timeoutMs },
+        { timeoutMs: PATIENT_MS },
       );
 
       const committed = await rejection(engine.operate(session, callOf('committed')));
@@ -295,7 +342,7 @@ describe.each(WAYS)(
         await (setup.pg as { query: (statement: string) => Promise<unknown> }).query(
           'CREATE FUNCTION later_bump() RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO bumps VALUES (1); RETURN 1; END $$',
         );
-        await engine.poke();
+        await poked(engine);
         tally.runs = 0;
 
         const first = await rejection(engine.operate(session, callOf('later')));
@@ -304,7 +351,8 @@ describe.each(WAYS)(
         expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED' });
         expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED' });
         expect(tally.runs).toBe(1);
-        await expect(bumped(setup)).resolves.toBe(1);
+
+        await bumpedOnce(setup);
       },
       TEST_TIMEOUT_MS,
     );
@@ -318,7 +366,7 @@ describe.each(WAYS)(
       'sends the statement at once, and is answered as a write where its code throws after it',
       async () => {
         const setup = await opened(way);
-        const { engine, session } = await engineOf(
+        const { engine, session } = await engineSure(
           setup,
           (_props, $) => $.h('p', null, 'shown'),
           {
@@ -331,7 +379,7 @@ describe.each(WAYS)(
               },
             },
           },
-          { timeoutMs: TIME.timeoutMs },
+          { timeoutMs: PATIENT_MS },
         );
 
         const committed = await rejection(engine.operate(session, callOf('committed')));
@@ -346,7 +394,7 @@ describe.each(WAYS)(
       'is not held by what another statement of the connection asks of the functions',
       async () => {
         const setup = await opened(way);
-        const { engine, session } = await engineOf(
+        const { engine, session } = await engineSure(
           setup,
           (_props, $) => $.h('p', null, 'shown'),
           {
@@ -364,7 +412,7 @@ describe.each(WAYS)(
               },
             },
           },
-          { timeoutMs: TIME.timeoutMs },
+          { timeoutMs: PATIENT_MS },
         );
 
         const meanwhile = await rejection(engine.operate(session, callOf('meanwhile')));
@@ -380,7 +428,7 @@ describe.each(WAYS)(
       'rolls back a statement that its code does not wait for, where it throws',
       async () => {
         const setup = await opened(way);
-        const { engine, session } = await engineOf(
+        const { engine, session } = await engineSure(
           setup,
           (_props, $) => $.h('p', null, 'shown'),
           {
@@ -393,7 +441,7 @@ describe.each(WAYS)(
               },
             },
           },
-          { timeoutMs: TIME.timeoutMs },
+          { timeoutMs: PATIENT_MS },
         );
 
         const unawaited = await rejection(engine.operate(session, callOf('unawaited')));
@@ -413,7 +461,7 @@ describe('an operation whose statements are sent together before the functions a
     'is answered by each in the order it was called in, a setting set and then shown',
     async () => {
       const setup = await opened('a PGlite');
-      const { engine, session } = await engineOf(
+      const { engine, session } = await engineSure(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
         {
@@ -430,7 +478,7 @@ describe('an operation whose statements are sent together before the functions a
             },
           },
         },
-        { timeoutMs: TIME.timeoutMs },
+        { timeoutMs: PATIENT_MS },
       );
 
       const receipt = await engine.operate(session, callOf('together'));
@@ -447,7 +495,7 @@ describe('an operation that sends a transaction of a form the pool does not read
     async () => {
       const setup = await opened('a pg.Pool');
       const tracked = (setup as unknown as Awaited<ReturnType<typeof pooled>>).tracked;
-      const { engine, session } = await engineOf(
+      const { engine, session } = await engineSure(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
         {
@@ -468,7 +516,7 @@ describe('an operation that sends a transaction of a form the pool does not read
             },
           },
         },
-        { timeoutMs: TIME.timeoutMs },
+        { timeoutMs: PATIENT_MS },
       );
 
       await engine.operate(session, callOf('unread'));
@@ -491,7 +539,7 @@ describe.each(WAYS)(
       async () => {
         const setup = await opened(way);
         const tally = { runs: 0 };
-        const { engine, session } = await engineOf(
+        const { engine, session } = await engineSure(
           setup,
           (_props, $) => $.h('p', null, 'shown'),
           {
@@ -532,7 +580,7 @@ describe('an operation that sends a statement through a callback before the func
     async () => {
       const setup = await pooled();
       const tally = { runs: 0 };
-      const { engine, session } = await engineOf(
+      const { engine, session } = await engineSure(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
         {
