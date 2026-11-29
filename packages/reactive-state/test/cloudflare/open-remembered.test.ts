@@ -85,6 +85,34 @@ describe('the change log of an object that made it before', () => {
   );
 
   it(
+    'is made again at the first render of a start, and not at an alarm that wakes it',
+    { timeout: 40_000 },
+    async () => {
+      const stub = objectOf();
+      const session = { expires: Date.now() + LIFETIME_MS, id: 'zero-config', user: 'alice' };
+      valueOf(await stub.render(session, ROOT));
+      const made = hung.made;
+
+      const counts = await inObject(stub, async (instance, state) => {
+        const Start = instance.constructor as new (
+          ctx: DurableObjectState,
+          environment: typeof env,
+        ) => AuthorityObject;
+        const fresh = new Start(state, env);
+        await fresh.alarm();
+        const afterAlarm = hung.made;
+        valueOf(await fresh.render(session, ROOT));
+        await vi.waitFor(() => {
+          expect(hung.made).toBeGreaterThan(afterAlarm);
+        });
+        return { afterAlarm };
+      });
+
+      expect(counts.afterAlarm).toBe(made);
+    },
+  );
+
+  it(
     'arms the alarm that prunes it where a runtime calls the start’s callback before the constructor ends',
     { timeout: 40_000 },
     async () => {
