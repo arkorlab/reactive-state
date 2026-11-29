@@ -251,6 +251,29 @@ describe('what an operation is told of its statements', () => {
     expect(told.map((each) => each.ended)).toStrictEqual([ended]);
   });
 
+  it.each([
+    [['insert or fail into "tasks" values (?)'], 'unknown'],
+    [['insert or fail into "tasks" values (?)', 'update "tasks" set "title" = ?'], 'none'],
+    [
+      [
+        'update "tasks" set "title" = ?',
+        'insert or -- the conflict\n fail into "tasks" values (?)',
+      ],
+      'none',
+    ],
+  ])('is told that D1 `batch` of %j ended %s of a refusal', async (texts, ended) => {
+    const { told, within } = operation();
+
+    await settled(
+      within(() => {
+        const made = texts.map((text) => sentBy({}, 'prepare', [text], () => ({})));
+        return sentBy({}, 'batch', [made], () => Promise.reject(d1Error(UNIQUE)));
+      }),
+    );
+
+    expect(told.map((each) => each.ended)).toStrictEqual([ended]);
+  });
+
   it('is told of a write on a line of its own of an `exec`, which D1 runs line by line', async () => {
     const { told, within } = operation();
 
