@@ -78,4 +78,29 @@ describe('the root of an application whose components are in it', () => {
 
     expect(changes).toStrictEqual(['compile', 'start']);
   });
+
+  it.each([
+    '.data/pglite/base/16384/2619',
+    '.data/authority/state.sqlite',
+    '.next/cache/webpack/client-development/0.pack',
+    'node_modules/react/index.js',
+    '.git/index',
+    '.reactive/hello.authority.mts',
+  ])('tells nothing of a write of %s, which no source is in', (name) => {
+    const { changes, watched } = followed();
+
+    watched[0]?.listener('change', name);
+
+    expect(changes).toStrictEqual([]);
+  });
+
+  it('tells a component as one that is compiled, beside what it leaves out', () => {
+    const { changes, watched } = followed();
+
+    watched[0]?.listener('change', 'components/hello.reactive.tsx');
+    watched[0]?.listener('change', '.next/cache/x');
+    watched[0]?.listener('rename', null);
+
+    expect(changes).toStrictEqual(['compile', 'compile']);
+  });
 });
