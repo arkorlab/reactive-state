@@ -21,7 +21,7 @@ const TEST_TIMEOUT_MS = 20_000;
 const SETTLED_MS = 400;
 
 /** An application's root of `src` and `drizzle`, followed by the system's watches. */
-function followed() {
+function followed({ app = 'src/app' }: { app?: string } = {}) {
   const made = mkdtempSync(path.join(tmpdir(), 'reactive-recreated-'));
   const projectDir = realpathSync(made);
   mkdirSync(path.join(projectDir, 'src'));
@@ -29,7 +29,7 @@ function followed() {
   const changes: Change[] = [];
   const unfollow = followChanges(
     {
-      appDir: path.join(projectDir, 'src/app'),
+      appDir: path.join(projectDir, app),
       outDir: path.join(projectDir, '.reactive'),
       projectDir,
       srcDir: path.join(projectDir, 'src'),
@@ -52,6 +52,47 @@ async function settled(): Promise<void> {
     setTimeout(resolve, SETTLED_MS);
   });
 }
+
+describe('the components’ folder, replaced while it is followed', () => {
+  it(
+    'is followed as the one that took the place of it, of a file written there',
+    async () => {
+      const { changes, projectDir } = followed();
+      rmSync(path.join(projectDir, 'src'), { recursive: true });
+      await settled();
+      mkdirSync(path.join(projectDir, 'src'));
+      await settled();
+      const before = changes.length;
+
+      writeFileSync(path.join(projectDir, 'src/hello.reactive.tsx'), 'export default 1;\n');
+
+      await vi.waitFor(() => {
+        expect(changes.slice(before)).toContain('compile');
+      }, WAIT);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'is followed of an app folder made after the command began, beside it',
+    async () => {
+      const { changes, projectDir } = followed({ app: 'app' });
+      const before = changes.length;
+
+      mkdirSync(path.join(projectDir, 'app'));
+      await settled();
+      writeFileSync(path.join(projectDir, 'app/page.tsx'), 'export default 1;\n');
+      const mark = changes.length;
+
+      await vi.waitFor(() => {
+        expect(changes.length).toBeGreaterThan(mark);
+      }, WAIT);
+
+      expect(mark).toBeGreaterThan(before);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
 
 describe('the migrations’ folder, replaced while it is followed', () => {
   it(
