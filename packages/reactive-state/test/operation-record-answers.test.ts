@@ -1,7 +1,13 @@
-import { pgTable, text } from 'drizzle-orm/pg-core';
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
-import type { OperationCall } from '../src/program.ts';
+import { pgTable, text } from 'drizzle-orm/pg-core';
+import { describe, expect, it, onTestFinished } from 'vitest';
+
+import { Engine } from '../src/authority/node-engine.ts';
+import { type OperationCall, PROTOCOL_VERSION } from '../src/program.ts';
 import { database, table, text as field } from '../src/server/schema.ts';
 import { engineOf, openedWith } from './support/drizzle.ts';
 
@@ -27,6 +33,8 @@ const TIME = { pastMs: 600, timeoutMs: 200 } as const;
 const LATE_MS = 100;
 /** Each test makes a PGlite of its own, as long as a second and more under load. */
 const TEST_TIMEOUT_MS = 30_000;
+/** Long enough that only `poke()` reads the log in a test. */
+const IDLE_POLL_MS = 60_000;
 
 /** What `promise` was rejected with; a test fails when it was not. */
 async function rejection(promise: Promise<unknown>): Promise<unknown> {
@@ -184,6 +192,76 @@ describe('an operation whose refusal was kept before a statement of it ran', () 
       expect(said(late.error)).toContain('sends no more statements');
       expect(again).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
       await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
+/** An engine of `operations` whose authority is the file `filename`, following `setup`'s tables. */
+function engineAt(
+  setup: Awaited<ReturnType<typeof setupOf>>['setup'],
+  filename: string,
+  operations: Readonly<Record<string, unknown>>,
+): Engine {
+  return new Engine({
+    buildId: BUILD,
+    database: database(setup.follow.tables),
+    externalPollMs: IDLE_POLL_MS,
+    filename,
+    operations: { [MODULE]: operations },
+    programs: [
+      {
+        buildId: BUILD,
+        component: 'components/answers',
+        evaluate: (_props, $) => $.h('p', null, 'shown'),
+        protocolVersion: PROTOCOL_VERSION,
+        updaters: {},
+        writable: [],
+      },
+    ],
+    stores: { [setup.follow.storeName]: setup.follow.store(setup.pg) },
+    timeoutMs: TIME.timeoutMs,
+  });
+}
+
+describe('an operation whose statement was refused and whose refusal the authority could not keep', () => {
+  it(
+    'leaves no record of a write, and is run again by a resend once the storage recovers',
+    async () => {
+      const { setup } = await setupOf();
+      const dir = await mkdtemp(path.join(tmpdir(), 'reactive-state-answers-'));
+      onTestFinished(async () => {
+        await rm(dir, { force: true, recursive: true });
+      });
+      const filename = path.join(dir, 'authority.sqlite');
+      const tally = { runs: 0 };
+      const engine = engineAt(setup, filename, {
+        duplicate: async (): Promise<void> => {
+          tally.runs += 1;
+          await setup.orm.insert(tasks).values({ id: 't1', title: 'Again' });
+        },
+      });
+      onTestFinished(async () => {
+        await engine.close();
+      });
+      const { sessionId } = await engine.login('alice');
+      const file = new DatabaseSync(filename);
+      onTestFinished(() => {
+        file.close();
+      });
+      // Settling a record fails, as a storage that is full does; making and letting go of one do not.
+      file.exec(
+        "CREATE TRIGGER no_room BEFORE UPDATE ON operations BEGIN SELECT RAISE(ABORT, 'no room'); END",
+      );
+      const call = callOf('duplicate');
+
+      const first = await rejection(engine.operate(sessionId, call));
+      file.exec('DROP TRIGGER no_room');
+      const again = await rejection(engine.operate(sessionId, call));
+
+      expect(messageOf(first)).toContain('no room');
+      expect(again).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      expect(tally.runs).toBe(2);
     },
     TEST_TIMEOUT_MS,
   );

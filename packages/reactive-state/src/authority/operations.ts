@@ -192,7 +192,9 @@ class Running {
         this.#keep({ refusal: { code, message, status } });
       } catch (error) {
         // Not kept, the refusal is no answer: the operation's outcome is unknown, and it may be
-        // sent again.
+        // sent again. The record made before a statement that was refused says it may have
+        // written, which it did not: it is let go of, so that a resend runs it as one never made.
+        this.#withdrawIfRefused();
         return error;
       }
     } else if (this.#marked) {
@@ -294,6 +296,16 @@ class Running {
       });
     }
     this.#marked = true;
+  }
+
+  /** `#withdraw`, where its record is held and no write may have landed; the record stays where that fails. */
+  #withdrawIfRefused(): void {
+    if (!this.#marked || this.#mayHaveWritten()) return;
+    try {
+      this.#withdraw();
+    } catch {
+      // The storage fails still: the record stays, which a resend answers as unsettled.
+    }
   }
 
   /** Lets go of the record `#mark` made: each write it was made for was refused as a statement. */
