@@ -883,6 +883,78 @@ describe('an operation whose transaction on a checked-out connection began by a 
   );
 });
 
+describe('an operation that sends a `BEGIN` on a checked-out connection whose transaction is open', () => {
+  it(
+    'answers the refusal of what it wrote before, which PostgreSQL keeps in the same transaction, rolled back',
+    async () => {
+      const setup = await pooled();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            twice: async (): Promise<void> => {
+              const connection = await setup.tracked.connect();
+              try {
+                await connection.query('BEGIN');
+                await connection.query("INSERT INTO tasks VALUES ('t2', 'Undone')");
+                // A warning of PostgreSQL's: it is in a transaction already, and stays in it.
+                await connection.query('BEGIN');
+                await connection.query('ROLLBACK');
+              } finally {
+                connection.release();
+              }
+              throw new Error('after the rollback');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('twice')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'answers a failure of what an earlier transaction wrote, which ended by `COMMIT;`, where a new `BEGIN` follows',
+    async () => {
+      const setup = await pooled();
+      const { engine, session } = await engineOf(
+        setup,
+        (_props, $) => $.h('p', null, 'shown'),
+        {
+          [MODULE]: {
+            again: async (): Promise<void> => {
+              const connection = await setup.tracked.connect();
+              try {
+                await connection.query('BEGIN');
+                await connection.query("INSERT INTO tasks VALUES ('t2', 'Kept')");
+                await connection.query('COMMIT;');
+                await connection.query('BEGIN');
+                await connection.query('ROLLBACK');
+              } finally {
+                connection.release();
+              }
+              throw new Error('after the rollback');
+            },
+          },
+        },
+        {},
+      );
+
+      const answer = await rejection(engine.operate(session, callOf('again')));
+
+      expect(answer).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
+
 describe('an operation whose transaction on a checked-out connection ended by a `ROLLBACK` of one statement', () => {
   it.each([
     ['ROLLBACK;'],

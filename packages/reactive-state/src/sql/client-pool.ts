@@ -318,8 +318,10 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
    */
   const transacted = (statement: Statement): unknown => {
     const run = () => called(connection, 'query', statement.run);
-    if (BEGIN.test(statement.text)) {
-      // A transaction whose end went unseen (`END`, `COMMIT AND CHAIN`) may have written.
+    // A `BEGIN` sent in a transaction that may be open is a warning of PostgreSQL's, which keeps the
+    // transaction: its writes stay together. One after an end that went unseen (`END`, `COMMIT AND
+    // CHAIN`) opens another, and what the first wrote may have landed.
+    if (BEGIN.test(statement.text) && writes?.open !== true) {
       writes?.ended('unknown');
       writes = new TransactionWrites();
     }

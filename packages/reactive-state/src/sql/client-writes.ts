@@ -241,6 +241,11 @@ export class TransactionWrites {
     this.#unseen = true;
   }
 
+  /** Whether the transaction may be open still: none of its ends went unseen. */
+  get open(): boolean {
+    return !this.#unseen;
+  }
+
   /**
    * Ends each write of the transaction as undone — rolled back, or closed in as its connection was
    * given back — unless it ended unseen before: what it wrote may have landed, which no later
