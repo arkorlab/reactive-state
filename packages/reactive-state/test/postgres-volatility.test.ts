@@ -1,13 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { Plans } from '../src/sql/client-plans.ts';
-import { volatileOf } from '../src/sql/volatility.ts';
+import { NO_CALL, volatileOf } from '../src/sql/volatility.ts';
 import { databaseOf, SERVER_TIMEOUT_MS, SERVER_URL } from './support/postgres.ts';
 
 /**
  * The volatile functions of the application's own, asked of a real server's catalog, which a PGlite
  * has not all of: an extension's functions are no application's, and nor are PostgreSQL's.
  */
+
+const WORDS_DDL = `
+  CREATE FUNCTION "in"() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+  CREATE FUNCTION "values"(int) RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+  CREATE FUNCTION "join"() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+  CREATE FUNCTION "over"() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+  CREATE FUNCTION "by"() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+`;
 
 const DDL = `
   CREATE FUNCTION mine() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
@@ -48,6 +56,73 @@ describe.skipIf(SERVER_URL === undefined)(
         expect(calls('call routine()')).toBe(false);
         expect(calls('select gen_random_uuid(), random(), nextval(1)')).toBe(false);
         expect(calls("select gen_salt('md5')")).toBe(false);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
+      'are named by no word of the syntax that the server reads as one: those are the words left out',
+      async () => {
+        const { owner } = await databaseOf(DDL);
+
+        const { rows } = await owner.query<{ readonly word: string }>(
+          "SELECT word FROM pg_get_keywords() WHERE catcode IN ('R', 'C')",
+        );
+
+        const held = new Set(rows.map((row) => row.word));
+
+        expect([...NO_CALL].filter((word) => !held.has(word))).toStrictEqual([]);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
+      'are seen by the name the server keeps, which it cuts to 63 bytes of the one a text spells',
+      async () => {
+        const long = `${'f'.repeat(40)}_${'x'.repeat(40)}`;
+        const wide = 'あ'.repeat(30);
+        const { owner } = await databaseOf(`
+          CREATE FUNCTION ${long}() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+          CREATE FUNCTION "${wide}"() RETURNS int LANGUAGE sql VOLATILE AS $$ SELECT 1 $$;
+          CREATE FUNCTION calm() RETURNS int LANGUAGE sql STABLE AS $$ SELECT 1 $$;
+        `);
+        const plans = { generation: () => 0 } as unknown as Plans;
+        const volatile = volatileOf(plans, owner);
+        await vi.waitFor(
+          () => {
+            expect(volatile.calls('select calm()')).toBe(false);
+          },
+          { interval: 50, timeout: SERVER_TIMEOUT_MS },
+        );
+
+        expect(volatile.calls(`select ${long}()`)).toBe(true);
+        expect(volatile.calls(`select "${wide}"()`)).toBe(true);
+        expect(volatile.calls('select calm()')).toBe(false);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
+      'are seen where a word of the syntax names one: quoted, or qualified, or no word the server reserves',
+      async () => {
+        const { owner } = await databaseOf(WORDS_DDL);
+        const plans = { generation: () => 0 } as unknown as Plans;
+        const volatile = volatileOf(plans, owner);
+        await vi.waitFor(
+          () => {
+            expect(volatile.calls('select calm()')).toBe(false);
+          },
+          { interval: 50, timeout: SERVER_TIMEOUT_MS },
+        );
+
+        expect(volatile.calls('select "in"()')).toBe(true);
+        expect(volatile.calls('select public.values(1)')).toBe(true);
+        expect(volatile.calls('select public."in"()')).toBe(true);
+        expect(volatile.calls('select join(), over(), by()')).toBe(true);
+        expect(volatile.calls('select * from t where id in (1) and "join"() > 0')).toBe(true);
+        expect(volatile.calls('select * from t where id in (1, 2) and (a) is not null')).toBe(
+          false,
+        );
       },
       SERVER_TIMEOUT_MS,
     );
