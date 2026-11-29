@@ -359,3 +359,61 @@ describe('a submittable with a callback of its own', () => {
     TEST_TIMEOUT_MS,
   );
 });
+
+describe('a callback of a statement sent on a connection another run made', () => {
+  it.each([
+    [
+      'query(text, cb)',
+      (client: PoolClient, answer: () => void) => {
+        client.query('SELECT 1', answer);
+      },
+    ],
+    [
+      'query(text, values, cb)',
+      (client: PoolClient, answer: () => void) => {
+        client.query('SELECT $1::int', [1], answer);
+      },
+    ],
+    [
+      'query({ text, callback })',
+      (client: PoolClient, answer: () => void) =>
+        (client.query as (...all: unknown[]) => unknown)({ callback: answer, text: 'SELECT 1' }),
+    ],
+    [
+      'query(new Query(text, cb))',
+      (client: PoolClient, answer: () => void) => client.query(new Query('SELECT 1', answer)),
+    ],
+  ])(
+    'asks for a session change as the run itself does: %s',
+    async (_form, send) => {
+      const { operate } = await operated(1, ({ tracked }) => {
+        return {
+          called: async (): Promise<string | null> => {
+            const client = await tracked.connect();
+            try {
+              const { promise: asked, resolve } = Promise.withResolvers<string | null>();
+              send(client, () => {
+                resolve(refusalOf());
+              });
+              return await asked;
+            } finally {
+              client.release();
+            }
+          },
+          warm: async (): Promise<void> => {
+            const client = await tracked.connect();
+            await client.query('SELECT 1');
+            client.release();
+          },
+        };
+      });
+
+      await operate('warm');
+      const receipt = await operate('called');
+
+      expect(receipt.result).toBeNull();
+      expect(receipt).toHaveProperty('sessionChange');
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
