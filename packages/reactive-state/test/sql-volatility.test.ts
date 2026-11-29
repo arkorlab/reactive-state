@@ -51,6 +51,13 @@ function clientAt(answered: () => unknown) {
   };
 }
 
+/** A lookup begun at generation 0 that is held, and the answers of those asked after it. */
+function movingAt(...later: (() => unknown)[]) {
+  const held = Promise.withResolvers<unknown>();
+  const answers: (() => unknown)[] = [() => held.promise, ...later];
+  return { ...clientAt(() => answers.shift()?.()), release: held.resolve };
+}
+
 describe('the set of volatile functions', () => {
   it('is asked of the catalog once, whatever statements wait for it', async () => {
     const { query, volatile } = clientAt(() => answer('bump'));
@@ -110,6 +117,48 @@ describe('the set of volatile functions', () => {
 
     await expect(volatile.calls('select later()', true)).resolves.toBe(true);
     expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  describe('asked while the generation of the schema moves', () => {
+    it('is asked again for a statement that waited for a lookup begun before, which holds the names it knew', async () => {
+      const { move, query, release, volatile } = movingAt(() => answer('bump', 'later'));
+      const before = volatile.calls('select count(*) from tasks', true);
+      move();
+      const after = volatile.calls('select later()', true);
+
+      release(answer('bump'));
+
+      await expect(before).resolves.toBe(false);
+      await expect(after).resolves.toBe(true);
+      expect(query).toHaveBeenCalledTimes(2);
+    });
+
+    it('is asked again for no statement that calls nothing, which no names change', async () => {
+      const { move, query, release, volatile } = movingAt(() => answer('bump', 'later'));
+      const before = volatile.calls('select bump()', true);
+      move();
+      const after = volatile.calls('select 1', true);
+
+      release(answer('bump'));
+
+      await expect(before).resolves.toBe(true);
+      await expect(after).resolves.toBe(false);
+      expect(query).toHaveBeenCalledTimes(1);
+    });
+
+    it('takes a statement for one that calls a function that writes where the lookup it asks again fails', async () => {
+      const { move, release, volatile } = movingAt(() =>
+        Promise.reject(new Error('The catalog was not answered.')),
+      );
+      const before = volatile.calls('select count(*) from tasks', true);
+      move();
+      const after = volatile.calls('select later()', true);
+
+      release(answer('bump'));
+
+      await expect(before).resolves.toBe(false);
+      await expect(after).resolves.toBe(true);
+    });
   });
 
   it.each([
