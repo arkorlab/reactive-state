@@ -32,7 +32,7 @@ describe('a statement D1 refused', () => {
     await db.exec('DROP TABLE IF EXISTS refusals');
   });
 
-  it('leaves what a column constraint `ON CONFLICT FAIL` would keep of a multi-row insert', async () => {
+  it('keeps no row of a multi-row insert a column constraint `ON CONFLICT FAIL` refuses', async () => {
     await db.exec('CREATE TABLE refusals (id integer PRIMARY KEY ON CONFLICT FAIL)');
     await db.prepare('INSERT INTO refusals VALUES (1)').run();
 
@@ -47,7 +47,7 @@ describe('a statement D1 refused', () => {
   });
 
   it.each(['FAIL', 'ABORT'])(
-    'leaves the row inserted before a trigger that raises %s',
+    'keeps no row inserted before a trigger that raises %s',
     async (resolution) => {
       await db.exec('CREATE TABLE refusals (id integer PRIMARY KEY)');
       await db.exec(
@@ -65,7 +65,7 @@ describe('a statement D1 refused', () => {
     },
   );
 
-  it('leaves what `INSERT OR FAIL` would keep of the rows before the one that failed', async () => {
+  it('keeps none of the rows before the one that failed of an `INSERT OR FAIL`', async () => {
     await db.exec('CREATE TABLE refusals (id integer PRIMARY KEY)');
 
     const said = await refusedWith(async () =>
