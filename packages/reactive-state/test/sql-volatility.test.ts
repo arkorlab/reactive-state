@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { type Evaluation, evaluate } from '../src/server/context.ts';
 import type { Plans } from '../src/sql/client-plans.ts';
-import { sendingTo } from '../src/sql/client-writes.ts';
+import { sendingTo, TransactionWrites } from '../src/sql/client-writes.ts';
 import { namesCalled, volatileOf } from '../src/sql/volatility.ts';
 
 /**
@@ -195,5 +196,100 @@ describe('a statement that is no operation’s', () => {
 
     expect(answered).toBe('answered');
     expect(calls).not.toHaveBeenCalled();
+  });
+});
+
+/** An operation that is told its statements as they go: what its code runs `within` is its own. */
+function operation() {
+  const evaluation = { externalWrite: () => ended } as unknown as Evaluation;
+  return {
+    within: async <T>(body: () => Promise<T>): Promise<T> => evaluate(evaluation, body),
+  };
+}
+
+/** What a statement's end is told: nothing is kept of it. */
+function ended(): void {
+  // The rows ask the order the statements went in, not how they ended.
+}
+
+/** A connection whose statements note their label as each goes, a read held by its lookup. */
+function sending() {
+  const moving = movingAt(() => answer('bump'));
+  const order: string[] = [];
+  const run = (label: string) => {
+    return (): string => {
+      order.push(label);
+      return label;
+    };
+  };
+  return { ...moving, order, run, send: sendingTo(moving.volatile) };
+}
+
+describe('the statements of an operation on one connection, while the functions are asked', () => {
+  it('go in the order they were sent, of a statement whose names the lookup begun before has not', async () => {
+    const { move, order, release, run, send } = sending();
+    const { within } = operation();
+
+    await within(async () => {
+      const first = send('query', ['select count(*) from tasks'], run('first'));
+      move();
+      const second = send('query', ["select set_config('app.mode', 'on', false)"], run('second'));
+      const third = send('query', ['show app.mode'], run('third'));
+      release(answer('bump'));
+      await Promise.all([first, second, third]);
+    });
+
+    expect(order).toStrictEqual(['first', 'second', 'third']);
+  });
+
+  it('go in the order they were sent, of a write after a read that waits', async () => {
+    const { order, release, run, send } = sending();
+    const { within } = operation();
+
+    await within(async () => {
+      const read = send('query', ['select bump()'], run('read'));
+      const write = send('query', ['insert into tasks values (1)'], run('write'));
+      release(answer('bump'));
+      await Promise.all([read, write]);
+    });
+
+    expect(order).toStrictEqual(['read', 'write']);
+  });
+
+  it('go at once where none is held back, and again once the held ones are sent', async () => {
+    const { order, release, run, send } = sending();
+    const { within } = operation();
+
+    await within(async () => {
+      expect(send('query', ['insert into tasks values (1)'], run('before'))).toBe('before');
+
+      const read = send('query', ['select bump()'], run('read'));
+      release(answer('bump'));
+      await read;
+
+      expect(send('query', ['select bump()'], run('after'))).toBe('after');
+      expect(send('query', ['insert into tasks values (2)'], run('last'))).toBe('last');
+    });
+
+    expect(order).toStrictEqual(['before', 'read', 'after', 'last']);
+  });
+
+  it('are not held behind a read that waits, of a statement of a transaction, a callback, or another operation', async () => {
+    const { order, release, run, send } = sending();
+    const { within } = operation();
+    const other = operation();
+
+    await within(async () => {
+      const read = send('query', ['select bump()'], run('read'));
+      send('query', ['insert into tasks values (1)'], run('transaction'), new TransactionWrites());
+      send('query', ['select 1', ended], run('callback'));
+      await other.within(async () => {
+        await Promise.resolve(send('query', ['insert into tasks values (2)'], run('other')));
+      });
+      release(answer('bump'));
+      await read;
+    });
+
+    expect(order).toStrictEqual(['transaction', 'callback', 'other', 'read']);
   });
 });
