@@ -239,6 +239,8 @@ const WRITING = {
   quoted: 'select "Bump"()',
   values: 'values (bump())',
   withed: 'with r as (select bump()) select * from r',
+  afterDistinctOn: 'select distinct on (1) bump()',
+  afterOperator: 'select 1 operator(pg_catalog.+) bump()',
 } as const;
 
 describe.each(WAYS)('an operation that reads through a function that writes, through %s', (way) => {
