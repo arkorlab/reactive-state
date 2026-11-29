@@ -40,7 +40,10 @@ export async function inSqliteFile<S extends Readonly<Record<string, unknown>>>(
     import('drizzle-orm/d1/migrator'),
     import('./local-d1.ts'),
   ]);
-  const file = process.env['D1_FILE'] ?? FILE;
+  // A blank value is none, as a template of `.env` leaves it: an empty path is the name of a
+  // temporary database, which keeps nothing past the process.
+  const named = process.env['D1_FILE'];
+  const file = named === undefined || named === '' ? FILE : named;
   const binding = localD1(file);
   const orm = drizzle(follow.client(binding) as never, { schema });
   return {
