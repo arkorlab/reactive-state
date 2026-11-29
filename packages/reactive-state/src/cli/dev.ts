@@ -191,6 +191,8 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
         running.unfollow = followChanges(layoutOf(running.read.project), told, say);
       }
       await compileProject(running.read.project);
+      // A stop that came as it compiled has ended the watches: none is made after it.
+      if (authority.stopped()) return;
       const record = recordOf(running.read.project);
       following(told);
       if (again || record !== running.record || !authority.running) {
