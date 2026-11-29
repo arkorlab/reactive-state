@@ -66,8 +66,10 @@ function reserved(code: string): boolean {
  * `forbidden()`'s is. Thrown once a statement of the application's own tables may have written, it
  * is no refusal: the operation answers that it failed. Thrown wherever else the authority runs the
  * application's code — a component's render, a write's replay, a route's middleware — it refuses
- * that as the authority's other refusals do, with 422 and the code. A code that is no code of the
- * application's own is a fault of the code that names it (`TypeError`).
+ * that as the authority's other refusals do, with 422 and the code. A route's host turns a request
+ * away with the generic 403 whatever its guard refused it with, so the code goes no further than
+ * the authority's answer there. A code that is no code of the application's own is a fault of the
+ * code that names it (`TypeError`).
  */
 export function refuse(code: string, message?: string): never {
   if (typeof code !== 'string' || !CODE.test(code)) {
