@@ -416,7 +416,7 @@ class Reader {
   }
 }
 
-/** What `sql` reads scope by scope. The text fallback can also read explicitly qualified sources. */
+/** What `sql` reads scope by scope. `allowMain` also recognizes explicit main-schema sources. */
 export function statementRead(sql: string, allowMain = false): StatementRead | undefined {
   const tokens = plainTokensOf(sql);
   if (tokens === undefined) return undefined;

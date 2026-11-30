@@ -58,6 +58,7 @@ async function shared(
   const created = [
     'CREATE TABLE cards (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL)',
     "CREATE VIRTUAL TABLE cards_fts USING fts5(title, content='cards', content_rowid='rowid')",
+    'CREATE VIEW listed_cards AS SELECT id, title FROM cards',
     ...follow.captureSql(),
   ];
   await local.batch(created.map((each) => local.prepare(each)));
@@ -188,6 +189,19 @@ describe('the virtual tables a statement opens, counted by table', () => {
     const catalog = [
       ...SCHEMA,
       { name: 'json_each', rootpage: 0, sql: null, tableName: 'json_each', type: 'table' },
+    ];
+
+    expect(namesVirtualTable(statement, catalog, statementRead(statement))).toBe(true);
+  });
+
+  it.each([
+    'select "listed_cards"."title" from "listed_cards" join json_each(?) "items" on "listed_cards"."id" = "items"."value"',
+    'with "cards_fts" as (select "value" from json_each(?)) select "title" from "listed_cards" where "id" in (select "value" from "cards_fts")',
+  ])('treats a view as a possible source of a virtual cursor in %s', (statement) => {
+    const catalog = [
+      ...SCHEMA,
+      { name: 'listed_cards', rootpage: 0, sql: null, tableName: 'listed_cards', type: 'view' },
+      { name: 'cards_fts', rootpage: 0, sql: null, tableName: 'cards_fts', type: 'table' },
     ];
 
     expect(namesVirtualTable(statement, catalog, statementRead(statement))).toBe(true);

@@ -14,8 +14,8 @@ import { ownStore, storeThrough } from './support/follow-store.ts';
  * What the D1 follow reads of a database's schema (`sqlite_schema`), of a file in D1's shape: the
  * store, beside a page of the log, the whole of it — a plan of a followed table may stand on a table
  * nothing follows — once in ten seconds while each table's triggers are those `captureSql()` makes,
- * and once a second while one's are others; a plan, every table and index by its root page, and the
- * statements of the tables its statement names alone.
+ * and once a second while one's are others. A plan reads the table and index root pages, view
+ * names, and the statements of the tables its statement names.
  */
 
 const posts = sqliteTable(
@@ -197,8 +197,9 @@ describe('what a plan of a D1 statement reads of the schema', () => {
     vi.restoreAllMocks();
   });
 
-  it('reads every table and index, and the statements of the tables it names alone', async () => {
+  it('reads tables, indexes and view metadata, and DDL only for the tables it names', async () => {
     const binding = await followed();
+    await ran(binding, ['CREATE VIEW post_titles AS SELECT title FROM posts']);
     const orm = drizzle(follow.client(binding) as never, { schema });
     const prepared = vi.spyOn(binding, 'prepare');
 
@@ -208,6 +209,9 @@ describe('what a plan of a D1 statement reads of the schema', () => {
 
     expect(rows.map((row) => row['name'])).toStrictEqual(
       expect.arrayContaining(['posts', 'posts_owner', 'audit', 'audit_note', '_rs_changes']),
+    );
+    expect(rows).toContainEqual(
+      expect.objectContaining({ name: 'post_titles', rootpage: 0, sql: null, type: 'view' }),
     );
     expect(rows.filter((row) => row['sql'] !== null).map((row) => row['name'])).toStrictEqual([
       'posts',

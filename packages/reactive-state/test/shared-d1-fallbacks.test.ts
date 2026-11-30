@@ -121,6 +121,12 @@ const ALSO = {
   mainNote: (orm: Orm) =>
     orm.all<Row>(sql`select "body" as "v" from main."notes" where "id" = ${'n1'}`),
   ordered: (orm: Orm) => orm.select({ v: cards.title }).from(cards).orderBy(cards.title).limit(1),
+  qualifiedAlias: (orm: Orm) => {
+    return orm.all<Row>(
+      sql`select "title" as "v", "title" as "notes_fts" from main."cards"
+        where "id" in (select "value" from json_each(${'["c1"]'}))`,
+    );
+  },
   unquoted: (orm: Orm) => {
     return orm.all<Row>(
       sql`select cards.title as v from cards, json_each(${'[1]'}) where json_each.value = 1 and cards.id = ${'c1'}`,
@@ -522,6 +528,7 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
     ['a cross join', 'cross'],
     ['names without quotes', 'unquoted'],
     ['a comment', 'commented'],
+    ['a qualified table and an unrelated output alias', 'qualifiedAlias'],
   ] as const)(
     'is every visitor’s of JSON’s table function over the card, by %s',
     async (_, also) => {

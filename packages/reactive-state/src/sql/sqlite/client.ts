@@ -16,7 +16,7 @@ import {
   wheresTogether,
 } from './reads.ts';
 import { planSchemaSql } from './schema-read.ts';
-import type { StatementRead } from './scopes.ts';
+import { type StatementRead, statementRead } from './scopes.ts';
 import { keepText, READS_ONLY, sentBy, sentCall, sessionText } from './sent.ts';
 import {
   COLLATED,
@@ -289,8 +289,9 @@ class SqlitePlans {
     // Each b-tree it opens is a followed table's, or a fault; a virtual table its words call not —
     // an FTS table, one inside a view — reads what no plan says.
     const tables = [...read.tables].map((name) => this.#declared(name));
-    const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, scoped);
-    if (read.virtuals > called || (read.virtuals > 0 && namesVirtualTable(sql, schema, scoped))) {
+    const sources = read.virtuals === 0 ? scoped : (scoped ?? statementRead(sql, true));
+    const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, sources);
+    if (read.virtuals > called || (read.virtuals > 0 && namesVirtualTable(sql, schema, sources))) {
       return {
         ...this.#everyTable(),
         requestBound: `a statement whose plan may read a virtual table (\`${sql.slice(0, LIMITS.shownText)}\`)`,

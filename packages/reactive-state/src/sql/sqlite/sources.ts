@@ -122,9 +122,9 @@ function catalogNamed(sql: string, catalog: ReadonlySet<string>): boolean {
 }
 
 /**
- * Whether a statement may read a catalog virtual table. Its plan cannot match a virtual cursor
- * to that table or to a JSON function by counting alone. The catalog table may take the
- * function's name, or SQLite may omit a JSON source while still opening the catalog table.
+ * Whether a statement may read a catalog virtual table, directly or through a view. Its plan
+ * cannot match a virtual cursor to a JSON function by counting alone. A catalog table may take
+ * the function's name, or SQLite may omit the JSON source and still open the virtual table.
  */
 export function namesVirtualTable(
   sql: string,
@@ -133,7 +133,7 @@ export function namesVirtualTable(
 ): boolean {
   const names = new Set(
     schema
-      .filter((entry) => entry.type === 'table' && entry.rootpage === 0)
+      .filter((entry) => entry.type === 'view' || (entry.type === 'table' && entry.rootpage === 0))
       .map((entry) => folded(entry.name)),
   );
   if (names.size === 0) return false;
