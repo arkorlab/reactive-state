@@ -762,6 +762,21 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     expect(takenBy(readers)).toStrictEqual(each(2, [OPENING]));
   });
 
+  it('refuses without probing when both the authority and the holder are at their caps', async () => {
+    const engine = open();
+    const alice = await pageOf(engine, 'alice');
+    const streams = new EventStreams(engine);
+    const readers = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
+    for (let held = readers.length; held < MAX_STREAMS; held += MAX_STREAMS_PER_SESSION) {
+      const { sessionId } = await engine.login('bob');
+      admitAll(engine, sessionId, Math.min(MAX_STREAMS_PER_SESSION, MAX_STREAMS - held));
+    }
+
+    await expect(streams.open(alice.session, alice.subscription)).rejects.toMatchObject(REFUSED);
+
+    expect(takenBy(readers)).toStrictEqual(each(MAX_STREAMS_PER_SESSION, [OPENING]));
+  });
+
   it('counts an asserted session’s streams by its key, whatever expiry each was asserted with', async () => {
     const engine = open('asserted');
     const now = Date.now();
