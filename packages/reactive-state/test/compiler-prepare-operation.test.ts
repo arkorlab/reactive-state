@@ -45,7 +45,7 @@ describe('the preparation of an operation', () => {
   let api: API;
   const apps: Application[] = [];
   let all: Compile;
-  let alone: Compile;
+  let withoutSession: Compile;
   let none: Compile;
   let ran: { readonly status: number | null; readonly written: string };
 
@@ -69,7 +69,7 @@ describe('the preparation of an operation', () => {
       session: '@/session#appSession',
       sessionChange: '@/session#applySessionChange',
     });
-    alone = await compiled({ prepareOperation: '@/session#prepareOperation' });
+    withoutSession = await compiled({ prepareOperation: '@/session#prepareOperation' });
     none = await compiled({ session: '@/session#appSession' });
     const app = await application();
     apps.push(app);
@@ -79,6 +79,8 @@ describe('the preparation of an operation', () => {
       app.out,
       '--app',
       app.appDir,
+      '--session',
+      '@/session#appSession',
       '--prepare-operation',
       '@/session#prepareOperation',
     );
@@ -113,18 +115,16 @@ describe('the preparation of an operation', () => {
     );
   });
 
-  it('works named alone', () => {
-    expect(alone.result.refusals).toStrictEqual([]);
-
-    const stub = actionOf(alone);
-    const reexport = output(alone.result, alone.app, 'request-session.ts');
-
-    expect(reexport).not.toContain('as session }');
-    expect(reexport).not.toContain('as sessionChange }');
-    expect(reexport).toContain('export { prepareOperation as prepareOperation } from "@/session";');
-    expect(stub).toContain('{ build: ');
-    expect(stub).toContain(', prepareOperation: prepareOperation$ }) as Promise');
-    expect(stub).not.toContain('session$');
+  it('refuses a preparation named without a session source', () => {
+    expect(withoutSession.result.refusals).toMatchObject([
+      {
+        fileName: '--prepare-operation',
+        message: expect.stringContaining(
+          "requires the application's own session source (`--session`)",
+        ),
+      },
+    ]);
+    expect(withoutSession.result.outputs.size).toBe(0);
   });
 
   it('adds nothing to a stub where none is named', () => {
@@ -139,6 +139,8 @@ describe('the preparation of an operation', () => {
     expect(ran.written).toContain(
       'export { prepareOperation as prepareOperation } from "@/session";',
     );
+    expect(ran.written).toContain('export { appSession as session } from "@/session";');
+    expect(ran.written).not.toContain('as sessionChange }');
   });
 
   it('is refused where it names no export', () => {
@@ -157,7 +159,10 @@ describe('the preparation of an operation', () => {
   });
 
   it('is an option of withReactiveState, handed to the compile', () => {
-    const options = { prepareOperation: '@/reactive/session#prepareOperation' };
+    const options = {
+      prepareOperation: '@/reactive/session#prepareOperation',
+      session: '@/reactive/session#appSession',
+    };
 
     expect(loaderOptions(options)).toMatchObject(options);
     expect(projectOfLoader(loaderOptions(options))).toMatchObject(options);

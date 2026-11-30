@@ -12,7 +12,7 @@ import {
 import { type JsonBudget, jsonBudget, spendJson, toJson } from '../runtime/json.ts';
 import { argumentsOf } from '../runtime/operation-arguments.ts';
 import { operationDigest } from '../runtime/outcome.ts';
-import { HTTP_INTERNAL_ERROR } from '../status.ts';
+import { HTTP_INTERNAL_ERROR, HTTP_UNAUTHORIZED } from '../status.ts';
 import { authority, requestSession, type SessionSource } from './authority.ts';
 import { expireKeptRootsOf } from './kept.ts';
 
@@ -167,17 +167,15 @@ export interface OperationToPrepare {
 
 /**
  * How the application prepares an operation on its own server (`prepareOperation` of
- * `withReactiveState`, `--prepare-operation` of the compile): it runs once for a call, in the
- * Server Action, before the authority is called, for a request that carries a session. It does not
- * run where `requestSession` answers `null`, which the demo's cookie sessions do for no cookie
- * alone:
- * an empty or junk cookie is a session, and a session the authority then finds unknown has had its
- * hook run before the 401. What it answers — JSON of 4 KiB at most, checked at run time (non-JSON
- * is a `TypeError`), though typed `unknown` so that an interface-typed object is accepted —
- * travels with the call, and the operation reads it with `prepared()` of `./server`; none where it
- * answers `undefined`. An error it throws is the Server Action's: nothing is sent. It is the
- * application's server's own context — a token only that server holds — and the
- * authority keeps none of it.
+ * `withReactiveState`, `--prepare-operation` of the compile). The Server Action runs it once
+ * for a call after the application's session source authenticates the request and supplies an
+ * unexpired assertion. The hook receives request arguments and runs before the authority's
+ * operation checks. Authorize the caller for the operation and resource before reading protected
+ * context, and keep state changes in the authorized operation.
+ *
+ * The hook returns up to 4 KiB of JSON for `prepared()` of `./server`. The result is typed `unknown`
+ * so an interface-typed object is accepted, and the runtime checks the JSON. An `undefined` result
+ * omits preparation. A hook error ends the Server Action before it sends the operation.
  */
 export type OperationPreparation = (operation: OperationToPrepare) => unknown;
 
@@ -310,9 +308,19 @@ async function callOf(
   session: SessionId,
   prepare: OperationPreparation | undefined,
 ): Promise<OperationCall> {
-  // No hook runs for a request of no session: the authority refuses it (401) before any operation.
-  if (session === null || prepare === undefined) {
-    return call;
+  if (prepare === undefined) return call;
+  if (session === null || typeof session === 'string' || session.expires <= Date.now()) {
+    throw operationError({
+      failure: {
+        code: 'UNAUTHENTICATED',
+        message: 'Sign in first.',
+        ok: false,
+        status: HTTP_UNAUTHORIZED,
+      },
+      module: call.module,
+      name: call.name,
+      unknown: false,
+    });
   }
   const prepared = await preparedBy(call, prepare);
   return prepared === undefined ? call : { ...call, prepared };
@@ -335,6 +343,9 @@ export async function operate(
     session: source,
     sessionChange,
   } = typeof built === 'string' ? { build: built } : built;
+  if (prepareOperation !== undefined && source === undefined) {
+    throw new TypeError('prepareOperation requires an application session source.');
+  }
   // The arguments share one count of values, as many as the authority's text of them could hold.
   const budget = jsonBudget(REQUEST_LIMITS.arguments);
   const encoded: OperationCall = {

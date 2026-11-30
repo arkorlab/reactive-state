@@ -50,8 +50,8 @@ export interface ReactiveStateOptions {
   /**
    * The module and the export that prepares an operation on the application's server, before its
    * Server Action calls the authority (`OperationPreparation` of `./next`): `<specifier>#<export>`.
-   * What it answers, JSON of 4 KiB at most, travels with the call, and the operation reads it with
-   * `prepared()` of `./server`. Unless said, nothing is prepared.
+   * It requires the application's `session` source and authorized, read-only preparation. Its
+   * JSON result of up to 4 KiB travels with the call for `prepared()` of `./server`.
    */
   readonly prepareOperation?: string;
   /**

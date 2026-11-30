@@ -96,6 +96,12 @@ export function hostOf(options: HostInput): HostOptions {
     'operation preparation',
     '@/session#prepareOperation',
   );
+  if (prepareOperation !== undefined && session === undefined) {
+    throw new ReactiveCompileError(
+      "`--prepare-operation` requires the application's own session source (`--session`).",
+      { fileName: '--prepare-operation', position: { character: 0, line: 0 } },
+    );
+  }
   const prefetch = options.prefetch === undefined ? undefined : prefetchOf(options.prefetch);
   const prefetchCache = prefetchCacheOf(options.prefetchCache, { prefetch, session });
   return {
