@@ -401,7 +401,9 @@ export function sendingTo(
       }
       // A procedure or a `DO` block can `COMMIT` before it raises.
       const whole = sql !== undefined && soleStatement(sql) && !runsCode(sql);
-      return sentAsWrite(shown, run, (error) => whole && refusedByPostgres(error), answer);
+      return sentAsWrite(shown, run, (error) => whole && refusedByPostgres(error), {
+        refusal: answer,
+      });
     };
     if (sql === undefined || volatile === undefined || !readsOnly(sql) || !writesTold()) {
       return send(false);
