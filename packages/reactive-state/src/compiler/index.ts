@@ -76,7 +76,7 @@ export { openTypeScript } from './typescript.ts';
 export interface CompileOptions {
   /** The application's source directory, which every component's id is the path in. */
   readonly srcDir: string;
-  /** Where the compile writes its outputs, usually `.reactive`, separate from `srcDir`. */
+  /** A dedicated directory for generated outputs, usually `.reactive` beside `srcDir`. */
   readonly outDir: string;
   /** The application's `app` directory, which the compile writes the route into. */
   readonly appDir: string;
@@ -174,13 +174,18 @@ function realDirectory(directory: string): string {
 /** The inode value when the filesystem supplies no file identifier. */
 const UNKNOWN_INODE = 0n;
 
-/** Whether both paths reach the same directory, even when their spelling differs. */
-function sameDirectory(source: string, output: string): boolean {
-  if (source === output) return true;
+/** Whether the output is the source directory or physically contains it. */
+function outputContainsSource(output: string, source: string): boolean {
   const target = statSync(output, { bigint: true, throwIfNoEntry: false });
-  if (target === undefined || !target.isDirectory() || target.ino === UNKNOWN_INODE) return false;
-  const origin = statSync(source, { bigint: true, throwIfNoEntry: false });
-  return origin?.dev === target.dev && origin.ino === target.ino;
+  const identified = target?.isDirectory() === true && target.ino !== UNKNOWN_INODE;
+  for (let here = source; ; here = path.dirname(here)) {
+    if (output === here) return true;
+    if (identified) {
+      const ancestor = statSync(here, { bigint: true, throwIfNoEntry: false });
+      if (ancestor?.dev === target.dev && ancestor.ino === target.ino) return true;
+    }
+    if (path.dirname(here) === here) return false;
+  }
 }
 
 function compileWith(api: API, options: CompileOptions): Compiled {
@@ -191,9 +196,9 @@ function compileWith(api: API, options: CompileOptions): Compiled {
   let host: HostOptions;
   try {
     host = hostOf(options);
-    if (sameDirectory(srcDir, realOutDir)) {
+    if (outputContainsSource(realOutDir, srcDir)) {
       throw new ReactiveCompileError(
-        'The source and output directories must be different. Choose a separate directory for generated files.',
+        'The source and output directories overlap because the output contains the source. Choose a dedicated output directory, such as `.reactive` next to the source directory.',
         { fileName: '--out', position: { character: 0, line: 0 } },
       );
     }

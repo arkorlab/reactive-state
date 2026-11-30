@@ -37,13 +37,12 @@ function operationsOf(
   modules: Modules,
   attempt: Attempt,
 ): Pick<OperationModule, 'callables' | 'exports' | 'fileName'> | undefined {
-  const parsed = modules.parse(file, false);
-  const described = attempt(() => {
+  return attempt(() => {
+    const parsed = modules.parse(file, true);
     const exports = operationExports(parsed);
     const callables = operationCallables(parsed);
-    return { callables, exports };
+    return { callables, exports, fileName: parsed.name };
   });
-  return described === undefined ? undefined : { ...described, fileName: parsed.name };
 }
 
 /**

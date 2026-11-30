@@ -10695,6 +10695,15 @@ const REFUSED: readonly Refused[] = [
     what: "a module named as one of server operations, of `'use client'`",
   },
   {
+    file: 'actions/audit.operations.ts',
+    from: 'AUDIT_OPERATIONS',
+    marker: ';\n  return message;',
+    original: 'AUDIT_OPERATIONS',
+    reason: 'Expression expected.',
+    to: "'use server';\n\nexport async function auditProject(): Promise<string> {\n  const message = ;\n  return message;\n}\n",
+    what: 'a discovered server operation module with a syntax error',
+  },
+  {
     file: EDITOR,
     from: 'export default async function TodoEditor',
     marker: 'export default async function*',
@@ -11352,7 +11361,7 @@ describe('the compiler refuses', () => {
           "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
       });
       apps.push(app);
-      const out = await outputAtSource(app.root, app.src, linked);
+      const out = await outputDirectory(app.root, app.src, linked);
       const compiled = compile({ ...app, out });
 
       expect(compiled.outputs.has(path.join(out, file))).toBe(false);
@@ -11384,12 +11393,35 @@ describe('the compiler refuses', () => {
       reason: expect.stringContaining('source and output directories') as unknown,
     });
   });
+
+  it.each([
+    ['directly', false],
+    ['through a directory link', true],
+  ] as const)(
+    'an operation file when the output directory contains the source directory %s',
+    async (_name, linked) => {
+      const app = await application({
+        'actions/summary.operations.ts':
+          "'use server';\nexport async function summary(): Promise<string> { return 'summary'; }\n",
+      });
+      apps.push(app);
+      const out = await outputDirectory(app.root, app.root, linked);
+      const compiled = compile({ ...app, out });
+
+      expect(compiled.outputs.size).toBe(0);
+      expect(refusalOf(compiled)).toMatchObject({
+        fileName: '--out',
+        name: 'ReactiveCompileError',
+        reason: expect.stringContaining('the output contains the source') as unknown,
+      });
+    },
+  );
 });
 
-/** The source directory, reached through a directory link when `linked`. */
-async function outputAtSource(root: string, src: string, linked: boolean): Promise<string> {
-  if (!linked) return src;
+/** An output directory, reached through a directory link when `linked`. */
+async function outputDirectory(root: string, target: string, linked: boolean): Promise<string> {
+  if (!linked) return target;
   const out = path.join(root, 'linked-output');
-  await symlink(src, out, process.platform === 'win32' ? 'junction' : 'dir');
+  await symlink(target, out, process.platform === 'win32' ? 'junction' : 'dir');
   return out;
 }
