@@ -62,13 +62,37 @@ function realLocation(location: string): string {
   }
 }
 
+/** A Windows path with its ordinary drive or UNC spelling, including from a named link. */
+function windowsLocation(absolute: string): string {
+  return absolute
+    .split(path.win32.sep)
+    .join('/')
+    .replace(/^\/\/\?\/UNC\//iu, '//')
+    .replace(/^\/\/\?\/(?=[A-Za-z]:\/)/u, '');
+}
+
+/** The path between the two locations, keeping case below a Windows drive or share. */
+function relativePath(from: string, file: string): string {
+  if (path.sep === '/') return path.relative(from, file);
+  const origin = windowsLocation(from);
+  const target = windowsLocation(file);
+  const fromRoot = path.win32.parse(origin).root;
+  const targetRoot = path.win32.parse(target).root;
+  if (fromRoot.toLowerCase() !== targetRoot.toLowerCase()) return file;
+  // Win32's relative path folds case even on a volume that distinguishes the spellings.
+  return path.posix.relative(
+    `/${origin.slice(fromRoot.length)}`,
+    `/${target.slice(targetRoot.length)}`,
+  );
+}
+
 /**
  * The specifier `from` imports `file` by: its path from `from`'s directory, with its extension. Node
  * resolves a relative specifier from the real path of the module that holds it, so both are measured
  * there: an output directory that is a link leads elsewhere, and `..` out of it is not its parent's.
  */
 function pathSpecifier(from: string, file: string, sourceName: string): string {
-  const relative = path.relative(realLocation(path.dirname(from)), realLocation(file));
+  const relative = relativePath(realLocation(path.dirname(from)), realLocation(file));
   const differentRoot = path.isAbsolute(relative);
   if (differentRoot || /[?#%]/u.test(relative)) {
     const fix = differentRoot

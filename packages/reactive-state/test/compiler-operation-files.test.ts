@@ -221,9 +221,20 @@ describe('a module of server operations registered by its file’s name', () => 
     skip(existsSync(outDir), 'The fixture volume treats both spellings as one directory.');
     await mkdir(outDir);
     const compiled = compileApp({ api, appDir: app.appDir, outDir, srcDir: app.src });
+    const made = { ...app, out: outDir };
+    const fromRegistry = `../src/${AUDIT}`;
+    const fromStub = `../../src/${AUDIT}`;
+    const directory = realpathSync(outDir);
+    const stubDirectory = path.join(directory, path.dirname(AUDIT));
+    const original = realpathSync(path.join(app.src, AUDIT));
 
     expect(compiled.refusals).toStrictEqual([]);
-    expect(compiled.outputs.has(path.join(outDir, AUDIT))).toBe(true);
+    expect(output(compiled, made, 'authority.mts')).toContain(
+      `import * as operations$actions$audit_operations from '${fromRegistry}';`,
+    );
+    expect(output(compiled, made, AUDIT)).toContain(`import type * as source from '${fromStub}';`);
+    expect(realpathSync(path.resolve(directory, fromRegistry))).toBe(original);
+    expect(realpathSync(path.resolve(stubDirectory, fromStub))).toBe(original);
   });
 
   it('is imported by its path from the outputs as the compile was given them, through a link to the application', async () => {
