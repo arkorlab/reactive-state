@@ -37,6 +37,18 @@ of the server's own values.
 What the first kind of report above means, then: a way to write a field the session may not write,
 a value the field refuses, or through an update the component did not register for that state.
 
+## Remote prefetch caching
+
+`prefetchCache: 'remote'` (`--prefetch-cache remote`) can reuse a root's render across requests
+for the same asserted session. A cache hit can serve the previous render after the reader's
+access changes. Browser stream notifications only reach a running page.
+
+Before enabling remote caching for access-controlled roots, wire every access change to
+`expireKeptRootsOfUser(user)` from `@arkorlab/reactive-state/next`. Call it when a trusted Server
+Action or route handler changes access, with the affected user's ID as the session source asserts
+it. Cover changes made by another user or a background service too. Use private caching when your
+application cannot expire those renders at once on every path that changes access.
+
 ## Supported versions
 
 Nothing is published yet. Before `1.0`, fixes go into the latest release only.
