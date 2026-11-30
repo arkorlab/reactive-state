@@ -67,7 +67,11 @@ export function keptBody(root: KeptRoot): readonly string[] {
     "/** The root as `session` sees it, kept in the deployment's cache by the session and the props: not exported, so that no caller names another session. */",
     `async function ${kept}(${keeping}) {`,
     ...keptLines(life),
-    `  return renderRoot({ component: ${id}, elements, ${field}, session, prefetchable: true, expire, update, view });`,
+    '  const [rendered] = await globalThis.Promise.all([',
+    `    renderRoot({ component: ${id}, elements, ${field}, session, prefetchable: true, expire, update, view }),`,
+    '    globalThis.Promise.all([keptRootTag(session), keptUserTag(session.user)]).then((tags) => cacheTag(...tags)),',
+    '  ]);',
+    '  return rendered;',
     '}',
     '',
   ];

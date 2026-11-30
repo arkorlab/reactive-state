@@ -221,17 +221,10 @@ export function prefetchLines(life: PrefetchLife): readonly string[] {
 /**
  * The lines the function a root's entry keeps its render by opens with (`--prefetch-cache
  * remote`): the deployment's cache, for as long as `life` says — a prefetch carries what it keeps
- * by the same floors — under the tag of the bucket of the session it renders for (`keptRootTag`),
- * and that of the bucket of the session's user (`keptUserTag`), which every session of the user
- * shares, for the application to expire where it takes the reader's access away or grants it
- * (`expireKeptRootsOfUser`).
+ * by the same floors. The entry tags the render before it returns (`keptBody`).
  */
 export function keptLines(life: PrefetchLife): readonly string[] {
-  return [
-    "  'use cache: remote';",
-    `  cacheLife(${cacheLifeArgument(life)});`,
-    '  cacheTag(await keptRootTag(session), await keptUserTag(session.user));',
-  ];
+  return ["  'use cache: remote';", `  cacheLife(${cacheLifeArgument(life)});`];
 }
 
 /** The line that re-exports the application's `named` export as `as`. */
