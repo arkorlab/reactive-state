@@ -54,11 +54,56 @@ async function opened(
   return binding;
 }
 
+/** A divergent copy with the same persisted log epoch, schema and head as `first`. */
+async function copied(
+  follow: DrizzleD1Follow<typeof schema>,
+  first: LocalD1,
+  title: string,
+): Promise<LocalD1> {
+  const copy = await opened(follow, title);
+  const epoch = await first
+    .prepare("SELECT value FROM _rs_meta WHERE key = 'epoch'")
+    .first('value');
+  await copy.prepare("UPDATE _rs_meta SET value = ? WHERE key = 'epoch'").bind(epoch).run();
+  const firstLog = await storeThrough(followOf(), first).changes(0, 10);
+  const copyLog = await storeThrough(followOf(), copy).changes(0, 10);
+
+  expect(copyLog).toMatchObject({ epoch: firstLog.epoch, head: firstLog.head });
+
+  return copy;
+}
+
 /** The follow's own store, as an authority makes it as it starts. */
 function storeOf(follow: DrizzleD1Follow<typeof schema>) {
   const store = internalsOf(follow)?.store();
   if (store === undefined) throw new Error('The follow brings no store.');
   return store;
+}
+
+/** An authority whose root renders a card title from the application's Drizzle client. */
+function rendering(
+  follow: DrizzleD1Follow<typeof schema>,
+  title: () => Promise<string | undefined>,
+): Engine {
+  const engine = new Engine({
+    buildId: BUILD,
+    database: followedDb(follow),
+    externalPollMs: IDLE_POLL_MS,
+    programs: [
+      {
+        buildId: BUILD,
+        component: COMPONENT,
+        evaluate: async (_props, $) => $.h('p', null, await title()),
+        protocolVersion: PROTOCOL_VERSION,
+        updaters: {},
+        writable: [],
+      },
+    ],
+  });
+  onTestFinished(async () => {
+    await engine.close();
+  });
+  return engine;
 }
 
 describe('a D1 follow given a function that answers its binding', () => {
@@ -160,10 +205,11 @@ describe('a D1 follow given a function that answers its binding', () => {
     const after = await store.changes(0, 10);
     await orm.update(cards).set({ title: 'Renamed' }).where(eq(cards.id, 'c1'));
     const changed = await store.changes(after.head, 10);
+    const direct = await storeThrough(followOf(), binding).changes(0, 10);
 
     expect(after.epoch).not.toBe(before.epoch);
-    // Of a store of the binding's own: of a follow of the same tables, given it.
-    expect(after.epoch).toBe((await storeThrough(followOf(), binding).changes(0, 10)).epoch);
+    expect(after.epoch).toBe(direct.epoch);
+    expect(changed.epoch).toBe(after.epoch);
     expect(changed.changes).toStrictEqual([
       expect.objectContaining({ after: { k_id: 'c1' }, before: { k_id: 'c1' }, table: 'cards' }),
     ]);
@@ -183,10 +229,13 @@ describe('a D1 follow given a function that answers its binding', () => {
     const ofSecond = await store.changes(0, 10);
     current = first;
     const again = await store.changes(0, 10);
+    const direct = await storeThrough(followOf(), second).changes(0, 10);
+    const directEpoch = direct.epoch.slice(direct.epoch.indexOf(':'));
 
-    expect(ofSecond.epoch).toBe((await storeThrough(followOf(), second).changes(0, 10)).epoch);
+    expect(ofSecond.epoch.endsWith(directEpoch)).toBe(true);
     expect(ofSecond.epoch).not.toBe(ofFirst.epoch);
-    expect(again.epoch).toBe(ofFirst.epoch);
+    expect(again.epoch).not.toBe(ofFirst.epoch);
+    expect(again.epoch).not.toBe(ofSecond.epoch);
   });
 
   /**
@@ -231,6 +280,59 @@ describe('a D1 follow given a function that answers its binding', () => {
 });
 
 describe('an engine of a database of such a follow', () => {
+  it('follows a new direct binding to a copy with the same log epoch and head', async () => {
+    const follow = followOf();
+    const first = await opened(follow, 'First');
+    const second = await copied(follow, first, 'Second');
+    let orm = drizzle(follow.client(first) as never, { schema });
+    const engine = rendering(follow, async () => {
+      const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
+      return card?.title;
+    });
+    const session = (await engine.login('alice')).sessionId;
+    const render = async () => textOf((await engine.render(session, ROOT)).tree);
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('First');
+
+    orm = drizzle(follow.client(second) as never, { schema });
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('Second');
+
+    await orm.update(cards).set({ title: 'Renamed' }).where(eq(cards.id, 'c1'));
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('Renamed');
+  });
+
+  it('renders again after switching to a copy with the same log epoch and head', async () => {
+    const follow = followOf();
+    const first = await opened(follow, 'First');
+    const copy = await copied(follow, first, 'Of the copy');
+    let current = first;
+    const orm = drizzle(follow.client(() => current) as never, { schema });
+    const engine = rendering(follow, async () => {
+      const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
+      return card?.title;
+    });
+    const session = (await engine.login('alice')).sessionId;
+    const render = async () => textOf((await engine.render(session, ROOT)).tree);
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('First');
+
+    current = copy;
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('Of the copy');
+
+    current = first;
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('First');
+  });
+
   it('starts unconnected, and renders once connected, again of the new log', async () => {
     const follow = followOf();
     const connection: { binding?: LocalD1 } = {};

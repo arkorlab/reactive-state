@@ -58,10 +58,8 @@ describe('the caps on event streams through the object', () => {
     }
   });
 
-  // A reader whose pipe was aborted while the object had nothing to write, as a pipe aborted by a
-  // request's signal is: the cancel that makes crosses the RPC only with the stream's next write
-  // (one of the stream itself crosses at once), which the object makes before it refuses the next.
-  it('admits a session’s stream at its cap once a stream whose pipe was aborted while nothing was written is written to', async () => {
+  // The receiver can cancel an idle RPC stream before the next open or as its probe writes to it.
+  it('admits the next stream after a reader’s pipe is aborted while idle', async () => {
     const stub = authority();
     const { alice } = await signedIn(stub);
     const { frame } = valueOf(await stub.render(alice, PROJECT));
@@ -71,15 +69,13 @@ describe('the caps on event streams through the object', () => {
     }
     const aborted = pipedReader(valueOf(await stub.events(alice, frame.subscription)));
     await aborted.opened;
-    // A call to the object and back: the write of the opening comment is over before the pipe is
-    // aborted, which a write still under way would carry across the RPC at once.
-    await stub.stats();
+
+    await expect(stub.stats()).resolves.toMatchObject({ streams: MAX_STREAMS_PER_SESSION });
+
     const stopped = aborted.stop();
-    const before = await stub.stats();
 
     const again = await stub.events(alice, frame.subscription);
 
-    expect(before).toMatchObject({ streams: MAX_STREAMS_PER_SESSION });
     expect(again).toMatchObject({ ok: true });
 
     await stopped;

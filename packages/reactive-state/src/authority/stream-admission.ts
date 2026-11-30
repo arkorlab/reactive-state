@@ -27,7 +27,7 @@ export const MAX_STREAMS = 4096;
 const HOLDERS = new WeakMap<() => void, string>();
 /**
  * The holder each refusal at the holder's own cap was made for, beside what the refusal says, which
- * is the same for every cap: a refusal of the user's or the authority's cap alone has none
+ * is the same for every cap. A full authority does not probe, even for a holder at its cap
  * (`holderRefused`).
  */
 const REFUSED = new WeakMap<AuthorityError, string>();
@@ -38,9 +38,8 @@ export function holderOf(release: () => void): string | undefined {
 }
 
 /**
- * The holder whose own cap `error` refused a stream at — its places all taken, whatever the user's
- * or the authority's — or none: a refusal of the user's or the authority's cap alone, or any other
- * error.
+ * The holder whose own cap `error` refused a stream at while the authority had room. A refusal
+ * of the authority's cap, of the user's cap alone, or for another reason has no holder.
  */
 export function holderRefused(error: unknown): string | undefined {
   return error instanceof AuthorityError ? REFUSED.get(error) : undefined;
@@ -88,7 +87,7 @@ export class StreamAdmission {
         'TOO_MANY_STREAMS',
         'Too many event streams are open: close one, or ask again shortly.',
       );
-      if (held >= MAX_STREAMS_PER_SESSION) {
+      if (held >= MAX_STREAMS_PER_SESSION && this.#total < MAX_STREAMS) {
         REFUSED.set(refused, session);
       }
       throw refused;

@@ -578,7 +578,7 @@ describe('an operation that sends a transaction of a form the pool does not read
             unread: async (): Promise<void> => {
               const client = await tracked.connect();
               try {
-                await client.query('BEGIN;');
+                await client.query('START TRANSACTION;');
                 // Sent together, as `pg` queues them: the rollback is the fourth.
                 await Promise.all([
                   client.query('select count(*) from tasks'),

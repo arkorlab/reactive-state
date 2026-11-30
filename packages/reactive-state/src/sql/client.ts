@@ -12,7 +12,15 @@ import {
   refusedCall,
 } from './client-plans.ts';
 import { trackedPool } from './client-pool.ts';
-import { endsTransaction, rollsBack, sendingTo, TransactionWrites } from './client-writes.ts';
+import {
+  endsTransaction,
+  rollsBack,
+  rollsBackAlone,
+  sendingTo,
+  templateParameters,
+  templateText,
+  TransactionWrites,
+} from './client-writes.ts';
 import type { Followed } from './keys.ts';
 import { boundOf } from './serialized.ts';
 import { CALLS_ANY, volatileOf } from './volatility.ts';
@@ -88,6 +96,8 @@ function afterAnswer(answered: unknown, connection: Connection): unknown {
  */
 function tracked<C extends Connection>(connection: C, plans: Plans, writes?: TransactionWrites): C {
   const transaction = writes !== undefined;
+  /** What the transaction's statements are grouped with: none once a rollback of the code's own ended it. */
+  let grouped = writes;
   let client = connection;
   // What the run's own last statement left the session in: PGlite runs one statement at a time, and
   // another run's `transaction()` holds its lock, so a statement of this run completes only once
@@ -115,22 +125,46 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
     },
   };
   const sending = sendingTo(transaction ? CALLS_ANY : volatileOf(plans, connection));
+  /**
+   * What a text of the code's own does to the group of the transaction's writes, where it ends it. A
+   * transaction's options and savepoints end nothing, nor does a rollback to one. A rollback that
+   * opens no other leaves PGlite's callback with no transaction: what it writes after it
+   * autocommits, each statement of its own, which no throw of the callback undoes and a refusal
+   * leaves unwritten.
+   */
+  const ending = (sql: string): void => {
+    if (grouped === undefined) return;
+    if (rollsBack(sql)) {
+      grouped.undone();
+      if (rollsBackAlone(sql)) grouped = undefined;
+    } else if (endsTransaction(sql)) {
+      grouped.endedUnseen();
+    }
+  };
   /** A method a render may not call: a fault of the render's, whatever its code does with it. */
   const outside = (name: PropertyKey, args: readonly unknown[]): unknown => {
-    const sql = args[0];
-    const opening = STATEMENTS.get(name);
+    // A call of `sql` is a template: the text its strings make, read as that of `query` and `exec`.
+    const sql = name === 'sql' ? templateText(args) : args[0];
+    const opening = name === 'sql' ? '' : STATEMENTS.get(name);
     const text = typeof sql === 'string' && opening !== undefined;
-    const raw = name === 'sql' || (typeof name === 'string' && name.startsWith('execProtocol'));
+    // What has no text is raw: the protocol, and a template of a fragment of a shape not known.
+    const raw =
+      (name === 'sql' && sql === undefined) ||
+      (typeof name === 'string' && name.startsWith('execProtocol'));
     const answered = () => retainedReceiver(called(connection, name, args), connection, client);
     // A transaction's `rollback` leaves nothing it wrote, whatever it answers, unless a text of the
     // code's own committed it before (`COMMIT`, `END`), which no throw of the callback undoes.
-    if (name === 'rollback') writes?.undone();
-    if (writes !== undefined && opening === '' && typeof sql === 'string') {
-      // A transaction's options and savepoints end nothing, nor does a rollback to one.
-      if (rollsBack(sql)) writes.undone();
-      else if (endsTransaction(sql)) writes.endedUnseen();
+    if (name === 'rollback') grouped?.undone();
+    // A statement that ends a transaction takes no parameter: a template that binds one is refused by
+    // PostgreSQL, whatever its text reads as, and ends nothing.
+    if (
+      opening === '' &&
+      typeof sql === 'string' &&
+      !(name === 'sql' && templateParameters(args) > 0)
+    ) {
+      ending(sql);
     }
-    const run = () => underway(() => leaving(sending(name, args, answered, writes)));
+    const run = () => underway(() => leaving(sending(name, args, answered, grouped)));
     if (name === 'execProtocolRawSync') return plans.outsideContextNow(run);
     return raw || (text && plans.observesContext(`${opening}${sql}`))
       ? plans.outsideContext(run)

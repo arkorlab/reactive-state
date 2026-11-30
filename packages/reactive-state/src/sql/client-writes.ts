@@ -40,14 +40,80 @@ const LOCKING: ReadonlySet<string> = new Set(['key', 'no', 'share', 'update']);
 const RUNS_CODE: ReadonlySet<string> = new Set(['call', 'do']);
 /** An SQLSTATE: five digits or capitals. */
 const SQLSTATE = /^[\dA-Z]{5}$/u;
-/** A statement that undoes a transaction, which writes nothing, and is never refused. */
-const UNDOES = /^\s*(?:abort|rollback)\b/iu;
 /** The methods of a connection's that run a statement: a text, a template, the raw protocol. */
 const SENDS: readonly RegExp[] = [/^(?:exec|query|sql)$/u, /^execProtocol/u];
 
 /** The text `first` holds, as a string or an object's: what a `query` runs. */
 export function textOf(first: unknown): unknown {
   return typeof first === 'object' && first !== null ? Reflect.get(first, 'text') : first;
+}
+
+/** What PGlite's template helpers make of a fragment: a part is spliced as it is, a container is nested. */
+interface Fragment {
+  readonly _templateType?: unknown;
+  readonly str?: unknown;
+  readonly strings?: unknown;
+  readonly values?: unknown;
+}
+
+/** The text one value of a template stands for: a part its own, a container its expansion, else `$n`. */
+function valueText(value: unknown, parameters: { count: number }): string | undefined {
+  const fragment: Fragment | undefined =
+    typeof value === 'object' && value !== null ? value : undefined;
+  if (fragment?._templateType === 'part') {
+    return typeof fragment.str === 'string' ? fragment.str : undefined;
+  }
+  if (fragment?._templateType === 'container') {
+    return expandedText(fragment.strings, fragment.values, parameters);
+  }
+  parameters.count += 1;
+  return `$${String(parameters.count)}`;
+}
+
+/**
+ * The text of `strings` and the `values` that stand between them, as PGlite makes it: a value that
+ * is a part (`raw`, `identifier`) is its own text, one that is a container (a nested `sql`) is its
+ * strings and values in turn, and any other is a parameter, `$n` in the order they go. None where a
+ * fragment is not one of the shapes the helpers make.
+ */
+function expandedText(
+  strings: unknown,
+  values: unknown,
+  parameters: { count: number },
+): string | undefined {
+  if (!Array.isArray(strings) || !Array.isArray(values)) return undefined;
+  let text = '';
+  for (const [at, part] of (strings as readonly unknown[]).entries()) {
+    if (typeof part !== 'string') return undefined;
+    text += part;
+    if (at < values.length) {
+      const stands = valueText((values as readonly unknown[])[at], parameters);
+      if (stands === undefined) return undefined;
+      text += stands;
+    }
+  }
+  return text;
+}
+
+/**
+ * The text of a call of `sql` with a template: its strings with `$n` where each value stands, as
+ * PGlite sends it, nested fragments (`sql`, `raw`, `identifier` of its template helpers) expanded
+ * into it, which a text of any other call reads as it is. None of a call that is no template, or
+ * whose fragment is of a shape not known. The values never enter the text.
+ */
+export function templateText(args: readonly unknown[]): string | undefined {
+  const [strings, ...values] = args;
+  return expandedText(strings, values, { count: 0 });
+}
+
+/**
+ * How many parameters a call of `sql` with a template binds, nested fragments counted: none of a
+ * call that is no template, or whose fragment is of a shape not known.
+ */
+export function templateParameters(args: readonly unknown[]): number {
+  const [strings, ...values] = args;
+  const parameters = { count: 0 };
+  return expandedText(strings, values, parameters) === undefined ? 0 : parameters.count;
 }
 
 /** The statements of `tokens`, a text's, past their `;`s: those of no token left out. */
@@ -112,8 +178,15 @@ export function endsTransaction(sql: string): boolean {
 }
 
 /**
+ * What follows `ROLLBACK` or `ABORT` of a whole rollback, in the syntax PostgreSQL reads: `WORK` or
+ * `TRANSACTION`, and `AND [NO] CHAIN`. Any other word makes it a statement PostgreSQL refuses.
+ */
+const ROLLBACK_REST = /^(?:(?:work|transaction)(?: |$))?(?:and (?:no )?chain)?$/u;
+
+/**
  * Whether `sql` is one statement that rolls the whole transaction back — `ROLLBACK`, `ABORT`, with
- * `WORK` or `AND CHAIN` — however its strings are read: not a rollback to a savepoint.
+ * `WORK` or `TRANSACTION` and `AND [NO] CHAIN`, and no other word — however its strings are read: not
+ * a rollback to a savepoint, nor a text PostgreSQL refuses.
  */
 export function rollsBack(sql: string): boolean {
   return [true, false].every((conforming) => {
@@ -123,9 +196,28 @@ export function rollsBack(sql: string): boolean {
       statements?.length === 1 &&
       only !== undefined &&
       (only[0] === 'rollback' || only[0] === 'abort') &&
-      endsIn(only)
+      endsIn(only) &&
+      ROLLBACK_REST.test(only.slice(1).join(' '))
     );
   });
+}
+
+/** The word a rollback holds wherever it stands: a comment may come before it, which `rollsBack` reads past. */
+const ROLLBACK_WORD = /\b(?:abort|rollback)\b/iu;
+
+/**
+ * Whether `sql` is one statement that rolls the whole transaction back and opens none: `ROLLBACK` or
+ * `ABORT`, with `WORK` or `TRANSACTION` and a `;`, not with `AND CHAIN`, which opens the next as it
+ * ends this one. What follows it is no transaction's: it autocommits, whatever the code does after.
+ */
+export function rollsBackAlone(sql: string): boolean {
+  return (
+    ROLLBACK_WORD.test(sql) &&
+    rollsBack(sql) &&
+    [true, false].every(
+      (conforming) => !/(?:^| )and chain$/u.test(readOf(sql, conforming)?.[0]?.join(' ') ?? ''),
+    )
+  );
 }
 
 /**
@@ -145,7 +237,14 @@ function soleStatement(sql: string): boolean {
 
 /** Whether `sql` is one statement that rolls a transaction back, however its strings are read. */
 function undoes(sql: string): boolean {
-  return UNDOES.test(sql) && soleStatement(sql);
+  return (
+    ROLLBACK_WORD.test(sql) &&
+    [true, false].every((conforming) => {
+      const statements = readOf(sql, conforming);
+      const [only] = statements ?? [];
+      return statements?.length === 1 && (only?.[0] === 'rollback' || only?.[0] === 'abort');
+    })
+  );
 }
 
 /** Whether `sql` runs code of its own, a procedure's or a block's, which may commit before it fails. */
@@ -215,6 +314,11 @@ export class TransactionWrites {
     this.#unseen = true;
   }
 
+  /** Whether the transaction may be open still: none of its ends went unseen. */
+  get open(): boolean {
+    return !this.#unseen;
+  }
+
   /**
    * Ends each write of the transaction as undone — rolled back, or closed in as its connection was
    * given back — unless it ended unseen before: what it wrote may have landed, which no later
@@ -278,7 +382,7 @@ export function sendingTo(
 ) => unknown {
   return (name, args, run, writes) => {
     if (typeof name !== 'string' || SENDS.every((form) => !form.test(name))) return run();
-    const text = name === 'sql' ? undefined : textOf(args[0]);
+    const text = name === 'sql' ? templateText(args) : textOf(args[0]);
     const sql = typeof text === 'string' ? text : undefined;
     // A transaction's own statement — its options, a savepoint, its rollback — writes nothing.
     const own = sql !== undefined && (OWN.some((form) => form.test(sql)) || undoes(sql));
