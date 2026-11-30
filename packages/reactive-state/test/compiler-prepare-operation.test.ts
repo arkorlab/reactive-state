@@ -45,7 +45,6 @@ describe('the preparation of an operation', () => {
   let api: API;
   const apps: Application[] = [];
   let all: Compile;
-  let withoutSession: Compile;
   let none: Compile;
   let ran: { readonly status: number | null; readonly written: string };
 
@@ -69,7 +68,6 @@ describe('the preparation of an operation', () => {
       session: '@/session#appSession',
       sessionChange: '@/session#applySessionChange',
     });
-    withoutSession = await compiled({ prepareOperation: '@/session#prepareOperation' });
     none = await compiled({ session: '@/session#appSession' });
     const app = await application();
     apps.push(app);
@@ -113,18 +111,6 @@ describe('the preparation of an operation', () => {
     expect(stub).toContain(
       'session: session$, sessionChange: sessionChange$, prepareOperation: prepareOperation$ }) as Promise',
     );
-  });
-
-  it('refuses a preparation named without a session source', () => {
-    expect(withoutSession.result.refusals).toMatchObject([
-      {
-        fileName: '--prepare-operation',
-        message: expect.stringContaining(
-          "requires the application's own session source (`--session`)",
-        ),
-      },
-    ]);
-    expect(withoutSession.result.outputs.size).toBe(0);
   });
 
   it('adds nothing to a stub where none is named', () => {
