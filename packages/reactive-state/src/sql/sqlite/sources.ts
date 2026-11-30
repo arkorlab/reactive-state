@@ -1,7 +1,16 @@
 import type { SchemaEntry } from './bytecode.ts';
 import { type Comparison, comparisonOf, type Edge, edgesOf, termsOf } from './closure.ts';
 import type { Occurrence, StatementRead } from './scopes.ts';
-import { folded, runEnd, type Term } from './where.ts';
+import {
+  BYTE_ORDER_MARK,
+  folded,
+  isChar,
+  isWord,
+  pastTable,
+  runEnd,
+  type Term,
+  type Token,
+} from './where.ts';
 
 /**
  * What a statement read scope by scope (`scopes.ts`) reads of the database's tables, of what a plan's
@@ -21,28 +30,95 @@ export const COLLATED = /\bcollate\b/iu;
 const NAME_RUN = /[\w$\u{80}-\u{10FFFF}]+/uy;
 const NAME_QUOTES = new Set(['"', "'", '[', '`']);
 
-/** The name in a quoted run, with its doubled quotes removed. */
-function unquoted(sql: string, at: number, end: number, quote: string): string {
-  const name = sql.slice(at + 1, end - 1);
-  return quote === '[' ? name : name.split(quote.repeat(2)).join(quote);
+/** A token, and the name it could have if the SQL uses it as a relation. */
+type CatalogToken = Token & { readonly catalogName?: string };
+
+/** A quoted name or a string SQLite may accept as a name in a relation position. */
+function quotedToken(sql: string, at: number, end: number, quote: string): CatalogToken {
+  const text = sql.slice(at + 1, end - 1);
+  const name = folded(quote === '[' ? text : text.split(quote.repeat(2)).join(quote));
+  return quote === "'"
+    ? { catalogName: name, kind: 'other', text: quote }
+    : { catalogName: name, kind: 'name', text: name };
 }
 
-/** A statement's possible names, including quoted names and skipping comments. */
-function* namesIn(sql: string): Generator<string> {
+/** A statement's tokens for finding names and common table declarations, past comments. */
+function* catalogTokens(sql: string): Generator<CatalogToken> {
   let at = 0;
   while (at < sql.length) {
     const end = runEnd(sql, at);
     if (end > at) {
       const quote = sql[at] ?? '';
-      if (NAME_QUOTES.has(quote)) yield unquoted(sql, at, end, quote);
+      if (NAME_QUOTES.has(quote)) yield quotedToken(sql, at, end, quote);
       at = end;
       continue;
     }
     NAME_RUN.lastIndex = at;
     const [word] = NAME_RUN.exec(sql) ?? [];
-    if (word !== undefined) yield word;
-    at += word?.length ?? 1;
+    if (word !== undefined) {
+      const name = folded(word);
+      yield { catalogName: name, kind: 'word', text: name };
+      at += word.length;
+      continue;
+    }
+    const char = sql[at] ?? '';
+    if (!/\s/u.test(char)) yield { kind: 'other', text: char };
+    at += 1;
   }
+}
+
+/** Where a statement's top-level `WITH` declares its common tables, and their names. */
+interface CommonTables {
+  readonly declarations: ReadonlySet<number>;
+  readonly names: ReadonlySet<string>;
+}
+
+/** The common tables of a top-level `WITH … SELECT` whose declarations are all read. */
+function commonTables(tokens: readonly CatalogToken[]): CommonTables | undefined {
+  if (!isWord(tokens[0], 'with')) return undefined;
+  let at = isWord(tokens[1], 'recursive') ? 2 : 1;
+  const declarations = new Set<number>();
+  const names = new Set<string>();
+  for (;;) {
+    const past = pastTable(tokens, at);
+    const name = tokens[at]?.catalogName;
+    if (past === undefined || name === undefined) return undefined;
+    declarations.add(at);
+    names.add(name);
+    if (!isChar(tokens[past], ',')) {
+      return isWord(tokens[past], 'select') ? { declarations, names } : undefined;
+    }
+    at = past + 1;
+  }
+}
+
+/** An unqualified source reference, without the parentheses of a table function. */
+function unqualifiedSource(tokens: readonly CatalogToken[], at: number): boolean {
+  const token = tokens[at];
+  if (token?.kind !== 'word' && token?.kind !== 'name') return false;
+  const previous = tokens[at - 1];
+  const next = tokens[at + 1];
+  return (
+    (isWord(previous, 'from') || isWord(previous, 'join')) &&
+    !isChar(next, '.') &&
+    !isChar(next, '(')
+  );
+}
+
+/** The catalog names the text may use, after excluding the common tables it resolves plainly. */
+function catalogNamed(sql: string, catalog: ReadonlySet<string>): boolean {
+  const tokens = [...catalogTokens(sql)];
+  const ctes =
+    sql.includes('\0') || sql.includes(BYTE_ORDER_MARK) || !sql.isWellFormed()
+      ? undefined
+      : commonTables(tokens);
+  for (const [at, { catalogName }] of tokens.entries()) {
+    if (catalogName === undefined || !catalog.has(catalogName)) continue;
+    if (ctes?.declarations.has(at) === true) continue;
+    if (ctes?.names.has(catalogName) === true && unqualifiedSource(tokens, at)) continue;
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -67,10 +143,7 @@ export function namesVirtualTable(
       scoped.occurrences.some(({ table }) => table !== undefined && names.has(folded(table)))
     );
   }
-  for (const name of namesIn(sql)) {
-    if (names.has(folded(name))) return true;
-  }
-  return false;
+  return catalogNamed(sql, names);
 }
 
 /** Each column's declared type, by the column's name. */

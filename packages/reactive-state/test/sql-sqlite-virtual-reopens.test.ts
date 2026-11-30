@@ -114,6 +114,30 @@ describe('the virtual tables a statement opens, counted by table', () => {
     expect(noted.read).toContain('cards');
   });
 
+  it('shares a JSON CTE whose name also names a catalog virtual table', async () => {
+    const noted = await shared((orm) => {
+      return orm.all(
+        sql`with "cards_fts" as (select "value" from json_each(${IDS}))
+          select "title" from "cards" where "id" in (select "value" from /* the CTE */ "cards_fts")`,
+      );
+    });
+
+    expect(noted.bound).toStrictEqual([]);
+    expect(noted.read).toContain('cards');
+  });
+
+  it('keeps a qualified catalog search request-bound despite the CTE name', async () => {
+    const noted = await shared((orm) => {
+      return orm.all(
+        sql`with "cards_fts" as (select "value" from json_each(${IDS}))
+          select f.rowid from main."cards_fts" as f where f.title match ${'First'}`,
+      );
+    });
+
+    expect(noted.bound).toHaveLength(1);
+    expect(noted.read).toContain('cards');
+  });
+
   it('is every visitor’s of two calls of the same function in a text read plainly', async () => {
     const noted = await shared((orm) => {
       return orm.all(
@@ -157,8 +181,10 @@ describe('the virtual tables a statement opens, counted by table', () => {
     expect(noted.read).toContain('cards');
   });
 
-  it('treats a table function name also found in the catalog as ambiguous', () => {
-    const statement = 'select "value" from json_each(?)';
+  it.each([
+    'select "value" from json_each(?)',
+    'with json_each as (select 1) select "value" from json_each(?)',
+  ])('treats a catalog table function name as ambiguous in %s', (statement) => {
     const catalog = [
       ...SCHEMA,
       { name: 'json_each', rootpage: 0, sql: null, tableName: 'json_each', type: 'table' },
