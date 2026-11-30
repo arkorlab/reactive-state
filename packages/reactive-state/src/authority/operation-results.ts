@@ -1,7 +1,34 @@
 import type { Json } from '../program.ts';
 import { MAX_CARRIED_BYTES } from './json-size.ts';
 
-/** An operation's own JSON data, validated while its detached receipt is built. */
+/** The stored outcome and JSON data carried in an operation receipt. */
+
+/** What an operation answered, as it is kept for a resend. */
+export type OperationOutcome =
+  | {
+      readonly refusal: {
+        readonly status: number;
+        readonly code: string;
+        readonly message: string;
+      };
+    }
+  | {
+      readonly receipt: {
+        readonly committedRevision: number | null;
+        readonly result: Json;
+        readonly sessionChange?: Json;
+      };
+    }
+  /**
+   * What its commit says of it, until its code settles: it committed — or, `external`, it was about
+   * to write the application's own tables, at the authority's revision then.
+   */
+  | { readonly committed: { readonly revision: number }; readonly external?: true }
+  /** It committed — or, `external`, may have written the application's own tables — and then threw. */
+  | {
+      readonly failed: { readonly committedRevision: number; readonly message: string };
+      readonly external?: true;
+    };
 
 const INVALID = Symbol('Invalid operation result');
 const MAX_DEPTH = 64;

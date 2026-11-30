@@ -16,7 +16,7 @@ import {
   transactionEvaluation,
 } from './evaluation.ts';
 import type { Core, Session } from './model.ts';
-import { operationResult } from './operation-results.ts';
+import { type OperationOutcome, operationResult } from './operation-results.ts';
 import { sessionLasts, sessionRevoked } from './sessions.ts';
 import { Transaction } from './transaction.ts';
 import { scopeOf } from './views.ts';
@@ -58,33 +58,6 @@ import { scopeOf } from './views.ts';
 /** The longest message of a refusal that quotes what the operation threw. */
 const MAX_MESSAGE_LENGTH = 500;
 
-/** What an operation answered, as it is kept for a resend. */
-type Outcome =
-  | {
-      readonly refusal: {
-        readonly status: number;
-        readonly code: string;
-        readonly message: string;
-      };
-    }
-  | {
-      readonly receipt: {
-        readonly committedRevision: number | null;
-        readonly result: Json;
-        readonly sessionChange?: Json;
-      };
-    }
-  /**
-   * What its commit says of it, until its code settles: it committed — or, `external`, it was about
-   * to write the application's own tables, at the authority's revision then.
-   */
-  | { readonly committed: { readonly revision: number }; readonly external?: true }
-  /** It committed — or, `external`, may have written the application's own tables — and then threw. */
-  | {
-      readonly failed: { readonly committedRevision: number; readonly message: string };
-      readonly external?: true;
-    };
-
 /** How much of a statement an error that refuses it quotes. */
 const SHOWN_STATEMENT = 80;
 
@@ -122,7 +95,7 @@ function unsettled(revision: number, external = false): AuthorityError {
 }
 
 /** A resend's answer: the first one's receipt, or its refusal or its failure again. */
-function repeated(previous: Outcome, operationId: string): OperationReceipt {
+function repeated(previous: OperationOutcome, operationId: string): OperationReceipt {
   if ('refusal' in previous) {
     const { code, message, status } = previous.refusal;
     throw new AuthorityError(message, { code, status });
@@ -151,6 +124,8 @@ export class Running {
   #committed: number | null = null;
   /** Whether its record was made before a write of the application's own tables. */
   #marked = false;
+  /** Whether its record says it may have written them (`external`), as a resend is answered. */
+  #external = false;
   /** How many writes of the application's own tables it began that have not ended. */
   #writing = 0;
   /** Whether a write of the application's own tables ended landed, or of an outcome unknown. */
@@ -179,6 +154,8 @@ export class Running {
    * exists.
    */
   #keeping = true;
+  /** Whether the answer that was kept is a refusal, which says no write of it happened. */
+  #refusalKept = false;
 
   /**
    * `queued` says whether the run holds the authority's queue while its code runs: the time it
@@ -241,7 +218,9 @@ export class Running {
         this.#keep({ refusal: { code, message, status } });
       } catch (error) {
         // Not kept, the refusal is no answer: the operation's outcome is unknown, and it may be
-        // sent again.
+        // sent again. The record made before a statement that was refused says it may have
+        // written, which it did not: it is let go of, so that a resend runs it as one never made.
+        this.#withdrawIfRefused();
         return error;
       }
     } else if (this.#marked) {
@@ -370,7 +349,13 @@ export class Running {
    * a statement, the record is let go of, and it may be sent again: it sends no more.
    */
   #faulted(thrown: unknown): unknown {
-    if (this.#committed === null && this.#marked) {
+    if (this.#committed !== null) {
+      // Its record says it committed, which a resend answers as unsettled: so is its first answer,
+      // in the words of the record, where a write of the application's own tables may have landed
+      // beside the commit. An operation that wrote none of them is answered as its fault, as before.
+      return this.#mayHaveWritten() ? unsettled(this.#committed, this.#external) : thrown;
+    }
+    if (this.#marked) {
       if (this.#mayHaveWritten()) {
         return unsettled(this.#core.db.revision(), true);
       }
@@ -388,17 +373,19 @@ export class Running {
    * the application's own: before the first, its record is made, which a resend finds — and the
    * operation runs no more — and how each ends says what its answer may be. An attempt whose answer
    * is a fault's, or of an outcome unknown, sends no more of them; one whose answer was kept sends
-   * them as before. A run apart from the queue sends none once its session was ended
-   * (`sessionRevoked`).
+   * them as before, but for one whose answer is a refusal. A run apart from the queue sends none
+   * once its session was ended (`sessionRevoked`).
    */
   #externalWrite(sql: string): (ended: ExternalWriteEnd) => void {
-    if (this.#settled === 'kept') {
+    if (this.#settled === 'kept' && !this.#refusalKept) {
+      if (!this.#queued && sessionRevoked(this.#core, this.#session)) throw signInFirst();
       return () => {
         // Its answer is kept: a resend answers that, whatever this statement does.
       };
     }
-    // Past its code's end, until its answer is given, nothing it sends is its answer's.
-    if (this.#settled === 'abandoned' || this.#ended || this.#timer.fault !== undefined) {
+    // A kept refusal says no write took place. After the operation's code ends, later writes
+    // require a kept outcome.
+    if (this.#settled !== undefined || this.#ended || this.#timer.fault !== undefined) {
       throw new Error(
         `The server operation ${this.#call.module}#${this.#call.name} has an outcome other than its code's, and sends no more statements: ${sql.slice(0, SHOWN_STATEMENT)}`,
       );
@@ -442,12 +429,26 @@ export class Running {
         fingerprint: this.#fingerprint,
         id: this.#call.operationId,
         kind: 'operation',
-        outcome: JSON.stringify({ committed: { revision }, external: true } satisfies Outcome),
+        outcome: JSON.stringify({
+          committed: { revision },
+          external: true,
+        } satisfies OperationOutcome),
         revision,
         sessionId: this.#session.id,
       });
+      this.#external = true;
     }
     this.#marked = true;
+  }
+
+  /** `#withdraw`, where its record is held and no write may have landed; the record stays where that fails. */
+  #withdrawIfRefused(): void {
+    if (!this.#marked || this.#mayHaveWritten()) return;
+    try {
+      this.#withdraw();
+    } catch {
+      // The storage fails still: the record stays, which a resend answers as unsettled.
+    }
   }
 
   /** Lets go of the record `#mark` made: each write it was made for was refused as a statement. */
@@ -457,7 +458,7 @@ export class Running {
   }
 
   /** Keeps what the operation answered: in its record, made by its commit or now. */
-  #keep(outcome: Outcome): void {
+  #keep(outcome: OperationOutcome): void {
     if (!this.#keeping) {
       return;
     }
@@ -481,6 +482,7 @@ export class Running {
       db.settleOperation(sessionId, operationId, JSON.stringify(outcome));
     }
     this.#settled = 'kept';
+    this.#refusalKept = 'refusal' in outcome;
   }
 
   /**
@@ -537,7 +539,7 @@ export class Running {
           if (this.#marked) {
             // Its record was made as it was to write the application's own tables: it says it
             // committed now, as well.
-            const outcome: Outcome = { committed: { revision }, external: true };
+            const outcome: OperationOutcome = { committed: { revision }, external: true };
             this.#core.db.settleOperation(
               this.#session.id,
               this.#call.operationId,
@@ -550,7 +552,7 @@ export class Running {
             fingerprint: this.#fingerprint,
             id: this.#call.operationId,
             kind: 'operation',
-            outcome: JSON.stringify({ committed: { revision } } satisfies Outcome),
+            outcome: JSON.stringify({ committed: { revision } } satisfies OperationOutcome),
             revision,
             sessionId: this.#session.id,
           });
@@ -558,6 +560,9 @@ export class Running {
       });
       this.#committed = event.revision;
       this.#adopt();
+      // A record made before the commit says, as it settles into the commit's, that the
+      // application's own tables may have been written.
+      if (this.#marked) this.#external = true;
     });
     return result;
   }
@@ -688,7 +693,7 @@ export function keptAnswer(
     );
   }
   core.metrics.deduplicated += 1;
-  return repeated(JSON.parse(previous.outcome) as Outcome, operationId);
+  return repeated(JSON.parse(previous.outcome) as OperationOutcome, operationId);
 }
 
 /** A new run of the operation for `session`, counted; `queued` says whether it holds the queue. */

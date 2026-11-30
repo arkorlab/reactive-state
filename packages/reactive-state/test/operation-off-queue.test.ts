@@ -9,7 +9,6 @@ import {
   type Setup,
   tasks,
   WAIT,
-  wait,
   within,
   openedAtEnd,
   settled,
@@ -135,7 +134,8 @@ describe.each([
       const first = engine.operate(session, call);
       await settled(started.promise);
       const second = engine.operate(session, call);
-      await wait(WAIT.blockedMs);
+      // Stats queues behind the resend while the first call's gate is closed.
+      await engine.stats();
       gate.resolve(undefined);
       const answers = await settled(Promise.all([first, second]));
 
@@ -181,7 +181,7 @@ describe.each([
     const first = rejection(engine.operate(session, call));
     await settled(started.promise);
     const second = rejection(engine.operate(session, call));
-    await wait(WAIT.blockedMs);
+    await engine.stats();
     gate.resolve(undefined);
 
     await expect(settled(first)).resolves.toMatchObject({
@@ -218,7 +218,7 @@ describe.each([
       const first = rejection(engine.operate(session, call));
       await settled(written.promise);
       const second = rejection(engine.operate(session, call));
-      await wait(WAIT.blockedMs);
+      await engine.stats();
       gate.resolve(undefined);
 
       await expect(settled(first)).resolves.toMatchObject({
@@ -277,7 +277,7 @@ describe.each([
       const first = engine.operate(session, call);
       await settled(started.promise);
       const waiting = engine.operate(session, call);
-      await wait(WAIT.blockedMs);
+      await engine.stats();
 
       const closing = engine.close();
       const fresh = await rejection(engine.operate(session, callOf('slow')));

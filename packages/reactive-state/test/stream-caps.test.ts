@@ -591,6 +591,57 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     expect(second.state()).toBe(REFUSED.code);
   });
 
+  it('keeps two displaced streams in arrival order when they both return to the line', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const engine = open();
+    const alice = await pageOf(engine, 'alice');
+    const streams = new EventStreams(engine);
+    const [left, right, next] = await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION);
+    const first = followed(streams.open(alice.session, alice.subscription));
+    const second = followed(streams.open(alice.session, alice.subscription));
+    await vi.advanceTimersByTimeAsync(0);
+
+    const leftCancelled = left?.cancel();
+    const rightCancelled = right?.cancel();
+    const direct = [
+      followed(streams.open(alice.session, alice.subscription)),
+      followed(streams.open(alice.session, alice.subscription)),
+    ];
+    await leftCancelled;
+    await rightCancelled;
+    await vi.advanceTimersByTimeAsync(10);
+    await next?.cancel();
+    await vi.advanceTimersByTimeAsync(10);
+    const order = [first.state(), second.state()];
+    await vi.advanceTimersByTimeAsync(300);
+    await Promise.all([first, second, ...direct].map(async (asked) => asked.settled));
+
+    expect(order).toStrictEqual(['admitted', 'waiting']);
+  });
+
+  it('counts a woken stream against the probe cap while it retries', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const engine = open();
+    const alice = await pageOf(engine, 'alice');
+    const streams = new EventStreams(engine);
+    const [taken] = await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION);
+    const waiting = Array.from({ length: MAX_STREAMS_PER_SESSION }, () =>
+      followed(streams.open(alice.session, alice.subscription)),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const cancelled = taken?.cancel();
+    const direct = followed(streams.open(alice.session, alice.subscription));
+    const overflow = followed(streams.open(alice.session, alice.subscription));
+    await cancelled;
+    await vi.advanceTimersByTimeAsync(10);
+    const early = [direct.state(), overflow.state()];
+    await vi.advanceTimersByTimeAsync(300);
+    await Promise.all([direct, overflow, ...waiting].map(async (asked) => asked.settled));
+
+    expect(early).toStrictEqual(['admitted', REFUSED.code]);
+  });
+
   it('hands a place on to the next in line where the stream woken for it is refused by its session', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const engine = open('asserted');
@@ -713,6 +764,21 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     expect(takenBy(readers)).toStrictEqual(each(2, [OPENING]));
   });
 
+  it('refuses without probing when both the authority and the holder are at their caps', async () => {
+    const engine = open();
+    const alice = await pageOf(engine, 'alice');
+    const streams = new EventStreams(engine);
+    const readers = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
+    for (let held = readers.length; held < MAX_STREAMS; held += MAX_STREAMS_PER_SESSION) {
+      const { sessionId } = await engine.login('bob');
+      admitAll(engine, sessionId, Math.min(MAX_STREAMS_PER_SESSION, MAX_STREAMS - held));
+    }
+
+    await expect(streams.open(alice.session, alice.subscription)).rejects.toMatchObject(REFUSED);
+
+    expect(takenBy(readers)).toStrictEqual(each(MAX_STREAMS_PER_SESSION, [OPENING]));
+  });
+
   it('counts an asserted session’s streams by its key, whatever expiry each was asserted with', async () => {
     const engine = open('asserted');
     const now = Date.now();
@@ -732,6 +798,71 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
     expect(takenBy(keys)).toStrictEqual(each(MAX_STREAMS_PER_SESSION, [OPENING, HEARTBEAT]));
     expect(takenBy(others)).toStrictEqual([[OPENING]]);
+  });
+
+  it('ends a pending pull once a probe heartbeat fills a paused reader’s queue', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const engine = open();
+    const alice = await pageOf(engine, 'alice');
+    const streams = new EventStreams(engine, 1000);
+    await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION - 1);
+    const reader = (await streams.open(alice.session, alice.subscription)).getReader();
+    onTestFinished(async () => {
+      await reader.cancel();
+    });
+    await reader.read();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const refused = refusalOf(streams.open(alice.session, alice.subscription));
+    await vi.advanceTimersByTimeAsync(1500);
+    await refused;
+    const first = await reader.read();
+    const decoder = new TextDecoder();
+    const received = vi.fn<(value: ReadableStreamReadResult<Uint8Array>) => void>();
+    const next = (async () => {
+      received(await reader.read());
+    })();
+    await Promise.resolve();
+
+    expect(decoder.decode(first.value)).toBe(HEARTBEAT);
+    expect(received).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await next;
+
+    expect(decoder.decode(received.mock.calls[0]?.[0].value)).toBe(HEARTBEAT);
+  });
+
+  it('releases a paused stream at expiry with its probe heartbeat still queued', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const engine = open('asserted');
+    const expires = Date.now() + 600;
+    const alice = await pageOf(engine, 'alice', { expires, id: 'k1', user: 'alice' });
+    const streams = new EventStreams(engine, 1000);
+    await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION - 1);
+    const reader = (await streams.open(alice.session, alice.subscription)).getReader();
+    onTestFinished(async () => {
+      await reader.cancel();
+    });
+    await reader.read();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const refused = refusalOf(streams.open(alice.session, alice.subscription));
+    await vi.advanceTimersByTimeAsync(300);
+    await refused;
+    const during = streams.size;
+    await vi.advanceTimersByTimeAsync(expires - Date.now() + 10);
+
+    expect(during).toBe(MAX_STREAMS_PER_SESSION);
+    expect(streams.size).toBe(MAX_STREAMS_PER_SESSION - 1);
+
+    const decoder = new TextDecoder();
+    const heartbeat = await reader.read();
+    const renewed = await reader.read();
+
+    expect(decoder.decode(heartbeat.value)).toBe(HEARTBEAT);
+    expect(decoder.decode(renewed.value)).toBe('event: renew\ndata: {}\n\n');
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
   });
 
   it('says the next heartbeat an interval after the one written to find a reader gone', async () => {
