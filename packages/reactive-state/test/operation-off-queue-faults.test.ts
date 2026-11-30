@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { AuthorityEngine } from '../src/authority/engine.ts';
 import { nodeSql } from '../src/authority/node-sql.ts';
 import { PROTOCOL_VERSION, type RenderScope } from '../src/program.ts';
-import { inPglite, openedAtEnd, settled, wait } from './support/apart.ts';
+import { inPglite, openedAtEnd, settled, WAIT } from './support/apart.ts';
 import { databaseFor } from './support/drizzle.ts';
 
 /**
@@ -24,8 +24,6 @@ async function outcome(promise: Promise<unknown>): Promise<unknown> {
     return error;
   }
 }
-/** Long enough that the hook, called on a turn of its own, has run. */
-const HOOK_MS = 50;
 
 describe('a storage that fails the session’s last read', () => {
   it(
@@ -96,14 +94,14 @@ describe('a storage that fails the session’s last read', () => {
 
       const answer = await settled(first);
       failing.on = false;
-      await wait(HOOK_MS);
-      const again = await settled(outcome(engine.operate(sessionId, call)));
 
       expect(answer).toMatchObject({ message: 'disk I/O error' });
-      expect(told.map((error) => (error as Error).message)).toStrictEqual([
-        'no room',
-        'disk I/O error',
-      ]);
+      await expect
+        .poll(() => told.map((error) => (error as Error).message), { timeout: WAIT.answeredMs })
+        .toStrictEqual(['no room', 'disk I/O error']);
+
+      const again = await settled(outcome(engine.operate(sessionId, call)));
+
       expect(again).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
       expect(runs).toBe(2);
     },
