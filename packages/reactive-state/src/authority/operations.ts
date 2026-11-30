@@ -367,12 +367,13 @@ export class Running {
    */
   #externalWrite(sql: string): (ended: ExternalWriteEnd) => void {
     if (this.#settled === 'kept' && !this.#refusalKept) {
+      if (!this.#queued && this.#revoked()) throw signInFirst();
       return () => {
         // Its answer is kept: a resend answers that, whatever this statement does.
       };
     }
-    // A kept refusal says no write took place. Once the code ends, only a kept success permits
-    // later writes.
+    // A kept refusal says no write took place. After the operation's code ends, later writes
+    // require a kept outcome.
     if (this.#settled !== undefined || this.#ended || this.#timer.fault !== undefined) {
       throw new Error(
         `The server operation ${this.#call.module}#${this.#call.name} has an outcome other than its code's, and sends no more statements: ${sql.slice(0, SHOWN_STATEMENT)}`,

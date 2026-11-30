@@ -173,8 +173,8 @@ export class OperationFlights {
 
   /**
    * `body`, a write to a field, in the queue: where a run of the same session and operation id is
-   * under way, it waits for the run apart from the queue and begins again, and finds the
-   * operation's record, which refuses an id of another kind. Without runs apart, it is `body`.
+   * under way, it waits for the run apart from the queue and begins again. If the run kept a
+   * record, the field write refuses the id as another kind. Without runs apart, it is `body`.
    */
   async write<T>(
     core: Core,
