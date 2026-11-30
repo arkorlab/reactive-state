@@ -80,14 +80,18 @@ export class OpenStreams<T extends Probed> {
   }
 }
 
+interface Waiter {
+  wake: (() => void) | undefined;
+}
+
 /**
  * One holder's probe: when its streams were written to, and the streams refused at the holder's cap
  * that wait while it lasts, in line: each woken by a place given back as it is first, or by the
  * wait's end.
  */
 class Probe {
-  /** What wakes each stream waiting, first in line first. */
-  readonly #waiting: (() => void)[] = [];
+  /** Each stream in arrival order, including those awake and retrying their admission. */
+  readonly #waiting = new Set<Waiter>();
   #over = false;
   readonly at: number;
 
@@ -95,8 +99,8 @@ class Probe {
     this.at = at;
     setTimeout(() => {
       this.#over = true;
-      for (const wake of this.#waiting.splice(0)) {
-        wake();
+      for (const waiter of this.#waiting) {
+        waiter.wake?.();
       }
     }, PROBE.waitMs);
   }
@@ -108,30 +112,37 @@ class Probe {
 
   /** Whether as many streams wait as the holder may hold: one more is refused at once. */
   get full(): boolean {
-    return this.#waiting.length >= MAX_STREAMS_PER_SESSION;
+    return this.#waiting.size >= MAX_STREAMS_PER_SESSION;
   }
 
-  /**
-   * Settles once a place of the holder's is given back with this stream first in line, or as the
-   * wait ends. `first` puts it at the head of the line: woken by a place another took, it waits
-   * first for the next.
-   */
-  next(first: boolean): Promise<undefined> {
+  enter(): Waiter {
+    const waiter: Waiter = { wake: undefined };
+    this.#waiting.add(waiter);
+    return waiter;
+  }
+
+  leave(waiter: Waiter): void {
+    this.#waiting.delete(waiter);
+  }
+
+  /** Waits for a released place or the deadline, retaining the stream's position on a retry. */
+  next(waiter: Waiter): Promise<undefined> {
     const woken = Promise.withResolvers<undefined>();
-    const wake = (): void => {
+    waiter.wake = () => {
+      waiter.wake = undefined;
       woken.resolve(undefined);
     };
-    if (first) {
-      this.#waiting.unshift(wake);
-    } else {
-      this.#waiting.push(wake);
-    }
     return woken.promise;
   }
 
   /** A place of the holder's was given back: the stream first in line asks for it. */
   released(): void {
-    this.#waiting.shift()?.();
+    for (const { wake } of this.#waiting) {
+      if (wake !== undefined) {
+        wake();
+        return;
+      }
+    }
   }
 }
 
@@ -170,29 +181,34 @@ export class StreamProbes {
       throw refused;
     }
     const probe = begun ?? new Probe(now);
-    // In line before any write: a place given back from then on wakes this stream.
-    let woken = probe.next(false);
-    if (begun === undefined) {
-      this.#probes.set(holder, probe);
-      for (const stream of streams) {
-        stream.beat();
-      }
-    }
-    for (;;) {
-      await woken;
-      try {
-        return ask();
-      } catch (error) {
-        if (probe.over) {
-          throw error;
+    const waiter = probe.enter();
+    try {
+      // In line before any write: a place given back from then on wakes this stream.
+      let woken = probe.next(waiter);
+      if (begun === undefined) {
+        this.#probes.set(holder, probe);
+        for (const stream of streams) {
+          stream.beat();
         }
-        if (holderRefused(error) === undefined) {
-          // Woken for a place given back, and refused for another reason: the place is the next's.
-          probe.released();
-          throw error;
-        }
-        woken = probe.next(true);
       }
+      for (;;) {
+        await woken;
+        try {
+          return ask();
+        } catch (error) {
+          if (probe.over) {
+            throw error;
+          }
+          if (holderRefused(error) === undefined) {
+            // Woken for a place given back, and refused for another reason: the place is the next's.
+            probe.released();
+            throw error;
+          }
+          woken = probe.next(waiter);
+        }
+      }
+    } finally {
+      probe.leave(waiter);
     }
   }
 

@@ -589,6 +589,57 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     expect(second.state()).toBe(REFUSED.code);
   });
 
+  it('keeps two displaced streams in arrival order when they both return to the line', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const engine = open();
+    const alice = await pageOf(engine, 'alice');
+    const streams = new EventStreams(engine);
+    const [left, right, next] = await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION);
+    const first = followed(streams.open(alice.session, alice.subscription));
+    const second = followed(streams.open(alice.session, alice.subscription));
+    await vi.advanceTimersByTimeAsync(0);
+
+    const leftCancelled = left?.cancel();
+    const rightCancelled = right?.cancel();
+    const direct = [
+      followed(streams.open(alice.session, alice.subscription)),
+      followed(streams.open(alice.session, alice.subscription)),
+    ];
+    await leftCancelled;
+    await rightCancelled;
+    await vi.advanceTimersByTimeAsync(10);
+    await next?.cancel();
+    await vi.advanceTimersByTimeAsync(10);
+    const order = [first.state(), second.state()];
+    await vi.advanceTimersByTimeAsync(300);
+    await Promise.all([first, second, ...direct].map(async (asked) => asked.settled));
+
+    expect(order).toStrictEqual(['admitted', 'waiting']);
+  });
+
+  it('counts a woken stream against the probe cap while it retries', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const engine = open();
+    const alice = await pageOf(engine, 'alice');
+    const streams = new EventStreams(engine);
+    const [taken] = await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION);
+    const waiting = Array.from({ length: MAX_STREAMS_PER_SESSION }, () =>
+      followed(streams.open(alice.session, alice.subscription)),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    const cancelled = taken?.cancel();
+    const direct = followed(streams.open(alice.session, alice.subscription));
+    const overflow = followed(streams.open(alice.session, alice.subscription));
+    await cancelled;
+    await vi.advanceTimersByTimeAsync(10);
+    const early = [direct.state(), overflow.state()];
+    await vi.advanceTimersByTimeAsync(300);
+    await Promise.all([direct, overflow, ...waiting].map(async (asked) => asked.settled));
+
+    expect(early).toStrictEqual(['admitted', REFUSED.code]);
+  });
+
   it('hands a place on to the next in line where the stream woken for it is refused by its session', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const engine = open('asserted');
