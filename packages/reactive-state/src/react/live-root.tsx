@@ -318,6 +318,8 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
     const given = { children: props.children, frame };
     return { given, shown: caught ?? given };
   });
+  // The frame whose stream ended with an application refusal.
+  const [refusedAt, setRefusedAt] = useState<Frame | undefined>(undefined);
   useEffect(() => {
     runtime?.settled(catchUpKey(state.given.frame));
   }, [runtime, state.given.frame]);
@@ -373,6 +375,8 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
       const switching = insteadOf(runtime, given.frame, { prefetchable, view });
       current =
         (switching !== undefined && waits(switching) ? use(switching.caught) : switching) ?? given;
+      // Returning to the frame left behind may follow it again, as after a detach.
+      setRefusedAt(undefined);
     }
     setState({ given, shown: current });
   }
@@ -438,8 +442,6 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
       });
     }
   }, [controller, current.frame, root, router, runtime, session]);
-  // Follow the root again after a route renders a different frame or shows the root again.
-  const [refusedAt, setRefusedAt] = useState<Frame | undefined>(undefined);
   // Let go of — unmounted, or hidden with its route in a hidden `<Activity>` — the root leaves the
   // page what it showed last. Showing it again checks its stream's refusal with the authority.
   useEffect(() => {

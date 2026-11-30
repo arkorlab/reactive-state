@@ -116,6 +116,27 @@ describe('a root whose own refusal went', () => {
     expect(following()).toStrictEqual([]);
   });
 
+  it('follows a refused frame again after a different root was shown in its place', async () => {
+    const { rerender } = render(root(FIRST));
+    act(() => {
+      opened[0]?.emit('revoked', { code: 'NOT_IN_TEAM', error: 'You left the team.' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(following()).toStrictEqual([]);
+
+    const other = frameAt(FIRST.revision, FIELDS, { rootKey: 'root:p2' });
+    rerender(root(other));
+
+    expect(following()).toStrictEqual([other.subscription]);
+
+    rerender(root(FIRST));
+
+    expect(following()).toStrictEqual([FIRST.subscription]);
+  });
+
   it('is not followed while it shows what it showed, and is opened once for each new frame', async () => {
     const { rerender } = render(root(FIRST));
     act(() => {
