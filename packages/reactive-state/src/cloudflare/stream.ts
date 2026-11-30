@@ -138,9 +138,8 @@ class Follower {
   }
 
   /**
-   * Sends `text`, and notes when: the heartbeat is due an interval after, so a wait under way —
-   * where the text is said outside the pull (`beat`) — waits again from now. A stream that ended —
-   * its reader gone while a wait or a render was under way — is sent nothing.
+   * Sends `text` and notes when the next heartbeat is due. A heartbeat written by `beat`
+   * satisfies any pending pull. A stream whose reader left while waiting or rendering is ended.
    */
   #say(controller: ReadableStreamDefaultController<Uint8Array>, text: string): void {
     if (this.#ended) {
@@ -196,15 +195,13 @@ class Follower {
 
   /**
    * Waits for what comes next, and answers it: a commit is rendered for by the pull, a heartbeat
-   * is sent, a heartbeat said outside the pull has the pull wait again for the next one, an
-   * interval after it, and the stream ends at its session's expiry (`#expire`). Answers whether
-   * the pull has its event.
+   * is sent, a heartbeat said outside the pull satisfies it, and the stream ends at its session's
+   * expiry (`#expire`). Answers whether the pull has its event.
    */
   async #waited(controller: ReadableStreamDefaultController<Uint8Array>): Promise<boolean> {
     const woken = await this.#next();
     switch (woken) {
-      case 'commit':
-      case 'said': {
+      case 'commit': {
         return false;
       }
       case 'heartbeat': {
@@ -215,7 +212,8 @@ class Follower {
         await this.#expire(controller);
         return true;
       }
-      case 'ended': {
+      case 'ended':
+      case 'said': {
         return true;
       }
     }

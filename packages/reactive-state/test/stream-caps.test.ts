@@ -798,6 +798,39 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     expect(takenBy(others)).toStrictEqual([[OPENING]]);
   });
 
+  it('ends a pending pull once a probe heartbeat fills a paused reader’s queue', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const engine = open();
+    const alice = await pageOf(engine, 'alice');
+    const streams = new EventStreams(engine, 1000);
+    await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION - 1);
+    const reader = (await streams.open(alice.session, alice.subscription)).getReader();
+    onTestFinished(async () => {
+      await reader.cancel();
+    });
+    await reader.read();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const refused = refusalOf(streams.open(alice.session, alice.subscription));
+    await vi.advanceTimersByTimeAsync(1500);
+    await refused;
+    const first = await reader.read();
+    const decoder = new TextDecoder();
+    const received = vi.fn<(value: ReadableStreamReadResult<Uint8Array>) => void>();
+    const next = (async () => {
+      received(await reader.read());
+    })();
+    await Promise.resolve();
+
+    expect(decoder.decode(first.value)).toBe(HEARTBEAT);
+    expect(received).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await next;
+
+    expect(decoder.decode(received.mock.calls[0]?.[0].value)).toBe(HEARTBEAT);
+  });
+
   it('says the next heartbeat an interval after the one written to find a reader gone', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const engine = open();
