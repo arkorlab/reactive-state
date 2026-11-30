@@ -212,6 +212,20 @@ describe('a module of server operations registered by its file’s name', () => 
     expect(imported.buildId).not.toBe(changed.buildId);
   });
 
+  it('plans a separate output directory whose name differs from the source by case', async ({
+    skip,
+  }) => {
+    const app = await application({ [AUDIT]: AUDIT_SOURCE, [NOTES]: NOTES_SOURCE });
+    apps.push(app);
+    const outDir = path.join(app.root, 'SRC');
+    skip(existsSync(outDir), 'The fixture volume treats both spellings as one directory.');
+    await mkdir(outDir);
+    const compiled = compileApp({ api, appDir: app.appDir, outDir, srcDir: app.src });
+
+    expect(compiled.refusals).toStrictEqual([]);
+    expect(compiled.outputs.has(path.join(outDir, AUDIT))).toBe(true);
+  });
+
   it('is imported by its path from the outputs as the compile was given them, through a link to the application', async () => {
     const app = await application({ [AUDIT]: AUDIT_SOURCE, [NOTES]: NOTES_SOURCE });
     apps.push(app);

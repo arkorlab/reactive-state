@@ -6,6 +6,7 @@ import {
   realpathSync,
   rmdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -170,6 +171,18 @@ function realDirectory(directory: string): string {
   }
 }
 
+/** The inode value when the filesystem supplies no file identifier. */
+const UNKNOWN_INODE = 0n;
+
+/** Whether both paths reach the same directory, even when their spelling differs. */
+function sameDirectory(source: string, output: string): boolean {
+  if (source === output) return true;
+  const target = statSync(output, { bigint: true, throwIfNoEntry: false });
+  if (target === undefined || !target.isDirectory() || target.ino === UNKNOWN_INODE) return false;
+  const origin = statSync(source, { bigint: true, throwIfNoEntry: false });
+  return origin?.dev === target.dev && origin.ino === target.ino;
+}
+
 function compileWith(api: API, options: CompileOptions): Compiled {
   const srcDir = realDirectory(options.srcDir);
   const outDir = path.resolve(options.outDir);
@@ -178,7 +191,7 @@ function compileWith(api: API, options: CompileOptions): Compiled {
   let host: HostOptions;
   try {
     host = hostOf(options);
-    if (srcDir === realOutDir) {
+    if (sameDirectory(srcDir, realOutDir)) {
       throw new ReactiveCompileError(
         'The source and output directories must be different. Choose a separate directory for generated files.',
         { fileName: '--out', position: { character: 0, line: 0 } },

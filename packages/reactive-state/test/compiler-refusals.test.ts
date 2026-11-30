@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -11363,6 +11364,26 @@ describe('the compiler refuses', () => {
       });
     },
   );
+
+  it('an operation file when the output directory is the source directory under another casing', async ({
+    skip,
+  }) => {
+    const file = 'actions/audit.operations.ts';
+    const app = await application({
+      [file]: "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
+    });
+    apps.push(app);
+    const out = path.join(app.root, 'SRC');
+    skip(!existsSync(out), 'The fixture volume distinguishes directory names by case.');
+    const compiled = compile({ ...app, out });
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: '--out',
+      name: 'ReactiveCompileError',
+      reason: expect.stringContaining('source and output directories') as unknown,
+    });
+  });
 });
 
 /** The source directory, reached through a directory link when `linked`. */
