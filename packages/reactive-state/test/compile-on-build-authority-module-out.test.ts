@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -61,6 +61,21 @@ describe('a module the host imports the authority’s object from, inside the `o
 
     expect(registry).toContain('export const programs = [program$components$hello];');
     expect(registry).not.toContain('export { ReactiveAuthority }');
+  });
+
+  it('refuses to replace the registry through a directory link', async () => {
+    const dir = application();
+    const outDir = path.join(dir, 'generated');
+    mkdirSync(outDir);
+    symlinkSync(outDir, path.join(dir, 'deploy'), 'junction');
+    vi.stubEnv(VARIABLE, 'deploy/authority.mts');
+
+    await expect(compileProject({ out: 'generated', projectDir: dir })).rejects.toThrow(
+      /inside its `out`/u,
+    );
+    expect(readFileSync(path.join(dir, REGISTRY), 'utf8')).toContain(
+      'export const programs = [program$components$hello];',
+    );
   });
 
   it.each(['nested', '..cache'])(
