@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -11320,4 +11320,55 @@ describe('the compiler refuses', () => {
     expect(compiled.refusals.map((refusal) => refusal.fileName)).toStrictEqual([LAYOUT, EDITOR]);
     expect(compiled.outputs.size).toBe(0);
   });
+
+  it.each(['#', '%'] as const)('an operation file whose name contains `%s`', async (character) => {
+    const file = `actions/audit${character}notes.operations.ts`;
+    const app = await application({
+      [file]: "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
+    });
+    apps.push(app);
+    const compiled = compile(app);
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: file,
+      name: 'ReactiveCompileError',
+      reason: expect.stringMatching(
+        /^A generated import of .* needs a relative path without/u,
+      ) as unknown,
+    });
+  });
+
+  it.each([
+    ['directly', false],
+    ['through a directory link', true],
+  ] as const)(
+    'an operation file when the output directory is the source directory %s',
+    async (_name, linked) => {
+      const file = 'actions/audit.operations.ts';
+      const app = await application({
+        [file]:
+          "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
+      });
+      apps.push(app);
+      const out = await outputAtSource(app.root, app.src, linked);
+      const compiled = compile({ ...app, out });
+
+      expect(compiled.outputs.has(path.join(out, file))).toBe(false);
+      expect(compiled.outputs.size).toBe(0);
+      expect(refusalOf(compiled)).toMatchObject({
+        fileName: '--out',
+        name: 'ReactiveCompileError',
+        reason: expect.stringContaining('source and output directories') as unknown,
+      });
+    },
+  );
 });
+
+/** The source directory, reached through a directory link when `linked`. */
+async function outputAtSource(root: string, src: string, linked: boolean): Promise<string> {
+  if (!linked) return src;
+  const out = path.join(root, 'linked-output');
+  await symlink(src, out, process.platform === 'win32' ? 'junction' : 'dir');
+  return out;
+}

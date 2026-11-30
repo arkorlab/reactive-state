@@ -68,12 +68,20 @@ function realLocation(location: string): string {
  * resolves a relative specifier from the real path of the module that holds it, so both are measured
  * there: an output directory that is a link leads elsewhere, and `..` out of it is not its parent's.
  */
-function pathSpecifier(from: string, file: string): string {
-  const relative = path
-    .relative(realLocation(path.dirname(from)), realLocation(file))
-    .split(path.sep)
-    .join('/');
-  return specifierLiteral(relative.startsWith('../') ? relative : `./${relative}`);
+function pathSpecifier(from: string, file: string, sourceName: string): string {
+  const relative = path.relative(realLocation(path.dirname(from)), realLocation(file));
+  const differentRoot = path.isAbsolute(relative);
+  if (differentRoot || /[?#%]/u.test(relative)) {
+    const fix = differentRoot
+      ? 'Put the source and generated files on the same drive or share.'
+      : 'Rename the path components that use these characters.';
+    throw new ReactiveCompileError(
+      `A generated import of \`${sourceName}\` needs a relative path without \`#\`, \`?\`, or \`%\`. ${fix}`,
+      { fileName: sourceName, position: { character: 0, line: 0 } },
+    );
+  }
+  const portable = relative.split(path.sep).join('/');
+  return specifierLiteral(portable.startsWith('../') ? portable : `./${portable}`);
 }
 
 /** The refusal of `file`, named as a module of server operations though it is none. */
@@ -125,7 +133,7 @@ export function operationModules(
       found.set(file, {
         ...described,
         id,
-        specifierFrom: (output) => pathSpecifier(output, given),
+        specifierFrom: (output) => pathSpecifier(output, given, described.fileName),
       });
     }
   }

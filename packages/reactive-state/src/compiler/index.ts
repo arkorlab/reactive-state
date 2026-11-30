@@ -75,7 +75,7 @@ export { openTypeScript } from './typescript.ts';
 export interface CompileOptions {
   /** The application's source directory, which every component's id is the path in. */
   readonly srcDir: string;
-  /** Where the compile writes its outputs: `.reactive`, in the application's root. */
+  /** Where the compile writes its outputs, usually `.reactive`, separate from `srcDir`. */
   readonly outDir: string;
   /** The application's `app` directory, which the compile writes the route into. */
   readonly appDir: string;
@@ -171,11 +171,19 @@ function realDirectory(directory: string): string {
 }
 
 function compileWith(api: API, options: CompileOptions): Compiled {
-  // What the host tells the compile is refused before a source is read: nothing is written of a
-  // build its host misnamed the session source, or the prefetch's lifetime, of.
+  const srcDir = realDirectory(options.srcDir);
+  const outDir = path.resolve(options.outDir);
+  const realOutDir = realDirectory(outDir);
+  // A configuration that cannot be built is refused before a source is read or an output drafted.
   let host: HostOptions;
   try {
     host = hostOf(options);
+    if (srcDir === realOutDir) {
+      throw new ReactiveCompileError(
+        'The source and output directories must be different. Choose a separate directory for generated files.',
+        { fileName: '--out', position: { character: 0, line: 0 } },
+      );
+    }
   } catch (error) {
     if (error instanceof ReactiveCompileError) {
       return {
@@ -188,8 +196,6 @@ function compileWith(api: API, options: CompileOptions): Compiled {
     }
     throw error;
   }
-  const srcDir = realDirectory(options.srcDir);
-  const outDir = path.resolve(options.outDir);
   const appDir = path.resolve(options.appDir);
   using modules = new Modules(api, srcDir, outDir);
   const hooks = new HookModules(modules);
@@ -209,7 +215,7 @@ function compileWith(api: API, options: CompileOptions): Compiled {
   };
   // The walk goes by real paths, and so skips what the compile writes by its real path: each stub
   // it writes of a module named as one of operations is a `'use server'` module of that name too.
-  const named = namedFiles(srcDir, realDirectory(options.outDir));
+  const named = namedFiles(srcDir, realOutDir);
   const components = named.components.flatMap((file) => {
     const compiled = attempt(() => compileComponent(file, { hooks, modules }));
     return compiled === undefined ? [] : [compiled];
