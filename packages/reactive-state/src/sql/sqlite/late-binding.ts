@@ -15,9 +15,9 @@ import { type FollowedSqliteStore, readBySql, sqliteStore } from './store.ts';
  * The store asks it at each read of the log: of none, it reads nothing and tells of no change, of
  * an epoch no log of D1's has; of a binding, it reads the log through it by a store of that
  * binding's own (`store.ts`), so that the digest of a schema and the epoch a store keeps are of one
- * database alone; a binding made anew at each call is a store anew at each read, which reads the
- * schema each time. A binding answered once none was is another log to the authority, which
- * renders again whatever read the store's tables.
+ * database alone. A different binding is another log to the authority even if it is a copy that
+ * holds the same epoch. The same database should be answered by the same binding object, so that
+ * the store does not read its schema anew and invalidate its renders at every poll.
  */
 
 /** What answers the D1 binding of now, or none — `undefined` or `null` — while there is none. */
@@ -132,16 +132,24 @@ export function lateD1<B extends D1Binding>(
  * reads — of the binding the read before was of, the same store; of another, or of one it comes
  * back to, a store made anew. A store brings the follow's plans to its database's schema as it
  * first reads it (`store.ts`), and one kept of a binding left would not read it again on the way
- * back: the plans would stay of the schema read in between.
+ * back: the plans would stay of the schema read in between. Each binding change marks the epoch
+ * anew, so the authority drops the old cursor even when two logs share their persisted epoch.
  */
 function lateStore(current: BindingOfNow, followed: FollowedSqliteStore): ExternalStore {
-  let last: { readonly binding: D1Binding; readonly store: ExternalStore } | undefined;
+  let last:
+    | { readonly binding: D1Binding; readonly generation: number; readonly store: ExternalStore }
+    | undefined;
   return {
     changes: async (since, limit) => {
       const binding = current() ?? undefined;
       if (binding === undefined) return UNCONNECTED;
-      if (last?.binding !== binding) last = { binding, store: sqliteStore(binding, followed) };
-      return last.store.changes(since, limit);
+      if (last?.binding !== binding) {
+        const generation = (last?.generation ?? 0) + 1;
+        last = { binding, generation, store: sqliteStore(binding, followed) };
+      }
+      const { generation, store } = last;
+      const read = await store.changes(since, limit);
+      return { ...read, epoch: `${String(generation)}:${read.epoch}` };
     },
     count: (table) => readBySql(table.name),
     find: (table) => readBySql(table.name),

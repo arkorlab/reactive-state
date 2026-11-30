@@ -160,10 +160,11 @@ describe('a D1 follow given a function that answers its binding', () => {
     const after = await store.changes(0, 10);
     await orm.update(cards).set({ title: 'Renamed' }).where(eq(cards.id, 'c1'));
     const changed = await store.changes(after.head, 10);
+    const direct = await storeThrough(followOf(), binding).changes(0, 10);
 
     expect(after.epoch).not.toBe(before.epoch);
-    // Of a store of the binding's own: of a follow of the same tables, given it.
-    expect(after.epoch).toBe((await storeThrough(followOf(), binding).changes(0, 10)).epoch);
+    expect(after.epoch.endsWith(`:${direct.epoch}`)).toBe(true);
+    expect(changed.epoch).toBe(after.epoch);
     expect(changed.changes).toStrictEqual([
       expect.objectContaining({ after: { k_id: 'c1' }, before: { k_id: 'c1' }, table: 'cards' }),
     ]);
@@ -183,10 +184,12 @@ describe('a D1 follow given a function that answers its binding', () => {
     const ofSecond = await store.changes(0, 10);
     current = first;
     const again = await store.changes(0, 10);
+    const direct = await storeThrough(followOf(), second).changes(0, 10);
 
-    expect(ofSecond.epoch).toBe((await storeThrough(followOf(), second).changes(0, 10)).epoch);
+    expect(ofSecond.epoch.endsWith(`:${direct.epoch}`)).toBe(true);
     expect(ofSecond.epoch).not.toBe(ofFirst.epoch);
-    expect(again.epoch).toBe(ofFirst.epoch);
+    expect(again.epoch).not.toBe(ofFirst.epoch);
+    expect(again.epoch).not.toBe(ofSecond.epoch);
   });
 
   /**
@@ -231,6 +234,59 @@ describe('a D1 follow given a function that answers its binding', () => {
 });
 
 describe('an engine of a database of such a follow', () => {
+  it('renders again after switching to a copy with the same log epoch and head', async () => {
+    const follow = followOf();
+    const first = await opened(follow, 'First');
+    const copy = await opened(follow, 'Of the copy');
+    const epoch = await first
+      .prepare("SELECT value FROM _rs_meta WHERE key = 'epoch'")
+      .first('value');
+    await copy.prepare("UPDATE _rs_meta SET value = ? WHERE key = 'epoch'").bind(epoch).run();
+    const firstLog = await storeThrough(followOf(), first).changes(0, 10);
+    const copyLog = await storeThrough(followOf(), copy).changes(0, 10);
+
+    expect(copyLog).toMatchObject({ epoch: firstLog.epoch, head: firstLog.head });
+
+    let current = first;
+    const orm = drizzle(follow.client(() => current) as never, { schema });
+    const engine = new Engine({
+      buildId: BUILD,
+      database: followedDb(follow),
+      externalPollMs: IDLE_POLL_MS,
+      programs: [
+        {
+          buildId: BUILD,
+          component: COMPONENT,
+          evaluate: async (_props, $) => {
+            const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
+            return $.h('p', null, card?.title);
+          },
+          protocolVersion: PROTOCOL_VERSION,
+          updaters: {},
+          writable: [],
+        },
+      ],
+    });
+    onTestFinished(async () => {
+      await engine.close();
+    });
+    const session = (await engine.login('alice')).sessionId;
+    const render = async () => textOf((await engine.render(session, ROOT)).tree);
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('First');
+
+    current = copy;
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('Of the copy');
+
+    current = first;
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('First');
+  });
+
   it('starts unconnected, and renders once connected, again of the new log', async () => {
     const follow = followOf();
     const connection: { binding?: LocalD1 } = {};

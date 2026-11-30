@@ -68,8 +68,11 @@ export interface DrizzleD1Follow<S> {
    * function that answers the binding of now, or none — a Durable Object's, which its constructor
    * connects of its environment — a binding that asks it at each call, and the follow's own store
    * asks it at each read of the log: of none, a call throws, naming the store, and the log tells of
-   * no change. That binding holds D1's methods of the binding's type alone (`ForwardedD1`): of a
-   * Worker's `D1Database`, all of it.
+   * no change. Return the same binding object for an unchanged database and a different one on a
+   * switch. The switch makes the authority read the new schema and render again what it followed.
+   * Statements and D1 sessions already created still belong to their original binding, so prepare
+   * them or open them again after a switch. The forwarded binding holds D1's methods of the
+   * binding's type alone (`ForwardedD1`): of a Worker's `D1Database`, all of it.
    */
   readonly client: {
     <B extends D1Binding>(binding: B): B;
