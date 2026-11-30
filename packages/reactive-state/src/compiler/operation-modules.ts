@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import type { CompiledComponent } from './emit-app.ts';
@@ -64,26 +64,55 @@ function realLocation(location: string): string {
 
 /** A Windows path with its ordinary drive or UNC spelling, including from a named link. */
 function windowsLocation(absolute: string): string {
-  return absolute
+  return path.win32
+    .normalize(absolute)
     .split(path.win32.sep)
     .join('/')
     .replace(/^\/\/\?\/UNC\//iu, '//')
     .replace(/^\/\/\?\/(?=[A-Za-z]:\/)/u, '');
 }
 
-/** The path between the two locations, keeping case below a Windows drive or share. */
-function relativePath(from: string, file: string): string {
-  if (path.sep === '/') return path.relative(from, file);
+/** The path from a directory to a file below the same Windows drive or share. */
+export function relativeWindowsPath(
+  from: string,
+  file: string,
+  sharesDirectory: (first: string, second: string) => boolean,
+): string {
   const origin = windowsLocation(from);
   const target = windowsLocation(file);
   const fromRoot = path.win32.parse(origin).root;
   const targetRoot = path.win32.parse(target).root;
   if (fromRoot.toLowerCase() !== targetRoot.toLowerCase()) return file;
-  // Win32's relative path folds case even on a volume that distinguishes the spellings.
-  return path.posix.relative(
-    `/${origin.slice(fromRoot.length)}`,
-    `/${target.slice(targetRoot.length)}`,
-  );
+  const fromParts = origin
+    .slice(fromRoot.length)
+    .split('/')
+    .filter((part) => part !== '');
+  const targetParts = target
+    .slice(targetRoot.length)
+    .split('/')
+    .filter((part) => part !== '');
+  let common = 0;
+  for (const part of fromParts) {
+    if (common >= targetParts.length - 1) break;
+    if (part !== targetParts[common]) {
+      // A different spelling may be the same directory, depending on the volume.
+      const first = `${fromRoot}${fromParts.slice(0, common + 1).join('/')}`;
+      const second = `${targetRoot}${targetParts.slice(0, common + 1).join('/')}`;
+      if (!sharesDirectory(first, second)) break;
+    }
+    common += 1;
+  }
+  return [...fromParts.slice(common).map(() => '..'), ...targetParts.slice(common)].join('/');
+}
+
+/** The inode value when the filesystem supplies no file identifier. */
+const UNKNOWN_INODE = 0n;
+
+function sameDirectory(first: string, second: string): boolean {
+  const origin = statSync(first, { bigint: true, throwIfNoEntry: false });
+  if (origin?.isDirectory() !== true || origin.ino === UNKNOWN_INODE) return false;
+  const target = statSync(second, { bigint: true, throwIfNoEntry: false });
+  return target?.dev === origin.dev && target.ino === origin.ino;
 }
 
 /**
@@ -92,7 +121,12 @@ function relativePath(from: string, file: string): string {
  * there: an output directory that is a link leads elsewhere, and `..` out of it is not its parent's.
  */
 function pathSpecifier(from: string, file: string, sourceName: string): string {
-  const relative = relativePath(realLocation(path.dirname(from)), realLocation(file));
+  const output = realLocation(path.dirname(from));
+  const source = realLocation(file);
+  const relative =
+    path.sep === '/'
+      ? path.relative(output, source)
+      : relativeWindowsPath(output, source, sameDirectory);
   const differentRoot = path.isAbsolute(relative);
   if (differentRoot || /[?#%]/u.test(relative)) {
     const fix = differentRoot

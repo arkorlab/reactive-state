@@ -8,6 +8,7 @@ import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type Compiled, compileApp, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+import { relativeWindowsPath } from '../src/compiler/operation-modules.ts';
 import {
   application,
   type Application,
@@ -99,6 +100,48 @@ function unexpectedIn(compiled: Compiled): readonly string[] {
     (id) => id !== 'actions/audit.operations' && !IMPORTED.includes(id),
   );
 }
+
+describe('relative Windows paths for discovered operations', () => {
+  it.each([
+    {
+      from: String.raw`C:\Team#1\.reactive`,
+      root: 'a drive',
+      target: String.raw`c:\team#1\src\audit.operations.ts`,
+    },
+    {
+      from: String.raw`\\SERVER\SHARE\Team#1\.reactive`,
+      root: 'a UNC share',
+      target: String.raw`\\server\share\team#1\src\audit.operations.ts`,
+    },
+  ])('checks the identity of differently spelled directories on $root', ({ from, target }) => {
+    const shared = path.win32.dirname(from).toLowerCase();
+    const sameDirectory = (first: string, second: string): boolean => {
+      return [first, second].every(
+        (directory) => path.win32.normalize(directory).toLowerCase() === shared,
+      );
+    };
+
+    expect(relativeWindowsPath(from, target, sameDirectory)).toBe('../src/audit.operations.ts');
+    expect(relativeWindowsPath(from, target, () => false)).toBe(
+      '../../team#1/src/audit.operations.ts',
+    );
+  });
+
+  it.each([
+    {
+      from: String.raw`C:\team\.reactive`,
+      roots: 'different drives',
+      target: String.raw`D:\team\src\audit.operations.ts`,
+    },
+    {
+      from: String.raw`\\server\one\team\.reactive`,
+      roots: 'different UNC shares',
+      target: String.raw`\\server\two\team\src\audit.operations.ts`,
+    },
+  ])('keeps the absolute source path across $roots', ({ from, target }) => {
+    expect(relativeWindowsPath(from, target, () => false)).toBe(target);
+  });
+});
 
 describe('a module of server operations registered by its file’s name', () => {
   let api: API;
