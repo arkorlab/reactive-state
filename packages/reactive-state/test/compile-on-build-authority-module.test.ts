@@ -7,6 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -141,6 +142,46 @@ describe('writeAuthorityModule', () => {
     expect(read(dir, 'generated/durable-object.mjs')).toBe(
       'export const ReactiveAuthority = class {};\n',
     );
+  });
+
+  it.each(['durable-object.mjs', 'pending/durable-object.mjs'])(
+    'imports from a host directory link: %s',
+    (entry) => {
+      const dir = project();
+      const outDir = path.join(dir, 'generated');
+      const hostDir = path.join(dir, 'build/host');
+      const linkedDir = path.join(dir, '.reactive');
+      mkdirSync(hostDir, { recursive: true });
+      symlinkSync(hostDir, linkedDir, 'junction');
+      write(dir, 'generated/durable-object.mjs', 'export const ReactiveAuthority = class {};\n');
+
+      const changed = writeAuthorityModule(
+        { projectDir: dir, outDir },
+        { [VARIABLE]: path.join('.reactive', entry) },
+      );
+      // Use Node's loader so the import is resolved from the physical path of the entry.
+      const load = createRequire(import.meta.url);
+      const compiled = load(path.join(outDir, 'durable-object.mjs')) as Record<string, unknown>;
+      const reexported = load(path.join(linkedDir, entry)) as Record<string, unknown>;
+
+      expect(changed).toBe(true);
+      expect(reexported['ReactiveAuthority']).toBe(compiled['ReactiveAuthority']);
+    },
+  );
+
+  it('imports through an output directory link whose target contains a hash', () => {
+    const dir = project();
+    const outDir = path.join(dir, 'generated');
+    write(dir, 'cache#1/durable-object.mjs', 'export const ReactiveAuthority = class {};\n');
+    symlinkSync(path.join(dir, 'cache#1'), outDir, 'junction');
+
+    const changed = writeAuthorityModule({ projectDir: dir, outDir }, HOST);
+    const load = createRequire(import.meta.url);
+    const compiled = load(path.join(outDir, 'durable-object.mjs')) as Record<string, unknown>;
+    const reexported = load(path.join(dir, DECLARED)) as Record<string, unknown>;
+
+    expect(changed).toBe(true);
+    expect(reexported['ReactiveAuthority']).toBe(compiled['ReactiveAuthority']);
   });
 
   it('refuses to write over a file of the application’s there, and leaves it as it is', () => {

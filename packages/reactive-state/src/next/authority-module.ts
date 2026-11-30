@@ -49,6 +49,32 @@ function sameFile(left: string, right: string): boolean {
   }
 }
 
+/** A directory's location, through its nearest existing ancestor if it has yet to be created. */
+function realDirectory(directory: string): string {
+  let ancestor = directory;
+  let suffix = '';
+  for (;;) {
+    try {
+      return path.join(realpathSync(ancestor), suffix);
+    } catch (error) {
+      const parent = path.dirname(ancestor);
+      if (
+        parent === ancestor ||
+        !(error instanceof Error && 'code' in error && error.code === 'ENOENT')
+      ) {
+        throw error;
+      }
+      suffix = path.join(path.basename(ancestor), suffix);
+      ancestor = parent;
+    }
+  }
+}
+
+function inside(directory: string, file: string): boolean {
+  const relative = path.relative(directory, file);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 /**
  * The module to write where the host imports the object from (`REACTIVE_AUTHORITY_MODULE` of
  * `environment`): none where it names none, nor where the compile writes the object there itself,
@@ -79,19 +105,28 @@ function declaredAuthorityModule(
   if (sameFile(file, compiled)) {
     return undefined;
   }
+  const realOut = realDirectory(placed.outDir);
+  const realFile = path.join(realDirectory(path.dirname(file)), path.basename(file));
+  const realCompiled = path.join(realOut, DURABLE_OBJECT_MODULE);
+  if (realFile === realCompiled) {
+    return undefined;
+  }
   // The compile owns its `out`: it replaces a file there that it writes, as the registry the object
   // imports, and removes one it does not, which a module of this kind opens as.
-  const inOut = path.relative(placed.outDir, file);
-  if (!inOut.startsWith('..') && !path.isAbsolute(inOut)) {
+  if (inside(placed.outDir, file) || inside(realOut, realFile)) {
     throw new Error(
       `${AUTHORITY_MODULE_ENV} is \`${declared}\`, a file inside its \`out\`, which the compile owns: it replaces what it writes there and removes what it does not. Name a module outside it.`,
     );
   }
+  // Keep the configured output alias, relative to the real project when that path is a link.
+  const importTarget = inside(placed.projectDir, compiled)
+    ? path.join(realDirectory(placed.projectDir), path.relative(placed.projectDir, compiled))
+    : compiled;
   return {
     file,
     text: [
       `${GENERATED} for a host that imports the authority's object from here (${AUTHORITY_MODULE_ENV}). Do not edit: it re-exports what the compile writes into its \`out\`.`,
-      `export { ${DURABLE_OBJECT_CLASS} } from ${relativeSpecifier(file, compiled)};`,
+      `export { ${DURABLE_OBJECT_CLASS} } from ${relativeSpecifier(realFile, importTarget)};`,
       '',
     ].join('\n'),
   };
