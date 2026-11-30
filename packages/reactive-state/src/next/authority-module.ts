@@ -82,7 +82,7 @@ function declaredAuthorityModule(
   // The compile owns its `out`: it replaces a file there that it writes, as the registry the object
   // imports, and removes one it does not, which a module of this kind opens as.
   const inOut = path.relative(placed.outDir, file);
-  if (!inOut.startsWith('..') && !path.isAbsolute(inOut)) {
+  if (inOut !== '..' && !inOut.startsWith(`..${path.sep}`) && !path.isAbsolute(inOut)) {
     throw new Error(
       `${AUTHORITY_MODULE_ENV} is \`${declared}\`, a file inside its \`out\`, which the compile owns: it replaces what it writes there and removes what it does not. Name a module outside it.`,
     );

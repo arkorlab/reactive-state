@@ -63,16 +63,19 @@ describe('a module the host imports the authority’s object from, inside the `o
     expect(registry).not.toContain('export { ReactiveAuthority }');
   });
 
-  it('is refused of any name inside it, which the next compile would remove as one it does not write', () => {
-    const dir = application();
+  it.each(['nested', '..cache'])(
+    'is refused inside the compiler-owned directory %s',
+    (directory) => {
+      const dir = application();
 
-    expect(() => {
-      return writeAuthorityModule(
-        { outDir: path.join(dir, 'generated'), projectDir: dir },
-        { [VARIABLE]: 'generated/nested/host.mjs' },
-      );
-    }).toThrow(/inside its `out`/u);
-  });
+      expect(() => {
+        return writeAuthorityModule(
+          { outDir: path.join(dir, 'generated'), projectDir: dir },
+          { [VARIABLE]: `generated/${directory}/host.mjs` },
+        );
+      }).toThrow(/inside its `out`/u);
+    },
+  );
 
   it('is left as it is where it names the object the compile writes there itself', async () => {
     const dir = application();
