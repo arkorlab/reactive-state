@@ -213,12 +213,14 @@ function aliasOf(tokens: readonly Token[], own: string | undefined): string | un
 class Reader {
   /** Each parameter's place among the statement's. */
   readonly #places: ReadonlyMap<Token, number>;
+  readonly #allowMain: boolean;
   readonly scopes: Scope[] = [];
   readonly occurrences: Occurrence[] = [];
   readonly functions: string[] = [];
 
-  constructor(places: ReadonlyMap<Token, number>) {
+  constructor(places: ReadonlyMap<Token, number>, allowMain: boolean) {
     this.#places = places;
+    this.#allowMain = allowMain;
   }
 
   #occurrence(scope: Scope, alias: string, table: string | undefined, main = false): void {
@@ -274,7 +276,7 @@ class Reader {
     if (main) {
       const inMain =
         isWord(first, 'main') || (first?.kind === 'name' && folded(first.text) === 'main');
-      if (!inMain || table?.kind !== 'name') return false;
+      if (!inMain || !this.#allowMain || table?.kind !== 'name') return false;
     }
     if (table?.kind === 'name') {
       const alias = aliasOf(tokens.slice(main ? QUALIFIED.tokens : 1), table.text);
@@ -414,12 +416,12 @@ class Reader {
   }
 }
 
-/** What `sql` reads, scope by scope; `undefined` where it is not read plainly. */
-export function statementRead(sql: string): StatementRead | undefined {
+/** What `sql` reads scope by scope. The text fallback can also read explicitly qualified sources. */
+export function statementRead(sql: string, allowMain = false): StatementRead | undefined {
   const tokens = plainTokensOf(sql);
   if (tokens === undefined) return undefined;
   if (tokens.some((token) => token.kind === 'word' && REFUSED.has(token.text))) return undefined;
-  const reader = new Reader(placesOf(tokens));
+  const reader = new Reader(placesOf(tokens), allowMain);
   if (reader.select(tokens, undefined) === undefined) return undefined;
   const { functions, occurrences, scopes } = reader;
   return { functions, occurrences, scopes };

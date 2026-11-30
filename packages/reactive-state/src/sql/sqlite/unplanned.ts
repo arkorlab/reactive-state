@@ -93,7 +93,10 @@ export function unplannedRead(
   text: StatementText,
   followed: Iterable<string>,
 ): string | undefined {
-  const { scoped } = text;
+  // Qualification proves a text fallback's relation. Planned tracking keeps its existing grammar
+  // because its per-key candidate statements reuse unqualified table names.
+  const scoped =
+    text.scoped ?? (text.conditions === undefined ? statementRead(sql, true) : undefined);
   if (scoped?.functions.length === 0) {
     const names = new Set<string>();
     for (const name of followed) names.add(folded(name));
