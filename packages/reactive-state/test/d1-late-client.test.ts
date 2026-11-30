@@ -54,6 +54,25 @@ async function opened(
   return binding;
 }
 
+/** A divergent copy with the same persisted log epoch, schema and head as `first`. */
+async function copied(
+  follow: DrizzleD1Follow<typeof schema>,
+  first: LocalD1,
+  title: string,
+): Promise<LocalD1> {
+  const copy = await opened(follow, title);
+  const epoch = await first
+    .prepare("SELECT value FROM _rs_meta WHERE key = 'epoch'")
+    .first('value');
+  await copy.prepare("UPDATE _rs_meta SET value = ? WHERE key = 'epoch'").bind(epoch).run();
+  const firstLog = await storeThrough(followOf(), first).changes(0, 10);
+  const copyLog = await storeThrough(followOf(), copy).changes(0, 10);
+
+  expect(copyLog).toMatchObject({ epoch: firstLog.epoch, head: firstLog.head });
+
+  return copy;
+}
+
 /** The follow's own store, as an authority makes it as it starts. */
 function storeOf(follow: DrizzleD1Follow<typeof schema>) {
   const store = internalsOf(follow)?.store();
@@ -261,10 +280,10 @@ describe('a D1 follow given a function that answers its binding', () => {
 });
 
 describe('an engine of a database of such a follow', () => {
-  it('follows a new direct binding given after the authority starts', async () => {
+  it('follows a new direct binding to a copy with the same log epoch and head', async () => {
     const follow = followOf();
     const first = await opened(follow, 'First');
-    const second = await opened(follow, 'Second');
+    const second = await copied(follow, first, 'Second');
     let orm = drizzle(follow.client(first) as never, { schema });
     const engine = rendering(follow, async () => {
       const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
@@ -290,16 +309,7 @@ describe('an engine of a database of such a follow', () => {
   it('renders again after switching to a copy with the same log epoch and head', async () => {
     const follow = followOf();
     const first = await opened(follow, 'First');
-    const copy = await opened(follow, 'Of the copy');
-    const epoch = await first
-      .prepare("SELECT value FROM _rs_meta WHERE key = 'epoch'")
-      .first('value');
-    await copy.prepare("UPDATE _rs_meta SET value = ? WHERE key = 'epoch'").bind(epoch).run();
-    const firstLog = await storeThrough(followOf(), first).changes(0, 10);
-    const copyLog = await storeThrough(followOf(), copy).changes(0, 10);
-
-    expect(copyLog).toMatchObject({ epoch: firstLog.epoch, head: firstLog.head });
-
+    const copy = await copied(follow, first, 'Of the copy');
     let current = first;
     const orm = drizzle(follow.client(() => current) as never, { schema });
     const engine = rendering(follow, async () => {
