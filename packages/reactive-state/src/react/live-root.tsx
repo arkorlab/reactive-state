@@ -438,11 +438,14 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
       });
     }
   }, [controller, current.frame, root, router, runtime, session]);
+  // Follow the root again after a route renders a different frame or shows the root again.
+  const [refusedAt, setRefusedAt] = useState<Frame | undefined>(undefined);
   // Let go of — unmounted, or hidden with its route in a hidden `<Activity>` — the root leaves the
-  // page what it showed last.
+  // page what it showed last. Showing it again checks its stream's refusal with the authority.
   useEffect(() => {
     return () => {
       runtime?.detach(root, showing.current);
+      setRefusedAt(undefined);
     };
   }, [root, runtime]);
   // A render of the route the root does not show tells of its revision all the same.
@@ -453,7 +456,6 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
   // which ended the stream: not followed while the root shows it, and followed again once the route
   // renders the root as it is now — the refusal gone, another frame shown — which lets the page's
   // hold go (`Revocation`) with nothing else of the stream changed.
-  const [refusedAt, setRefusedAt] = useState<Frame | undefined>(undefined);
   const follows =
     runtime !== null && controller !== null && followed(status, current.frame, refusedAt);
   // The stream follows what the view shows: another view is followed with its own subscription.

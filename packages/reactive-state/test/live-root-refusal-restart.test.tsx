@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { Activity, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Frame, Result } from '../src/program.ts';
@@ -83,6 +83,37 @@ describe('a root whose own refusal went', () => {
     expect(pageRuntime().store.getStatus()).toMatchObject({ error: null, revoked: false });
     expect(following()).toStrictEqual([renewed.subscription]);
     expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('reopens a refused root’s stream once when the route shows it again', async () => {
+    const kept = root(FIRST);
+    const { rerender } = render(<Activity>{kept}</Activity>);
+    act(() => {
+      opened[0]?.emit('revoked', { code: 'NOT_IN_TEAM', error: 'You left the team.' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(following()).toStrictEqual([]);
+
+    rerender(<Activity mode="hidden">{kept}</Activity>);
+
+    expect(opened).toHaveLength(1);
+
+    rerender(<Activity>{kept}</Activity>);
+
+    expect(following()).toStrictEqual([FIRST.subscription]);
+
+    act(() => {
+      opened[1]?.emit('revoked', { code: 'NOT_IN_TEAM', error: 'You left the team.' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(opened).toHaveLength(2);
+    expect(following()).toStrictEqual([]);
   });
 
   it('is not followed while it shows what it showed, and is opened once for each new frame', async () => {
