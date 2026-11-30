@@ -33,6 +33,7 @@ const DDL = [
   'CREATE TABLE cards (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL)',
   'CREATE TABLE labels (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)',
   'CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL)',
+  'CREATE VIEW listed_cards AS SELECT id, title FROM cards',
   // A virtual table of FTS5's, nothing follows, whose reads no b-tree of the bytecode names.
   'CREATE VIRTUAL TABLE notes_fts USING fts5(body)',
 ];
@@ -130,6 +131,17 @@ const ALSO = {
   unquoted: (orm: Orm) => {
     return orm.all<Row>(
       sql`select cards.title as v from cards, json_each(${'[1]'}) where json_each.value = 1 and cards.id = ${'c1'}`,
+    );
+  },
+  viewAlias: (orm: Orm) => {
+    return orm.all<Row>(
+      sql`select cards.title as v, cards.title as listed_cards from cards
+        where cards.id in (select value from json_each(${'["c1"]'}))`,
+    );
+  },
+  viewSource: (orm: Orm) => {
+    return orm.all<Row>(
+      sql`select title as v from listed_cards where id in (select value from json_each(${'["c1"]'}))`,
     );
   },
   worded: (orm: Orm) => {
@@ -529,6 +541,7 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
     ['names without quotes', 'unquoted'],
     ['a comment', 'commented'],
     ['a qualified table and an unrelated output alias', 'qualifiedAlias'],
+    ['an unquoted table and an unrelated view’s name as an output alias', 'viewAlias'],
   ] as const)(
     'is every visitor’s of JSON’s table function over the card, by %s',
     async (_, also) => {
@@ -540,6 +553,14 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
       expect(explained).not.toContain(PROBE);
     },
   );
+
+  it('keeps the render request-bound when a virtual cursor is opened and a view is named', async () => {
+    const { shared } = await opened('none', { also: 'viewSource' });
+    const answer = await shared();
+
+    expect(answer.kind).toBe('session');
+    expect(textOf(answer.result.tree)).toBe('First First');
+  });
 
   it('renders such a read again of a change of the card, not of another followed table', async () => {
     const { counted, engine, orm, shared } = await opened('none', { also: 'comma' });

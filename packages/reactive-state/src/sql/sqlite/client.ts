@@ -289,7 +289,7 @@ class SqlitePlans {
     // Each b-tree it opens is a followed table's, or a fault; a virtual table its words call not —
     // an FTS table, one inside a view — reads what no plan says.
     const tables = [...read.tables].map((name) => this.#declared(name));
-    const sources = read.virtuals === 0 ? scoped : (scoped ?? statementRead(sql, true));
+    const sources = read.virtuals === 0 ? scoped : (scoped ?? statementRead(sql, 'catalog'));
     const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, sources);
     if (read.virtuals > called || (read.virtuals > 0 && namesVirtualTable(sql, schema, sources))) {
       return {

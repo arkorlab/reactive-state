@@ -209,18 +209,20 @@ function aliasOf(tokens: readonly Token[], own: string | undefined): string | un
   return alias.kind === 'name' || alias.kind === 'word' ? alias.text : undefined;
 }
 
+type ReadMode = 'keys' | 'main' | 'catalog';
+
 /** Reads the scopes of one statement. */
 class Reader {
   /** Each parameter's place among the statement's. */
   readonly #places: ReadonlyMap<Token, number>;
-  readonly #allowMain: boolean;
+  readonly #mode: ReadMode;
   readonly scopes: Scope[] = [];
   readonly occurrences: Occurrence[] = [];
   readonly functions: string[] = [];
 
-  constructor(places: ReadonlyMap<Token, number>, allowMain: boolean) {
+  constructor(places: ReadonlyMap<Token, number>, mode: ReadMode) {
     this.#places = places;
-    this.#allowMain = allowMain;
+    this.#mode = mode;
   }
 
   #occurrence(scope: Scope, alias: string, table: string | undefined, main = false): void {
@@ -268,26 +270,32 @@ class Reader {
     return true;
   }
 
+  /** The relation name, when this reader accepts its spelling. */
+  #tableName(token: Token | undefined): string | undefined {
+    if (this.#mode === 'catalog' && token?.kind === 'word') return token.text;
+    return token?.kind === 'name' ? token.text : undefined;
+  }
+
   /** The source `tokens`: a table, a derived table or a function, with its alias. */
   #source(tokens: readonly Token[], scope: Scope): boolean {
     const [first, dot, qualified] = tokens;
     const main = isChar(dot, '.');
-    const table = main ? qualified : first;
     if (main) {
       const inMain =
         isWord(first, 'main') || (first?.kind === 'name' && folded(first.text) === 'main');
-      if (!inMain || !this.#allowMain || table?.kind !== 'name') return false;
+      if (!inMain || this.#mode === 'keys') return false;
     }
-    if (table?.kind === 'name') {
-      const alias = aliasOf(tokens.slice(main ? QUALIFIED.tokens : 1), table.text);
+    if (!main && first?.kind === 'word' && JSON_TABLES.has(first.text) && isChar(dot, '(')) {
+      return this.#tableFunction(first.text, tokens, scope);
+    }
+    const table = this.#tableName(main ? qualified : first);
+    if (table !== undefined) {
+      const alias = aliasOf(tokens.slice(main ? QUALIFIED.tokens : 1), table);
       if (alias === undefined) return false;
-      this.#occurrence(scope, alias, table.text, main);
+      this.#occurrence(scope, alias, table, main);
       return true;
     }
     if (isChar(first, '(')) return isWord(tokens[1], 'select') && this.#derived(tokens, scope);
-    if (first?.kind === 'word' && JSON_TABLES.has(first.text) && isChar(tokens[1], '(')) {
-      return this.#tableFunction(first.text, tokens, scope);
-    }
     return false;
   }
 
@@ -416,12 +424,12 @@ class Reader {
   }
 }
 
-/** What `sql` reads scope by scope. `allowMain` also recognizes explicit main-schema sources. */
-export function statementRead(sql: string, allowMain = false): StatementRead | undefined {
+/** Catalog checks accept unquoted sources. The text fallback also accepts explicit main sources. */
+export function statementRead(sql: string, mode: ReadMode = 'keys'): StatementRead | undefined {
   const tokens = plainTokensOf(sql);
   if (tokens === undefined) return undefined;
   if (tokens.some((token) => token.kind === 'word' && REFUSED.has(token.text))) return undefined;
-  const reader = new Reader(placesOf(tokens), allowMain);
+  const reader = new Reader(placesOf(tokens), mode);
   if (reader.select(tokens, undefined) === undefined) return undefined;
   const { functions, occurrences, scopes } = reader;
   return { functions, occurrences, scopes };
