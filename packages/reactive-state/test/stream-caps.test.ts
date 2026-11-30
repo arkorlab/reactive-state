@@ -831,6 +831,38 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     expect(decoder.decode(received.mock.calls[0]?.[0].value)).toBe(HEARTBEAT);
   });
 
+  it('releases a paused stream at expiry with its probe heartbeat still queued', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const engine = open('asserted');
+    const expires = Date.now() + 600;
+    const alice = await pageOf(engine, 'alice', { expires, id: 'k1', user: 'alice' });
+    const streams = new EventStreams(engine, 1000);
+    await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION - 1);
+    const reader = (await streams.open(alice.session, alice.subscription)).getReader();
+    onTestFinished(async () => {
+      await reader.cancel();
+    });
+    await reader.read();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const refused = refusalOf(streams.open(alice.session, alice.subscription));
+    await vi.advanceTimersByTimeAsync(300);
+    await refused;
+    const during = streams.size;
+    await vi.advanceTimersByTimeAsync(expires - Date.now() + 10);
+
+    expect(during).toBe(MAX_STREAMS_PER_SESSION);
+    expect(streams.size).toBe(MAX_STREAMS_PER_SESSION - 1);
+
+    const decoder = new TextDecoder();
+    const heartbeat = await reader.read();
+    const renewed = await reader.read();
+
+    expect(decoder.decode(heartbeat.value)).toBe(HEARTBEAT);
+    expect(decoder.decode(renewed.value)).toBe('event: renew\ndata: {}\n\n');
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
+  });
+
   it('says the next heartbeat an interval after the one written to find a reader gone', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const engine = open();

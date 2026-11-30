@@ -29,8 +29,9 @@ import { OpenStreams, StreamProbes } from './stream-probe.ts';
  * rendered once more then, which a session that ended answers with `revoked`, and the stream ends
  * whatever the render says, as the Node authority's does. An asserted session's stream is renewed
  * then instead (`renew`), rendered by nobody here: its page opens it again at once, through the
- * application's route, which asks the application whether its session still stands. It is the
- * same wait, for the soonest of the three, and no timer of its own keeps the object in memory.
+ * application's route, which asks the application whether its session still stands. A pull waits
+ * for the first of the three. If a probe fills the queue while the reader is paused, only the
+ * session's expiry stays scheduled until the next pull.
  *
  * A render waits in the engine's queue, so one begun before the expiry can run after it, where the
  * engine refuses the session as it refuses one that ended. An asserted session's render refused
@@ -47,6 +48,7 @@ import { OpenStreams, StreamProbes } from './stream-probe.ts';
 /** How long a stream says nothing before it says it is alive, under what proxies close idle at. */
 const HEARTBEAT_MS = 15_000;
 const HEARTBEAT = ': heartbeat\n\n';
+const LONGEST_TIMER_MS = 2_147_483_647;
 /**
  * What a stream says as it opens, which no client reads as an event: what stands between the
  * object and the browser — the application's route, a Function, an edge — may hold the headers
@@ -107,6 +109,8 @@ class Follower {
   #rendering = false;
   /** When the session expires, by this isolate's clock: the stream renders the root again then. */
   #expiresAt = Infinity;
+  #expiring = false;
+  #pausedExpiry: ReturnType<typeof setTimeout> | undefined;
   /** When the stream last said anything, by this isolate's clock: the heartbeat follows a silence. */
   #saidAt = 0;
   /** Ends the wait under way, if one is. */
@@ -156,6 +160,7 @@ class Follower {
    * pull waits again — a pull that enqueued nothing would never be made again.
    */
   async #pull(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
+    this.#clearPausedExpiry();
     while (!this.#ended) {
       // A session's expiry comes before another commit's render: a root that changes on and on
       // would otherwise keep a stream of a session open past it.
@@ -179,12 +184,43 @@ class Follower {
    * its page opens again through the application's route.
    */
   async #expire(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
+    if (this.#ended || this.#expiring) {
+      return;
+    }
+    this.#expiring = true;
     if (assertedSessionOf(this.#following.sessionId) === undefined) {
       await this.#render(controller);
       this.#finish(controller);
     } else {
       this.#renew(controller);
     }
+  }
+
+  #clearPausedExpiry(): void {
+    clearTimeout(this.#pausedExpiry);
+    this.#pausedExpiry = undefined;
+  }
+
+  /** Keep expiry scheduled while the probe's chunk is queued and no pull is waiting. */
+  #watchPausedExpiry(controller: ReadableStreamDefaultController<Uint8Array>): void {
+    const remaining = this.#expiresAt - Date.now();
+    if (this.#ended || !Number.isFinite(remaining)) {
+      return;
+    }
+    this.#pausedExpiry = setTimeout(
+      () => {
+        this.#pausedExpiry = undefined;
+        if (Date.now() < this.#expiresAt) {
+          this.#watchPausedExpiry(controller);
+          return;
+        }
+        void this.#expire(controller).catch((error: unknown) => {
+          this.end();
+          controller.error(error);
+        });
+      },
+      Math.min(Math.max(remaining, 0) + 1, LONGEST_TIMER_MS),
+    );
   }
 
   /** An asserted stream's renewal, which closes it before its page asks the application again. */
@@ -212,8 +248,13 @@ class Follower {
         await this.#expire(controller);
         return true;
       }
-      case 'ended':
       case 'said': {
+        if ((controller.desiredSize ?? 0) <= 0) {
+          this.#watchPausedExpiry(controller);
+        }
+        return true;
+      }
+      case 'ended': {
         return true;
       }
     }
@@ -384,6 +425,7 @@ class Follower {
       return;
     }
     this.#ended = true;
+    this.#clearPausedExpiry();
     this.#unsubscribe();
     this.#unfollow();
     this.#following.open.delete(this);
