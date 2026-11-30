@@ -1,11 +1,18 @@
 import { refresh } from 'next/cache';
+import { unstable_rethrow } from 'next/navigation';
 
 import { AUTHORITY_UNAVAILABLE, type Failure } from '../client/index.ts';
-import type { OperationArgument, OperationCall } from '../program.ts';
+import {
+  type Json,
+  type OperationArgument,
+  type OperationCall,
+  REQUEST_LIMITS,
+} from '../program.ts';
 import { type JsonBudget, jsonBudget, spendJson, toJson } from '../runtime/json.ts';
 import { operationDigest } from '../runtime/outcome.ts';
 import { HTTP_INTERNAL_ERROR } from '../status.ts';
 import { authority, requestSession, type SessionSource } from './authority.ts';
+import { expireKeptRootsOf } from './kept.ts';
 
 /**
  * A server operation, as the `'use server'` stub a compile writes in place of the application's
@@ -17,7 +24,11 @@ import { authority, requestSession, type SessionSource } from './authority.ts';
  * operation. A call whose outcome is unknown — the authority could not be reached, did not answer
  * in time, or answered a fault of its own — is sent again under the same id, which the authority
  * runs once at most; one the authority refused is not, since it would refuse it again. Once the operation has run, the route
- * is rendered again in the same answer (`refresh`), so the page shows what it changed.
+ * is rendered again in the same answer (`refresh`), so the page shows what it changed. Of a build
+ * whose roots the deployment's cache keeps, an operation that ran first expires the session's kept
+ * roots at once (`revalidateTag` of a window of none), so that the render is the authority's, not
+ * the one kept from before the operation, while the browser keeps the pages it prefetched where the
+ * `refresh()` follows; a refusal and an unknown outcome expire nothing (`OperatedBy.kept`).
  */
 
 /** Sends again of a call whose outcome is unknown, after the first. */
@@ -131,12 +142,90 @@ function isResendable(failure: Failure): boolean {
 }
 
 /**
+ * How the application applies the change of its own session that a server operation asks for
+ * (`changeSession` of `./server`), on its server: it is handed the change, which is JSON of 4 KiB
+ * at most, once the operation has succeeded and before the route renders again — to set a cookie,
+ * for one. The compile writes the application's into the stubs (`--session-change`). An error it
+ * throws is the Server Action's: the operation ran all the same, and its page is not rendered again
+ * — save of a build whose roots the deployment's cache keeps, where the expiry of the session's
+ * kept roots before it has the error's answer render the page.
+ */
+export type SessionChange = (change: Json) => void | Promise<void>;
+
+/**
  * What a stub runs an operation by: the build, and the application's session source, where it
  * signs its users in itself (`SessionSource`). A stub of the demo's sessions names the build alone.
  */
 export interface OperatedBy {
   readonly build: string;
   readonly session?: SessionSource | undefined;
+  /** How the application applies the session change an operation asks for (`SessionChange`). */
+  readonly sessionChange?: SessionChange | undefined;
+  /**
+   * Whether the build keeps its roots in the deployment's cache (`prefetchCache: 'remote'`): an
+   * operation that ran expires the session's at once (`revalidateTag` of a window of none), before
+   * the session change it asked for is applied and the route renders again. A refusal ran nothing,
+   * and an unknown outcome — the authority unreachable, out of time, or at fault — expires nothing
+   * either, though it may have committed: the expiry would have the error's answer render the
+   * route (`pathWasRevalidated`, `action-handler.js`) against the authority that just failed, each
+   * root refused and the page's state inside it lost, where a private build leaves the page as it
+   * was. Of one that did commit, a reload within the lifetime shows the render kept from before it
+   * until its stream sets it right.
+   */
+  readonly kept?: boolean | undefined;
+}
+
+/**
+ * Applies the session change an operation that succeeded asked for, where it asked for one: by the
+ * application's applier, awaited. A change with no applier to take it is logged and left, since the
+ * operation succeeded all the same; an applier that throws is logged and thrown, as the Server
+ * Action's error.
+ */
+async function applied(
+  module: string,
+  name: string,
+  change: Json | undefined,
+  apply: SessionChange | undefined,
+): Promise<void> {
+  if (change === undefined) {
+    return;
+  }
+  if (apply === undefined) {
+    // eslint-disable-next-line no-console -- the operation succeeded: the application's server is told in its log
+    console.error(
+      `${module}#${name} asked for a change of the session, and the application names no applier: name one with \`sessionChange\` (\`--session-change\`). The change was not applied.`,
+    );
+    return;
+  }
+  try {
+    await apply(change);
+  } catch (error) {
+    // Next.js's control flow — `redirect()`, `notFound()` — is no failure to log.
+    unstable_rethrow(error);
+    // eslint-disable-next-line no-console -- logged, then thrown as the Server Action's error
+    console.error(`The session change that ${module}#${name} asked for was not applied:`, error);
+    throw error;
+  }
+}
+
+/**
+ * The error of a call to `module#name` the authority answered `failure` to: one of an outcome
+ * unknown — it may have run — or a refusal, which says it did not.
+ */
+function operationError(of: {
+  readonly module: string;
+  readonly name: string;
+  readonly failure: Failure;
+  readonly unknown: boolean;
+}): OperationError {
+  const { failure, module, name, unknown } = of;
+  const { code, message, status } = failure;
+  return new OperationError(
+    unknown
+      ? `Whether ${module}#${name} ran is unknown: ${message}`
+      : `${module}#${name} was refused (${String(status)} ${code}): ${message}`,
+    { cause: failure, code, outcome: unknown ? 'unknown' : 'refused', status },
+  );
 }
 
 /**
@@ -149,8 +238,14 @@ export async function operate(
   args: readonly unknown[],
   built: string | OperatedBy,
 ): Promise<unknown> {
-  const { build, session: source } = typeof built === 'string' ? { build: built } : built;
-  const budget = jsonBudget();
+  const {
+    build,
+    kept,
+    session: source,
+    sessionChange,
+  } = typeof built === 'string' ? { build: built } : built;
+  // The arguments share one count of values, as many as the authority's text of them could hold.
+  const budget = jsonBudget(REQUEST_LIMITS.arguments);
   const call: OperationCall = {
     args: args.map((argument, index) => encodeArgument(argument, index, budget)),
     build,
@@ -170,15 +265,24 @@ export async function operate(
     result = await client.operate(session, call);
   }
   if (!result.ok) {
-    const { code, message, status } = result;
-    const unknown = unknownBefore || isUnknown(result);
-    throw new OperationError(
-      unknown
-        ? `Whether ${module}#${name} ran is unknown: ${message}`
-        : `${module}#${name} was refused (${String(status)} ${code}): ${message}`,
-      { cause: result, code, outcome: unknown ? 'unknown' : 'refused', status },
-    );
+    // Neither a refusal, which ran nothing, nor an unknown outcome expires a kept root: an expiry
+    // would have the error's answer render the route (`pathWasRevalidated`) against the authority
+    // that just failed. Of one that did commit, a reload within the lifetime shows the render kept
+    // from before it until its stream sets it right: inside the option's trade-off.
+    throw operationError({
+      failure: result,
+      module,
+      name,
+      unknown: unknownBefore || isUnknown(result),
+    });
   }
+  // An operation that ran expires the session's kept roots before anything else can end the Server
+  // Action — the applier below, which may throw or redirect: Next.js applies what a Server Action
+  // expired whether it answers or throws.
+  if (kept === true) {
+    await expireKeptRootsOf(session);
+  }
+  await applied(module, name, result.value.sessionChange, sessionChange);
   try {
     refresh();
   } catch {

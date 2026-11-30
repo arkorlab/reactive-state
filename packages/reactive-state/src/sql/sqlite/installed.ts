@@ -4,21 +4,27 @@ import { bareOf } from './where.ts';
 /**
  * What the database holds of the followed tables that the triggers of `captureSql()` do not answer
  * for, as the store reads it once the schema's digest changes, off a render's path: the tables a
- * `REPLACE` may delete rows of that the triggers log not — by a unique index of part of the rows,
- * of an expression, of another collation than `BINARY`, of columns that hold none of the column
- * sets the triggers log the rows met on, or of a column `NOT NULL` of a default, which `REPLACE`
- * writes in place of a `NULL` after the triggers before it read the `NULL`; or by the `rowid`,
- * where a column of the database has the name the triggers read it by — and the tables whose
- * triggers are not those `captureSql()` makes: missing, of before (an index made unique since), or
- * rewritten by SQLite (a column renamed), which log what they should not, or nothing.
+ * `REPLACE` may delete rows of that the triggers log not — by a unique index of an expression, of
+ * another collation than `BINARY`, of columns that hold none of the column sets the triggers log
+ * the rows met on (of an index of part of the rows, none of those they log by every update, as its
+ * condition's columns alone may bring a row into it), or of a column `NOT NULL` of a default, which
+ * `REPLACE` writes in place of a `NULL` after the triggers before it read the `NULL`; or by the
+ * `rowid`, where a column of the database has the name the triggers read it by — and the tables
+ * whose triggers are not those `captureSql()` makes: missing, of before (an index made unique
+ * since), or rewritten by SQLite (a column renamed), which log what they should not, or nothing.
  */
 
 /** What the database is held to of each followed table, by its declared name. */
 export interface FollowedInstall {
   /** The table each followed table of the database is declared as, by its name in the database. */
   readonly byName: ReadonlyMap<string, string>;
-  /** The column sets the triggers log the rows met on. */
+  /** The column sets the triggers log the rows met on, by an update of the set's values. */
   readonly uniques: ReadonlyMap<string, readonly (readonly string[])[]>;
+  /**
+   * The column sets the triggers log the rows met on by every update, whatever it changes: of the
+   * unique indexes of part of the rows.
+   */
+  readonly partials: ReadonlyMap<string, readonly (readonly string[])[]>;
   /** The name the triggers read the `rowid` by, where they read it. */
   readonly rowids: ReadonlyMap<string, string | undefined>;
   /** The triggers `captureSql()` makes, by their names: each one's statement. */
@@ -49,7 +55,7 @@ function rowsOf(result: unknown): readonly Readonly<Record<string, unknown>>[] {
 }
 
 /** The log the triggers write. */
-const LOG = '_rs_changes';
+export const LOG = '_rs_changes';
 /** An ASCII capital: SQLite's names and keywords are compared in ASCII's case alone. */
 const CAPITAL = /[A-Z]/gu;
 
@@ -135,12 +141,14 @@ interface UniqueIndex {
   readonly table: string;
   readonly index: string;
   readonly columns: Columns;
+  /** Whether it is of part of the rows: of a condition. */
+  readonly partial: boolean;
 }
 
 /**
- * The unique indexes of each table of `names` of all of its rows, which are asked of, as the
- * answers `asked` say — `PRAGMA index_list` and `table_xinfo` of each, in turn; the tables
- * `replacing` takes of a unique index of part of the rows, or whose rowid's name is a column's.
+ * The unique indexes of each table of `names`, which are asked of, as the answers `asked` say —
+ * `PRAGMA index_list` and `table_xinfo` of each, in turn; the tables `replacing` takes whose
+ * rowid's name is a column's.
  */
 function uniqueIndexesOf(
   asked: readonly unknown[],
@@ -156,11 +164,12 @@ function uniqueIndexesOf(
     const rows = rowsOf(asked[at * 2]);
     for (const row of rows) {
       if (Number(row['unique']) !== 1) continue;
-      if (Number(row['partial']) === 0) {
-        indexes.push({ columns, index: String(row['name']), table });
-      } else {
-        replacing.add(table);
-      }
+      indexes.push({
+        columns,
+        index: String(row['name']),
+        partial: Number(row['partial']) !== 0,
+        table,
+      });
     }
   }
   return indexes;
@@ -187,13 +196,13 @@ async function replacingOf(
   const infos = await binding.batch(
     indexes.map(({ index }) => prepare(`PRAGMA index_xinfo(${quoted(index)})`)),
   );
-  for (const [at, { columns, table }] of indexes.entries()) {
+  for (const [at, { columns, partial, table }] of indexes.entries()) {
     const indexed = indexColumnsOf(infos[at]);
-    if (
-      indexed === undefined ||
-      defaultedOf(indexed, columns) ||
-      !metOn(followed.uniques.get(table) ?? [], indexed)
-    ) {
+    // An index of part of the rows, of a set the triggers log the rows met on by every update: its
+    // condition's columns alone may bring a row into it.
+    const partials = followed.partials.get(table) ?? [];
+    const sets = partial ? partials : [...(followed.uniques.get(table) ?? []), ...partials];
+    if (indexed === undefined || defaultedOf(indexed, columns) || !metOn(sets, indexed)) {
       replacing.add(table);
     }
   }
@@ -212,15 +221,24 @@ const LOG_EVENTS = new Map([
 ]);
 /** The log's own words: a statement that appends to it, and the end of a trigger's statements. */
 const LOG_BODY = { end: ' END', log: 'INSERT INTO _rs_changes ' } as const;
-/** A word of a keyword, outside a trigger's strings and names: `FROM`, `RAISE`. */
-const WORDS = { from: /\bfrom\b/giu, raise: /\braise\b/iu } as const;
+/** Keywords outside a trigger's strings and names: `CONFLICT`, `FROM`, `IN`, `JOIN`, `RAISE`. */
+const WORDS = {
+  conflict: /\bconflict\b/iu,
+  from: /\bfrom\b/giu,
+  in: /\bin\b/iu,
+  join: /\bjoin\b/iu,
+  raise: /\braise\b/iu,
+} as const;
 
 /**
  * Whether `row` of `sqlite_schema` is a log's trigger — of another follow's of the table too, of
  * another declared name — and not the application's: of a log's name, of the head `capture.ts`
  * gives it (`CREATE TRIGGER "<name>" <time> ON "<table>" BEGIN`, of no `WHEN`), and of statements
  * that append to the log alone, reading the trigger's own table alone (`FROM "<table>" AS c`), of
- * no `RAISE` outside its strings and names. Of any other text, it is the application's.
+ * no `RAISE`, `JOIN`, `IN` or `CONFLICT` outside its strings and names (an upsert may update a log
+ * row, and a foreign key cascade change the row written), each of whose `FROM`s is the table's
+ * own: another source it reads, by a join, a comma or `IN`, may raise. Of any other text, it is
+ * the application's.
  */
 export function logTrigger(row: Readonly<Record<string, unknown>>): boolean {
   const [name, table, sql] = [String(row['name']), String(row['tbl_name']), row['sql']];
@@ -231,10 +249,17 @@ export function logTrigger(row: Readonly<Record<string, unknown>>): boolean {
   if (!sql.endsWith(LOG_BODY.end)) return false;
   const body = sql.slice(head.length, -LOG_BODY.end.length);
   const bare = bareOf(body);
-  const own = `FROM ${quoted(table)} AS c `;
+  // Every `FROM` is of the table itself, `capture.ts`'s `FROM "<table>" AS c WHERE`: counted in the
+  // text, and in the bare text where strings and comments hold none and a name is blanked.
+  const own = `FROM ${quoted(table)} AS c WHERE `;
+  const froms = [...bare.matchAll(WORDS.from)].length;
   return (
     !WORDS.raise.test(bare) &&
-    [...bare.matchAll(WORDS.from)].length === body.split(own).length - 1 &&
+    !WORDS.join.test(bare) &&
+    !WORDS.in.test(bare) &&
+    !WORDS.conflict.test(bare) &&
+    froms === body.split(own).length - 1 &&
+    froms === bare.split(bareOf(own)).length - 1 &&
     bare.split(';').every((statement) => {
       const trimmed = statement.trim();
       return trimmed === '' || trimmed.startsWith(LOG_BODY.log);
@@ -336,7 +361,7 @@ function nameLength(text: string): number | undefined {
  * name's characters past ASCII too (`app after` of U+00A0 is one name), its keywords in ASCII's
  * case. Of any other text, a byte order mark's too, it may run before one.
  */
-function runsAfter(text: string): boolean {
+export function runsAfter(text: string): boolean {
   if (text.includes('\u{FEFF}')) return false;
   const sql = lower(text);
   const [head] = TRIGGER.head.exec(sql) ?? [];

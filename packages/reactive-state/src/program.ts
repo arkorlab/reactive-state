@@ -206,6 +206,8 @@ export interface RenderedElement {
   readonly type: string;
   readonly key: string | null;
   readonly props: RenderedProps;
+  /** The props an action is nested in, which the host walks for it: none, where none is. */
+  readonly nested?: readonly string[];
   readonly children: readonly Rendered[];
 }
 
@@ -216,6 +218,8 @@ export interface RenderedModule {
   readonly name: string;
   readonly key: string | null;
   readonly props: RenderedProps;
+  /** The props an action is nested in, which the host walks for it: none, where none is. */
+  readonly nested?: readonly string[];
   readonly children: readonly Rendered[];
 }
 
@@ -661,6 +665,12 @@ export interface OperationReceipt {
   readonly operationId: string;
   readonly committedRevision: number | null;
   readonly result: Json;
+  /**
+   * The change of the application's own session the operation asked for (`changeSession`), kept
+   * with its answer: a resend answers the same. None of an operation that asked for none, nor of
+   * any that did not succeed; an answer of an older authority has none.
+   */
+  readonly sessionChange?: Json;
   readonly deduplicated: boolean;
 }
 
@@ -708,3 +718,11 @@ export function resourceOf(
   const match = RESOURCE.exec(resource);
   return match === null ? undefined : { id: match[2] ?? '', table: match[1] ?? '' };
 }
+
+/**
+ * The most JSON text a request's values take, which the authority refuses past
+ * (`authority/requests.ts`) and the host's copy of them is bounded by: an update's captured values
+ * (`captures`), and an operation's arguments together (`arguments`), in characters. A JSON value
+ * writes a character at least, so a copy of more values than these can never be accepted.
+ */
+export const REQUEST_LIMITS = Object.freeze({ arguments: 262_144, captures: 4096 });
