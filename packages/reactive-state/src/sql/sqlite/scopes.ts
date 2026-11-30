@@ -271,8 +271,8 @@ class Reader {
   }
 
   /** The relation name, when this reader accepts its spelling. */
-  #tableName(token: Token | undefined): string | undefined {
-    if (this.#mode === 'catalog' && token?.kind === 'word') return token.text;
+  #tableName(token: Token | undefined, main: boolean): string | undefined {
+    if ((main || this.#mode === 'catalog') && token?.kind === 'word') return token.text;
     return token?.kind === 'name' ? token.text : undefined;
   }
 
@@ -288,7 +288,7 @@ class Reader {
     if (!main && first?.kind === 'word' && JSON_TABLES.has(first.text) && isChar(dot, '(')) {
       return this.#tableFunction(first.text, tokens, scope);
     }
-    const table = this.#tableName(main ? qualified : first);
+    const table = this.#tableName(main ? qualified : first, main);
     if (table !== undefined) {
       const alias = aliasOf(tokens.slice(main ? QUALIFIED.tokens : 1), table);
       if (alias === undefined) return false;
@@ -424,7 +424,7 @@ class Reader {
   }
 }
 
-/** Catalog checks accept unquoted sources. The text fallback also accepts explicit main sources. */
+/** Catalog checks accept unquoted sources. The text fallback accepts quoted or bare main names. */
 export function statementRead(sql: string, mode: ReadMode = 'keys'): StatementRead | undefined {
   const tokens = plainTokensOf(sql);
   if (tokens === undefined) return undefined;

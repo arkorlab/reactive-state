@@ -86,7 +86,8 @@ export function jsonTablesCalled(sql: string, scoped: StatementRead | undefined)
 /**
  * What a render every visitor shares reads of the request by `sql`, of `text`, where no plan says
  * which tables it reads. A scoped read of explicitly `main` tables is shared where each is
- * followed. Unqualified names and table functions may resolve to a different relation.
+ * followed, with or without quotes. Unqualified names and table functions may resolve to a
+ * different relation.
  */
 export function unplannedRead(
   sql: string,

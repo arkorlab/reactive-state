@@ -119,6 +119,8 @@ const ALSO = {
       sql`select "name" as "v" from "sqlite_master" where "name" = ${'cards'} and "type" = ${'table'}`,
     );
   },
+  mainBare: (orm: Orm) =>
+    orm.all<Row>(sql`select CARDS.title as v from MAIN.CARDS where CARDS.id = ${'c1'}`),
   mainNote: (orm: Orm) =>
     orm.all<Row>(sql`select "body" as "v" from main."notes" where "id" = ${'n1'}`),
   ordered: (orm: Orm) => orm.select({ v: cards.title }).from(cards).orderBy(cards.title).limit(1),
@@ -615,15 +617,21 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
     expect(textOf(answer.result.tree)).toBe('First First');
   });
 
-  it('is every visitor’s of a name of other capitals than the followed table’s, of no plan', async () => {
-    quiet();
-    const { explained, shared } = await opened('every-explain', { also: 'upper' });
-    const answer = await shared();
+  it.each([
+    ['quoted', 'upper'],
+    ['unquoted', 'mainBare'],
+  ] as const)(
+    'is every visitor’s of a main table name in other capitals (%s), of no plan',
+    async (_, also) => {
+      quiet();
+      const { explained, shared } = await opened('every-explain', { also });
+      const answer = await shared();
 
-    expect(answer.kind).toBe('shared');
-    expect(textOf(answer.result.tree)).toBe('First First');
-    expect(explained).toContain(PROBE);
-  });
+      expect(answer.kind).toBe('shared');
+      expect(textOf(answer.result.tree)).toBe('First First');
+      expect(explained).toContain(PROBE);
+    },
+  );
 
   it('shows a change of a table nothing follows once the memo lets its rendering go', async () => {
     quiet();
