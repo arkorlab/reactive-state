@@ -61,6 +61,32 @@ function storeOf(follow: DrizzleD1Follow<typeof schema>) {
   return store;
 }
 
+/** An authority whose root renders a card title from the application's Drizzle client. */
+function rendering(
+  follow: DrizzleD1Follow<typeof schema>,
+  title: () => Promise<string | undefined>,
+): Engine {
+  const engine = new Engine({
+    buildId: BUILD,
+    database: followedDb(follow),
+    externalPollMs: IDLE_POLL_MS,
+    programs: [
+      {
+        buildId: BUILD,
+        component: COMPONENT,
+        evaluate: async (_props, $) => $.h('p', null, await title()),
+        protocolVersion: PROTOCOL_VERSION,
+        updaters: {},
+        writable: [],
+      },
+    ],
+  });
+  onTestFinished(async () => {
+    await engine.close();
+  });
+  return engine;
+}
+
 describe('a D1 follow given a function that answers its binding', () => {
   it('runs each statement through the binding the function answers as it runs', async () => {
     const follow = followOf();
@@ -163,7 +189,7 @@ describe('a D1 follow given a function that answers its binding', () => {
     const direct = await storeThrough(followOf(), binding).changes(0, 10);
 
     expect(after.epoch).not.toBe(before.epoch);
-    expect(after.epoch.endsWith(`:${direct.epoch}`)).toBe(true);
+    expect(after.epoch).toBe(direct.epoch);
     expect(changed.epoch).toBe(after.epoch);
     expect(changed.changes).toStrictEqual([
       expect.objectContaining({ after: { k_id: 'c1' }, before: { k_id: 'c1' }, table: 'cards' }),
@@ -185,8 +211,9 @@ describe('a D1 follow given a function that answers its binding', () => {
     current = first;
     const again = await store.changes(0, 10);
     const direct = await storeThrough(followOf(), second).changes(0, 10);
+    const directEpoch = direct.epoch.slice(direct.epoch.indexOf(':'));
 
-    expect(ofSecond.epoch.endsWith(`:${direct.epoch}`)).toBe(true);
+    expect(ofSecond.epoch.endsWith(directEpoch)).toBe(true);
     expect(ofSecond.epoch).not.toBe(ofFirst.epoch);
     expect(again.epoch).not.toBe(ofFirst.epoch);
     expect(again.epoch).not.toBe(ofSecond.epoch);
@@ -234,6 +261,32 @@ describe('a D1 follow given a function that answers its binding', () => {
 });
 
 describe('an engine of a database of such a follow', () => {
+  it('follows a new direct binding given after the authority starts', async () => {
+    const follow = followOf();
+    const first = await opened(follow, 'First');
+    const second = await opened(follow, 'Second');
+    let orm = drizzle(follow.client(first) as never, { schema });
+    const engine = rendering(follow, async () => {
+      const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
+      return card?.title;
+    });
+    const session = (await engine.login('alice')).sessionId;
+    const render = async () => textOf((await engine.render(session, ROOT)).tree);
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('First');
+
+    orm = drizzle(follow.client(second) as never, { schema });
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('Second');
+
+    await orm.update(cards).set({ title: 'Renamed' }).where(eq(cards.id, 'c1'));
+    await engine.poke();
+
+    await expect(render()).resolves.toBe('Renamed');
+  });
+
   it('renders again after switching to a copy with the same log epoch and head', async () => {
     const follow = followOf();
     const first = await opened(follow, 'First');
@@ -249,26 +302,9 @@ describe('an engine of a database of such a follow', () => {
 
     let current = first;
     const orm = drizzle(follow.client(() => current) as never, { schema });
-    const engine = new Engine({
-      buildId: BUILD,
-      database: followedDb(follow),
-      externalPollMs: IDLE_POLL_MS,
-      programs: [
-        {
-          buildId: BUILD,
-          component: COMPONENT,
-          evaluate: async (_props, $) => {
-            const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
-            return $.h('p', null, card?.title);
-          },
-          protocolVersion: PROTOCOL_VERSION,
-          updaters: {},
-          writable: [],
-        },
-      ],
-    });
-    onTestFinished(async () => {
-      await engine.close();
+    const engine = rendering(follow, async () => {
+      const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
+      return card?.title;
     });
     const session = (await engine.login('alice')).sessionId;
     const render = async () => textOf((await engine.render(session, ROOT)).tree);

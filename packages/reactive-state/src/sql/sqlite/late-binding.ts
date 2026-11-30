@@ -135,7 +135,7 @@ export function lateD1<B extends D1Binding>(
  * back: the plans would stay of the schema read in between. Each binding change marks the epoch
  * anew, so the authority drops the old cursor even when two logs share their persisted epoch.
  */
-function lateStore(current: BindingOfNow, followed: FollowedSqliteStore): ExternalStore {
+export function lateStore(current: BindingOfNow, followed: FollowedSqliteStore): ExternalStore {
   let last:
     | { readonly binding: D1Binding; readonly generation: number; readonly store: ExternalStore }
     | undefined;
@@ -155,17 +155,4 @@ function lateStore(current: BindingOfNow, followed: FollowedSqliteStore): Extern
     find: (table) => readBySql(table.name),
     get: (table) => readBySql(table.name),
   };
-}
-
-/**
- * The follow's own store of the tables `followed` names, of what its `client` was last given,
- * `given`: of a binding, a store that reads the log through it; of a function, one that asks it at
- * each read; none of nothing.
- */
-export function ownStoreOf(
-  given: D1Binding | BindingOfNow | undefined,
-  followed: FollowedSqliteStore,
-): ExternalStore | undefined {
-  if (given === undefined) return undefined;
-  return isBindingOfNow(given) ? lateStore(given, followed) : sqliteStore(given, followed);
 }

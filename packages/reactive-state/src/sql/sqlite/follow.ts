@@ -20,7 +20,7 @@ import {
   type ForwardedD1,
   isBindingOfNow,
   lateD1,
-  ownStoreOf,
+  lateStore,
 } from './late-binding.ts';
 import { sqliteRows } from './rows.ts';
 import { sqliteStore } from './store.ts';
@@ -64,10 +64,13 @@ export interface DrizzleD1Follow<S> {
   readonly captureSql: () => readonly string[];
   /**
    * `binding`, a D1 binding, whose statements in a render note what they read: Drizzle's, and the
-   * connection a state bound to a row reads and writes it through — the last one given. Of a
-   * function that answers the binding of now, or none — a Durable Object's, which its constructor
-   * connects of its environment — a binding that asks it at each call, and the follow's own store
-   * asks it at each read of the log: of none, a call throws, naming the store, and the log tells of
+   * connection a state bound to a row reads and writes it through — the last one given. When
+   * changing a direct binding, use the newly returned client. A running authority using the
+   * follow's own store reads that binding's log on its next poll.
+   *
+   * A provider can return no binding while its host starts, such as before a Durable Object
+   * connects its environment. Each D1 method and log poll asks the provider for the current
+   * binding. While it answers none, a method call throws, naming the store, and the log tells of
    * no change. Return the same binding object for an unchanged database and a different one on a
    * switch. The switch makes the authority read the new schema and render again what it followed.
    * Statements and D1 sessions already created still belong to their original binding, so prepare
@@ -80,8 +83,8 @@ export interface DrizzleD1Follow<S> {
   };
   /**
    * The store the host gives the authority, which reads the log through `binding`: of
-   * `followedDb(follow)`'s database, the follow's own, of the binding `client` was last given,
-   * unless the host gives one.
+   * `followedDb(follow)`'s database, the follow's own reads the last binding given to `client` at
+   * each poll, unless the host supplies an explicit store.
    */
   readonly store: (binding: D1Binding) => ExternalStore;
   /** Discards the log's entries written before `before`, a time in milliseconds. */
@@ -139,6 +142,7 @@ export function followSqlite<S extends Readonly<Record<string, unknown>>>(
    * the follow's store reads.
    */
   let given: D1Binding | BindingOfNow | undefined;
+  const current: BindingOfNow = () => (typeof given === 'function' ? given() : given);
   const follow = Object.freeze({
     captureSql: () => sqliteCaptureSql(followed),
     client: (binding: D1Binding | BindingOfNow) => {
@@ -155,10 +159,9 @@ export function followSqlite<S extends Readonly<Record<string, unknown>>>(
     storeName,
     tables: declared as FollowedSqliteTables<S>,
   });
-  // The log is read through the binding as the host gave it, as `follow.store(binding)` reads it:
-  // not through the one Drizzle is given, which follows a render's and an operation's statements.
+  // Read the current binding directly. The client Drizzle is given tracks renders and writes.
   return withInternals(follow, {
-    store: () => ownStoreOf(given, store),
+    store: () => (given === undefined ? undefined : lateStore(current, store)),
     storeName,
     tables: declared,
   });
