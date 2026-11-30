@@ -1,7 +1,7 @@
 import type { SchemaEntry } from './bytecode.ts';
 import { type Comparison, comparisonOf, type Edge, edgesOf, termsOf } from './closure.ts';
 import type { Occurrence, StatementRead } from './scopes.ts';
-import { folded, type Term } from './where.ts';
+import { folded, runEnd, type Term } from './where.ts';
 
 /**
  * What a statement read scope by scope (`scopes.ts`) reads of the database's tables, of what a plan's
@@ -16,6 +16,62 @@ import { folded, type Term } from './where.ts';
 const VIRTUAL_TABLE = /^\s*create\s+virtual\b/iu;
 /** A table's SQL that may compare its columns otherwise than by their bytes. */
 export const COLLATED = /\bcollate\b/iu;
+
+/** A run of name characters, and the quotes SQLite may accept around a relation's name. */
+const NAME_RUN = /[\w$\u{80}-\u{10FFFF}]+/uy;
+const NAME_QUOTES = new Set(['"', "'", '[', '`']);
+
+/** The name in a quoted run, with its doubled quotes removed. */
+function unquoted(sql: string, at: number, end: number, quote: string): string {
+  const name = sql.slice(at + 1, end - 1);
+  return quote === '[' ? name : name.split(quote.repeat(2)).join(quote);
+}
+
+/** A statement's possible names, including quoted names and skipping comments. */
+function* namesIn(sql: string): Generator<string> {
+  let at = 0;
+  while (at < sql.length) {
+    const end = runEnd(sql, at);
+    if (end > at) {
+      const quote = sql[at] ?? '';
+      if (NAME_QUOTES.has(quote)) yield unquoted(sql, at, end, quote);
+      at = end;
+      continue;
+    }
+    NAME_RUN.lastIndex = at;
+    const [word] = NAME_RUN.exec(sql) ?? [];
+    if (word !== undefined) yield word;
+    at += word?.length ?? 1;
+  }
+}
+
+/**
+ * Whether a statement may read a catalog virtual table. Its plan cannot match a virtual cursor
+ * to that table or to a JSON function by counting alone. The catalog table may take the
+ * function's name, or SQLite may omit a JSON source while still opening the catalog table.
+ */
+export function namesVirtualTable(
+  sql: string,
+  schema: readonly SchemaEntry[],
+  scoped: StatementRead | undefined,
+): boolean {
+  const names = new Set(
+    schema
+      .filter((entry) => entry.type === 'table' && entry.rootpage === 0)
+      .map((entry) => folded(entry.name)),
+  );
+  if (names.size === 0) return false;
+  if (scoped !== undefined) {
+    return (
+      scoped.functions.some((name) => names.has(name)) ||
+      scoped.occurrences.some(({ table }) => table !== undefined && names.has(folded(table)))
+    );
+  }
+  for (const name of namesIn(sql)) {
+    if (names.has(folded(name))) return true;
+  }
+  return false;
+}
 
 /** Each column's declared type, by the column's name. */
 export type ColumnTypes = ReadonlyMap<string, string>;

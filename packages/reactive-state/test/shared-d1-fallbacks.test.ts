@@ -16,12 +16,11 @@ import { textOf } from './support/frames.ts';
  * Drizzle, where D1 answers no plan of a statement: no `EXPLAIN` at all, or no plan's batch. The
  * render reads every followed table whole, and the framework's client reads the clock to tell when
  * it asks D1 again — a read of its own, of no answer of the render's. The view is every visitor's
- * still where the statement's words say it reads followed tables alone: a text read plainly, each
- * table it names followed. Otherwise — a table nothing follows, whose change no log tells, or a
- * text not read plainly — it is the request's, rendered again for each request once the memo lets
- * it go. A read of the clock by the application's own code makes it the request's, as ever. Of a
- * file in D1's shape (`localD1`), each test of a follow of its own, whose plans no other test
- * asked.
+ * still where the statement's words establish its sources: a text read plainly with only
+ * `main`-qualified followed tables or no relation sources. Unresolved sources make it the
+ * request's, rendered again for each request once the memo lets it go. A read of the clock by
+ * the application's own code makes it the request's, as ever. Each test uses a file in D1's
+ * shape (`localD1`) and a follow of its own.
  */
 
 const cards = sqliteTable('cards', { id: text().primaryKey(), title: text().notNull() });
@@ -68,7 +67,7 @@ interface Row {
 
 /**
  * What a root may read beside the card, each answering the text it shows: of a table nothing
- * follows, as Drizzle writes a read of one (`note`), and joined with the card's (`mixed`); of the
+ * follows (`mainNote`, or `note` as Drizzle writes it), and joined with the card's (`mixed`); of the
  * card's table alone, by a `WITH`, which is not read plainly (`chosen`), a join of it with itself
  * (`joined`), a subquery (`nested`), by a name of other capitals (`upper`), and as Drizzle writes an
  * order, a limit, a group and a `DISTINCT` (`ordered`, `grouped`, `distinct`); of the card's table
@@ -119,6 +118,8 @@ const ALSO = {
       sql`select "name" as "v" from "sqlite_master" where "name" = ${'cards'} and "type" = ${'table'}`,
     );
   },
+  mainNote: (orm: Orm) =>
+    orm.all<Row>(sql`select "body" as "v" from main."notes" where "id" = ${'n1'}`),
   ordered: (orm: Orm) => orm.select({ v: cards.title }).from(cards).orderBy(cards.title).limit(1),
   unquoted: (orm: Orm) => {
     return orm.all<Row>(
@@ -131,25 +132,25 @@ const ALSO = {
     );
   },
   upper: (orm: Orm) =>
-    orm.all<Row>(sql`select "title" as "v" from "CARDS" where "CARDS"."id" = ${'c1'}`),
+    orm.all<Row>(sql`select "title" as "v" from "MAIN"."CARDS" where "CARDS"."id" = ${'c1'}`),
   chosen: (orm: Orm) => {
     return orm.all<Row>(
-      sql`with "chosen" as (select "title" from "cards") select "title" as "v" from "chosen"`,
+      sql`with "chosen" as (select "title" from main."cards") select "title" as "v" from "chosen"`,
     );
   },
   joined: (orm: Orm) => {
     return orm.all<Row>(
-      sql`select "a"."title" as "v" from "cards" "a" inner join "cards" "b" on "b"."id" = "a"."id" where "a"."id" = ${'c1'}`,
+      sql`select "a"."title" as "v" from main."cards" "a" inner join main."cards" "b" on "b"."id" = "a"."id" where "a"."id" = ${'c1'}`,
     );
   },
   mixed: (orm: Orm) => {
     return orm.all<Row>(
-      sql`select "n"."body" as "v" from "cards" "c" inner join "notes" "n" on "n"."id" = ${'n1'} where "c"."id" = ${'c1'}`,
+      sql`select "n"."body" as "v" from main."cards" "c" inner join main."notes" "n" on "n"."id" = ${'n1'} where "c"."id" = ${'c1'}`,
     );
   },
   nested: (orm: Orm) => {
     return orm.all<Row>(
-      sql`select "title" as "v" from "cards" where "id" in (select "id" from "cards" where "id" = ${'c1'})`,
+      sql`select "title" as "v" from main."cards" where "id" in (select "id" from main."cards" where "id" = ${'c1'})`,
     );
   },
   note: (orm: Orm) => orm.select({ v: notes.body }).from(notes).where(eq(notes.id, 'n1')),
@@ -206,6 +207,8 @@ function followOf() {
 interface Reads {
   readonly also?: keyof typeof ALSO | undefined;
   readonly clocked?: boolean | undefined;
+  /** Whether the card's table is explicitly qualified with `main`. */
+  readonly qualified?: boolean | undefined;
 }
 
 /**
@@ -215,7 +218,7 @@ interface Reads {
 function cardProgram(
   component: string,
   orm: Orm,
-  { also, clocked = false }: Reads,
+  { also, clocked = false, qualified = false }: Reads,
   counted: { evaluations: number },
 ): ComponentProgram {
   return {
@@ -223,7 +226,11 @@ function cardProgram(
     component,
     evaluate: async (_props: unknown, $: RenderScope) => {
       counted.evaluations += 1;
-      const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
+      const [card] = qualified
+        ? await orm.all<{ readonly title: string }>(
+            sql`select "title" from main."cards" where "id" = ${'c1'}`,
+          )
+        : await orm.select().from(cards).where(eq(cards.id, 'c1'));
       const more = also === undefined ? [] : await ALSO[also](orm);
       const shown = more.map(({ v }) => ` ${String(v)}`).join('');
       const at = clocked ? ` at ${String(Date.now())}` : '';
@@ -260,14 +267,15 @@ async function opened(refused: Refused, reads: Reads & { readonly clock?: () => 
   const { binding, explained } = await databaseOf(follow, refused);
   const orm = drizzle(follow.client(binding) as never, { schema });
   const counted = { evaluations: 0 };
+  const cardReads = { qualified: refused !== 'none', ...reads };
   const engine = new Engine({
     buildId: BUILD,
     ...(reads.clock !== undefined && { clock: reads.clock }),
     database: followedDb(follow),
     externalPollMs: IDLE_POLL_MS,
     programs: [
-      cardProgram(COMPONENT, orm, reads, counted),
-      cardProgram(AGAIN, orm, reads, counted),
+      cardProgram(COMPONENT, orm, cardReads, counted),
+      cardProgram(AGAIN, orm, cardReads, counted),
     ],
     routes: [routeOf('card', COMPONENT), routeOf('again', AGAIN)],
   });
@@ -330,6 +338,13 @@ describe('a shared route over a D1 that answers no plan', () => {
     expect(answer.kind).toBe('shared');
     expect(textOf(answer.result.tree)).toBe('First');
     expect(explained).not.toContain(PROBE);
+  });
+
+  it('is the request’s for an unqualified table where D1 answers no plan', async () => {
+    quiet();
+    const { shared } = await opened('every-explain', { qualified: false });
+
+    await expect(shared()).resolves.toMatchObject({ kind: 'session' });
   });
 
   it('is every visitor’s where D1 refuses every EXPLAIN, which its render finds first', async () => {
@@ -433,7 +448,7 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
   });
 
   it.each([
-    ['a read of a table nothing follows', 'note', 'First N1'],
+    ['a read of a table nothing follows', 'mainNote', 'First N1'],
     ['a join of the card’s table with one nothing follows', 'mixed', 'First N1'],
     ['a `WITH` of the card’s table alone, not read plainly', 'chosen', 'First First'],
   ] as const)('is the request’s where D1 refuses every EXPLAIN, of %s', async (_, also, shown) => {
@@ -448,7 +463,7 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
 
   it('is the request’s of each render that takes the plan kept of such a read', async () => {
     quiet();
-    const { explained, shared } = await opened('plans', { also: 'note' });
+    const { explained, shared } = await opened('plans', { also: 'mainNote' });
     const first = await shared('/card');
     const asked = explained.length;
     // Another root of the same statements, within the while: of the plans the first render kept.
@@ -471,7 +486,7 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
     // The plan's batch waits until the second render awaits the ask the first one began.
     const { binding, explained } = await databaseOf(follow, 'plans', both.promise);
     const orm = drizzle(follow.client(binding) as never, { schema });
-    const read = () => ALSO.note(orm);
+    const read = () => ALSO.mainNote(orm);
 
     const [first, second] = await Promise.all([
       sharedRender(read, joined),
@@ -480,7 +495,7 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
 
     // One ask of the text, which both awaited.
     expect(explained.filter((each) => each !== PROBE)).toHaveLength(1);
-    expect(first.noted).toStrictEqual([expect.stringContaining('from "notes"')]);
+    expect(first.noted).toStrictEqual([expect.stringContaining('from main."notes"')]);
     expect(second.noted).toStrictEqual(first.noted);
   });
 
@@ -586,7 +601,7 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
     quiet();
     let now = Date.now();
     const { binding, engine, shared } = await opened('every-explain', {
-      also: 'note',
+      also: 'mainNote',
       clock: () => now,
     });
     const before = await shared();

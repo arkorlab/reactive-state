@@ -197,7 +197,7 @@ describe('what a statement says of each source it reads', () => {
     ['a window', 'select row_number() over (order by "a"."k") from "a"'],
     ['`IS NOT DISTINCT FROM`', 'select 1 from "a" where "a"."k" is not distinct from ? or 1'],
     ['`x IN "t"`, of a table no source names', 'select 1 from "a" where "a"."k" in "b"'],
-    ['a table of another schema', 'select 1 from "main"."a"'],
+    ['a table of another schema', 'select 1 from "temp"."a"'],
     ['a parenthesized join', 'select 1 from ("a" inner join "b" on 1)'],
     [
       'a table-valued function of its own',

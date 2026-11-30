@@ -27,6 +27,8 @@ export interface Occurrence {
   readonly alias: string;
   readonly table: string | undefined;
   readonly scope: Scope;
+  /** Whether the statement identifies the table's schema as `main`. */
+  readonly main: boolean;
 }
 
 /** A `SELECT`: the scope around it, its sources, and what its conditions say. */
@@ -219,8 +221,8 @@ class Reader {
     this.#places = places;
   }
 
-  #occurrence(scope: Scope, alias: string, table: string | undefined): void {
-    const occurrence = { alias, scope, table };
+  #occurrence(scope: Scope, alias: string, table: string | undefined, main = false): void {
+    const occurrence = { alias, main, scope, table };
     this.occurrences.push(occurrence);
     scope.occurrences.push(occurrence);
   }
@@ -266,11 +268,18 @@ class Reader {
 
   /** The source `tokens`: a table, a derived table or a function, with its alias. */
   #source(tokens: readonly Token[], scope: Scope): boolean {
-    const [first] = tokens;
-    if (first?.kind === 'name') {
-      const alias = aliasOf(tokens.slice(1), first.text);
+    const [first, dot, qualified] = tokens;
+    const main = isChar(dot, '.');
+    const table = main ? qualified : first;
+    if (main) {
+      const inMain =
+        isWord(first, 'main') || (first?.kind === 'name' && folded(first.text) === 'main');
+      if (!inMain || table?.kind !== 'name') return false;
+    }
+    if (table?.kind === 'name') {
+      const alias = aliasOf(tokens.slice(main ? QUALIFIED.tokens : 1), table.text);
       if (alias === undefined) return false;
-      this.#occurrence(scope, alias, first.text);
+      this.#occurrence(scope, alias, table.text, main);
       return true;
     }
     if (isChar(first, '(')) return isWord(tokens[1], 'select') && this.#derived(tokens, scope);

@@ -7,6 +7,8 @@ import { type Evaluation, evaluate, type TableRead } from '../src/server/context
 import { followDrizzle } from '../src/sql/index.ts';
 import { bytecodeReads, type Instruction } from '../src/sql/sqlite/bytecode.ts';
 import { localD1 } from '../src/sql/sqlite/local-d1.ts';
+import { statementRead } from '../src/sql/sqlite/scopes.ts';
+import { namesVirtualTable } from '../src/sql/sqlite/sources.ts';
 
 /**
  * A virtual table is one table however many times a statement opens it: SQLite names the table's
@@ -104,7 +106,7 @@ describe('the virtual tables a statement opens, counted by table', () => {
   it('is every visitor’s of a function of JSON a `WITH` reads twice', async () => {
     const noted = await shared((orm) => {
       return orm.all(
-        sql`with "j" as (select "value" as "v" from json_each(${IDS})) select "title" from "cards" where "id" in (select "v" from "j") and "id" in (select "v" from "j")`,
+        sql`with "j" as (select "value" as "v" from json_each(${IDS})) select "title" from "cards" /* cards_fts is a separate index */ where "id" in (select "v" from "j") and "id" in (select "v" from "j")`,
       );
     });
 
@@ -130,6 +132,39 @@ describe('the virtual tables a statement opens, counted by table', () => {
     });
 
     expect(noted.bound).toHaveLength(1);
+  });
+
+  it('notes the FTS dependency when SQLite leaves out a JSON left join', async () => {
+    const noted = await shared((orm) => {
+      return orm.all(
+        sql`select distinct f.rowid from cards_fts as f left join json_each(${IDS}) as j on j.value = f.rowid where f.title match ${'First'}
+          union all select "rowid" from "cards_fts" where "title" match ${'Second'}`,
+      );
+    });
+
+    expect(noted.bound).toHaveLength(1);
+    expect(noted.read).toContain('cards');
+  });
+
+  it('notes the FTS dependency when a JSON CTE is unused', async () => {
+    const noted = await shared((orm) => {
+      return orm.all(
+        sql`with "j" as (select "value" from json_each(${IDS})) select "rowid" from "cards_fts" where "cards_fts" match ${'First'}`,
+      );
+    });
+
+    expect(noted.bound).toHaveLength(1);
+    expect(noted.read).toContain('cards');
+  });
+
+  it('treats a table function name also found in the catalog as ambiguous', () => {
+    const statement = 'select "value" from json_each(?)';
+    const catalog = [
+      ...SCHEMA,
+      { name: 'json_each', rootpage: 0, sql: null, tableName: 'json_each', type: 'table' },
+    ];
+
+    expect(namesVirtualTable(statement, catalog, statementRead(statement))).toBe(true);
   });
 
   it('is the request’s where one FTS table is opened twice, and no function is called', async () => {

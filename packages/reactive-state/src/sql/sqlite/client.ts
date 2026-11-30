@@ -21,6 +21,7 @@ import { keepText, READS_ONLY, sentBy, sentCall, sessionText } from './sent.ts';
 import {
   COLLATED,
   type ColumnTypes,
+  namesVirtualTable,
   type PlanAnswers,
   sourcesOf,
   type TableSource,
@@ -289,7 +290,12 @@ class SqlitePlans {
     // an FTS table, one inside a view — reads what no plan says.
     const tables = [...read.tables].map((name) => this.#declared(name));
     const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, scoped);
-    if (read.virtuals > called) return this.#unplanned(sql, text);
+    if (read.virtuals > called || (read.virtuals > 0 && namesVirtualTable(sql, schema, scoped))) {
+      return {
+        ...this.#everyTable(),
+        requestBound: `a statement whose plan may read a virtual table (\`${sql.slice(0, LIMITS.shownText)}\`)`,
+      };
+    }
     const columns = new Map(
       named.map((table, at) => [table, columnTypesOf(answers[at + PLAN_ANSWERS])]),
     );

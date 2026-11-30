@@ -7,10 +7,11 @@ import { type Conditions, conditionsOf, folded, namedAt, runEnd } from './where.
  * read by, and, of a statement no plan says the tables of, whether a render every visitor shares
  * may take it for a read of the followed tables alone. Such a statement reads every followed table
  * whole, and may read besides a table nothing follows, whose change no log tells: the render is
- * every visitor's only where the statement's words say it reads none — a text read plainly, each
- * table it names followed. Of any other the render is the request's, rendered again for each
- * request once the memo lets it go, as a read of the clock makes it. And how many of JSON's table
- * functions its words call: what a plan's virtual tables are counted against.
+ * every visitor's only where the statement's words name followed tables with an explicit `main`
+ * schema, or read no table. The words alone cannot resolve an unqualified relation or table
+ * function. Of such a read the render is the request's, as a read of the clock makes it.
+ * It also counts the JSON table functions its words call for comparison with a plan's virtual
+ * tables.
  */
 
 /** How much of a statement a note of it shows. */
@@ -84,18 +85,26 @@ export function jsonTablesCalled(sql: string, scoped: StatementRead | undefined)
 
 /**
  * What a render every visitor shares reads of the request by `sql`, of `text`, where no plan says
- * which tables it reads: nothing where its words say it reads none but the tables `followed`
- * names, as SQLite compares names; else the statement, of what may be no followed table's.
+ * which tables it reads. A scoped read of explicitly `main` tables is shared where each is
+ * followed. Unqualified names and table functions may resolve to a different relation.
  */
 export function unplannedRead(
   sql: string,
   text: StatementText,
   followed: Iterable<string>,
 ): string | undefined {
-  const plain = text.conditions !== undefined || text.scoped !== undefined;
-  const names = new Set<string>();
-  for (const name of followed) names.add(folded(name));
-  if (plain && text.named.every((name) => names.has(folded(name)))) return undefined;
+  const { scoped } = text;
+  if (scoped?.functions.length === 0) {
+    const names = new Set<string>();
+    for (const name of followed) names.add(folded(name));
+    if (
+      scoped.occurrences.every(
+        ({ main, table }) => table === undefined || (main && names.has(folded(table))),
+      )
+    ) {
+      return undefined;
+    }
+  }
   const shown = sql.slice(0, SHOWN.characters);
   return `a statement of no plan whose words do not say it reads followed tables alone (\`${shown}\`)`;
 }
