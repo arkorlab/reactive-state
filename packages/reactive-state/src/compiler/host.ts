@@ -16,6 +16,7 @@ import {
   REQUEST_SESSION,
 } from './emit-host.ts';
 import { ReactiveCompileError } from './errors.ts';
+import { operationOutputCheck } from './output-paths.ts';
 import { byCodeUnits, unusedName } from './splice.ts';
 
 /**
@@ -268,13 +269,16 @@ export function emitStubs(
   if (named) {
     refuseOutputTaken(app);
   }
+  const checkOutput = operationOutputCheck(outDir);
   for (const operation of app.operations) {
     const stub = path.join(outDir, `${operation.id}.ts`);
+    checkOutput(stub, operation.fileName);
     const from = relativeSpecifier(stub, path.join(outDir, REQUEST_SESSION));
     put(
       stub,
       emitStub(
         operation,
+        stub,
         app.buildId,
         named
           ? {

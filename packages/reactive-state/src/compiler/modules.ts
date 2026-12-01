@@ -30,9 +30,11 @@ import {
   nearestTsconfig,
   resolveAliasFiles,
 } from '../authority/aliases.ts';
+import { isGeneratedFile } from './app-route.ts';
 import { isErased, readsCodeGlobal } from './code-globals.ts';
 import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
+import { containsDirectory, directoryMatcher, OPERATION_STUB_PROLOGUE } from './output-paths.ts';
 import { browserMapped, ManifestStore, packageFiles, type Side } from './packages.ts';
 import { unsettledIn } from './settled.ts';
 import { TypeSession } from './type-checker.ts';
@@ -85,6 +87,12 @@ export interface ModuleClass {
 
 /** The suffix a component's file carries, which its id is named without. */
 export const COMPONENT_SUFFIX = '.reactive.tsx';
+
+/**
+ * The suffix of a `'use server'` module's file the authority registers though nothing imports it,
+ * which its id keeps: only its extension is left out, as any module's (`members.operations`).
+ */
+export const OPERATIONS_SUFFIX = '.operations.ts';
 
 /** The module the intrinsic is imported from, which no output imports. */
 export const FRAMEWORK = 'framework/react';
@@ -147,6 +155,8 @@ const RANK: Readonly<Record<DependedKind, number>> = {
 export class Modules implements Disposable {
   readonly #api: API;
   readonly #srcDir: string;
+  readonly #isOutputDirectory: ((candidate: string) => boolean) | undefined;
+  readonly #insideOutput = new Map<string, boolean>();
   readonly #stack = new DisposableStack();
   readonly #parsed = new Map<string, ParsedModule>();
   readonly #checked = new Set<string>();
@@ -172,6 +182,7 @@ export class Modules implements Disposable {
   constructor(api: API, srcDir: string, outDir?: string) {
     this.#api = api;
     this.#srcDir = srcDir;
+    this.#isOutputDirectory = outDir === undefined ? undefined : directoryMatcher(realFile(outDir));
     this.#types = this.#stack.use(
       new TypeSession(api, outDir, (specifier, importer) => {
         this.resolve(specifier, importer);
@@ -230,6 +241,21 @@ export class Modules implements Disposable {
       this.#aliases.set(tsconfig, aliases);
     }
     return aliases;
+  }
+
+  /** A generated stub is an output, even where an application's page imports it. */
+  #operationOutput(file: string): boolean {
+    const matches = this.#isOutputDirectory;
+    if (matches === undefined || !file.endsWith('.ts')) return false;
+    const directory = path.dirname(file);
+    let inside = this.#insideOutput.get(directory);
+    if (inside === undefined) {
+      inside = containsDirectory(matches, directory);
+      this.#insideOutput.set(directory, inside);
+    }
+    if (!inside || !isGeneratedFile(file)) return false;
+    const text = readFileSync(file, 'utf8');
+    return text.startsWith(`${OPERATION_STUB_PROLOGUE}\n`, text.indexOf('\n') + 1);
   }
 
   /**
@@ -363,13 +389,14 @@ export class Modules implements Disposable {
 
   /**
    * The application's file `specifier` names from `importer` — a path, or an alias of its
-   * `tsconfig.json` — as TypeScript resolves it; none for a package's.
+   * `tsconfig.json` — as TypeScript resolves it. A generated operation stub is recorded as a
+   * resolution choice and skipped as an application's input.
    */
   resolve(specifier: string, importer: string): string | undefined {
     const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
     const resolution = { importer, specifier, file: file ?? null };
     this.#resolutions.set(JSON.stringify(resolution), resolution);
-    return file;
+    return file !== undefined && this.#operationOutput(file) ? undefined : file;
   }
 
   /**

@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -10675,6 +10676,35 @@ const REFUSED: readonly Refused[] = [
     what: 'a server module that re-exports another’s operations with `export *`',
   },
   {
+    file: 'actions/audit.operations.ts',
+    from: 'AUDIT_OPERATIONS',
+    marker: 'export',
+    original: 'AUDIT_OPERATIONS',
+    reason:
+      "`audit.operations.ts` is named as a module of server operations and does not open with `'use server'`: the authority registers a module of that name though nothing imports it, and runs only a `'use server'` module's exports. Open it with the directive, or name it otherwise.",
+    to: 'export async function auditProject(projectId: string): Promise<string> {\n  return projectId;\n}\n',
+    what: 'a module named as one of server operations, of no directive',
+  },
+  {
+    file: 'actions/audit.operations.ts',
+    from: 'AUDIT_OPERATIONS',
+    marker: "'use client'",
+    original: 'AUDIT_OPERATIONS',
+    reason:
+      "`audit.operations.ts` is named as a module of server operations and does not open with `'use server'`",
+    to: "'use client';\n\nexport function auditLabel(): string {\n  return '監査する';\n}\n",
+    what: "a module named as one of server operations, of `'use client'`",
+  },
+  {
+    file: 'actions/audit.operations.ts',
+    from: 'AUDIT_OPERATIONS',
+    marker: ';\n  return message;',
+    original: 'AUDIT_OPERATIONS',
+    reason: 'Expression expected.',
+    to: "'use server';\n\nexport async function auditProject(): Promise<string> {\n  const message = ;\n  return message;\n}\n",
+    what: 'a discovered server operation module with a syntax error',
+  },
+  {
     file: EDITOR,
     from: 'export default async function TodoEditor',
     marker: 'export default async function*',
@@ -11322,4 +11352,217 @@ describe('the compiler refuses', () => {
     expect(compiled.refusals.map((refusal) => refusal.fileName)).toStrictEqual([LAYOUT, EDITOR]);
     expect(compiled.outputs.size).toBe(0);
   });
+
+  it.each(path.sep === '/' ? ['#', '%', '\\'] : ['#', '%'])(
+    'an operation file whose name contains `%s`',
+    async (character) => {
+      const file = `actions/audit${character}notes.operations.ts`;
+      const app = await application({
+        [file]:
+          "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
+      });
+      apps.push(app);
+      const compiled = compile(app);
+
+      expect(compiled.outputs.size).toBe(0);
+      expect(refusalOf(compiled)).toMatchObject({
+        fileName: file,
+        name: 'ReactiveCompileError',
+        reason: expect.stringMatching(
+          /^A generated import of .* needs a relative path without/u,
+        ) as unknown,
+      });
+    },
+  );
+
+  it.each([
+    ['directly', false],
+    ['through a directory link', true],
+  ] as const)(
+    'an operation file when the output directory is the source directory %s',
+    async (_name, linked) => {
+      const file = 'actions/audit.operations.ts';
+      const app = await application({
+        [file]:
+          "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
+      });
+      apps.push(app);
+      const out = await outputDirectory(app.root, app.src, linked);
+      const compiled = compile({ ...app, out });
+
+      expect(compiled.outputs.has(path.join(out, file))).toBe(false);
+      expect(compiled.outputs.size).toBe(0);
+      expect(refusalOf(compiled)).toMatchObject({
+        fileName: '--out',
+        name: 'ReactiveCompileError',
+        reason: expect.stringContaining('source and output directories') as unknown,
+      });
+    },
+  );
+
+  it('an operation file when the output directory is the source directory under another casing', async ({
+    skip,
+  }) => {
+    const file = 'actions/audit.operations.ts';
+    const app = await application({
+      [file]: "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
+    });
+    apps.push(app);
+    const out = path.join(app.root, 'SRC');
+    skip(!existsSync(out), 'The fixture volume distinguishes directory names by case.');
+    const compiled = compile({ ...app, out });
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: '--out',
+      name: 'ReactiveCompileError',
+      reason: expect.stringContaining('source and output directories') as unknown,
+    });
+  });
+
+  it.each([
+    ['directly', false],
+    ['through a directory link', true],
+  ] as const)(
+    'an operation file when the output directory contains the source directory %s',
+    async (_name, linked) => {
+      const app = await application({
+        'actions/summary.operations.ts':
+          "'use server';\nexport async function summary(): Promise<string> { return 'summary'; }\n",
+      });
+      apps.push(app);
+      const out = await outputDirectory(app.root, app.root, linked);
+      const compiled = compile({ ...app, out });
+
+      expect(compiled.outputs.size).toBe(0);
+      expect(refusalOf(compiled)).toMatchObject({
+        fileName: '--out',
+        name: 'ReactiveCompileError',
+        reason: expect.stringContaining('the output contains the source') as unknown,
+      });
+    },
+  );
+
+  it.for([
+    { kind: 'parent', title: 'parent directory is linked to the source' },
+    { kind: 'destination', title: 'destination is linked to the source' },
+    { kind: 'regular', title: 'destination is handwritten' },
+    { kind: 'blocked-ancestor', title: 'parent has a file above it' },
+    { kind: 'blocked-parent', title: 'parent path is a file' },
+  ] as const)('an operation stub whose $title', async ({ kind }, { skip }) => {
+    const file = 'reports/recent/summary.operations.ts';
+    const text =
+      "'use server';\nexport async function summary(): Promise<string> { return 'summary'; }\n";
+    const app = await application({ [file]: text });
+    apps.push(app);
+    const implementation = path.join(app.src, file);
+    const stub = path.join(app.out, file);
+    const occupied = await placeStubConflict({ implementation, kind, stub, text }, () => {
+      skip(true, 'This Windows environment cannot create file symbolic links.');
+    });
+    const compiled = compile(app);
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: file,
+      name: 'ReactiveCompileError',
+      reason: expect.stringContaining('operation stub') as unknown,
+    });
+    await expect(
+      Promise.all([readFile(implementation, 'utf8'), readFile(occupied, 'utf8')]),
+    ).resolves.toStrictEqual([text, text]);
+  });
+
+  it('an output directory with a file in its path', async () => {
+    const app = await application();
+    apps.push(app);
+    const parent = path.join(app.root, 'output-parent');
+    const text = 'a handwritten file\n';
+    await writeFile(parent, text, { flag: 'wx' });
+    const compiled = compile({ ...app, out: path.join(parent, 'generated') });
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: '--out',
+      reason: expect.stringContaining('parent path') as unknown,
+    });
+    await expect(readFile(parent, 'utf8')).resolves.toBe(text);
+  });
+
+  it('an output directory that is an existing file even without operations', async () => {
+    const app = await application();
+    apps.push(app);
+    const src = path.join(app.root, 'empty-source');
+    const appDir = path.join(src, 'app');
+    await mkdir(appDir, { recursive: true });
+    const out = path.join(app.root, 'output-file');
+    const text = 'a handwritten file\n';
+    await writeFile(out, text, { flag: 'wx' });
+    const compiled = compile({ ...app, appDir, out, src });
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: '--out',
+      reason: expect.stringContaining('output path') as unknown,
+    });
+    await expect(readFile(out, 'utf8')).resolves.toBe(text);
+  });
 });
+
+/** An output directory, reached through a directory link when `linked`. */
+async function outputDirectory(root: string, target: string, linked: boolean): Promise<string> {
+  if (!linked) return target;
+  const out = path.join(root, 'linked-output');
+  await symlink(target, out, process.platform === 'win32' ? 'junction' : 'dir');
+  return out;
+}
+
+/** Sets up a source link or a handwritten file at the compiler's proposed destination. */
+async function placeStubConflict(
+  {
+    implementation,
+    kind,
+    stub,
+    text,
+  }: {
+    readonly implementation: string;
+    readonly kind: 'blocked-ancestor' | 'blocked-parent' | 'destination' | 'parent' | 'regular';
+    readonly stub: string;
+    readonly text: string;
+  },
+  skipFileLink: () => void,
+): Promise<string> {
+  const parent = path.dirname(stub);
+  if (kind === 'blocked-parent' || kind === 'blocked-ancestor') {
+    const blocked = kind === 'blocked-parent' ? parent : path.dirname(parent);
+    await mkdir(path.dirname(blocked), { recursive: true });
+    await writeFile(blocked, text, { flag: 'wx' });
+    return blocked;
+  }
+  if (kind === 'parent') {
+    await mkdir(path.dirname(parent), { recursive: true });
+    await symlink(
+      path.dirname(implementation),
+      parent,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    return stub;
+  }
+  await mkdir(parent, { recursive: true });
+  if (kind === 'regular') {
+    await writeFile(stub, text, { flag: 'wx' });
+    return stub;
+  }
+  try {
+    await symlink(implementation, stub, 'file');
+  } catch (error) {
+    const unavailable =
+      error instanceof Error &&
+      'code' in error &&
+      typeof error.code === 'string' &&
+      ['EACCES', 'ENOSYS', 'ENOTSUP', 'EPERM'].includes(error.code);
+    if (!unavailable || process.platform !== 'win32') throw error;
+    skipFileLink();
+  }
+  return stub;
+}
