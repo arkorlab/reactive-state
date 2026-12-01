@@ -6,9 +6,9 @@ import {
 } from '../program.ts';
 
 /**
- * What the engine checks of what a compile wrote for it, before anything is served: each
- * component's program, the server operations its components import, and the one build they are
- * all of. What fails is the application's fault, never a session's refusal.
+ * What the engine checks before serving a build: each component program, every operation module
+ * found through component or hook imports or by its `*.operations.ts` filename, and their shared
+ * build ID. A failure here is an application error.
  */
 
 /** A build's id, as a compile names it (`buildId`), which every token names too. */

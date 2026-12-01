@@ -36,6 +36,7 @@ vi.setConfig({ hookTimeout: 300_000, testTimeout: 300_000 });
 const AUDIT = 'actions/audit.operations.ts';
 const NOTES = 'actions/audit-notes.ts';
 const SETTINGS = 'components/publication-settings.reactive.tsx';
+const DIRECTORY_LINK = process.platform === 'win32' ? 'junction' : 'dir';
 /** The ids of the fixture's own modules of server operations, which its components import. */
 const IMPORTED = ['actions/publication', 'actions/todos'];
 
@@ -239,9 +240,13 @@ describe('a module of server operations registered by its file’s name', () => 
     ).toStrictEqual([['auditProject', 'function']]);
   });
 
-  it.for(['.reactive', '.REACTIVE'])(
-    'keeps a checked build current when a page under middleware imports the generated stub with --out %s',
-    async (directory, { skip }) => {
+  it.for([
+    { directory: '.reactive', module: 'audit.operations', operation: 'auditProject' },
+    { directory: '.REACTIVE', module: 'audit.operations', operation: 'auditProject' },
+    { directory: '.reactive', module: 'publication', operation: 'publishBoard' },
+  ])(
+    'keeps a checked build current when a page under middleware imports $module with --out $directory',
+    async ({ directory, module, operation }, { skip }) => {
       const app = await application({
         [AUDIT]: AUDIT_SOURCE,
         [NOTES]: NOTES_SOURCE,
@@ -251,11 +256,11 @@ describe('a module of server operations registered by its file’s name', () => 
           '}',
         ),
         'app/audit/page.tsx': file(
-          "import { auditProject } from '../../../.reactive/actions/audit.operations';",
+          `import { ${operation} } from '../../../.reactive/actions/${module}';`,
           'export default function Page() {',
           '  async function audit() {',
           "    'use server';",
-          "    await auditProject('p1');",
+          `    await ${operation}('p1');`,
           '  }',
           '  return <form action={audit}><button type="submit">Audit</button></form>;',
           '}',
@@ -324,7 +329,7 @@ describe('a module of server operations registered by its file’s name', () => 
     const app = await application({ [AUDIT]: AUDIT_SOURCE, [NOTES]: NOTES_SOURCE });
     apps.push(app);
     const linked = `${app.root}-linked`;
-    await symlink(app.root, linked, 'dir');
+    await symlink(app.root, linked, DIRECTORY_LINK);
     others.push(linked);
     const outDir = path.join(linked, '.reactive');
     const compiled = compileApp({
@@ -364,7 +369,7 @@ describe('a module of server operations registered by its file’s name', () => 
     others.push(elsewhere);
     await mkdir(path.join(elsewhere, 'output'));
     const outDir = path.join(app.root, '.reactive');
-    await symlink(path.join(elsewhere, 'output'), outDir, 'dir');
+    await symlink(path.join(elsewhere, 'output'), outDir, DIRECTORY_LINK);
     const compiled = compileApp({
       api,
       appDir: path.join(app.src, 'app'),
@@ -423,7 +428,7 @@ describe('a module of server operations registered by its file’s name', () => 
   });
 
   // A pin: the walk skips what it skipped of components before it found modules of operations.
-  it('registers none of a hidden directory, a package, the compile’s own output or a link', async () => {
+  it('skips a hidden directory, a package, the compile’s own output and a directory link', async () => {
     const outside = await mkdtemp(path.join(tmpdir(), 'reactive-state-operation-files-'));
     others.push(outside);
     await writeFile(path.join(outside, 'linked.operations.ts'), SKIPPED_SOURCE);
@@ -435,12 +440,7 @@ describe('a module of server operations registered by its file’s name', () => 
       'node_modules/audit/packaged.operations.ts': SKIPPED_SOURCE,
     });
     apps.push(app);
-    await symlink(outside, path.join(app.src, 'linked'), 'dir');
-    await symlink(
-      path.join(outside, 'linked.operations.ts'),
-      path.join(app.src, 'actions', 'linked.operations.ts'),
-      'file',
-    );
+    await symlink(outside, path.join(app.src, 'linked'), DIRECTORY_LINK);
     // The compile writes into the source directory: each stub of its own is a `'use server'` module
     // of its source's name, which a compile after it would find.
     const options = {
@@ -457,11 +457,34 @@ describe('a module of server operations registered by its file’s name', () => 
     expect([first, again].map((compiled) => unexpectedIn(compiled))).toStrictEqual([[], []]);
   });
 
+  it('skips a linked file named as an operation', async ({ skip }) => {
+    const app = await application();
+    apps.push(app);
+    const outside = path.join(app.root, 'linked.operations.ts');
+    await writeFile(outside, SKIPPED_SOURCE);
+    try {
+      await symlink(outside, path.join(app.src, 'actions', 'linked.operations.ts'), 'file');
+    } catch (error) {
+      const unavailable =
+        error instanceof Error &&
+        'code' in error &&
+        typeof error.code === 'string' &&
+        ['EACCES', 'ENOSYS', 'ENOTSUP', 'EPERM'].includes(error.code);
+      if (!unavailable || process.platform !== 'win32') throw error;
+      skip('The fixture host cannot create file symlinks.');
+    }
+
+    const compiled = compiledApp(app, api);
+
+    expect(compiled.refusals).toStrictEqual([]);
+    expect(Object.keys(compiled.manifest?.operations ?? {})).toStrictEqual(IMPORTED);
+  });
+
   it('registers no stub of its own where it writes into the source directory through a link', async () => {
     const app = await application({ [AUDIT]: AUDIT_SOURCE, [NOTES]: NOTES_SOURCE });
     apps.push(app);
     const linked = `${app.root}-linked`;
-    await symlink(app.root, linked, 'dir');
+    await symlink(app.root, linked, DIRECTORY_LINK);
     others.push(linked);
     const options = {
       api,

@@ -106,6 +106,10 @@ const SERVER_PACKAGE = /^@arkorlab\/reactive-state\/(?!(?:program|react|store)$)
 /** What a module that opens with a directive is, whatever it imports. */
 const DIRECTED = { 'use client': 'client', 'use server': 'operations' } as const;
 
+/** The lines `emitStub` writes immediately after its generated-file banner. */
+const OPERATION_STUB =
+  "\n'use server';\n\nimport { operate } from '@arkorlab/reactive-state/next';\n";
+
 /** Paths retain their existing package-identity classification. */
 const PATH = /^(?:\.{1,2}(?:\/|$)|\/)/u;
 
@@ -156,6 +160,7 @@ export class Modules implements Disposable {
   readonly #api: API;
   readonly #srcDir: string;
   readonly #isOutputDirectory: ((candidate: string) => boolean) | undefined;
+  readonly #insideOutput = new Map<string, boolean>();
   readonly #stack = new DisposableStack();
   readonly #parsed = new Map<string, ParsedModule>();
   readonly #checked = new Set<string>();
@@ -245,12 +250,16 @@ export class Modules implements Disposable {
   /** A generated stub is an output, even where an application's page imports it. */
   #operationOutput(file: string): boolean {
     const matches = this.#isOutputDirectory;
-    return (
-      matches !== undefined &&
-      file.endsWith(OPERATIONS_SUFFIX) &&
-      isGeneratedFile(file) &&
-      containsDirectory(matches, path.dirname(file))
-    );
+    if (matches === undefined || !file.endsWith('.ts')) return false;
+    const directory = path.dirname(file);
+    let inside = this.#insideOutput.get(directory);
+    if (inside === undefined) {
+      inside = containsDirectory(matches, directory);
+      this.#insideOutput.set(directory, inside);
+    }
+    if (!inside || !isGeneratedFile(file)) return false;
+    const text = readFileSync(file, 'utf8');
+    return text.startsWith(OPERATION_STUB, text.indexOf('\n'));
   }
 
   /**

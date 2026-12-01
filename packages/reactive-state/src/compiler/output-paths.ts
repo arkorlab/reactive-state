@@ -26,7 +26,7 @@ function outputPathError(error: unknown, fileName: string, subject: string): nev
   );
 }
 
-/** Whether a path names the given directory, including another spelling on the same volume. */
+/** Whether a path names the output directory, including another spelling on the same volume. */
 export function directoryMatcher(directory: string): (candidate: string) => boolean {
   let target: BigIntStats | undefined;
   try {
@@ -34,7 +34,13 @@ export function directoryMatcher(directory: string): (candidate: string) => bool
   } catch (error) {
     if (!hasCode(error, 'ENOENT')) outputPathError(error, '--out', 'The output directory');
   }
-  if (target?.isDirectory() !== true || target.ino === UNKNOWN_INODE) {
+  if (target !== undefined && !target.isDirectory()) {
+    throw new ReactiveCompileError(
+      'The output path is occupied by an existing file or similar entry. Choose a dedicated output directory.',
+      { fileName: '--out', position: { character: 0, line: 0 } },
+    );
+  }
+  if (target === undefined || target.ino === UNKNOWN_INODE) {
     return (candidate) => candidate === directory;
   }
   return (candidate) => {

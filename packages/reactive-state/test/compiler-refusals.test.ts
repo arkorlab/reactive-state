@@ -11488,6 +11488,25 @@ describe('the compiler refuses', () => {
     });
     await expect(readFile(parent, 'utf8')).resolves.toBe(text);
   });
+
+  it('an output directory that is an existing file even without operations', async () => {
+    const app = await application();
+    apps.push(app);
+    const src = path.join(app.root, 'empty-source');
+    const appDir = path.join(src, 'app');
+    await mkdir(appDir, { recursive: true });
+    const out = path.join(app.root, 'output-file');
+    const text = 'a handwritten file\n';
+    await writeFile(out, text, { flag: 'wx' });
+    const compiled = compile({ ...app, appDir, out, src });
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: '--out',
+      reason: expect.stringContaining('output path') as unknown,
+    });
+    await expect(readFile(out, 'utf8')).resolves.toBe(text);
+  });
 });
 
 /** An output directory, reached through a directory link when `linked`. */
