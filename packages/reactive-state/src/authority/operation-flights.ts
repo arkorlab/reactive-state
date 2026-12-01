@@ -13,13 +13,13 @@ import { keptAnswer, type Running, runningOf, runOperation } from './operations.
  * - first, to resolve its session, read the record of its operation id, and answer a kept outcome
  *   as a resend is answered; where a run of the same session and id is under way, the call waits
  *   for it apart from the queue and begins again; otherwise it reserves the id and a place to run;
- * - last, once the code has settled, to keep the outcome — an asserted session always keeps it, a
- *   demo session while its row exists — and to release the reservation, whatever came of it, so
- *   that a call that waited always wakes.
+ * - last, once the outcome is ready, to apply the operation's recording rules and wake the calls
+ *   waiting for it.
  *
  * A field update of the same session and operation id waits for a run under way as well (`write`).
- * Each place is held until both the call and the application code settle. The authority can
- * answer a deadline while the application's promise is still pending.
+ * Each place and operation id are held until both the call and the application code settle. The
+ * authority can answer a deadline while the application's promise is still pending. A resend
+ * gets the kept record or a retryable refusal while the id remains held.
  *
  * Runs apart from the queue run beside one another, and beside renders. A PGlite has one session,
  * which each of them shares: a transaction on it is opened with `db.transaction`, which takes
@@ -52,6 +52,15 @@ function keyOf(sessionId: string, operationId: string): string {
   return JSON.stringify([sessionId, operationId]);
 }
 
+/** A recordless run has answered and still holds its id until its application body settles. */
+function stillSettling(): Error {
+  return refusal(
+    HTTP_TOO_MANY_REQUESTS,
+    'TOO_MANY_OPERATIONS',
+    'The server operation with this id is still finishing. Try again shortly.',
+  );
+}
+
 /** The runs apart from the queue that are under way, by the session and the operation id. */
 export class OperationFlights {
   readonly #enter: Enter;
@@ -61,6 +70,7 @@ export class OperationFlights {
    */
   readonly #apart: boolean;
   readonly #flying = new Map<string, { readonly done: Promise<void>; readonly end: () => void }>();
+  readonly #settling = new Set<string>();
   readonly #activeBySession = new Map<string, number>();
   #active = 0;
   #closing = false;
@@ -85,10 +95,11 @@ export class OperationFlights {
     if (receipt !== undefined) {
       return { kind: 'kept', receipt };
     }
-    // A call that waited for a run is answered from its record to the end; none begins a new run.
+    // Closing stops new runs. A waiting call can still get a kept answer.
     if (this.#closing) {
       throw new Error('The authority is closed');
     }
+    if (this.#settling.has(key)) throw stillSettling();
     const active = this.#activeBySession.get(session.id) ?? 0;
     if (active >= MAX_ACTIVE_PER_SESSION || this.#active >= MAX_ACTIVE_OPERATIONS) {
       throw refusal(
@@ -110,17 +121,22 @@ export class OperationFlights {
     return { key, kind: 'reserved', running, sessionId: session.id };
   }
 
-  /** Releases a reservation, which wakes the calls that wait for it. */
-  #release(key: string): void {
+  /** Wakes the calls that wait for the outcome. */
+  #answered(key: string): void {
     this.#flying.get(key)?.end();
     this.#flying.delete(key);
   }
 
-  /** Releases capacity once the application code itself has settled. */
-  async #releaseCapacity(sessionId: string, body: Promise<unknown> | undefined): Promise<void> {
+  /** Releases the operation id and capacity once the application code itself has settled. */
+  async #release(
+    key: string,
+    sessionId: string,
+    body: Promise<unknown> | undefined,
+  ): Promise<void> {
     try {
       if (body !== undefined) await body;
     } finally {
+      this.#settling.delete(key);
       const left = (this.#activeBySession.get(sessionId) ?? 1) - 1;
       if (left === 0) this.#activeBySession.delete(sessionId);
       else this.#activeBySession.set(sessionId, left);
@@ -141,10 +157,11 @@ export class OperationFlights {
       });
       return await this.#enter(() => finish(true));
     } finally {
-      void this.#releaseCapacity(begun.sessionId, body).catch(() => {
+      if (body !== undefined) this.#settling.add(begun.key);
+      void this.#release(begun.key, begun.sessionId, body).catch(() => {
         // `execute` handles the call's outcome.
       });
-      this.#release(begun.key);
+      this.#answered(begun.key);
     }
   }
 
@@ -173,8 +190,8 @@ export class OperationFlights {
 
   /**
    * `body`, a write to a field, in the queue: where a run of the same session and operation id is
-   * under way, it waits for the run apart from the queue and begins again. If the run kept a
-   * record, the field write refuses the id as another kind. Without runs apart, it is `body`.
+   * under way, it waits for the outcome apart from the queue and begins again. A kept record
+   * gives the field write its usual kind check. A recordless run's pending body still holds the id.
    */
   async write<T>(
     core: Core,
@@ -187,8 +204,14 @@ export class OperationFlights {
     }
     for (;;) {
       const step = await this.#enter(async () => {
-        const flight = this.#flying.get(keyOf(core.session(sessionId).id, operationId));
-        return flight === undefined ? { value: await body() } : { flight: flight.done };
+        const session = core.session(sessionId);
+        const key = keyOf(session.id, operationId);
+        const flight = this.#flying.get(key);
+        if (flight !== undefined) return { flight: flight.done };
+        if (this.#settling.has(key) && core.db.operation(session.id, operationId) === undefined) {
+          throw stillSettling();
+        }
+        return { value: await body() };
       });
       if ('value' in step) {
         return step.value;

@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { OperationCall } from '../src/program.ts';
-import { inPglite, openedAtEnd, settled } from './support/apart.ts';
+import { inPglite, openedAtEnd, settled, within } from './support/apart.ts';
 import { engineOf } from './support/drizzle.ts';
 
 const BUILD = 'b_drizzle';
@@ -10,6 +10,7 @@ const PER_SESSION = 16;
 const PER_ENGINE = 64;
 const TEST_TIMEOUT_MS = 20_000;
 const CALL_TIMEOUT_MS = 1000;
+const RESEND_WAIT_MS = 100;
 const FULL = { code: 'TOO_MANY_OPERATIONS', status: 429 } as const;
 
 /** A new call of an operation from the test's module. */
@@ -46,6 +47,7 @@ async function open(timeoutMs: number, capacity = PER_SESSION) {
     release: () => {
       gate.resolve(undefined);
     },
+    runs: () => running,
     start: (first: OperationCall, sessionId = session) => {
       return Promise.allSettled([
         operate(first, sessionId),
@@ -122,6 +124,50 @@ describe('the engine’s capacity for operations running apart from the queue', 
         deduplicated: false,
         result: 'ready',
       });
+    },
+  );
+
+  it(
+    'refuses resends of a timed-out operation while its body finishes, then permits a retry',
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const engine = await open(CALL_TIMEOUT_MS, 1);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const call = callOf('waiting');
+      const first = Promise.allSettled([engine.operate(call)]);
+      await engine.started;
+      const waiting = Promise.allSettled([engine.operate(call)]);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(CALL_TIMEOUT_MS);
+      const deadline = await first;
+
+      expect(deadline[0]).toMatchObject({
+        reason: { message: expect.stringContaining('did not settle within 1000 ms') },
+        status: 'rejected',
+      });
+
+      const repeated = Promise.allSettled([engine.operate(call)]);
+      const answers = within(Promise.all([waiting, repeated]), RESEND_WAIT_MS);
+      await vi.advanceTimersByTimeAsync(RESEND_WAIT_MS);
+
+      expect(engine.runs()).toBe(1);
+      await expect(answers).resolves.toMatchObject([
+        [{ reason: FULL, status: 'rejected' }],
+        [{ reason: FULL, status: 'rejected' }],
+      ]);
+
+      engine.release();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await expect(engine.operate(call)).resolves.toMatchObject({
+        deduplicated: false,
+        operationId: call.operationId,
+        result: 'done',
+      });
+      expect(engine.runs()).toBe(2);
     },
   );
 
