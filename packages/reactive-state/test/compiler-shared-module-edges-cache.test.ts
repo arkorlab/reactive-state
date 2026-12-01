@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GENERATED } from '../src/compiler/app-route.ts';
 import { Modules } from '../src/compiler/modules.ts';
 import { OPERATION_STUB_PROLOGUE } from '../src/compiler/output-paths.ts';
+import { TypeSession } from '../src/compiler/type-checker.ts';
 import { openTypeScript } from '../src/compiler/typescript.ts';
 
 const CHAIN = { count: 12, maxPerEdge: 2 } as const;
@@ -218,6 +219,68 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
       /^`helper\.ts`, which it imports,/u,
     );
     expect(modules.targetOf('./wrapper2.ts', path.join(dir, 'entry.ts')).unsettled).toBeUndefined();
+  });
+
+  it('keeps type diagnostics cached when a different configuration rebuilds its program', () => {
+    const dir = path.join(tempDir, 'type-session-separate-programs');
+    const firstConfig = path.join(dir, 'first');
+    const secondConfig = path.join(dir, 'second');
+    const helper = path.join(firstConfig, 'helper.ts');
+    const wrappers = ['wrapper-one.ts', 'wrapper-two.ts'].map((name) =>
+      path.join(secondConfig, name),
+    );
+    mkdirSync(firstConfig, { recursive: true });
+    mkdirSync(secondConfig, { recursive: true });
+    const config = JSON.stringify({ compilerOptions: { strict: true } });
+    writeFileSync(path.join(firstConfig, 'tsconfig.json'), config, 'utf8');
+    writeFileSync(path.join(secondConfig, 'tsconfig.json'), config, 'utf8');
+    const globalBox =
+      'export {};\ndeclare global { interface GlobalBox { readonly stack: string; } }\n';
+    writeFileSync(path.join(firstConfig, 'global-box.ts'), globalBox, 'utf8');
+    writeFileSync(path.join(secondConfig, 'global-box.ts'), globalBox, 'utf8');
+    writeFileSync(
+      helper,
+      "import type {} from './global-box.ts';\nexport function f(entries: readonly [string, GlobalBox][]) { const m = new Map<string, GlobalBox>(entries); return m.get('a')?.stack; }\n",
+      'utf8',
+    );
+    for (const wrapper of wrappers) {
+      writeFileSync(
+        wrapper,
+        "import type {} from './global-box.ts';\nimport { f } from '../first/helper.ts';\nexport function wrap(entries: readonly [string, GlobalBox][]) { const m = new Map<string, GlobalBox>(entries); return m.get('a')?.stack ?? f(entries); }\n",
+        'utf8',
+      );
+    }
+
+    const checked = vi.spyOn(TypeSession.prototype, 'checked');
+    const queriesFor = (file: string): number =>
+      checked.mock.calls.filter(([checkedFile]) => checkedFile === file).length;
+    const resultsFor = (file: string): readonly unknown[] =>
+      checked.mock.results.flatMap((result, index) =>
+        checked.mock.calls[index]?.[0] === file && result.type === 'return' ? [result.value] : [],
+      );
+
+    try {
+      using modules = new Modules(api, dir);
+      modules.unsettledOf(helper);
+      const helperQueries = queriesFor(helper);
+      expect(helperQueries).toBeGreaterThan(0);
+      const helperProgram = resultsFor(helper)[0];
+      expect(helperProgram).toBeDefined();
+      const wrapperPrograms: unknown[] = [];
+
+      for (const wrapper of wrappers) {
+        expect(modules.unsettledOf(wrapper)).toBeUndefined();
+        expect(queriesFor(wrapper)).toBeGreaterThan(0);
+        const wrapperProgram = resultsFor(wrapper)[0];
+        expect(wrapperProgram).not.toBe(helperProgram);
+        wrapperPrograms.push(wrapperProgram);
+        expect(resultsFor(helper).every((program) => program === helperProgram)).toBe(true);
+      }
+      expect(new Set(wrapperPrograms).size).toBe(wrappers.length);
+      expect(queriesFor(helper)).toBe(helperQueries);
+    } finally {
+      checked.mockRestore();
+    }
   });
 
   it('reuses cached resolution results on repeated resolve calls without re-hitting the filesystem', () => {

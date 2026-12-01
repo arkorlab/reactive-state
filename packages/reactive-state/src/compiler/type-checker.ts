@@ -118,6 +118,7 @@ export class TypeSession implements Disposable {
   readonly #texts = new Map<string, string>();
   readonly #configs = new Map<string, string>();
   readonly #programs = new Map<string, Checked>();
+  readonly #revisions = new Map<string, number>();
   /** What the programs read that no parse of the session's did, with its text as read. */
   readonly #reads = new Map<string, string>();
   /** The directory the compile writes into, whose files are no input of it. */
@@ -128,9 +129,6 @@ export class TypeSession implements Disposable {
   readonly #resolved = new Set<string>();
   /** Incremented on every `checked()` call so callers can tell if an analysis queried the checker. */
   #queries = 0;
-  /** Incremented whenever a checker program is built or rebuilt. */
-  #revision = 0;
-
   constructor(api: API, written?: string, resolving?: RecordResolution) {
     this.#api = api;
     this.#written = written === undefined ? undefined : `${path.resolve(written)}${path.sep}`;
@@ -248,9 +246,9 @@ export class TypeSession implements Disposable {
     return this.#queries;
   }
 
-  /** Monotonic revision incremented whenever a checker program is built or rebuilt. */
-  revision(): number {
-    return this.#revision;
+  /** Monotonic revision for the checker program that holds `file`. */
+  revision(file: string): number {
+    return this.#revisions.get(this.#configOf(file)) ?? 0;
   }
 
   /**
@@ -265,7 +263,7 @@ export class TypeSession implements Disposable {
     known?.dispose();
     const made = this.#made(config);
     this.#programs.set(config, made);
-    this.#revision += 1;
+    this.#revisions.set(config, (this.#revisions.get(config) ?? 0) + 1);
     return made;
   }
 

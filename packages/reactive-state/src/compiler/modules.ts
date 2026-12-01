@@ -257,7 +257,7 @@ export class Modules implements Disposable {
 
   /** What makes `file`'s own code answer otherwise, cached across unrelated checker rebuilds. */
   #ownUnsettledOf(file: string, sourceFile: SourceFile): string | undefined {
-    const revision = this.#types.revision();
+    const revision = this.#types.revision(file);
     const known = this.#ownUnsettled.get(file);
     if (known !== undefined && (known.revision === undefined || known.revision === revision)) {
       return known.reason;
@@ -267,7 +267,7 @@ export class Modules implements Disposable {
     const usedTypes = this.#types.queries() !== queriesBefore;
     this.#ownUnsettled.set(file, {
       reason,
-      revision: usedTypes ? this.#types.revision() : undefined,
+      revision: usedTypes ? this.#types.revision(file) : undefined,
     });
     return reason;
   }
