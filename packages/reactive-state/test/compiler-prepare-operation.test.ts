@@ -105,14 +105,14 @@ describe('the preparation of an operation', () => {
     expect(all.result.refusals).toStrictEqual([]);
 
     const reexport = output(all.result, all.app, 'request-session.ts');
+    const bridge = output(all.result, all.app, 'operation-preparation.mjs');
 
     expect(reexport).toContain('export { appSession as session } from "@/session";');
     expect(reexport).toContain('export { applySessionChange as sessionChange } from "@/session";');
     expect(reexport).toContain('export async function prepareOperation(');
-    expect(reexport).toContain('(await import("./operation-preparation")).prepareOperation;');
-    expect(output(all.result, all.app, 'operation-preparation.ts')).toContain(
-      'export { prepareOperation as prepareOperation } from "@/session";',
-    );
+    expect(reexport).toContain('(await import("./operation-preparation.mjs")).prepareOperation;');
+    expect(bridge).toContain('export { prepareOperation as prepareOperation } from "@/session";');
+    expect(output(all.result, all.app, 'operation-preparation.d.mts')).toBe(bridge);
   });
 
   it('is handed to each stub’s operate, beside the others', () => {
@@ -146,6 +146,12 @@ describe('the preparation of an operation', () => {
       ].join('\n'),
     });
     apps.push(app);
+    await mkdir(app.out);
+    await writeFile(
+      path.join(app.out, 'operation-preparation.cjs'),
+      "exports.prepareOperation = () => 'other preparation';\n",
+      { flag: 'wx' },
+    );
     const generated = cli(
       app.src,
       '--out',
@@ -160,20 +166,12 @@ describe('the preparation of an operation', () => {
 
     expect([generated.error, generated.status]).toStrictEqual([undefined, 0]);
 
-    // The action's name already uses the unsuffixed stem, ignoring case.
-    const bridge = './operation-preparation$2';
+    // The explicit .mjs import leaves the similarly named action and .cjs module alone.
+    await expect(written(app)).resolves.toContain('import("./operation-preparation.mjs")');
 
-    await expect(written(app)).resolves.toContain(`import(${JSON.stringify(bridge)})`);
-
-    // Resolve the generated sibling as Next does when running it directly in Node.
     const run = node(
       [
-        "import { registerHooks } from 'node:module';",
-        'registerHooks({ resolve(specifier, context, nextResolve) {',
-        `  const file = specifier === ${JSON.stringify(bridge)} ? specifier + '.ts' : specifier;`,
-        '  return nextResolve(file, context);',
-        '} });',
-        "const { prepareOperation, session } = await import('./.reactive/request-session.ts');",
+        "import { prepareOperation, session } from './.reactive/request-session.ts';",
         'await session();',
         "console.log(await prepareOperation({ args: [], module: 'actions/items', name: 'add' }));",
       ].join('\n'),
@@ -200,7 +198,10 @@ describe('the preparation of an operation', () => {
 
     expect(stub).not.toContain('prepareOperation');
     expect(output(none.result, none.app, 'request-session.ts')).not.toContain('prepareOperation');
-    expect(none.result.outputs.has(path.join(none.app.out, 'operation-preparation.ts'))).toBe(
+    expect(none.result.outputs.has(path.join(none.app.out, 'operation-preparation.mjs'))).toBe(
+      false,
+    );
+    expect(none.result.outputs.has(path.join(none.app.out, 'operation-preparation.d.mts'))).toBe(
       false,
     );
   });
@@ -208,20 +209,21 @@ describe('the preparation of an operation', () => {
   it('preserves handwritten output paths and reuses the generated preparation module', async () => {
     const app = await application();
     apps.push(app);
-    const writtenHook = path.join(app.out, 'operation-preparation.ts');
-    const writtenVariant = path.join(app.out, 'Operation-Preparation$2.ts');
-    const writtenModule = path.join(app.out, 'operation-preparation$3.js');
+    const writtenHook = path.join(app.out, 'operation-preparation.mjs');
+    const writtenVariant = path.join(app.out, 'Operation-Preparation$2.d.mts');
+    const writtenModule = path.join(app.out, 'operation-preparation$3.mts');
     const writtenText = 'export function prepareOperation() { return null; }\n';
+    const writtenType = 'export declare function prepareOperation(): null;\n';
     await mkdir(app.out);
     await writeFile(writtenHook, writtenText, { flag: 'wx' });
-    await writeFile(writtenVariant, writtenText, { flag: 'wx' });
+    await writeFile(writtenVariant, writtenType, { flag: 'wx' });
     await writeFile(writtenModule, writtenText, { flag: 'wx' });
-    await mkdir(path.join(app.out, 'operation-preparation$4'));
+    await mkdir(path.join(app.out, 'operation-preparation$4.mjs'));
     const options = {
       api,
       appDir: app.appDir,
       outDir: app.out,
-      prepareOperation: './operation-preparation.ts#prepareOperation',
+      prepareOperation: './operation-preparation.mjs#prepareOperation',
       session: '@/session#appSession',
       srcDir: app.src,
     };
@@ -229,14 +231,14 @@ describe('the preparation of an operation', () => {
 
     expect(first.refusals).toStrictEqual([]);
     expect(first.outputs.has(writtenHook)).toBe(false);
-    expect(first.outputs.has(path.join(app.out, 'operation-preparation$2.ts'))).toBe(false);
+    expect(first.outputs.has(path.join(app.out, 'operation-preparation$2.d.mts'))).toBe(false);
     expect(output(first, app, 'request-session.ts')).toContain(
-      'import("./operation-preparation$5")',
+      'import("./operation-preparation$5.mjs")',
     );
 
-    const name = 'operation-preparation$5.ts';
-    const generated = output(first, app, name);
-    await writeFile(path.join(app.out, name), generated, { flag: 'wx' });
+    for (const name of ['operation-preparation$5.mjs', 'operation-preparation$5.d.mts']) {
+      await writeFile(path.join(app.out, name), output(first, app, name), { flag: 'wx' });
+    }
     const second = compileApp(options);
 
     expect(second.refusals).toStrictEqual([]);
@@ -245,13 +247,15 @@ describe('the preparation of an operation', () => {
       Promise.all(
         [writtenHook, writtenVariant, writtenModule].map((file) => readFile(file, 'utf8')),
       ),
-    ).resolves.toStrictEqual([writtenText, writtenText, writtenText]);
+    ).resolves.toStrictEqual([writtenText, writtenType, writtenText]);
   });
 
   it('is named by the command line’s --prepare-operation', () => {
     expect(ran.status).toBe(0);
     expect(ran.written).toContain('export async function prepareOperation(');
-    expect(ran.written).toContain('(await import("./operation-preparation")).prepareOperation;');
+    expect(ran.written).toContain(
+      '(await import("./operation-preparation.mjs")).prepareOperation;',
+    );
     expect(ran.written).toContain('export { appSession as session } from "@/session";');
     expect(ran.written).not.toContain('as sessionChange }');
   });
@@ -282,7 +286,7 @@ describe('the preparation of an operation', () => {
     await expect(
       readFile(path.join(app.out, 'operation-preparation.root.tsx'), 'utf8'),
     ).resolves.toContain('export default');
-    await expect(written(app)).resolves.toContain('import("./operation-preparation")');
+    await expect(written(app)).resolves.toContain('import("./operation-preparation.mjs")');
 
     const checked = cli(...args, '--check');
 

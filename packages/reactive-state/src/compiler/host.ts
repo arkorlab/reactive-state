@@ -227,19 +227,8 @@ function refuseOutputTaken(app: AppInput): void {
   }
 }
 
-/** The names `unusedName` can give the preparation module. */
-const PREPARATION_NAME = /^operation-preparation(?:\$(?:[2-9]|[1-9]\d+))?$/u;
-/** An extensionless path, or what Next resolves an extensionless import to. */
-const PREPARATION_EXTENSIONS: ReadonlySet<string> = new Set([
-  '',
-  '.js',
-  '.json',
-  '.jsx',
-  '.mjs',
-  '.ts',
-  '.tsx',
-  '.wasm',
-]);
+/** The preparations the compile writes, and `.mts`, which TypeScript checks ahead of `.d.mts`. */
+const PREPARATION_FILE = /^(operation-preparation(?:\$(?:[2-9]|[1-9]\d+))?)\.(?:d\.mts|mjs|mts)$/u;
 
 /** Which preparation module names already resolve to an output the compile cannot reuse. */
 function blockedPreparationNames(outDir: string): Set<string> {
@@ -251,20 +240,13 @@ function blockedPreparationNames(outDir: string): Set<string> {
   }
   const blocked = new Set<string>();
   for (const file of files) {
-    const { ext, name } = path.parse(file.toLowerCase());
-    if (!PREPARATION_NAME.test(name) || !PREPARATION_EXTENSIONS.has(ext)) continue;
-    if (file === `${name}.ts` && isGeneratedFile(path.join(outDir, file))) continue;
+    const name = PREPARATION_FILE.exec(file.toLowerCase())?.[1];
+    if (name === undefined) continue;
+    const generated = file === `${name}.mjs` || file === `${name}.d.mts`;
+    if (generated && isGeneratedFile(path.join(outDir, file))) continue;
     blocked.add(name);
   }
   return blocked;
-}
-
-/** A name for the generated preparation module and its extensionless import. */
-function preparationName(app: AppInput, outDir: string): string {
-  const blocked = blockedPreparationNames(outDir);
-  for (const { id } of app.operations) blocked.add(id.toLowerCase());
-  for (const { id } of app.hooks) blocked.add(id.toLowerCase());
-  return unusedName('operation-preparation', (name) => blocked.has(name));
 }
 
 /**
@@ -311,9 +293,13 @@ export function emitStubs(
   const banner = header("the application's components", 'components');
   let prepareFrom: string | undefined;
   if (prepareOperation !== undefined) {
-    const preparation = preparationName(app, outDir);
-    put(path.join(outDir, `${preparation}.ts`), emitOperationPreparation(prepareOperation, banner));
-    prepareFrom = `./${preparation}`;
+    const blocked = blockedPreparationNames(outDir);
+    const name = unusedName('operation-preparation', (stem) => blocked.has(stem));
+    const runtime = `${name}.mjs`;
+    const text = emitOperationPreparation(prepareOperation, banner);
+    put(path.join(outDir, runtime), text);
+    put(path.join(outDir, `${name}.d.mts`), text);
+    prepareFrom = `./${runtime}`;
   }
   put(
     path.join(outDir, `${REQUEST_SESSION}.ts`),

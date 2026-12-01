@@ -235,8 +235,10 @@ function reexport(named: Named, as: string): string {
   return `export { ${named.name} as ${as} } from ${JSON.stringify(named.specifier)};`;
 }
 
-/** The module loaded by the preparation function. Its only export is the hook, even if the
- * application's module exports a callable `then`, which a dynamic import would call. */
+/**
+ * The preparation module (`.mjs`) and its declaration (`.d.mts`). Its only export is the hook,
+ * even if the application's module exports a callable `then`, which a dynamic import would call.
+ */
 export function emitOperationPreparation(named: Named, header: string): string {
   return [header, reexport(named, 'prepareOperation'), ''].join('\n');
 }

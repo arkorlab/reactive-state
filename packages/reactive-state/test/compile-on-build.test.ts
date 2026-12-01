@@ -172,22 +172,33 @@ describe('compileProject', () => {
     };
     const out = path.join(dir, '.reactive');
     const requestSession = path.join(out, 'request-session.ts');
-    const sibling = path.join(out, 'operation-preparation.tsx');
+    const sibling = path.join(out, 'operation-preparation.mts');
     const handwritten = 'export const title = "Application settings";\n';
 
     await compileProject(options);
 
-    expect(readFileSync(requestSession, 'utf8')).toContain('import("./operation-preparation")');
+    expect(readFileSync(requestSession, 'utf8')).toContain('import("./operation-preparation.mjs")');
     await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
 
     writeFileSync(sibling, handwritten, { flag: 'wx' });
 
     await expect(compileProject(options)).resolves.toMatchObject({ changed: true, compiled: true });
-    expect(readFileSync(requestSession, 'utf8')).toContain('import("./operation-preparation$2")');
-    expect(readFileSync(path.join(out, 'operation-preparation$2.ts'), 'utf8')).toContain(
-      'export { prepareOperation as prepareOperation } from "@/session";',
+    expect(readFileSync(requestSession, 'utf8')).toContain(
+      'import("./operation-preparation$2.mjs")',
     );
-    expect(existsSync(path.join(out, 'operation-preparation.ts'))).toBe(false);
+    expect(
+      ['.mjs', '.d.mts'].map((extension) =>
+        readFileSync(path.join(out, `operation-preparation$2${extension}`), 'utf8'),
+      ),
+    ).toStrictEqual([
+      expect.stringContaining('export { prepareOperation as prepareOperation } from "@/session";'),
+      expect.stringContaining('prepareOperation'),
+    ]);
+    expect(
+      ['.mjs', '.d.mts'].some((extension) =>
+        existsSync(path.join(out, `operation-preparation${extension}`)),
+      ),
+    ).toBe(false);
     expect(readFileSync(sibling, 'utf8')).toBe(handwritten);
     await expect(compileProject(options)).resolves.toMatchObject({
       changed: false,
