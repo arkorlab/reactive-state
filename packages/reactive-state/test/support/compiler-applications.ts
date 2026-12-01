@@ -8,6 +8,7 @@ const CLEANUP = { batch: 4 } as const;
 
 /** Each suite opens its compiler once and removes every application after its tests finish. */
 export function compilerApplications(): {
+  readonly api: API;
   readonly apps: Application[];
   readonly compile: (app: Application) => ReturnType<typeof compiledApp>;
 } {
@@ -28,6 +29,9 @@ export function compilerApplications(): {
   });
 
   return {
+    get api() {
+      return api;
+    },
     apps,
     compile: (app) => compiledApp(app, api),
   };

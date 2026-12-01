@@ -11180,7 +11180,8 @@ const REFUSED: readonly Refused[] = [
 ];
 
 describe('the compiler refuses', () => {
-  const { apps, compile } = compilerApplications();
+  const fixtures = compilerApplications();
+  const { apps, compile } = fixtures;
 
   it.each(REFUSED)(
     '$what',
@@ -11203,6 +11204,7 @@ describe('the compiler refuses', () => {
     const app = await application();
     apps.push(app);
     const compiled = compileApp({
+      api: fixtures.api,
       appDir: app.appDir,
       outDir: app.out,
       prepareOperation: '@/session#prepareOperation',

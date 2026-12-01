@@ -1,5 +1,7 @@
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 
+import { isGeneratedFile } from './app-route.ts';
 import { type AppInput, type CompiledComponent, emitStub, relativeSpecifier } from './emit-app.ts';
 import { header } from './emit-authority.ts';
 import {
@@ -218,6 +220,27 @@ function refuseOutputTaken(app: AppInput): void {
   }
 }
 
+/** A name for the generated preparation module and its extensionless import. */
+function preparationName(app: AppInput, outDir: string): string {
+  let files: readonly string[] = [];
+  try {
+    files = readdirSync(outDir);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+  const modules = [...app.operations, ...app.hooks];
+  return unusedName('operation-preparation', (name) => {
+    if (modules.some(({ id }) => id.toLowerCase() === name)) return true;
+    return files.some((file) => {
+      const folded = file.toLowerCase();
+      if (folded === name) return true;
+      if (!folded.startsWith(`${name}.`)) return false;
+      // Only an earlier compiler output can be reused. Other siblings can shadow this import.
+      return file !== `${name}.ts` || !isGeneratedFile(path.join(outDir, file));
+    });
+  });
+}
+
 /**
  * The stub of each `'use server'` module, handed the application's session source where it signs
  * its users in itself — and told whether the build keeps its roots in the deployment's cache, whose
@@ -262,10 +285,7 @@ export function emitStubs(
   const banner = header("the application's components", 'components');
   let prepareFrom: string | undefined;
   if (prepareOperation !== undefined) {
-    const modules = [...app.operations, ...app.hooks];
-    const preparation = unusedName('operation-preparation', (name) =>
-      modules.some(({ id }) => id.toLowerCase() === name),
-    );
+    const preparation = preparationName(app, outDir);
     put(path.join(outDir, `${preparation}.ts`), emitOperationPreparation(prepareOperation, banner));
     prepareFrom = `./${preparation}`;
   }

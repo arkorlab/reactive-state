@@ -51,7 +51,8 @@ Read `prepared()` in the operation's own async context. Prefer promise-based que
 value from the operation before or after awaiting the query. For callbacks and event listeners
 dispatched by a third-party library, read the value before registering them and pass it explicitly.
 A raw PostgreSQL pool may dispatch a callback in the context that opened its connection.
-The followed PostgreSQL client's `query` and `connect` callbacks run in their caller's context.
+`query` and `connect` callbacks on the PostgreSQL client returned by
+`followDrizzle(schema).client(pool)` run in their caller's context.
 Event listeners on a `pg.Query` object follow the library's event dispatch.
 
 ## Remote prefetch caching

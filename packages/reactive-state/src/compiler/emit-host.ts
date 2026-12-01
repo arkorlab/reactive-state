@@ -1,9 +1,10 @@
 /**
  * What the host — its build, its command — tells the compile beside the application's sources: how
  * the application reads its own signed-in session, where it signs its users in itself (`--session`),
- * how it applies a change of that session a server operation asks for (`--session-change`),
- * the private cache a root renders inside for a link's prefetch to carry it (`--prefetch`), whether
- * the deployment's cache keeps that render too, by the reader's session (`--prefetch-cache`), and
+ * how it applies a change of that session a server operation asks for (`--session-change`), how it
+ * prepares a server operation (`--prepare-operation`), the private cache a root renders inside for
+ * a link's prefetch to carry it (`--prefetch`), whether the deployment's cache keeps that render
+ * too, by the reader's session (`--prefetch-cache`), and
  * whether anything is shared at all (`--no-share`). Each changes what the compile writes around the
  * components, and nothing of how it reads them: given none, it writes what it wrote before any was.
  */

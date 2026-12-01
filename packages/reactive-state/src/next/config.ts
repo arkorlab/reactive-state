@@ -50,8 +50,10 @@ export interface ReactiveStateOptions {
   /**
    * The module and the export that prepares an operation on the application's server, before its
    * Server Action calls the authority (`OperationPreparation` of `./next`): `<specifier>#<export>`.
-   * It requires the application's `session` source and authorized, read-only preparation. Its
-   * JSON result of up to 4 KiB travels with the call for `prepared()` of `./server`.
+   * The default omits preparation. A configured hook requires the application's `session` source
+   * and must authorize the caller for the operation and resource before reading protected context.
+   * Keep the hook read-only. Its JSON result of up to 4 KiB travels with the call for `prepared()`
+   * of `./server`.
    */
   readonly prepareOperation?: string;
   /**

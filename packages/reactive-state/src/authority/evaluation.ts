@@ -292,7 +292,7 @@ export function renderEvaluation(
 }
 
 /**
- * What the operation under way is told of its code's doings, which both of its evaluations carry.
+ * The preparation and callbacks shared by an operation's own evaluation and its transaction.
  */
 export type OperationHooks = Pick<
   Evaluation,
