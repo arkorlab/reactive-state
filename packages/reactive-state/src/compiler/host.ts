@@ -13,6 +13,7 @@ import {
   REQUEST_SESSION,
 } from './emit-host.ts';
 import { ReactiveCompileError } from './errors.ts';
+import { operationOutputCheck } from './output-paths.ts';
 
 /**
  * What the host's options (`HostOptions`) make of the compile beyond what each output writes of
@@ -229,8 +230,10 @@ export function emitStubs(
   if (named) {
     refuseOutputTaken(app);
   }
+  const checkOutput = operationOutputCheck(outDir);
   for (const operation of app.operations) {
     const stub = path.join(outDir, `${operation.id}.ts`);
+    checkOutput(stub, operation.fileName);
     const from = relativeSpecifier(stub, path.join(outDir, REQUEST_SESSION));
     put(
       stub,

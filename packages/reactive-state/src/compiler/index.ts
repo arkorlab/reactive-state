@@ -6,7 +6,6 @@ import {
   realpathSync,
   rmdirSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -43,6 +42,7 @@ import { rememberModuleResolutions } from './module-resolutions.ts';
 import { COMPONENT_SUFFIX, type ModuleClass, Modules, OPERATIONS_SUFFIX } from './modules.ts';
 import { checkNodeArguments } from './node-arguments.ts';
 import { operationModules } from './operation-modules.ts';
+import { containsDirectory, directoryMatcher } from './output-paths.ts';
 import { NO_ROUTING, scanRouting } from './routes.ts';
 import { byCodeUnits } from './splice.ts';
 import { typeNames } from './type-names.ts';
@@ -171,23 +171,6 @@ function realDirectory(directory: string): string {
   }
 }
 
-/** The inode value when the filesystem supplies no file identifier. */
-const UNKNOWN_INODE = 0n;
-
-/** Whether the output is the source directory or physically contains it. */
-function outputContainsSource(output: string, source: string): boolean {
-  const target = statSync(output, { bigint: true, throwIfNoEntry: false });
-  const identified = target?.isDirectory() === true && target.ino !== UNKNOWN_INODE;
-  for (let here = source; ; here = path.dirname(here)) {
-    if (output === here) return true;
-    if (identified) {
-      const ancestor = statSync(here, { bigint: true, throwIfNoEntry: false });
-      if (ancestor?.dev === target.dev && ancestor.ino === target.ino) return true;
-    }
-    if (path.dirname(here) === here) return false;
-  }
-}
-
 function compileWith(api: API, options: CompileOptions): Compiled {
   const srcDir = realDirectory(options.srcDir);
   const outDir = path.resolve(options.outDir);
@@ -196,7 +179,7 @@ function compileWith(api: API, options: CompileOptions): Compiled {
   let host: HostOptions;
   try {
     host = hostOf(options);
-    if (outputContainsSource(realOutDir, srcDir)) {
+    if (containsDirectory(directoryMatcher(realOutDir), srcDir)) {
       throw new ReactiveCompileError(
         'The source and output directories overlap because the output contains the source. Choose a dedicated output directory, such as `.reactive` next to the source directory.',
         { fileName: '--out', position: { character: 0, line: 0 } },
@@ -231,8 +214,8 @@ function compileWith(api: API, options: CompileOptions): Compiled {
       throw error;
     }
   };
-  // The walk goes by real paths, and so skips what the compile writes by its real path: each stub
-  // it writes of a module named as one of operations is a `'use server'` module of that name too.
+  // Skip the physical output directory: each stub of a named operation is a `'use server'` module
+  // of the same name.
   const named = namedFiles(srcDir, realOutDir);
   const components = named.components.flatMap((file) => {
     const compiled = attempt(() => compileComponent(file, { hooks, modules }));
@@ -372,6 +355,7 @@ interface NamedFiles {
 function namedFiles(srcDir: string, outDir: string): NamedFiles {
   const components: string[] = [];
   const operations: string[] = [];
+  const isOutput = directoryMatcher(outDir);
   const visit = (directory: string): void => {
     const entries = readdirSync(directory, { withFileTypes: true });
     for (const entry of entries) {
@@ -380,7 +364,7 @@ function namedFiles(srcDir: string, outDir: string): NamedFiles {
         continue;
       }
       if (entry.isDirectory()) {
-        visit(full);
+        if (!isOutput(full)) visit(full);
       } else if (entry.isFile() && entry.name.endsWith(COMPONENT_SUFFIX)) {
         components.push(full);
       } else if (entry.isFile() && entry.name.endsWith(OPERATIONS_SUFFIX)) {

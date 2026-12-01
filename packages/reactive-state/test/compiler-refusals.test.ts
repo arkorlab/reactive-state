@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -11331,23 +11331,27 @@ describe('the compiler refuses', () => {
     expect(compiled.outputs.size).toBe(0);
   });
 
-  it.each(['#', '%'] as const)('an operation file whose name contains `%s`', async (character) => {
-    const file = `actions/audit${character}notes.operations.ts`;
-    const app = await application({
-      [file]: "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
-    });
-    apps.push(app);
-    const compiled = compile(app);
+  it.each(path.sep === '/' ? ['#', '%', '\\'] : ['#', '%'])(
+    'an operation file whose name contains `%s`',
+    async (character) => {
+      const file = `actions/audit${character}notes.operations.ts`;
+      const app = await application({
+        [file]:
+          "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
+      });
+      apps.push(app);
+      const compiled = compile(app);
 
-    expect(compiled.outputs.size).toBe(0);
-    expect(refusalOf(compiled)).toMatchObject({
-      fileName: file,
-      name: 'ReactiveCompileError',
-      reason: expect.stringMatching(
-        /^A generated import of .* needs a relative path without/u,
-      ) as unknown,
-    });
-  });
+      expect(compiled.outputs.size).toBe(0);
+      expect(refusalOf(compiled)).toMatchObject({
+        fileName: file,
+        name: 'ReactiveCompileError',
+        reason: expect.stringMatching(
+          /^A generated import of .* needs a relative path without/u,
+        ) as unknown,
+      });
+    },
+  );
 
   it.each([
     ['directly', false],
@@ -11416,6 +11420,32 @@ describe('the compiler refuses', () => {
       });
     },
   );
+
+  it.each([
+    ['parent directory is linked to the source', 'parent'],
+    ['destination is linked to the source', 'destination'],
+    ['destination is handwritten', 'regular'],
+  ] as const)('an operation stub whose %s', async (_name, kind) => {
+    const file = 'reports/summary.operations.ts';
+    const text =
+      "'use server';\nexport async function summary(): Promise<string> { return 'summary'; }\n";
+    const app = await application({ [file]: text });
+    apps.push(app);
+    const implementation = path.join(app.src, file);
+    const stub = path.join(app.out, file);
+    await placeStubConflict(kind, implementation, stub, text);
+    const compiled = compile(app);
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: file,
+      name: 'ReactiveCompileError',
+      reason: expect.stringContaining('operation stub') as unknown,
+    });
+    await expect(
+      Promise.all([readFile(implementation, 'utf8'), readFile(stub, 'utf8')]),
+    ).resolves.toStrictEqual([text, text]);
+  });
 });
 
 /** An output directory, reached through a directory link when `linked`. */
@@ -11424,4 +11454,26 @@ async function outputDirectory(root: string, target: string, linked: boolean): P
   const out = path.join(root, 'linked-output');
   await symlink(target, out, process.platform === 'win32' ? 'junction' : 'dir');
   return out;
+}
+
+/** Sets up a source link or a handwritten file at the compiler's proposed destination. */
+async function placeStubConflict(
+  kind: 'destination' | 'parent' | 'regular',
+  implementation: string,
+  stub: string,
+  text: string,
+): Promise<void> {
+  const parent = path.dirname(stub);
+  if (kind === 'parent') {
+    await mkdir(path.dirname(parent), { recursive: true });
+    await symlink(
+      path.dirname(implementation),
+      parent,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    return;
+  }
+  await mkdir(parent, { recursive: true });
+  if (kind === 'destination') await symlink(implementation, stub, 'file');
+  else await writeFile(stub, text, { flag: 'wx' });
 }

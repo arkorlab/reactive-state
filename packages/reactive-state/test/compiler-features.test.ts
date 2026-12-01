@@ -3211,6 +3211,23 @@ describe('the compiler, beyond the application as it is written', () => {
     expect(output(compiled, app, 'authority.mts')).toMatch(/\{ \["__proto__"\]: /u);
   });
 
+  it('registers all named operations in an unimported operations file', async () => {
+    const modulePath = 'actions/status.operations.ts';
+    const { compiled } = await compiling({
+      [modulePath]: file(
+        "'use server';",
+        'function describeProject(id: string): string { return "Project " + id; }',
+        'export async function summarize(id: string): Promise<string> { return describeProject(id); }',
+        'export async function isActive(id: string): Promise<boolean> { return id !== ""; }',
+      ),
+    });
+
+    expect(compiled.manifest?.operations['actions/status.operations']).toStrictEqual({
+      exports: ['summarize', 'isActive'],
+      source: modulePath,
+    });
+  });
+
   it('takes server operations nested in an object and an array a Client Component is handed', async () => {
     const { app, compiled } = await compiling({
       'components/nested-actions.reactive.tsx': file(

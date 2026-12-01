@@ -30,6 +30,7 @@ import {
   nearestTsconfig,
   resolveAliasFiles,
 } from '../authority/aliases.ts';
+import { isGeneratedFile } from './app-route.ts';
 import { isErased, readsCodeGlobal } from './code-globals.ts';
 import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
@@ -153,6 +154,7 @@ const RANK: Readonly<Record<DependedKind, number>> = {
 export class Modules implements Disposable {
   readonly #api: API;
   readonly #srcDir: string;
+  readonly #outDir: string | undefined;
   readonly #stack = new DisposableStack();
   readonly #parsed = new Map<string, ParsedModule>();
   readonly #checked = new Set<string>();
@@ -178,6 +180,7 @@ export class Modules implements Disposable {
   constructor(api: API, srcDir: string, outDir?: string) {
     this.#api = api;
     this.#srcDir = srcDir;
+    this.#outDir = outDir === undefined ? undefined : realFile(outDir);
     this.#types = this.#stack.use(
       new TypeSession(api, outDir, (specifier, importer) => {
         this.resolve(specifier, importer);
@@ -236,6 +239,15 @@ export class Modules implements Disposable {
       this.#aliases.set(tsconfig, aliases);
     }
     return aliases;
+  }
+
+  /** A generated stub is an output, even where an application's page imports it. */
+  #operationOutput(file: string): boolean {
+    if (this.#outDir === undefined || !file.endsWith(OPERATIONS_SUFFIX)) return false;
+    const relative = path.relative(this.#outDir, file);
+    return (
+      !path.isAbsolute(relative) && !relative.startsWith(`..${path.sep}`) && isGeneratedFile(file)
+    );
   }
 
   /**
@@ -369,13 +381,14 @@ export class Modules implements Disposable {
 
   /**
    * The application's file `specifier` names from `importer` — a path, or an alias of its
-   * `tsconfig.json` — as TypeScript resolves it; none for a package's.
+   * `tsconfig.json` — as TypeScript resolves it. A generated operation stub is recorded as a
+   * resolution choice and skipped as an application's input.
    */
   resolve(specifier: string, importer: string): string | undefined {
     const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
     const resolution = { importer, specifier, file: file ?? null };
     this.#resolutions.set(JSON.stringify(resolution), resolution);
-    return file;
+    return file !== undefined && this.#operationOutput(file) ? undefined : file;
   }
 
   /**

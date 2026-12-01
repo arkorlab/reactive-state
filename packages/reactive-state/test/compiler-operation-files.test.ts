@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,7 @@ import { relativeWindowsPath } from '../src/compiler/operation-modules.ts';
 import {
   application,
   type Application,
+  cli,
   compiledApp,
   node,
   output,
@@ -81,9 +83,9 @@ function inAuthority(root: string, body: string): unknown {
   const registry = path.join(root, '.reactive', 'authority.mts');
   const ran = node(
     [
-      `import { registerPaths } from ${JSON.stringify(paths)};`,
+      `import { registerPaths } from ${JSON.stringify(pathToFileURL(paths).href)};`,
       `registerPaths(${JSON.stringify(path.join(root, 'tsconfig.json'))});`,
-      `const registry = await import(${JSON.stringify(registry)});`,
+      `const registry = await import(${JSON.stringify(pathToFileURL(registry).href)});`,
       `process.stdout.write(JSON.stringify(${body}));`,
     ].join('\n'),
     root,
@@ -235,6 +237,36 @@ describe('a module of server operations registered by its file’s name', () => 
         "Object.entries(registry.operations['actions/audit.operations']).map(([name, value]) => [name, typeof value])",
       ),
     ).toStrictEqual([['auditProject', 'function']]);
+  });
+
+  it('keeps a checked build current when a page under middleware imports the generated stub', async () => {
+    const { app, compiled } = await compiledWith({
+      [AUDIT]: AUDIT_SOURCE,
+      [NOTES]: NOTES_SOURCE,
+      'app/audit/middleware.ts': file(
+        'export default async function middleware(_context: unknown, next: () => Promise<Response>) {',
+        '  return next();',
+        '}',
+      ),
+      'app/audit/page.tsx': file(
+        "import { auditProject } from '../../../.reactive/actions/audit.operations';",
+        'export default function Page() {',
+        '  async function audit() {',
+        "    'use server';",
+        "    await auditProject('p1');",
+        '  }',
+        '  return <form action={audit}><button type="submit">Audit</button></form>;',
+        '}',
+      ),
+    });
+
+    expect(compiled.refusals).toStrictEqual([]);
+
+    writeOutputs(compiled.outputs, app.out);
+    const checked = cli(app.src, '--out', app.out, '--app', app.appDir, '--check');
+
+    expect(checked.stderr).toBe('');
+    expect(checked.status).toBe(0);
   });
 
   it('moves the build’s id where it changes, or a module only it imports does, and says it read both', async () => {
@@ -435,6 +467,44 @@ describe('a module of server operations registered by its file’s name', () => 
 
     expect(again.refusals).toStrictEqual([]);
     expect(unexpectedIn(again)).toStrictEqual([]);
+  });
+
+  it('skips the nested output directory under another casing', async ({ skip }) => {
+    const app = await application({ [AUDIT]: AUDIT_SOURCE, [NOTES]: NOTES_SOURCE });
+    apps.push(app);
+    await mkdir(path.join(app.src, 'generated'));
+    const outDir = path.join(app.src, 'GENERATED');
+    skip(!existsSync(outDir), 'The fixture volume distinguishes directory names by case.');
+    const options = { api, appDir: app.appDir, outDir, srcDir: app.src };
+    const first = compileApp(options);
+    const stub = path.join(outDir, AUDIT);
+
+    expect(first.refusals).toStrictEqual([]);
+
+    await mkdir(path.dirname(stub), { recursive: true });
+    await writeFile(stub, output(first, { ...app, out: outDir }, AUDIT), { flag: 'wx' });
+    const again = compileApp(options);
+
+    expect(again.refusals).toStrictEqual([]);
+    expect(unexpectedIn(again)).toStrictEqual([]);
+  });
+
+  it('still reads a source directory whose case differs from the nested output', async ({
+    skip,
+  }) => {
+    const operation = 'generated/audit.operations.ts';
+    const app = await application({
+      [operation]:
+        "'use server';\nexport async function audit(): Promise<string> { return 'notes'; }\n",
+    });
+    apps.push(app);
+    const outDir = path.join(app.src, 'GENERATED');
+    skip(existsSync(outDir), 'The fixture volume treats both spellings as one directory.');
+    await mkdir(outDir);
+    const compiled = compileApp({ api, appDir: app.appDir, outDir, srcDir: app.src });
+
+    expect(compiled.refusals).toStrictEqual([]);
+    expect(compiled.outputs.has(path.join(outDir, operation))).toBe(true);
   });
 
   it('takes a test runner’s manual mocks for none, of no directive or of `use server`', async () => {

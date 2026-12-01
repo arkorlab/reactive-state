@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 
 import type { CompiledComponent } from './emit-app.ts';
@@ -8,6 +8,7 @@ import type { ImportedModule } from './imports.ts';
 import type { Modules } from './modules.ts';
 import { operationCallables } from './operation-callables.ts';
 import { type OperationModule, operationExports } from './operations.ts';
+import { realLocation } from './output-paths.ts';
 import { byCodeUnits, specifierLiteral } from './splice.ts';
 
 /**
@@ -43,23 +44,6 @@ function operationsOf(
     const callables = operationCallables(parsed);
     return { callables, exports, fileName: parsed.name };
   });
-}
-
-/**
- * `location` by its real path: that of its nearest ancestor that exists, then what is written below
- * it. An output directory the compile has not written yet has none of its own, and a link in what is
- * there leads where Node loads the module from.
- */
-function realLocation(location: string): string {
-  const rest: string[] = [];
-  for (let at = path.resolve(location); ; at = path.dirname(at)) {
-    try {
-      return path.join(realpathSync(at), ...rest);
-    } catch {
-      if (path.dirname(at) === at) return path.resolve(location);
-      rest.unshift(path.basename(at));
-    }
-  }
 }
 
 /** A Windows path with its ordinary drive or UNC spelling, including from a named link. */
@@ -128,16 +112,16 @@ function pathSpecifier(from: string, file: string, sourceName: string): string {
       ? path.relative(output, source)
       : relativeWindowsPath(output, source, sameDirectory);
   const differentRoot = path.isAbsolute(relative);
-  if (differentRoot || /[?#%]/u.test(relative)) {
+  const portable = relative.split(path.sep).join('/');
+  if (differentRoot || /[?#%\\]/u.test(portable)) {
     const fix = differentRoot
       ? 'Put the source and generated files on the same drive or share.'
       : 'Rename the path components that use these characters.';
     throw new ReactiveCompileError(
-      `A generated import of \`${sourceName}\` needs a relative path without \`#\`, \`?\`, or \`%\`. ${fix}`,
+      `A generated import of \`${sourceName}\` needs a relative path without \`#\`, \`?\`, \`%\`, or a literal backslash. ${fix}`,
       { fileName: sourceName, position: { character: 0, line: 0 } },
     );
   }
-  const portable = relative.split(path.sep).join('/');
   return specifierLiteral(portable.startsWith('../') ? portable : `./${portable}`);
 }
 
