@@ -23,7 +23,8 @@ import {
 import { parametersOf } from './answers.ts';
 import { declarationOf } from './framed.ts';
 import { writesThis } from './held-methods.ts';
-import { isKept, runsPerCall } from './kept.ts';
+import { runsPerCall } from './kept-code.ts';
+import { isKept } from './kept.ts';
 import { readsOf } from './local-module-reads.ts';
 import { constantValue } from './numbers.ts';
 import { bindsTarget, peelPlatform, wrappedBy } from './platform-uses.ts';

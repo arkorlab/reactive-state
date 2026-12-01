@@ -1,4 +1,5 @@
 import {
+  type CallExpression,
   type Expression,
   type NewExpression,
   type ObjectLiteralExpression,
@@ -6,6 +7,7 @@ import {
   isComputedPropertyName,
   isGetAccessorDeclaration,
   isIdentifier,
+  isNewExpression,
   isPropertyAssignment,
   isSetAccessorDeclaration,
   isShorthandPropertyAssignment,
@@ -15,6 +17,7 @@ import {
 } from 'typescript/ast';
 
 import { returnedBy } from './answers.ts';
+import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { selectedError } from './framed-array-selections.ts';
 import { arrayError } from './framed-arrays.ts';
@@ -25,6 +28,7 @@ import {
   framedFormRecord,
   type RecordFields,
 } from './framed-record-changes.ts';
+import { formInitializer, isForm } from './framed-record-merges.ts';
 import { framedRecordOrigin } from './framed-record-origins.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { framedConsumedArguments } from './framed-text-arguments.ts';
@@ -46,6 +50,12 @@ interface RecordEntries {
   readonly unknown: Expression[];
 }
 
+/** How a record's fields are read: the records around it, and its spreads no written literal resolves. */
+interface FieldReading {
+  readonly outer: ReadonlySet<Node>;
+  readonly opaque: Set<Expression>;
+}
+
 interface ParameterWords {
   readonly error: (value: Expression, keys?: readonly string[]) => boolean;
   readonly typed: (value: Expression) => boolean;
@@ -54,7 +64,16 @@ interface ParameterWords {
 /** Only the first argument of a known native constructor contributes parameter words. */
 export function framedSearchParamsText(call: NewExpression, words: ParameterWords): boolean {
   if (!framedNativeConstructor(call.expression, PARAMS)) return false;
-  return framedConsumedArguments(call, call.arguments ?? [], 1).some((value) => {
+  return framedSearchParamsInputs(call, call.arguments ?? [], words);
+}
+
+/** The consumed input after its caller proves a native parameter construction. */
+export function framedSearchParamsInputs(
+  call: CallExpression | NewExpression,
+  args: readonly Expression[],
+  words: ParameterWords,
+): boolean {
+  return framedConsumedArguments(call, args, 1).some((value) => {
     return isSpreadElement(value)
       ? selectedError(
           value.expression,
@@ -70,7 +89,11 @@ export function framedSearchParamsText(call: NewExpression, words: ParameterWord
 }
 
 /** A written record contributes its values; an iterable contributes both fields of each entry. */
-function parameterInput(value: Expression, call: NewExpression, words: ParameterWords): boolean {
+function parameterInput(
+  value: Expression,
+  call: CallExpression | NewExpression,
+  words: ParameterWords,
+): boolean {
   const record = recordWords(value, call, words);
   if (record !== undefined) return record;
   return selectedError(
@@ -86,22 +109,32 @@ function parameterInput(value: Expression, call: NewExpression, words: Parameter
 
 /**
  * Literal record aliases retain source values without converting the whole record to text; a record
- * possibly changed since keeps what may still be in it and what was written into it.
+ * possibly changed since keeps what may still be in it and what was written into it. An opaque
+ * spread that may still be there may copy Error-valued fields the code does not show.
  */
 function recordWords(
   expression: Expression,
-  call: NewExpression,
+  call: CallExpression | NewExpression,
   words: ParameterWords,
 ): boolean | undefined {
   const origin = framedRecordOrigin(expression, call, true);
   if (origin === undefined) return formWords(expression, call, words);
-  if (origin.unchanged && framedPrimitiveParameterIterable(expression, origin.record, call))
+  if (
+    origin.unchanged &&
+    isNewExpression(call) &&
+    framedPrimitiveParameterIterable(expression, origin.record, call)
+  )
     return false;
-  const fields = recordFields(origin.record);
+  const opaque = new Set<Expression>();
+  const fieldsOf = (record: ObjectLiteralExpression) =>
+    recordFields(record, { outer: new Set(), opaque });
+  const fields = fieldsOf(origin.record);
   const settled = origin.unchanged
     ? fields
-    : framedChangedRecord(expression, fields, call, (record) => recordFields(record));
-  return fieldValues(settled).some((value) => converted(value, [], call, words));
+    : framedChangedRecord(expression, fields, call, fieldsOf);
+  return fieldValues(settled).some(
+    (value) => opaque.has(value) || converted(value, [], call, words),
+  );
 }
 
 /**
@@ -110,13 +143,32 @@ function recordWords(
  */
 function formWords(
   expression: Expression,
-  call: NewExpression,
+  call: CallExpression | NewExpression,
   words: ParameterWords,
 ): true | undefined {
-  const form = framedFormRecord(expression, call, (record) => recordFields(record));
-  return form !== undefined && fieldValues(form).some((value) => converted(value, [], call, words))
+  const opaque = new Set<Expression>();
+  const form = framedFormRecord(expression, call, (record) =>
+    recordFields(record, { outer: new Set(), opaque }),
+  );
+  return form !== undefined &&
+    fieldValues(form).some((value) => opaque.has(value) || converted(value, [], call, words))
     ? true
     : undefined;
+}
+
+/** Whether a spread's source is a native form, or a name that holds one, which `formWords` reads. */
+function followedForm(expression: Expression): boolean {
+  const value = unwrapped(expression);
+  return isIdentifier(value) ? formInitializer(value) !== undefined : isForm(value);
+}
+
+/** A spread no written literal and no native form resolves may copy Error-valued fields it hides. */
+function opaqueSpread(
+  property: SpreadAssignment,
+  record: { readonly entries: RecordEntries; readonly opaque: Set<Expression> },
+): void {
+  record.opaque.add(property.expression);
+  record.entries.unknown.push(property.expression);
 }
 
 /** Every value a record's fields may hold. */
@@ -125,19 +177,16 @@ function fieldValues(fields: RecordFields): readonly Expression[] {
 }
 
 /** Definite later string fields replace earlier record entries, including literal spreads. */
-function recordFields(
-  record: ObjectLiteralExpression,
-  outer: ReadonlySet<Node> = new Set(),
-): RecordFields {
+function recordFields(record: ObjectLiteralExpression, reading: FieldReading): RecordFields {
   const pending: RecordField[] = record.properties.toReversed().map((property) => {
-    const ancestors = new Set<Node>([...outer, record]);
+    const ancestors = new Set<Node>([...reading.outer, record]);
     return { property, ancestors };
   });
   const entries: RecordEntries = { fields: new Map(), getters: new Map(), unknown: [] };
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
     const { property, ancestors } = at;
     if (isSpreadAssignment(property)) {
-      spreadRecord(property, ancestors, { pending, entries });
+      spreadRecord(property, ancestors, { pending, entries, opaque: reading.opaque });
       continue;
     }
     const values = recordFieldValues(property, entries);
@@ -151,33 +200,46 @@ function recordFields(
 
 /**
  * A saved literal spread contributes its fields at its copy position: an unchanged one as written,
- * a possibly changed one as it may be there (`framedChangedRecord`).
+ * a possibly changed one as it may be there (`framedChangedRecord`). An unresolved or cyclic source
+ * is opaque: it stays among the record's values, which no later field replaces.
  */
 function spreadRecord(
   property: SpreadAssignment,
   ancestors: ReadonlySet<Node>,
-  record: { readonly pending: RecordField[]; readonly entries: RecordEntries },
+  record: {
+    readonly pending: RecordField[];
+    readonly entries: RecordEntries;
+    readonly opaque: Set<Expression>;
+  },
 ): void {
   const source = framedRecordOrigin(property.expression, property);
   if (source === undefined) {
-    const form = framedFormRecord(property.expression, property, (each) =>
-      ancestors.has(each) ? { named: new Map(), unknown: [] } : recordFields(each, ancestors),
-    );
+    const form = framedFormRecord(property.expression, property, (each) => {
+      return ancestors.has(each)
+        ? { named: new Map(), unknown: [] }
+        : recordFields(each, { outer: ancestors, opaque: record.opaque });
+    });
     if (form !== undefined) record.entries.unknown.push(...form.unknown);
+    if (form === undefined || !followedForm(property.expression)) opaqueSpread(property, record);
     return;
   }
-  if (ancestors.has(source.record)) return;
+  if (ancestors.has(source.record)) {
+    opaqueSpread(property, record);
+    return;
+  }
   const next = new Set([...ancestors, source.record]);
   if (source.unchanged) {
     for (const child of source.record.properties.toReversed())
       record.pending.push({ property: child, ancestors: next });
     return;
   }
+  const fieldsOf = (each: ObjectLiteralExpression) =>
+    recordFields(each, { outer: next, opaque: record.opaque });
   const copied = framedChangedRecord(
     property.expression,
-    recordFields(source.record, next),
+    fieldsOf(source.record),
     property,
-    (each) => recordFields(each, next),
+    fieldsOf,
   );
   for (const [key, values] of copied.named) {
     record.entries.fields.set(key, values);
@@ -239,7 +301,7 @@ function typedEntries(value: Expression, words: ParameterWords): boolean {
 function entryWords(
   value: Expression,
   keys: readonly string[],
-  call: NewExpression,
+  call: CallExpression | NewExpression,
   words: ParameterWords,
 ): boolean {
   if (keys.length > 0)
@@ -263,7 +325,7 @@ function entryWords(
 function converted(
   value: Expression,
   keys: readonly string[],
-  call: NewExpression,
+  call: CallExpression | NewExpression,
   words: ParameterWords,
 ): boolean {
   return words.error(value, keys) || (keys.length === 0 && arrayError(value, words, call));

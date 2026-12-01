@@ -111,10 +111,12 @@ const RENDERED_KINDS: ReadonlySet<string> = new Set([
   'action',
   'client',
   'client-part',
+  'deferred',
   'element',
   'fragment',
   'instance',
   'module',
+  'shared',
 ]);
 
 export function isNode(value: unknown): value is Node {

@@ -30,7 +30,7 @@ import { argumentArrayExposed } from './framed-array-selections.ts';
 import { frameBindingOf, frameMemberName, type FrameBinding } from './framed-bindings.ts';
 import { DEFAULT_ITERATOR, iteratorMemberName } from './framed-iterator-guards.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
-import { targetsOf } from './kept.ts';
+import { targetsOf } from './kept-code.ts';
 import { middlewareArraySource } from './middleware-array-elements.ts';
 import { isTypeOnly } from './scope.ts';
 import { writtenBy } from './written.ts';

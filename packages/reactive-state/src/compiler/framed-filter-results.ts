@@ -12,7 +12,12 @@ import { answersLater } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { concatSource } from './framed-concat-properties.ts';
-import { quietCopy, quietElementViews, type QuietCopyCall } from './framed-copy-guards.ts';
+import {
+  quietCopy,
+  quietElementViews,
+  type QuietCopyCall,
+  quietEndCopy,
+} from './framed-copy-guards.ts';
 import { filterParameterDefaults } from './framed-filter-parameters.ts';
 import { framedCondition } from './framed-sources.ts';
 
@@ -27,7 +32,8 @@ import { framedCondition } from './framed-sources.ts';
  * A kept element's result position is its source position only where the source is shown to have
  * no hole before it; elsewhere any kept element may be at the selected position. A negative
  * position counts from the end of a result whose length the source does not show: it is no source
- * position, and any kept element may be at it.
+ * position there, and any kept element may be at it; a quiet literal source shows it, and
+ * `compactedViews` reads it.
  */
 export function filteredArrayViews(
   copy: QuietCopyCall,
@@ -46,7 +52,7 @@ export function filteredArrayViews(
     return [{ ...base, index: undefined }];
   if (!written && !answersLater(predicate)) return [];
   return (
-    compactedViews(copy, predicate, index, stable) ?? [
+    compactedViews(copy, predicate, position, stable) ?? [
       written && holeFreeUpTo(copy.receiver, index, stable) ? base : { ...base, index: undefined },
     ]
   );
@@ -68,25 +74,45 @@ function holeFreeUpTo(
 }
 
 /**
- * A quiet immediately selected literal source keeps the present elements in their written order;
- * for other forms it answers nothing, and `filteredArrayViews` keeps a position only where no hole
- * comes before it.
+ * A quiet immediately selected literal source keeps the present elements in their written order — a
+ * native `at` by a written negative position counting back from the last of them (`quietEndCopy`);
+ * a negative position of any other selection is no source position, and every present element stays
+ * possible — while for other forms it answers nothing, and `filteredArrayViews` keeps a position
+ * only where no hole comes before it.
  */
 function compactedViews(
   copy: QuietCopyCall,
   predicate: ArrowFunction,
-  index: number | undefined,
+  position: number | undefined,
   stable: (receiver: Expression) => boolean,
 ): readonly ArrayElementView[] | undefined {
-  const quiet = quietCopy(copy, copy.given.slice(1), stable);
+  const negative = position !== undefined && position < 0;
+  const operands = copy.given.slice(1);
+  const end = negative ? quietEndCopy(copy, operands, stable) : undefined;
+  const quiet = end ?? quietCopy(copy, operands, stable);
   if (quiet === undefined) return undefined;
   const present = quiet.source.elements.filter((each) => !isOmittedExpression(each));
   const defaults = filterParameterDefaults(predicate, present, stable);
   if (defaults === undefined) return undefined;
-  if (!answersLater(predicate) && present.length === quiet.source.elements.length) return undefined;
+  if (
+    end === undefined &&
+    !answersLater(predicate) &&
+    present.length === quiet.source.elements.length
+  )
+    return undefined;
   return quietElementViews(
     copy,
     { ...quiet, roots: [...quiet.roots, ...defaults] },
-    index === undefined ? present : present.slice(index, index + 1),
+    selectedPresent(present, negative && end === undefined ? undefined : position),
   );
+}
+
+/** The present elements a result index selects: each where it is unknown, from the end below zero. */
+function selectedPresent(
+  present: readonly Expression[],
+  index: number | undefined,
+): readonly Expression[] {
+  if (index === undefined) return present;
+  const position = index < 0 ? present.length + index : index;
+  return position < 0 ? [] : present.slice(position, position + 1);
 }

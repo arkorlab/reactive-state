@@ -48,7 +48,12 @@ import { framedAssignedSources, framedPossibleBranch, repeatedFrameRead } from '
 /** A member path read of what a variable holds, or of what an expression answers as it is given. */
 
 /** Native calls that answer a fresh ordinary object or array, whose members a plain write replaces. */
-const FRESH_RESULTS: ReadonlySet<string> = new Set(['Array.from', 'Array.of', 'Object.create']);
+const FRESH_RESULTS: ReadonlySet<string> = new Set([
+  'Array.from',
+  'Array.of',
+  'Object.create',
+  'Proxy.revocable',
+]);
 
 /** Native constructions that may answer an object they are given, a Proxy among them. */
 const HANDING_CONSTRUCTORS: ReadonlySet<string> = new Set(['Object', 'Proxy']);
@@ -189,26 +194,35 @@ export function framedHeldValues(
 
 /**
  * The names a variable's members are written by, and what writes under a key the compile cannot
- * read put there, reaching a read that evaluates `point`; the names of the literals assigned to it.
+ * read put there beneath `prefix`, reaching a read that evaluates `point`; the names of the
+ * literals assigned to the whole variable when the prefix is empty.
  */
 export function framedHeldFields(
   name: Identifier,
   point: Node,
+  prefix: readonly string[] = [],
 ): { readonly names: ReadonlySet<string>; readonly unknown: readonly Held[] } | undefined {
   const selected = frameBindingOf(name);
   if (selected === undefined || !isVariableDeclaration(selected.binding)) return undefined;
   const holder = framedHeldVariable(selected.binding);
-  const names = assignedFieldNames(name);
+  const names = prefix.length === 0 ? assignedFieldNames(name) : new Set<string>();
   const unknown: Held[] = [];
   const made = capturedFrom(selected.binding, holder);
-  const captured = made === undefined ? undefined : framedHeldFields(made, made);
+  const captured = made === undefined ? undefined : framedHeldFields(made, made, prefix);
   if (captured !== undefined) {
     for (const each of captured.names) names.add(each);
     unknown.push(...captured.unknown);
   }
   for (const write of framedMemberWritesOf(name.getSourceFile(), holder)) {
-    if (write.path.length !== 1 || !reaches(write.node, name, point)) continue;
-    const [first] = write.path;
+    if (
+      write.path.length !== prefix.length + 1 ||
+      write.path
+        .slice(0, prefix.length)
+        .some((part, index) => part?.includes(prefix[index] ?? '') === false) ||
+      !reaches(write.node, name, point)
+    )
+      continue;
+    const first = write.path[prefix.length];
     if (first === undefined) unknown.push({ value: write.value, keys: [] });
     else for (const each of first) names.add(each);
   }
@@ -405,6 +419,8 @@ function replacesMember(
     isCallExpression(node) &&
     globalPathOf(unwrapped(node.expression))?.join('.') === 'Object.defineProperty';
   let value = unwrapped(initializer);
+  const filled = assignedLiteral(value);
+  if (filled !== undefined) return replacesAssigned(filled, keys, defined);
   for (const [index, key] of keys.entries()) {
     if (key === undefined || key === '__proto__') return false;
     if (index === keys.length - 1) return defined || !framedAccessorTakes(value, key);
@@ -413,6 +429,25 @@ function replacesMember(
     value = unwrapped(member);
   }
   return false;
+}
+
+/**
+ * Whether a write of one name puts its value in place of what `Object.assign` copied into the
+ * literal it fills: the name is not one of a getter or setter of that literal's own (an unread name
+ * may be), and a path of more names may run through a source, which the copy replaced.
+ */
+function replacesAssigned(
+  literal: ObjectLiteralExpression,
+  keys: readonly (string | undefined)[],
+  defined: boolean,
+): boolean {
+  const [key] = keys;
+  return (
+    keys.length === 1 &&
+    key !== undefined &&
+    key !== '__proto__' &&
+    (defined || !framedLiteralAccessor(literal, key))
+  );
 }
 
 /** Whether another write may replace an object on a nested write's path, before it or after. */
@@ -453,10 +488,21 @@ function exactPrefix(write: MemberWrite, path: readonly string[]): boolean {
   );
 }
 
+/** The object literal an `Object.assign` call fills and answers: its first argument, written there. */
+function assignedLiteral(node: Expression): ObjectLiteralExpression | undefined {
+  const call = unwrapped(node);
+  if (!isCallExpression(call) || globalPathOf(call.expression)?.join('.') !== 'Object.assign')
+    return undefined;
+  const [first] = call.arguments;
+  const target = first === undefined ? undefined : unwrapped(first);
+  return target !== undefined && isObjectLiteralExpression(target) ? target : undefined;
+}
+
 /** A fresh ordinary object or array, written there or answered by a native construction. */
 function ordinaryObject(node: Expression): boolean {
   const value = unwrapped(node);
   if (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)) return true;
+  if (assignedLiteral(value) !== undefined) return true;
   if (!isNewExpression(value) && !isCallExpression(value)) return false;
   const name = globalPathOf(value.expression)?.join('.') ?? '';
   return isNewExpression(value)

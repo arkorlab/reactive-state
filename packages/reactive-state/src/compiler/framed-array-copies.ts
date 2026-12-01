@@ -98,7 +98,7 @@ export function arrayCopyViews(
         capture: call,
       })
     );
-  const at = index !== undefined && index < 0 ? undefined : index;
+  const at = index !== undefined && index < 0 && selected.method !== 'filter' ? undefined : index;
   const position = stable(selected.receiver) ? at : undefined;
   const views = nativeCopies(selected, position, stable, proven);
   return views.map((view) => ({ ...view, capture: call }));

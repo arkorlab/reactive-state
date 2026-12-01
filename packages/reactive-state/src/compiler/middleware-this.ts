@@ -16,10 +16,20 @@ import {
 
 /** Reads of the surrounding middleware receiver, excluding receivers inner functions and classes own. */
 export function middlewareThisRead(node: Node): Node | undefined {
+  return receiverRead(node, (read) => read.kind === SyntaxKind.ThisKeyword);
+}
+
+/**
+ * The first `this` or `super` of the code around `node` that `accepts` takes, excluding receivers
+ * inner functions and classes own — but what their decorators, computed names and `extends` read.
+ */
+export function receiverRead(node: Node, accepts: (read: Node) => boolean): Node | undefined {
   const pending = [node];
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
     if (isTypeNode(at) && !isExpressionWithTypeArguments(at)) continue;
-    if (at.kind === SyntaxKind.ThisKeyword) return at;
+    const { kind } = at;
+    if ((kind === SyntaxKind.ThisKeyword || kind === SyntaxKind.SuperKeyword) && accepts(at))
+      return at;
     if (isClassDeclaration(at) || isClassExpression(at)) {
       pending.push(...definitionHeaders(at));
     } else if (isFunctionLikeDeclaration(at) && !isArrowFunction(at)) {

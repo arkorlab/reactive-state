@@ -1,0 +1,159 @@
+import {
+  type Expression,
+  type ObjectLiteralExpression,
+  type Identifier,
+  isIdentifier,
+  isObjectLiteralExpression,
+  isSpreadAssignment,
+} from 'typescript/ast';
+
+import { unwrapped } from './bounded.ts';
+import { writtenArrayKey } from './framed-array-functions.ts';
+import { framedSelectedValues } from './framed-forwarded-selections.ts';
+import { framedHeldFields, framedHeldValues } from './framed-held-members.ts';
+import { framedObjectSources } from './framed-object-members.ts';
+import type { RegexpSelection } from './render-regexp-member-selection.ts';
+
+const LIMIT = 2048;
+const UNREAD_NAME = '\0';
+
+/** Written holder fields retain the original read point and remaining member path. */
+export function regexpHeldSelections(
+  value: Expression,
+  keys: RegexpSelection['keys'],
+): readonly RegexpSelection[] | undefined {
+  if (keys.length === 0) return [];
+  const unknown = keys.indexOf(undefined);
+  if (unknown !== -1 && isObjectLiteralExpression(value)) {
+    if (unknown === 0) return literalFields(value, keys.slice(1));
+    const prefix = keys.slice(0, unknown) as readonly string[];
+    const selected = framedObjectSources(value, prefix) ?? [];
+    if (selected.length > LIMIT) return undefined;
+    return selected.map((source) => {
+      return {
+        value: source.value,
+        keys: [...source.keys, ...keys.slice(unknown)],
+      };
+    });
+  }
+  if (!isIdentifier(value)) return [];
+  if (unknown === -1) return knownHolder(value, keys as readonly string[]);
+  return unknownHolder(value, keys.slice(0, unknown) as readonly string[], keys.slice(unknown + 1));
+}
+
+/** A fixed member follows existing read-time assignment and overwrite proof. */
+function knownHolder(value: Identifier, keys: readonly string[]): readonly RegexpSelection[] {
+  const held = framedHeldValues(value, keys, value);
+  return [...(held?.initial === undefined ? [] : [held.initial]), ...(held?.held ?? [])];
+}
+
+/** An unread member retains each source-written candidate under the original holder read. */
+function unknownHolder(
+  value: Identifier,
+  prefix: readonly string[],
+  rest: RegexpSelection['keys'],
+): readonly RegexpSelection[] | undefined {
+  const fields = framedHeldFields(value, value, prefix);
+  const whole = framedHeldValues(value, prefix, value);
+  if (fields === undefined || whole === undefined) return [];
+  const names = new Set(fields.names);
+  const result = Array.from(fields.unknown, (source) => remainingSelection(source, rest));
+  if (names.size + result.length > LIMIT) return undefined;
+  const parents = [...(whole.initial === undefined ? [] : [whole.initial]), ...whole.held];
+  const projected = parents.flatMap((source) =>
+    framedSelectedValues(source.value, source.keys, value),
+  );
+  if (!appendProjected(projected, rest, names, result)) return undefined;
+  if (!appendNamed(value, { prefix, rest, names }, result)) return undefined;
+  return result;
+}
+
+/** An original field value keeps the path remaining after its selected member. */
+function remainingSelection(
+  source: RegexpSelection,
+  rest: RegexpSelection['keys'],
+): RegexpSelection {
+  return { value: source.value, keys: [...source.keys, ...rest] };
+}
+
+/** Original projected nodes retain the remaining path after their spread source. */
+function appendProjected(
+  projected: readonly RegexpSelection[],
+  rest: RegexpSelection['keys'],
+  names: Set<string>,
+  result: RegexpSelection[],
+): boolean {
+  for (const source of projected) {
+    const initial = unwrapped(source.value);
+    if (source.keys.length === 0 && isObjectLiteralExpression(initial))
+      addLiteralCandidates(initial, rest, names, result);
+    else result.push({ value: source.value, keys: [...source.keys, undefined, ...rest] });
+    if (names.size + result.length > LIMIT) return false;
+  }
+  return true;
+}
+
+/** Each written name is resolved at the original read, after definite field replacements. */
+function appendNamed(
+  value: Identifier,
+  selection: {
+    readonly prefix: readonly string[];
+    readonly rest: RegexpSelection['keys'];
+    readonly names: ReadonlySet<string>;
+  },
+  result: RegexpSelection[],
+): boolean {
+  const { prefix, rest, names } = selection;
+  for (const name of names) {
+    const selected = framedHeldValues(value, [...prefix, name], value);
+    const sources = [
+      ...(selected?.initial === undefined ? [] : [selected.initial]),
+      ...(selected?.held ?? []),
+    ];
+    for (const source of sources) {
+      result.push({ value: source.value, keys: [...source.keys, ...rest] });
+      if (result.length > LIMIT) return false;
+    }
+  }
+  return true;
+}
+
+/** A literal's named fields retain read-time overwrite handling; spreads keep original nodes. */
+function addLiteralCandidates(
+  object: ObjectLiteralExpression,
+  rest: RegexpSelection['keys'],
+  names: Set<string>,
+  result: RegexpSelection[],
+): void {
+  for (const property of object.properties) {
+    if (isSpreadAssignment(property))
+      result.push({ value: property.expression, keys: [undefined, ...rest] });
+    else {
+      const name = writtenArrayKey(property.name);
+      if (name !== undefined) names.add(name);
+    }
+  }
+  const unread = framedObjectSources(object, [UNREAD_NAME]) ?? [];
+  for (const source of unread)
+    result.push({ value: source.value, keys: [...source.keys, ...rest] });
+}
+
+/** Literal names and spreads remain original nodes; unread computed names stay possible. */
+function literalFields(
+  object: ObjectLiteralExpression,
+  rest: RegexpSelection['keys'],
+): readonly RegexpSelection[] | undefined {
+  const names = new Set<string>();
+  const sources: RegexpSelection[] = [];
+  addLiteralCandidates(object, rest, names, sources);
+  if (names.size + sources.length > LIMIT) return undefined;
+  for (const name of names) {
+    const selected = framedObjectSources(object, [name]);
+    if (selected === undefined) continue;
+    for (const source of selected) {
+      sources.push({ value: source.value, keys: [...source.keys, ...rest] });
+      if (sources.length > LIMIT) return undefined;
+    }
+  }
+  return sources;
+}

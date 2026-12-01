@@ -77,6 +77,21 @@ export function framedFinallyResult(
   return undefined;
 }
 
+/** Omitted native handlers retain the original resolve input without a new callable-value model. */
+export function framedPromiseContinuationInput(call: CallExpression): Expression | undefined {
+  let value: Expression = call;
+  const seen = new Set<Expression>();
+  let continued = false;
+  while (isCallExpression(value) && !seen.has(value)) {
+    seen.add(value);
+    const receiver = forwardedReceiver(value);
+    if (receiver === undefined) return continued ? resolveArgument(value) : undefined;
+    continued = true;
+    value = unwrapped(receiver);
+  }
+  return undefined;
+}
+
 /** Only an immediate member call retains a native Promise receiver proved at the chain root. */
 function forwardedReceiver(call: CallExpression): Expression | undefined {
   const method = unwrapped(call.expression);

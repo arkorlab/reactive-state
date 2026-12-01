@@ -6,13 +6,19 @@ import {
   isClassDeclaration,
   isClassExpression,
   isConditionalExpression,
+  isElementAccessExpression,
+  isExpression,
   isFunctionDeclaration,
   isIdentifier,
+  isImportDeclaration,
+  isImportEqualsDeclaration,
   isLiteralTypeNode,
+  isNamespaceImport,
   isNewExpression,
   isObjectLiteralExpression,
   isParameterDeclaration,
   isParenthesizedTypeNode,
+  isPropertyAccessExpression,
   isPropertyAssignment,
   isRegularExpressionLiteral,
   isShorthandPropertyAssignment,
@@ -21,7 +27,9 @@ import {
   isUnionTypeNode,
   isVariableDeclaration,
   isVariableDeclarationList,
+  type Node,
   type ObjectLiteralElementLike,
+  type Statement,
   SyntaxKind,
   type TypeNode,
 } from 'typescript/ast';
@@ -31,12 +39,21 @@ import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedHeldValues } from './framed-held-members.ts';
+import { framedNativeConstructor } from './framed-sources.ts';
 import { constantValue } from './numbers.ts';
 
 /** What matching a retained regular expression changes of its lastIndex. */
 
 /** The symbol methods that, without g, execute a sticky pattern against its current index. */
 const INDEXING_SYMBOLS: ReadonlySet<string> = new Set(['Symbol.match', 'Symbol.replace']);
+const PATTERN_SYMBOLS = new Set([
+  ...INDEXING_SYMBOLS,
+  'Symbol.matchAll',
+  'Symbol.search',
+  'Symbol.split',
+  'Symbol.toPrimitive',
+]);
+const CONSTRUCTORS = new Set(['RegExp']);
 const PRIMITIVE_CALLS: ReadonlySet<string> = new Set([
   'BigInt',
   'Boolean',
@@ -95,6 +112,18 @@ export function patternSymbolName(key: Expression): string | undefined {
   return undefined;
 }
 
+/** The native pattern protocols retain their distinct reset, restore and cloned-receiver semantics. */
+export function nativePatternSymbol(key: Expression): string | undefined {
+  const path = globalPathOf(patternValue(key))?.join('.');
+  return path !== undefined && PATTERN_SYMBOLS.has(path) ? path : undefined;
+}
+
+/** Global match and replace reset the original retained index to positive zero. */
+export function globalPatternResets(method: string, receiver: Expression): boolean {
+  const flags = flagsOf(receiver);
+  return INDEXING_SYMBOLS.has(method) && flags?.includes('g') === true;
+}
+
 /**
  * Whether a symbol method advances a retained pattern. Search restores its previous index; split
  * and matchAll work on a clone. Global match and replace reset their index at both ends.
@@ -145,12 +174,49 @@ function flagsOf(pattern: Expression): string | null | undefined {
   return null;
 }
 
-/** Flags when `value` is not a literal or `RegExp(...)` construction. */
+/**
+ * Flags when `value` is not a literal or `RegExp(...)` construction: none of what is no pattern, and
+ * of what an imported module holds (`box.pattern`), none either — the cross-module reading finds
+ * the pattern where its module makes it, and its flags and index effects (`native-regexp-indices.ts`),
+ * as it finds those of a pattern the application's other modules write. Null of what is neither.
+ */
 function unconstructedFlags(value: Expression, copied: boolean): string | null | undefined {
   if (copied) {
     return primitivePatternSource(value) ? '' : null;
   }
-  return nonPatternValue(value) ? undefined : null;
+  return nonPatternValue(value) || heldByImport(value) ? undefined : null;
+}
+
+/** Whether `value` is an imported name, or a member of one, which no declaration around it gives. */
+export function heldByImport(value: Node): boolean {
+  let root = isExpression(value) ? unwrapped(value) : value;
+  while (isPropertyAccessExpression(root) || isElementAccessExpression(root)) {
+    root = unwrapped(root.expression);
+  }
+  return (
+    isIdentifier(root) &&
+    frameDeclarationOf(root) === undefined &&
+    root.getSourceFile().statements.some((statement) => importsName(statement, root.text))
+  );
+}
+
+/** Whether `statement` imports `name` as a value: `import name`, `{ name }`, `* as name`, `name =`. */
+function importsName(statement: Statement, name: string): boolean {
+  if (isImportEqualsDeclaration(statement)) {
+    return !statement.isTypeOnly && statement.name.text === name;
+  }
+  const clause = isImportDeclaration(statement) ? statement.importClause : undefined;
+  if (clause === undefined || clause.phaseModifier === SyntaxKind.TypeKeyword) {
+    return false;
+  }
+  const named = clause.namedBindings;
+  return (
+    clause.name?.text === name ||
+    (named !== undefined &&
+      (isNamespaceImport(named)
+        ? named.name.text === name
+        : named.elements.some((each) => !each.isTypeOnly && each.name.text === name)))
+  );
 }
 
 /** Explicit 2nd-argument flags on `RegExp(source, flags)`, or `undefined` when omitted. */
@@ -278,7 +344,7 @@ function patternValue(node: Expression): Expression {
 /** What a construction or call of RegExp is given; none of another expression. */
 function patternArguments(value: Expression): readonly Expression[] | undefined {
   return (isNewExpression(value) || isCallExpression(value)) &&
-    globalPathOf(patternValue(value.expression))?.join('.') === 'RegExp'
+    framedNativeConstructor(patternValue(value.expression), CONSTRUCTORS)
     ? (value.arguments ?? [])
     : undefined;
 }

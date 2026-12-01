@@ -55,9 +55,17 @@ export function framedEncoderSource(node: Expression): Expression | undefined {
 
 /** A direct own callable replaces native conversion only before an otherwise effect-free read. */
 export function framedOwnEncoderMethod(call: CallExpression): boolean {
+  return framedOwnOutputMethod(call, framedEncoderSource);
+}
+
+/** The same closed own-method proof for a source-known native output receiver. */
+export function framedOwnOutputMethod(
+  call: CallExpression,
+  sourceOf: (value: Expression) => Expression | undefined,
+): boolean {
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
-  const source = framedEncoderSource(member.expression);
+  const source = sourceOf(member.expression);
   const statement = closedReadStatement(call);
   if (source === undefined || statement === undefined || !isBlock(statement.parent)) return false;
   const statements = statement.parent.statements;
@@ -72,9 +80,9 @@ export function framedOwnEncoderMethod(call: CallExpression): boolean {
   return (
     (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
     frameMemberName(target) === frameMemberName(member) &&
-    framedEncoderSource(target.expression) === source &&
+    sourceOf(target.expression) === source &&
     sourceArrayFunction(assignment.right) &&
-    unexposedEncoder(source, assignment, call)
+    unexposedEncoder(source, assignment, call, sourceOf)
   );
 }
 
@@ -98,12 +106,18 @@ function closedReadStatement(call: CallExpression): Statement | undefined {
 }
 
 /** An assignment can establish an own data method only while its native instance is unexposed. */
-function unexposedEncoder(source: Expression, assignment: Node, call: CallExpression): boolean {
+function unexposedEncoder(
+  source: Expression,
+  assignment: Node,
+  call: CallExpression,
+  sourceOf: (value: Expression) => Expression | undefined,
+): boolean {
   const owner = executionOwner(call);
   const pending: Node[] = [call.getSourceFile()];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;
-    if (isIdentifier(node) && exposesEncoder(node, { source, assignment, owner })) return false;
+    if (isIdentifier(node) && exposesEncoder(node, { source, assignment, owner, sourceOf }))
+      return false;
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -114,14 +128,19 @@ function unexposedEncoder(source: Expression, assignment: Node, call: CallExpres
 /** Same-origin earlier reads or any other execution owner can install an intercepting accessor. */
 function exposesEncoder(
   name: Identifier,
-  context: { readonly source: Expression; readonly assignment: Node; readonly owner: Node },
+  context: {
+    readonly source: Expression;
+    readonly assignment: Node;
+    readonly owner: Node;
+    readonly sourceOf: (value: Expression) => Expression | undefined;
+  },
 ): boolean {
   if (!readsBinding(name)) return false;
   const selected = frameBindingOf(name);
   if (
     selected === undefined ||
     name === selected.binding.name ||
-    framedEncoderSource(name) !== context.source
+    context.sourceOf(name) !== context.source
   )
     return false;
   if (executionOwner(name) !== context.owner) return true;
@@ -132,6 +151,6 @@ function exposesEncoder(
     isIdentifier(parent.name) &&
     parent.initializer !== undefined &&
     unwrapped(parent.initializer) === name &&
-    framedEncoderSource(parent.name) === context.source
+    context.sourceOf(parent.name) === context.source
   );
 }

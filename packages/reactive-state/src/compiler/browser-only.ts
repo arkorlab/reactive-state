@@ -46,6 +46,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { unshadowedReads } from './code-globals.ts';
+import { discardedRead } from './discarded-binding-read.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 
 /**
@@ -376,10 +377,10 @@ function constantBody(initializer: Expression): Node | undefined {
     : undefined;
 }
 
-/** `node` as a candidate, where it is a function of the file's own a declaration names. */
+/** `node` as a candidate: a named local function that no file or namespace declaration exports. */
 function candidateOf(node: Node): Candidate | undefined {
   if (isFunctionDeclaration(node) && node.name !== undefined && node.body !== undefined) {
-    return { body: node, name: node.name.text };
+    return isExported(node) ? undefined : { body: node, name: node.name.text };
   }
   if (
     !isVariableDeclaration(node) ||
@@ -390,6 +391,8 @@ function candidateOf(node: Node): Candidate | undefined {
   ) {
     return undefined;
   }
+  const statement = node.parent.parent;
+  if (isVariableStatement(statement) && isExported(statement)) return undefined;
   const body = constantBody(node.initializer);
   return body === undefined ? undefined : { body, name: node.name.text };
 }
@@ -445,8 +448,9 @@ function readInBrowser(read: Identifier, skipped: ReadonlySet<Node>): boolean {
  * The code of `sourceFile` that runs in the browser alone, as a predicate of each node: a function
  * handed to the browser where it is written (`isHandedToBrowser`), and a function of the file's
  * own, neither exported — by the module or by a namespace (`exportedIn`) — nor of a name declared
- * twice, each of whose reads stands in such code or in another function so skipped — all of them
- * taken for skipped first, and each a read outside such code is found of dropped, until none is.
+ * twice, each of whose reads is discarded without executing it or stands in such code or in another
+ * function so skipped — all of them taken for skipped first, and each a read outside such code is
+ * found of dropped, until none is.
  */
 export function browserOnlyIn(sourceFile: SourceFile): (node: Node) => boolean {
   let skips = SKIPPED.get(sourceFile);
@@ -459,9 +463,11 @@ export function browserOnlyIn(sourceFile: SourceFile): (node: Node) => boolean {
     for (let changed = true; changed;) {
       const skipped = new Set(kept.map((candidate) => candidate.body));
       const before = kept.length;
-      kept = kept.filter((candidate) =>
-        (reads.get(candidate.name) ?? []).every((read) => readInBrowser(read, skipped)),
-      );
+      kept = kept.filter((candidate) => {
+        return (reads.get(candidate.name) ?? []).every(
+          (read) => discardedRead(read) || readInBrowser(read, skipped),
+        );
+      });
       changed = kept.length !== before;
     }
     const bodies = new Set(kept.map((candidate) => candidate.body));

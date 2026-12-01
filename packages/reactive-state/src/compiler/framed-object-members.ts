@@ -167,8 +167,8 @@ function selectedEntries(
   const sources = assignedSources(value);
   if (sources === undefined) return undefined;
   // What may be a source in no known order is copied on its own: it hides no other source's field.
-  const possible = sources.possible.flatMap((each) => assignedEntries([each], key));
-  return [...assignedEntries(sources.ordered, key), ...possible];
+  const possible = sources.possible.flatMap((each) => framedAssignedMembers([each], key));
+  return [...framedAssignedMembers(sources.ordered, key), ...possible];
 }
 
 /** The keys the setters of the prototypes installed so far answer, or that one cannot be read. */
@@ -177,8 +177,11 @@ interface InstalledSetters {
   unreadable: boolean;
 }
 
-/** Each source's fields are copied in order; the prototypes and setters they install are retained. */
-function assignedEntries(
+/**
+ * Ordered copy sources preserve their last definite selected field. Each source's fields are
+ * copied in order; the prototypes and setters they install are retained.
+ */
+export function framedAssignedMembers(
   sources: readonly Expression[],
   key: string,
 ): readonly AssignedFrameSource[] {

@@ -29,7 +29,7 @@ export function framedErrorCause(
   const aggregate = framedAggregateError(node, selection, names, error);
   if (aggregate !== undefined) return aggregate;
   const { made, keys } = selection;
-  const sources = causeSources(node, keys, names);
+  const sources = framedErrorCauseSources(node, keys, names);
   if (sources === undefined) return undefined;
   if (sources.some((each) => error(each.value, made, each.keys))) return true;
   if (
@@ -45,7 +45,7 @@ export function framedErrorCause(
 }
 
 /** A direct selected cause keeps its native constructor's options slot and remaining member path. */
-function causeSources(
+export function framedErrorCauseSources(
   node: Expression,
   keys: readonly string[],
   names: ReadonlySet<string>,

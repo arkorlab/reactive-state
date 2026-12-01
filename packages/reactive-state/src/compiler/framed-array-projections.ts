@@ -32,7 +32,8 @@ import {
   flattenedReturnValues,
   flatMappedSourceIndex,
 } from './framed-array-flatten.ts';
-import { sourceArrayFunction } from './framed-array-functions.ts';
+import { arrayFromMapping, emptyFromMapperInput } from './framed-array-from-mapper.ts';
+import { sourceArrayFunction, sourceCallbackFunction } from './framed-array-functions.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { framedAtMethod } from './framed-at-methods.ts';
@@ -73,10 +74,11 @@ export function arrayProjectedViews(
   call: CallExpression,
   index: number | undefined,
   stable: (receiver: Expression) => boolean,
+  fromMapper = false,
 ): readonly ArrayElementView[] | undefined {
   const values = enumeratedArrayViews(call, index);
   if (values !== undefined) return values;
-  const selected = mappedCall(call);
+  const selected = (fromMapper ? arrayFromMapping(call) : undefined) ?? mappedCall(call);
   if (selected === undefined) return undefined;
   if (!selected.borrowed && sourceArrayFunction(call.expression)) return undefined;
   const memberViews: ArrayElementView[] = [];
@@ -88,7 +90,12 @@ export function arrayProjectedViews(
     const views = flatMappedViews(mapping, at, call, stable);
     return framedUnreadCallback(call, selected) ?? mapperResultViews(views, mapping, call);
   }
-  if (emptyMapPosition(selected.receiver, at)) return [];
+  if (
+    selected.factory === true
+      ? emptyFromMapperInput(selected.receiver)
+      : emptyMapPosition(selected.receiver, at)
+  )
+    return [];
   if (selected.callback === undefined || !unchangedMapper(selected.callback))
     return framedUnreadCallback(call, selected);
   const found: ArrayElementView[] = [];
@@ -107,6 +114,7 @@ interface Mapping {
   readonly borrowed: boolean;
   readonly expanded: boolean;
   readonly memberViews?: ArrayElementView[];
+  readonly factory?: boolean;
 }
 
 /** Independently proved own-data members keep their full-call proof after callback spread expansion. */
@@ -293,7 +301,7 @@ function unchangedMapper(callback: Expression): boolean {
 function mapperSources(value: Expression): readonly Expression[] | undefined {
   const sources = framedSourceValues(value);
   if (sources !== undefined) return sources;
-  if (!isIdentifier(value)) return sourceArrayFunction(value) ? [] : undefined;
+  if (!isIdentifier(value)) return sourceCallbackFunction(value) ? [] : undefined;
   if (framedAssignedValues(value).length > 0) return undefined;
   const declaration = frameDeclarationOf(value);
   if (declaration !== undefined && isFunctionDeclaration(declaration)) return [];

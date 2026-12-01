@@ -1,5 +1,6 @@
 import {
   isCallSignatureDeclaration,
+  isFunctionDeclaration,
   isIdentifier,
   isImportTypeNode,
   isParenthesizedTypeNode,
@@ -48,10 +49,14 @@ export function operationCallables(parsed: ParsedModule): ReadonlyMap<string, Op
   const fail = failIn(parsed.sourceFile, parsed.name);
   for (const statement of parsed.sourceFile.statements) {
     if (
-      !isVariableStatement(statement) ||
+      (!isVariableStatement(statement) && !isFunctionDeclaration(statement)) ||
       statement.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) !== true
     )
       continue;
+    if (isFunctionDeclaration(statement)) {
+      rejectReceiver(signatureParameters(statement), statement, fail);
+      continue;
+    }
     for (const declaration of statement.declarationList.declarations) {
       if (!isIdentifier(declaration.name) || declaration.type === undefined) continue;
       const callable = describeCallable(declaration.type, fail);
@@ -72,13 +77,7 @@ function describeCallable(
   const written: OperationSignature[] = [];
   for (const signature of signatures) {
     const parameters = signatureParameters(signature);
-    if (
-      parameters.some((parameter) => isIdentifier(parameter.name) && parameter.name.text === 'this')
-    )
-      fail(
-        'A callable server operation with a written receiver cannot carry that receiver through its asynchronous stub. Declare its value inputs as ordinary parameters.',
-        signature,
-      );
+    rejectReceiver(parameters, signature, fail);
     if (!generic) continue;
     if (!movableGeneric(signature))
       fail(
@@ -115,12 +114,27 @@ function writtenSignatures(initial: TypeNode): readonly CallSignatureDeclaration
 }
 
 /** Direct parameter children remain available when the API omits an empty parameters array. */
-function signatureParameters(signature: CallSignatureDeclaration): readonly ParameterDeclaration[] {
+function signatureParameters(signature: Node): readonly ParameterDeclaration[] {
   const parameters: ParameterDeclaration[] = [];
   signature.forEachChild((node) => {
     if (isParameterDeclaration(node)) parameters.push(node);
   });
   return parameters;
+}
+
+/** A written receiver is not one of the value arguments the operation transports. */
+function rejectReceiver(
+  parameters: readonly ParameterDeclaration[],
+  at: Node,
+  fail: ReturnType<typeof failIn>,
+): void {
+  if (
+    parameters.some((parameter) => isIdentifier(parameter.name) && parameter.name.text === 'this')
+  )
+    fail(
+      'A callable server operation with a written receiver cannot carry that receiver through its asynchronous stub. Declare its value inputs as ordinary parameters.',
+      at,
+    );
 }
 
 /** A copied generic member names only binders it carries with it and unchanged global type names. */

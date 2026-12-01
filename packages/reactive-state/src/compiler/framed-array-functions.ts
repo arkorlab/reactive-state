@@ -72,6 +72,15 @@ export function writtenArrayFunction(expression: Expression): boolean {
   return isArrowFunction(value) || (isFunctionExpression(value) && !namesThis(value));
 }
 
+/**
+ * A callback a native hands to the program is a written function whatever it names: `this` there is
+ * the thisArg the native was given, not the array, so a function expression naming it is no method
+ * of the array and stays a proof (`writtenArrayFunction` leaves it out as a method of one).
+ */
+export function sourceCallbackFunction(expression: Expression): boolean {
+  return isFunctionExpression(unwrapped(expression)) || sourceArrayFunction(expression);
+}
+
 type FunctionValue = Expression | FunctionDeclaration | MethodDeclaration;
 
 /** Positive source proof for a directly assigned method; every possible written value must be custom. */

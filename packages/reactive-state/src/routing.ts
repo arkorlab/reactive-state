@@ -330,6 +330,8 @@ export interface SharedRenderRequest {
    * route's page where it is served, and its gate to read a request's path as Next.js does.
    */
   readonly site?: SiteShape;
+  /** Whether the session's render may defer parts, as `RootRequest`'s: no shared view defers any. */
+  readonly defer?: true;
 }
 
 /**

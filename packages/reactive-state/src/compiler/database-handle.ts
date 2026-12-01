@@ -3,6 +3,7 @@ import path from 'node:path';
 import {
   type ElementAccessExpression,
   type ExportSpecifier,
+  type Expression,
   type Identifier,
   type ImportDeclaration,
   isCallExpression,
@@ -41,7 +42,9 @@ import { isConstant } from './statements.ts';
  * makes the views that read the table anew, and no state a module keeps between calls (`reach.ts`).
  * The handle is known by its module and its export: the module's own declaration of it, an import
  * of it by any name, and a `const` of either, which nothing assigns anew; a module that exports it
- * again is none of it. And what Next.js renders may use it nowhere (`databaseUseIn`): only the
+ * again is none of it. A table of it a `const` holds — `const todos = db.todos`, of the module's
+ * own, or imported of the module that declares it — is written through as one of the handle's is
+ * (`tableNames`). And what Next.js renders may use it nowhere (`databaseUseIn`): only the
  * authority's evaluation answers it, so any read of it there — by those names, by its module read
  * whole, or exported again or loaded — is taken for a call of it.
  */
@@ -87,11 +90,11 @@ function importedAs(statement: ImportDeclaration, exported: string): readonly st
 }
 
 /**
- * The name `statement`, of the database's own module, declares the export `exported` by: `db` of
- * `export const db = …` and of `export const { db } = …`, `handle` of `export { handle as db }`, `db`
- * of `export default db`.
+ * The name `statement`, of a module's top level — the database's own, of its export — declares the
+ * export `exported` by: `db` of `export const db = …` and of `export const { db } = …`, `handle` of
+ * `export { handle as db }`, `db` of `export default db`.
  */
-function ownName(statement: Statement, exported: string): readonly string[] {
+export function ownName(statement: Statement, exported: string): readonly string[] {
   if (isVariableStatement(statement)) {
     const exportedHere =
       statement.modifiers?.some((each) => each.kind === SyntaxKind.ExportKeyword) === true;
@@ -185,11 +188,28 @@ export function databaseNames(
 }
 
 /** Whether `node` reads a member by its name, or by text in brackets: `db.todos`, `db['todos']`. */
-function isMember(node: Node): node is ElementAccessExpression | PropertyAccessExpression {
+export function isMember(node: Node): node is ElementAccessExpression | PropertyAccessExpression {
   return (
     isPropertyAccessExpression(node) ||
     (isElementAccessExpression(node) && literalName(node) !== undefined)
   );
+}
+
+/** Each file's reads of what its top level binds (`freeReads`), as `readsTopLevel` reads them once. */
+const TOP_LEVEL_READS = new WeakMap<SourceFile, ReadonlySet<Identifier>>();
+
+/**
+ * Whether `read` reads what its module binds at its top level — an import, a declaration of its
+ * own — and not a name a scope around the read declares again (`freeReads`).
+ */
+export function readsTopLevel(read: Identifier): boolean {
+  const sourceFile = read.getSourceFile();
+  let reads = TOP_LEVEL_READS.get(sourceFile);
+  if (reads === undefined) {
+    reads = new Set(freeReads(sourceFile));
+    TOP_LEVEL_READS.set(sourceFile, reads);
+  }
+  return reads.has(read);
 }
 
 /**
@@ -204,6 +224,137 @@ export function callsTable(node: Node, root: Identifier): boolean {
   const method = unwrapped(node.expression);
   const table = isMember(method) ? unwrapped(method.expression) : undefined;
   return table !== undefined && isMember(table) && unwrapped(table.expression) === root;
+}
+
+/**
+ * Whether `node` calls a method of what `table` names, a table of the database a name of its own
+ * holds (`tableNames`) — `todos.delete(id)` of `const todos = db.todos` — writing through it, as
+ * `callsTable` reads a call through the handle.
+ */
+export function callsHeldTable(node: Node, table: Identifier): boolean {
+  if (!isCallExpression(node)) {
+    return false;
+  }
+  const method = unwrapped(node.expression);
+  return isMember(method) && unwrapped(method.expression) === table;
+}
+
+/**
+ * Whether `value` is a table of the database, a member of it by its name — `db.todos`, as written or
+ * wrapped — of a name the file holds the handle by (`handles`).
+ */
+function isTableOf(value: Expression, handles: ReadonlySet<string>): boolean {
+  const held = unwrapped(value);
+  const root = isMember(held) ? unwrapped(held.expression) : undefined;
+  return root !== undefined && isIdentifier(root) && handles.has(root.text);
+}
+
+/**
+ * The names of `sourceFile`'s top level that hold a table of the database, of a name the file holds
+ * the handle by (`handles`): each `const` of a member of it by its name, `todos` of `const todos =
+ * db.todos`, which no write assigns anew.
+ */
+function heldTables(sourceFile: SourceFile, handles: ReadonlySet<string>): ReadonlySet<string> {
+  const constants = sourceFile.statements.flatMap((statement) => {
+    return isVariableStatement(statement) && isConstant(statement, sourceFile)
+      ? statement.declarationList.declarations
+      : [];
+  });
+  return new Set(
+    constants.flatMap(({ initializer, name }) => {
+      return initializer !== undefined && isIdentifier(name) && isTableOf(initializer, handles)
+        ? [name.text]
+        : [];
+    }),
+  );
+}
+
+/** What `tableNames` reads a file and the modules it imports by. */
+export interface TableReading {
+  /** The names a file holds the handle by (`databaseNames`). */
+  readonly handlesOf: (sourceFile: SourceFile) => ReadonlySet<string>;
+  /** The parse of the module of the application's a specifier of `from`'s names; none of another. */
+  readonly moduleOf: (specifier: string, from: string) => SourceFile | undefined;
+}
+
+/** Whether `sourceFile` exports one of the tables its top level holds (`heldTables`) as `exported`. */
+function exportsTable(sourceFile: SourceFile, exported: string, reading: TableReading): boolean {
+  const tables = heldTables(sourceFile, reading.handlesOf(sourceFile));
+  return sourceFile.statements.some((statement) =>
+    ownName(statement, exported).some((local) => tables.has(local)),
+  );
+}
+
+/**
+ * Each name `statement`, an import of values, binds, with the export it is of: `todos` of
+ * `{ todos }`, `t` of `{ todos as t }`, and the default's — none of a namespace, nor of a type.
+ */
+function importedPairs(statement: ImportDeclaration): readonly (readonly [string, string])[] {
+  const clause = statement.importClause;
+  if (clause === undefined || clause.phaseModifier === SyntaxKind.TypeKeyword) {
+    return [];
+  }
+  const named = clause.namedBindings;
+  const pairs: (readonly [string, string])[] =
+    clause.name === undefined ? [] : [[clause.name.text, 'default']];
+  if (named !== undefined && !isNamespaceImport(named)) {
+    for (const each of named.elements) {
+      if (!each.isTypeOnly) {
+        pairs.push([each.name.text, (each.propertyName ?? each.name).text]);
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * The names `statement`, an import of `from`'s, binds a table of the database by, of the module it
+ * imports, which declares and exports it so (`exportsTable`).
+ */
+function importedTables(
+  statement: Statement,
+  from: string,
+  reading: TableReading,
+): readonly string[] {
+  const imported =
+    isImportDeclaration(statement) && isStringLiteral(statement.moduleSpecifier)
+      ? reading.moduleOf(statement.moduleSpecifier.text, from)
+      : undefined;
+  if (imported === undefined || !isImportDeclaration(statement)) {
+    return [];
+  }
+  return importedPairs(statement).flatMap(([local, exported]) =>
+    exportsTable(imported, exported, reading) ? [local] : [],
+  );
+}
+
+/**
+ * The names `sourceFile` holds a table of the application's database by, whose methods it writes
+ * through as it does through the handle's (`callsHeldTable`): each `const` of its top level that
+ * holds one (`heldTables`), and each name it imports one by of a module of the application's that
+ * declares and exports it so — `todos` of `import { todos } from '@/boards'`, of `export const
+ * todos = db.todos` there — but none of a namespace, nor of a module that exports one again.
+ */
+export function tableNames(sourceFile: SourceFile, reading: TableReading): ReadonlySet<string> {
+  const names = new Set(heldTables(sourceFile, reading.handlesOf(sourceFile)));
+  for (const statement of sourceFile.statements) {
+    for (const each of importedTables(statement, sourceFile.fileName, reading)) {
+      names.add(each);
+    }
+  }
+  return names;
+}
+
+/**
+ * Whether `node` calls a method of what `receiver` is, by its name or by text in brackets: `delete`
+ * of `db.todos` in `db.todos.delete(id)`.
+ */
+export function callsMethodOf(node: Node, receiver: Expression): boolean {
+  if (!isCallExpression(node)) {
+    return false;
+  }
+  const method = unwrapped(node.expression);
+  return isMember(method) && unwrapped(method.expression) === unwrapped(receiver);
 }
 
 /** What a file's use of the application's database is read with. */

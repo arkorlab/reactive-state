@@ -26,7 +26,7 @@ import { framedNativeArguments } from './framed-native-arguments.ts';
 import { framedParamMethodText } from './framed-param-methods.ts';
 import { framedRequestBodyText } from './framed-request-body-text.ts';
 import { framedResponseStatusText } from './framed-response-status.ts';
-import { framedSearchParamsText } from './framed-search-params-text.ts';
+import { framedSearchParamsInputs, framedSearchParamsText } from './framed-search-params-text.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { framedConsumedArguments } from './framed-text-arguments.ts';
 import { framedUrlSetterText } from './framed-url-setters.ts';
@@ -38,6 +38,7 @@ const RESPONSE_CONSTRUCTORS = new Set(['Response']);
 const URL_PARSERS = new Set(['URL.parse']);
 const URL_CONSTRUCTORS = new Set(['URL']);
 const EVENT_CONSTRUCTORS = new Set(['CustomEvent', 'Event']);
+const TEXT_CONSTRUCTORS = new Set(['CustomEvent', 'Event', 'Headers', 'URL', 'URLSearchParams']);
 const ENCODER_METHODS = new Set(['encode', 'encodeInto']);
 
 interface ConvertedWords {
@@ -58,17 +59,27 @@ export function framedPlatformText(
   if (framedBlobParts(node, words)) return true;
   if (framedConstructorInitText(node, words)) return true;
   if (framedResponseStatusText(node, words)) return true;
-  const response = framedNativeArguments(node, RESPONSE_CONSTRUCTORS, true);
-  if (response?.constructed === true)
-    return response.args === undefined
-      ? response.applied !== undefined && arrayError(response.applied, words, node)
-      : convertedArgument(node, response.args, words);
+  const response = responseText(node, words);
+  if (response !== undefined) return response;
   if (isNewExpression(node)) return constructedText(node, words);
+  if (reflectedConstruction(node, words)) return true;
   if (framedNativeConstructor(node.expression, TEXT_FUNCTIONS))
     return convertedArgument(node, node.arguments, words);
   const inputs = framedBorrowedInputs(node, TEXT_FUNCTIONS);
   if (inputs !== undefined) return borrowedTextWords(node, inputs, words);
   return platformMethodText(node, words);
+}
+
+/** A recognized Response construction retains its result, including a negative conversion proof. */
+function responseText(
+  node: CallExpression | NewExpression,
+  words: ConvertedWords,
+): boolean | undefined {
+  const response = framedNativeArguments(node, RESPONSE_CONSTRUCTORS, true);
+  if (response?.constructed !== true) return undefined;
+  return response.args === undefined
+    ? response.applied !== undefined && arrayError(response.applied, words, node)
+    : convertedArgument(node, response.args, words);
 }
 
 /** Native constructions retain their existing constructor-specific consumed inputs. */
@@ -106,6 +117,19 @@ function urlParseText(node: CallExpression, words: ConvertedWords): boolean {
     framedNativeConstructor(member.expression, URL_CONSTRUCTORS) &&
     convertedArgument(node, node.arguments, words, 2)
   );
+}
+
+/** A native Reflect.construct retains the target's consumed slots without changing call syntax. */
+function reflectedConstruction(call: CallExpression, words: ConvertedWords): boolean {
+  const selected = framedNativeArguments(call, TEXT_CONSTRUCTORS);
+  if (selected?.constructed !== true) return false;
+  const { args, applied, target } = selected;
+  if (args === undefined) return applied !== undefined && arrayError(applied, words, call);
+  if (framedNativeConstructor(target, URL_CONSTRUCTORS))
+    return convertedArgument(call, args, words, 2);
+  if (framedNativeConstructor(target, EVENT_CONSTRUCTORS))
+    return convertedArgument(call, args, words);
+  return framedSearchParamsInputs(call, args, words);
 }
 
 /** Native encoder receiver and borrowed-method proofs retain their existing conversion. */

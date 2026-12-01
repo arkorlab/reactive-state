@@ -78,7 +78,9 @@ export interface AuthorityClient {
   /**
    * A root and every reactive component it renders, evaluated at one revision: the tree, and the
    * frame it was rendered at. A session that may not see the root is answered with the root's
-   * status and an empty tree, and a frame to follow it with all the same.
+   * status and an empty tree, and a frame to follow it with all the same. Asked to defer
+   * (`defer`), it may answer without the parts the session's render inside a `<Suspense>` is not
+   * ready with, which come after the answer on the same call (`RenderResult.parts`).
    */
   render: (session: SessionId, root: RootRequest, caller?: Caller) => Promise<Result<RenderResult>>;
   /**
@@ -130,3 +132,33 @@ export interface AuthorityClient {
    */
   sharedEvents: (view: string, head?: true) => Promise<Result<ReadableStream<Uint8Array>>>;
 }
+
+/**
+ * A render as it crosses the Durable Object's RPC, which carries no promise: the parts it deferred
+ * on a stream of their own (`partsStream`), one line of JSON, which the binding client reads into
+ * `RenderResult.parts`.
+ */
+export type RenderWire = Omit<RenderResult, 'parts'> & {
+  readonly partsStream?: ReadableStream<Uint8Array>;
+};
+
+/** An answer holding a render, as it crosses the RPC: its render as `RenderWire`. */
+type Wired<Answer> = Answer extends { readonly result: RenderResult }
+  ? Omit<Answer, 'result'> & { readonly result: RenderWire }
+  : never;
+
+/** A route's render as it crosses the RPC (`SharedRenderAnswer`). */
+export type SharedRenderWire = Wired<SharedRenderAnswer>;
+
+/**
+ * The Durable Object's RPC methods: the contract's own — a call is the method called on its stub —
+ * but for the renders, whose parts come on a stream (`RenderWire`).
+ */
+export type AuthorityRpc = Omit<AuthorityClient, 'render' | 'renderShared'> & {
+  render: (session: SessionId, root: RootRequest, caller?: Caller) => Promise<Result<RenderWire>>;
+  renderShared: (
+    session: SessionId,
+    request: SharedRenderRequest,
+    caller?: Caller,
+  ) => Promise<Result<SharedRenderWire>>;
+};
