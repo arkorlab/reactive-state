@@ -16,7 +16,7 @@ const scope: Scope = { facts: [], occurrences: [], parent: undefined };
 
 /** A source of `table`, of the terms given. */
 function sourceOf(table: string, terms: readonly Term[]): TableSource {
-  const occurrence: Occurrence = { alias: table, scope, table };
+  const occurrence: Occurrence = { alias: table, main: false, scope, table };
   return { columns: new Map(), occurrence, table, terms };
 }
 

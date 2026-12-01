@@ -22,14 +22,16 @@ import { verifySubscription } from './bindings.ts';
 import { Committer } from './commits.ts';
 import { Database } from './database.ts';
 import { Diagnostics } from './diagnostics.ts';
+import { held, reporterOf } from './error-hook.ts';
 import { assertId, refusal } from './errors.ts';
 import { timeoutOf } from './evaluation.ts';
-import { externalTailOf, readAfterOperation } from './external-engine.ts';
+import { afterOperation, externalTailOf } from './external-engine.ts';
 import { type ExternalTail, pollIntervalOf } from './external-tail.ts';
 import { storesOf } from './external.ts';
 import { writeField } from './fields.ts';
 import { frameOf } from './frames.ts';
 import { Memo } from './memo.ts';
+import { emptyMetrics } from './metrics.ts';
 import type {
   AuthorityEngineOptions,
   CommitListener,
@@ -53,6 +55,7 @@ import type { SiteFetch } from './shared-generate.ts';
 import { gateRequestOf, sharedRequestOf } from './shared-requests.ts';
 import { SharedStore } from './shared-store.ts';
 import { type SharedFollowing, SharedViews } from './shared-views.ts';
+import { StreamAdmission } from './stream-admission.ts';
 import { Tables } from './tables.ts';
 import { type Root, statusView, viewOf } from './views.ts';
 
@@ -76,6 +79,8 @@ const BOOT_BYTES = 32;
 
 // Before the authority’s caller loads its application modules.
 watchUntracked();
+
+const compare = (a: string, b: string): number => a.localeCompare(b);
 
 function buildMismatch(): Error {
   return refusal(HTTP_CONFLICT, BUILD_MISMATCH, 'The application was updated. Reload the page.');
@@ -115,33 +120,9 @@ export class AuthorityEngine {
   readonly #secret: string;
   readonly #public: PublicViews;
   readonly #listeners = new Set<CommitListener>();
-  readonly #metrics: Metrics = {
-    appReads: 0,
-    artifactBytes: 0,
-    artifactReads: 0,
-    artifactRenders: 0,
-    cacheHits: 0,
-    commits: 0,
-    deduplicated: 0,
-    evaluations: 0,
-    gateLookups: 0,
-    gateWaits: 0,
-    generationFailures: 0,
-    generations: 0,
-    guardEvaluations: 0,
-    invalidations: 0,
-    memoEvictions: 0,
-    memoHits: 0,
-    middlewareReads: 0,
-    nextRenders: 0,
-    operationRuns: 0,
-    queryEvaluations: 0,
-    renderQueries: 0,
-    renders: 0,
-    sharedEvaluations: 0,
-    siteRenders: 0,
-    updaterRuns: 0,
-  };
+  /** The event streams held open, by session: where a stream is admitted before it renders. */
+  readonly #streams = new StreamAdmission();
+  readonly #metrics: Metrics = emptyMetrics();
   readonly #evaluatedBy = new Map<string, number>();
   readonly #diagnostics: Diagnostics;
   readonly #core: Core;
@@ -166,7 +147,7 @@ export class AuthorityEngine {
     this.#registry = registryOf(options);
     const routes = routeRegistryOf(options, this.#registry);
     this.#definition = definitionOf(options.database);
-    const stores = storesOf(this.#definition, options.stores);
+    const stores = storesOf(this.#definition);
     this.#external = stores.size > 0;
     const externalPollMs = pollIntervalOf(options.externalPollMs);
     this.#publishes = publishes(this.#definition);
@@ -179,7 +160,7 @@ export class AuthorityEngine {
     this.#sessions = new Sessions(this.#db, this.#clock, options.sessions);
     seedDatabase(this.#db, this.#definition, this.#clock);
     this.#secret = this.#db.bindingSecret();
-    this.#tables = new Tables(this.#db, this.#definition, stores);
+    this.#tables = new Tables(this.#db, this.#definition);
     this.#public = new PublicViews(this.#db, this.#tables, this.#definition, this.#metrics);
     this.#core = {
       boot: randomBytes(BOOT_BYTES).toString('base64url'),
@@ -192,6 +173,7 @@ export class AuthorityEngine {
       memo: this.#memo,
       metrics: this.#metrics,
       registry: this.#registry,
+      report: reporterOf(options.onError),
       routes,
       secret: this.#secret,
       current: (session) => {
@@ -226,6 +208,7 @@ export class AuthorityEngine {
       memo: this.#memo,
       metrics: this.#metrics,
       publicViews: this.#public,
+      report: this.#core.report,
       sessions: this.#sessions,
       shared: this.#shared,
       tables: this.#tables,
@@ -235,6 +218,7 @@ export class AuthorityEngine {
       everyMs: externalPollMs,
       host: options.externalHost,
       readTimeoutMs: timeoutMs,
+      report: this.#core.report,
       // What a store's log says changed is announced as a commit is, and writes none of its records.
       ingest: async (rows) => {
         await this.#run(() => {
@@ -268,15 +252,11 @@ export class AuthorityEngine {
   }
 
   #session(id: unknown): Session {
-    const session = this.#sessionOrNone(id);
+    const session = this.#sessions.resolve(id);
     if (session === undefined) {
       throw signInFirst();
     }
     return session;
-  }
-
-  #sessionOrNone(id: unknown): Session | undefined {
-    return this.#sessions.resolve(id);
   }
 
   /**
@@ -315,10 +295,7 @@ export class AuthorityEngine {
     const operations = new Map<string, readonly string[]>();
     for (const [module, exports] of this.#registry.operations) {
       const names = Object.keys(exports).filter((name) => typeof exports[name] === 'function');
-      operations.set(
-        module,
-        names.toSorted((a, b) => a.localeCompare(b)),
-      );
+      operations.set(module, names.toSorted(compare));
     }
     return operations;
   }
@@ -329,6 +306,19 @@ export class AuthorityEngine {
     return () => {
       this.#listeners.delete(listener);
     };
+  }
+
+  /**
+   * Takes a place for an event stream of the session, before the stream renders or listens: the
+   * function answered gives the place back, once, when the stream ends however it ends. Refused
+   * with 429 `TOO_MANY_STREAMS` where the session, its user, or the authority holds as many as it
+   * may. Only an asserted session is counted by its user, whom the application's server vouches
+   * for: a demo session's is whichever of the demo's users its visitor chose.
+   */
+  admitStream(sessionId: unknown): () => void {
+    const session = this.#session(sessionId);
+    const user = session.key === undefined ? undefined : session.userId;
+    return this.#streams.admit(session.key ?? session.id, user);
   }
 
   revision(): number {
@@ -395,7 +385,7 @@ export class AuthorityEngine {
     }
     const { component, props } = root;
     return this.#run(async () => {
-      const session = this.#sessionOrNone(sessionId);
+      const session = this.#sessions.resolve(sessionId);
       const view =
         session === undefined
           ? statusView(this.#core, 'unauthenticated')
@@ -419,7 +409,7 @@ export class AuthorityEngine {
     if (shared.build !== this.#registry.buildId) {
       throw buildMismatch();
     }
-    return this.#run(() => this.#shared.render(shared, this.#sessionOrNone(sessionId)));
+    return this.#run(() => this.#shared.render(shared, this.#sessions.resolve(sessionId)));
   }
 
   /** A route's gate's answer to a request for its page (`GateRequest`). */
@@ -435,7 +425,9 @@ export class AuthorityEngine {
    */
   async guardRoute(sessionId: unknown, request: unknown): Promise<GuardAnswer> {
     const routed = guardedRouteOf(this.#core, guardRequestOf(request));
-    return this.#run(async () => routeGuards(this.#core, this.#sessionOrNone(sessionId), routed));
+    return this.#run(async () =>
+      routeGuards(this.#core, this.#sessions.resolve(sessionId), routed),
+    );
   }
 
   /**
@@ -503,14 +495,14 @@ export class AuthorityEngine {
     const toRow = (): void => {
       target.row = true;
     };
+    // Its faults are told once the wait below is over: a fault's answer is the error itself.
+    const told = held(this.#core);
     try {
-      return await this.#run(async () => writeField(this.#core, sessionId, operation, toRow));
+      return await this.#run(async () => writeField(told.core, sessionId, operation, toRow));
     } finally {
       // The application's triggers logged the row: what read it by other keys than its condition
       // names follows the log, whose read waits for the queue this write held.
-      if (target.row) {
-        await readAfterOperation(this.#tail);
-      }
+      await afterOperation(this.#tail, target.row, told.flush);
     }
   }
 
@@ -537,16 +529,17 @@ export class AuthorityEngine {
       return (operation as (...args: readonly unknown[]) => unknown)(...args);
     };
     let receipt: OperationReceipt | undefined;
+    // Its faults are told once the wait below is over: a fault's answer is the error itself.
+    const told = held(this.#core);
     try {
-      receipt = await this.#run(async () => runOperation(this.#core, sessionId, call, running));
+      receipt = await this.#run(async () => runOperation(told.core, sessionId, call, running));
       return receipt;
     } finally {
       // An answer again by its id reads it too: the first may not have read it yet, or was lost.
-      if ((code.ran || receipt?.deduplicated === true) && this.#external) {
-        // The operation may have written an external table by the application's own SQL, though
-        // it failed after: the page its answer renders again reads after the log told of it.
-        await readAfterOperation(this.#tail);
-      }
+      // The operation may have written an external table by the application's own SQL, though it
+      // failed after: the page its answer renders again reads after the log told of it.
+      const read = code.ran || receipt?.deduplicated === true;
+      await afterOperation(this.#tail, read && this.#external, told.flush);
     }
   }
 

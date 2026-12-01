@@ -3,7 +3,10 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 import type { SiteShape } from '../routing.ts';
+import { type DatabaseHost, takeHost } from './database-host.ts';
 import { diagnosticsEveryOf } from './diagnostics.ts';
+import { type FaultOptions, type Report, reporterOf } from './error-hook.ts';
+import { describeThrown } from './errors.ts';
 import { type AuthorityServer, createAuthorityServer } from './http.ts';
 import type { Application, ExternalOptions } from './model.ts';
 import { Engine } from './node-engine.ts';
@@ -11,12 +14,14 @@ import type { SiteFetch } from './shared-generate.ts';
 
 /** The bytes of a fresh internal token. */
 const TOKEN_BYTES = 32;
+/** How often a database that holds its own connections has its change log pruned. */
+const PRUNE_EVERY_MS = 600_000;
 
 /**
  * What the authority is started with: what a compile wrote for it (`<out>/authority.mts` exports
  * `buildId`, `programs`, `operations` and `database`), and where and how it serves.
  */
-export interface AuthorityOptions extends Application, ExternalOptions {
+export interface AuthorityOptions extends Application, ExternalOptions, FaultOptions {
   /** Where the database is kept (`app.sqlite`); in memory when not given. */
   readonly stateDir?: string;
   /** 0, or nothing, picks a free port. */
@@ -55,7 +60,103 @@ function siteFetch(origin: string): SiteFetch {
   };
 }
 
-/** Starts an authority on a loopback address, with a database of its own and an internal token. */
+/**
+ * What an authority's own work of its database comes to where it fails: no render waits on it.
+ * `told` says the work reports its own failure to the hook (the tail's `poke` does), which is then
+ * not told again here, though the log stays where there is no hook.
+ */
+function logged(what: string, work: Promise<unknown>, report: Report, told = false): void {
+  void work.catch((error: unknown) => {
+    report(error, { kind: 'log' }, `${what} failed: ${describeThrown(error)}`, told);
+  });
+}
+
+/**
+ * Follows the database of `host`, once the engine is made: each change it is told of has the log
+ * read then rather than at the next interval, and the log is pruned. Answers what ends the pruning.
+ */
+async function following(
+  host: DatabaseHost,
+  poke: () => Promise<unknown>,
+  report: Report,
+): Promise<() => void> {
+  await host.listen(() => {
+    logged('Reading the change log', poke(), report, true);
+  });
+  const pruning = setInterval(() => {
+    logged('Pruning the change log', host.prune(), report);
+  }, PRUNE_EVERY_MS);
+  pruning.unref();
+  return () => {
+    clearInterval(pruning);
+  };
+}
+
+/** The engine and the server of `options`, following the database of `host`, where it has one. */
+async function started(
+  options: AuthorityOptions,
+  token: string,
+  filename: string | undefined,
+  host: DatabaseHost | undefined,
+): Promise<Authority> {
+  const { buildId, clock, database, middleware, operations, port, programs, routes } = options;
+  const { externalPollMs, onError, sessions, shareViews, testMode, timeoutMs } = options;
+  const engine = new Engine({
+    database,
+    programs,
+    ...(operations !== undefined && { operations }),
+    ...(routes !== undefined && { routes }),
+    ...(middleware !== undefined && { middleware }),
+    ...(shareViews !== undefined && { shareViews }),
+    sessions,
+    diagnosticsEveryMs: diagnosticsEveryOf(process.env['REACTIVE_DIAGNOSTICS']),
+    externalPollMs,
+    ...(buildId !== undefined && { buildId }),
+    ...(filename !== undefined && { filename }),
+    ...(clock !== undefined && { clock }),
+    ...(timeoutMs !== undefined && { timeoutMs }),
+    ...(onError !== undefined && { onError }),
+  });
+  let unfollow: (() => void) | undefined;
+  try {
+    unfollow =
+      host === undefined
+        ? undefined
+        : await following(host, () => engine.poke(), reporterOf(onError));
+    const server = await createAuthorityServer({
+      engine,
+      internalToken: token,
+      ...(port !== undefined && { port }),
+      ...(testMode !== undefined && { testMode }),
+    });
+    const stop = async (): Promise<void> => {
+      unfollow?.();
+      await server.close();
+      await host?.close();
+    };
+    let closing: Promise<void> | undefined;
+    return {
+      ...server,
+      close: async () => {
+        closing ??= stop();
+        await closing;
+      },
+      site: (origin, shape) => {
+        engine.site(origin === undefined ? undefined : siteFetch(origin), shape);
+      },
+      token,
+    };
+  } catch (error) {
+    unfollow?.();
+    await engine.close();
+    throw error;
+  }
+}
+
+/**
+ * Starts an authority on a loopback address, with a database of its own and an internal token. A
+ * database that holds its own connections (`DatabaseHost`) is opened with it, and closed with it.
+ */
 export async function startAuthority(options: AuthorityOptions): Promise<Authority> {
   // An empty token would be refused by every internal request — as an unset variable passed on
   // would make one — while the authority looked started.
@@ -68,40 +169,13 @@ export async function startAuthority(options: AuthorityOptions): Promise<Authori
     mkdirSync(options.stateDir, { mode: 0o700, recursive: true });
     filename = path.join(options.stateDir, 'app.sqlite');
   }
-  const { buildId, clock, database, middleware, operations, port, programs, routes } = options;
-  const { externalPollMs, sessions, shareViews, stores, testMode, timeoutMs } = options;
-  const engine = new Engine({
-    database,
-    programs,
-    ...(operations !== undefined && { operations }),
-    ...(routes !== undefined && { routes }),
-    ...(middleware !== undefined && { middleware }),
-    ...(shareViews !== undefined && { shareViews }),
-    sessions,
-    diagnosticsEveryMs: diagnosticsEveryOf(process.env['REACTIVE_DIAGNOSTICS']),
-    externalPollMs,
-    stores,
-    ...(buildId !== undefined && { buildId }),
-    ...(filename !== undefined && { filename }),
-    ...(clock !== undefined && { clock }),
-    ...(timeoutMs !== undefined && { timeoutMs }),
-  });
+  const host = takeHost(options.database);
+  if (host === undefined) return started(options, token, filename, host);
   try {
-    const server = await createAuthorityServer({
-      engine,
-      internalToken: token,
-      ...(port !== undefined && { port }),
-      ...(testMode !== undefined && { testMode }),
-    });
-    return {
-      ...server,
-      site: (origin, shape) => {
-        engine.site(origin === undefined ? undefined : siteFetch(origin), shape);
-      },
-      token,
-    };
+    await host.open();
+    return await started(options, token, filename, host);
   } catch (error) {
-    await engine.close();
+    await host.close();
     throw error;
   }
 }

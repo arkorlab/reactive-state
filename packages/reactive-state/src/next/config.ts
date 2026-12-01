@@ -8,6 +8,7 @@ import { type CacheLifeConfig, cacheLifeProfiles } from '../compiler/cache-life.
 import { prefetchOf } from '../compiler/emit-host.ts';
 import { ReactiveCompileError } from '../compiler/errors.ts';
 import { PAGE_EXTENSIONS } from '../compiler/page-extensions.ts';
+import type { ProjectOptions } from './compile-on-build.ts';
 
 /**
  * How an application connects reactive state to Next.js. A page imports a component's source —
@@ -40,11 +41,29 @@ export interface ReactiveStateOptions {
    */
   readonly session?: string;
   /**
+   * The module and the export that applies the change of the application's own session a server
+   * operation asks for with `changeSession` (`SessionChange` of `./next`): `<specifier>#<export>`.
+   * It runs on the application's server, after the operation succeeded and before its page renders
+   * again. Unless said, a change is logged and left unapplied.
+   */
+  readonly sessionChange?: string;
+  /**
    * The private cache each root the request alone renders is rendered inside, for a link's prefetch
    * to carry it: a `cacheLife` profile of the config, or `<stale>/<revalidate>/<expire>` in seconds.
    * Unless said, no root is cached.
    */
   readonly prefetch?: string;
+  /**
+   * Where the roots a prefetch carries are kept: `'private'`, by the browser alone, unless said; or
+   * `'remote'`, by the deployment's cache too — keyed by the reader's session, for a reload, a new
+   * tab or a prefetch to be answered from the cache — of an application that names its
+   * `prefetch` and its own `session`. A miss waits for the cache lookup before the authority renders.
+   * For access-controlled roots, expire the affected user's kept renders on every access change
+   * (`expireKeptRootsOfUser` of `./next`). Use private caching where
+   * the application cannot invalidate them at once. A root of a persistent state, or of a route,
+   * stays private.
+   */
+  readonly prefetchCache?: 'private' | 'remote';
   /**
    * `false` turns sharing off: the compile shares no route's view, and every root renders for its
    * own session. Unless said, it shares what it shows renders alike for every visitor.
@@ -59,7 +78,9 @@ export interface LoaderOptions {
   readonly out: string;
   readonly database?: string;
   readonly session?: string;
+  readonly sessionChange?: string;
   readonly prefetch?: string;
+  readonly prefetchCache?: string;
   /** `off` where the application turned sharing off (`share: false`). */
   readonly share?: 'off';
   readonly [key: string]: string;
@@ -88,14 +109,16 @@ export const INSTANT_LOADER = fileURLToPath(new URL('loader-instant.cjs', import
 
 /** The loader's options for `options`, the application's root resolved. */
 export function loaderOptions(options: ReactiveStateOptions = {}): LoaderOptions {
-  const { database, prefetch, session } = options;
+  const { database, prefetch, prefetchCache, session, sessionChange } = options;
   return {
     out: options.out ?? '.reactive',
     root: path.resolve(options.root ?? process.cwd()),
     src: options.src ?? 'src',
     ...(database !== undefined && { database }),
     ...(session !== undefined && { session }),
+    ...(sessionChange !== undefined && { sessionChange }),
     ...(prefetch !== undefined && { prefetch }),
+    ...(prefetchCache !== undefined && { prefetchCache }),
     ...(options.share === false && { share: 'off' as const }),
   };
 }
@@ -126,14 +149,17 @@ function isLoaderOptions(value: unknown): value is LoaderOptions {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { database, out, prefetch, root, session, share, src } = value as Partial<
+  const { database, out, root, share, src } = value as Partial<Record<string, unknown>>;
+  const { prefetch, prefetchCache, session, sessionChange } = value as Partial<
     Record<string, unknown>
   >;
   return (
     typeof out === 'string' &&
     typeof root === 'string' &&
     typeof src === 'string' &&
-    [database, prefetch, session].every((each) => each === undefined || typeof each === 'string') &&
+    [database, prefetch, prefetchCache, session, sessionChange].every(
+      (each) => each === undefined || typeof each === 'string',
+    ) &&
     (share === undefined || share === 'off')
   );
 }
@@ -167,6 +193,23 @@ export function loaderOptionsOf(collection: RuleCollection): LoaderOptions | und
     }
   }
   return undefined;
+}
+
+/** What the compile is given of `loader`, the options of this package's rule. */
+export function projectOfLoader(loader: LoaderOptions): ProjectOptions {
+  const { database, out, root, share, src } = loader;
+  const { prefetch, prefetchCache, session, sessionChange } = loader;
+  return {
+    out,
+    projectDir: root,
+    src,
+    ...(database !== undefined && { database }),
+    ...(session !== undefined && { session }),
+    ...(sessionChange !== undefined && { sessionChange }),
+    ...(prefetch !== undefined && { prefetch }),
+    ...(prefetchCache !== undefined && { prefetchCache }),
+    ...(share === 'off' && { share: false }),
+  };
 }
 
 /** `packages` with this package among them, once. */

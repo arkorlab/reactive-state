@@ -1,4 +1,5 @@
-import { tableReads } from '../server/context.ts';
+import { inThisContext, tableReads, usedConnection } from '../server/context.ts';
+import type { Connection } from './client-plans.ts';
 
 /** What `result` settles to, the receiver's facade where it settles to the receiver. */
 async function settledReceiver(
@@ -14,6 +15,119 @@ async function settledReceiver(
 export function retainedReceiver(result: unknown, receiver: unknown, facade: unknown): unknown {
   if (result === receiver) return facade;
   return result instanceof Promise ? settledReceiver(result, receiver, facade) : result;
+}
+
+/** What `first` and `rest`, as `query` was called, say of a callback, or of an object's own. */
+export function callbackOf(first: unknown, rest: readonly unknown[]): unknown {
+  const beside = rest.find((each) => typeof each === 'function');
+  if (beside !== undefined || typeof first !== 'object' || first === null) return beside;
+  return Reflect.get(first, 'callback');
+}
+
+/** Whether `first` is a submittable (`pg`'s `Query`), which answers by its own events. */
+function submittable(
+  first: unknown,
+): first is { once: (...args: unknown[]) => unknown; constructor: unknown } {
+  return (
+    typeof first === 'object' &&
+    first !== null &&
+    typeof Reflect.get(first, 'submit') === 'function' &&
+    typeof Reflect.get(first, 'once') === 'function'
+  );
+}
+
+/**
+ * `callback`, wrapped to call `over` first and then run as it was: its receiver, arguments, answer.
+ * It runs in the context it was wrapped in, the operation's: `pg` calls it from its connection's
+ * socket, whose context is that of the run that opened the connection, not of this one.
+ */
+function calling(callback: unknown, over: () => void): (...answer: unknown[]) => unknown {
+  return inThisContext(function calls(this: unknown, ...answer: unknown[]): unknown {
+    over();
+    return Reflect.apply(callback as (...all: unknown[]) => unknown, this, answer);
+  });
+}
+
+/**
+ * `args` of a `query` call with the callback it names — beside the text, or an object's own —
+ * wrapped once to call `over` just before it runs; the call's arguments as they are where it names
+ * none. A submittable's `end`, or its error as the emitter's monitor sees it, calls `over` instead,
+ * whichever comes first.
+ */
+function overAtAnswer(args: readonly unknown[], over: () => void): readonly unknown[] | undefined {
+  const [first, ...rest] = args;
+  if (submittable(first)) {
+    // First among the `end` listeners, the application's own, registered before this call, too.
+    const prepend: unknown = Reflect.get(first, 'prependOnceListener');
+    if (typeof prepend === 'function') Reflect.apply(prepend, first, ['end', over]);
+    else first.once('end', over);
+    // A statement with a callback of its own answers it, and on an error emits no `end`: pg reads
+    // `callback` as it answers, so a wrapper in its place runs first, as the callback would.
+    const own: unknown = Reflect.get(first, 'callback');
+    let sent = args;
+    if (typeof own === 'function') {
+      Reflect.set(first, 'callback', calling(own, over));
+    } else if (rest.some((each) => typeof each === 'function')) {
+      sent = [
+        first,
+        ...rest.map((each) => (typeof each === 'function' ? calling(each, over) : each)),
+      ];
+    }
+    // An `'error'` listener of ours would count as the application's handler, and swallow an error
+    // nothing else handles: the emitter's error monitor runs beside them and changes nothing. Read
+    // off the emitter's own class, so that no module of `node:events` is imported here; where it
+    // names none, the end alone releases the statement.
+    const emitter: unknown = first.constructor;
+    const monitor: unknown =
+      typeof emitter === 'function' ? Reflect.get(emitter, 'errorMonitor') : undefined;
+    if (typeof monitor === 'symbol') first.once(monitor, over);
+    return sent;
+  }
+  const callback = callbackOf(first, rest);
+  if (typeof callback !== 'function') return undefined;
+  const wrapped = inThisContext((...answer: unknown[]): unknown => {
+    over();
+    return Reflect.apply(callback, undefined, answer);
+  });
+  if (rest.includes(callback))
+    return [first, ...rest.map((each) => (each === callback ? wrapped : each))];
+  return [{ ...(first as Record<string, unknown>), callback: wrapped }, ...rest];
+}
+
+/**
+ * `run`, a `query` of the application's own tables the operation under way sends with `args`,
+ * counted as under way until PostgreSQL answers it, in whatever form: a promise settling, a
+ * callback about to run, a submittable ending. Run as it is outside an operation.
+ */
+export function underwayQuery(
+  args: readonly unknown[],
+  run: (sent: readonly unknown[]) => unknown,
+): unknown {
+  const over = usedConnection({}, () => true);
+  if (over === undefined) return run(args);
+  const handed = overAtAnswer(args, over);
+  let answered: unknown;
+  try {
+    answered = run(handed ?? args);
+  } catch (error) {
+    over();
+    throw error;
+  }
+  // One reaction for both outcomes, registered before the caller's: whatever awaits it goes on after.
+  // eslint-disable-next-line unicorn/prefer-then-catch -- a `.catch` would run a tick after a rejection
+  if (answered instanceof Promise) void answered.then(over, over);
+  else if (handed === undefined) over();
+  return answered;
+}
+
+/** A rejection with `reason`, which no one need await: it is no unhandled rejection. */
+export function rejection(reason: unknown): Promise<never> {
+  const settled: Error = reason as Error;
+  const rejected = Promise.reject(settled);
+  void rejected.catch(() => {
+    // Whoever awaits it hears it; one nobody awaits is no fault of the process.
+  });
+  return rejected;
 }
 
 /** The language's own `then`. */
@@ -96,4 +210,65 @@ export function guardedObjects(
     return proxy;
   };
   return wrap;
+}
+
+/**
+ * Whether `descriptor` is of a value the connection fixed and may not write — neither configurable
+ * nor writable — of which a proxy of the connection may answer nothing but the value itself.
+ */
+function isFixed(descriptor: PropertyDescriptor | undefined): boolean {
+  return (
+    descriptor !== undefined &&
+    'value' in descriptor &&
+    descriptor.configurable !== true &&
+    descriptor.writable !== true
+  );
+}
+
+/**
+ * `connection` as a render may hold it: a member `wrapped` answers is that, any other method what
+ * `refused` makes of its name, a fault in a render, and any other value what `valued` makes of it —
+ * but a namespace the connection fixed and may not write, which is answered as it stands.
+ */
+export function facadeOf<C extends Connection>(
+  connection: C,
+  wrapped: Readonly<Record<string, unknown>>,
+  refused: (key: PropertyKey) => unknown,
+  valued: (value: unknown, key: PropertyKey) => unknown,
+): C {
+  const facade: C = new Proxy(connection, {
+    // Read from the connection itself: its getters may read private fields, which a proxy has none of.
+    get: (target, key) => {
+      if (typeof key === 'string' && Object.hasOwn(wrapped, key)) {
+        return wrapped[key];
+      }
+      const value: unknown = Reflect.get(target, key);
+      if (typeof value !== 'function') {
+        // A namespace the connection fixed and may not write is answered as it stands, as by its
+        // descriptor: a proxy may answer nothing else of it, and throws where it does. Its methods
+        // are the connection's own, so, which a render does not refuse.
+        const fixed =
+          typeof value === 'object' &&
+          value !== null &&
+          isFixed(Reflect.getOwnPropertyDescriptor(target, key));
+        return fixed ? value : valued(value, key);
+      }
+      // Any other method, by a name or a symbol: the connection's own outside a render, a fault in
+      // one.
+      return refused(key);
+    },
+    // A member by its descriptor, as by its name: but one the connection fixed and may not write,
+    // of which a proxy may answer nothing else, and an accessor of no getter, which has none to read.
+    getOwnPropertyDescriptor: (target, key) => {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      if (descriptor === undefined) return;
+      const read = (): unknown => Reflect.get(facade, key);
+      if ('value' in descriptor) {
+        return isFixed(descriptor) ? descriptor : { ...descriptor, value: read() };
+      }
+      const open = descriptor.configurable === true && descriptor.get !== undefined;
+      return open ? { ...descriptor, get: read } : descriptor;
+    },
+  });
+  return facade;
 }
