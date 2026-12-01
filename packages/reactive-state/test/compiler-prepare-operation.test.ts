@@ -256,6 +256,39 @@ describe('the preparation of an operation', () => {
     expect(ran.written).not.toContain('as sessionChange }');
   });
 
+  it('checks the same preparation output beside components with the same stem', async () => {
+    const app = await application({
+      'operation-preparation.reactive.tsx': [
+        'export default function Example() {',
+        '  return <p>Preparation fixture</p>;',
+        '}',
+      ].join('\n'),
+    });
+    apps.push(app);
+    const args = [
+      app.src,
+      '--out',
+      app.out,
+      '--app',
+      app.appDir,
+      '--session',
+      '@/session#appSession',
+      '--prepare-operation',
+      '@/session#prepareOperation',
+    ];
+    const first = cli(...args);
+
+    expect([first.error, first.status]).toStrictEqual([undefined, 0]);
+    await expect(
+      readFile(path.join(app.out, 'operation-preparation.root.tsx'), 'utf8'),
+    ).resolves.toContain('export default');
+    await expect(written(app)).resolves.toContain('import("./operation-preparation")');
+
+    const checked = cli(...args, '--check');
+
+    expect([checked.error, checked.status]).toStrictEqual([undefined, 0]);
+  });
+
   it('is refused where it names no export', () => {
     const result = compileApp({
       api,

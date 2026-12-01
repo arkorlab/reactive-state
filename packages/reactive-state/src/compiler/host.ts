@@ -16,7 +16,7 @@ import {
   REQUEST_SESSION,
 } from './emit-host.ts';
 import { ReactiveCompileError } from './errors.ts';
-import { unusedName } from './splice.ts';
+import { byCodeUnits, unusedName } from './splice.ts';
 
 /**
  * What the host's options (`HostOptions`) make of the compile beyond what each output writes of
@@ -69,15 +69,22 @@ export function givenHost(given: {
 /**
  * The host options a compile's digest reads in one list, in the order it has always held them: what
  * the digest says of where the roots a prefetch carries are kept it says beside this list, where
- * said alone, so that a project that says nothing of it digests as it did before.
+ * said alone, so that a project that says nothing of it digests as it did before. A preparation
+ * hook also depends on which sibling module names the compile can use in its output directory.
  */
-export function hostDigest(options: HostInput): readonly (boolean | string | undefined)[] {
+export function hostDigest(
+  options: HostInput,
+  outDir: string,
+): readonly (boolean | string | undefined)[] {
   return [
     options.session,
     options.prefetch,
     options.share,
     options.sessionChange,
     options.prepareOperation,
+    ...(options.prepareOperation === undefined
+      ? []
+      : [...blockedPreparationNames(outDir)].toSorted(byCodeUnits)),
   ];
 }
 
@@ -220,25 +227,44 @@ function refuseOutputTaken(app: AppInput): void {
   }
 }
 
-/** A name for the generated preparation module and its extensionless import. */
-function preparationName(app: AppInput, outDir: string): string {
+/** The names `unusedName` can give the preparation module. */
+const PREPARATION_NAME = /^operation-preparation(?:\$(?:[2-9]|[1-9]\d+))?$/u;
+/** An extensionless path, or what Next resolves an extensionless import to. */
+const PREPARATION_EXTENSIONS: ReadonlySet<string> = new Set([
+  '',
+  '.js',
+  '.json',
+  '.jsx',
+  '.mjs',
+  '.ts',
+  '.tsx',
+  '.wasm',
+]);
+
+/** Which preparation module names already resolve to an output the compile cannot reuse. */
+function blockedPreparationNames(outDir: string): Set<string> {
   let files: readonly string[] = [];
   try {
     files = readdirSync(outDir);
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
-  const modules = [...app.operations, ...app.hooks];
-  return unusedName('operation-preparation', (name) => {
-    if (modules.some(({ id }) => id.toLowerCase() === name)) return true;
-    return files.some((file) => {
-      const folded = file.toLowerCase();
-      if (folded === name) return true;
-      if (!folded.startsWith(`${name}.`)) return false;
-      // Only an earlier compiler output can be reused. Other siblings can shadow this import.
-      return file !== `${name}.ts` || !isGeneratedFile(path.join(outDir, file));
-    });
-  });
+  const blocked = new Set<string>();
+  for (const file of files) {
+    const { ext, name } = path.parse(file.toLowerCase());
+    if (!PREPARATION_NAME.test(name) || !PREPARATION_EXTENSIONS.has(ext)) continue;
+    if (file === `${name}.ts` && isGeneratedFile(path.join(outDir, file))) continue;
+    blocked.add(name);
+  }
+  return blocked;
+}
+
+/** A name for the generated preparation module and its extensionless import. */
+function preparationName(app: AppInput, outDir: string): string {
+  const blocked = blockedPreparationNames(outDir);
+  for (const { id } of app.operations) blocked.add(id.toLowerCase());
+  for (const { id } of app.hooks) blocked.add(id.toLowerCase());
+  return unusedName('operation-preparation', (name) => blocked.has(name));
 }
 
 /**

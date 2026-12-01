@@ -157,6 +157,44 @@ describe('compileProject', () => {
     expect(again).toMatchObject({ changed: false, compiled: false });
   });
 
+  it('moves the preparation bridge when a handwritten module is added beside it', async () => {
+    const dir = application({
+      'src/session.ts': [
+        'export function session() { return null; }',
+        'export function prepareOperation() { return { available: true }; }',
+        '',
+      ].join('\n'),
+    });
+    const options = {
+      prepareOperation: '@/session#prepareOperation',
+      projectDir: dir,
+      session: '@/session#session',
+    };
+    const out = path.join(dir, '.reactive');
+    const requestSession = path.join(out, 'request-session.ts');
+    const sibling = path.join(out, 'operation-preparation.tsx');
+    const handwritten = 'export const title = "Application settings";\n';
+
+    await compileProject(options);
+
+    expect(readFileSync(requestSession, 'utf8')).toContain('import("./operation-preparation")');
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
+
+    writeFileSync(sibling, handwritten, { flag: 'wx' });
+
+    await expect(compileProject(options)).resolves.toMatchObject({ changed: true, compiled: true });
+    expect(readFileSync(requestSession, 'utf8')).toContain('import("./operation-preparation$2")');
+    expect(readFileSync(path.join(out, 'operation-preparation$2.ts'), 'utf8')).toContain(
+      'export { prepareOperation as prepareOperation } from "@/session";',
+    );
+    expect(existsSync(path.join(out, 'operation-preparation.ts'))).toBe(false);
+    expect(readFileSync(sibling, 'utf8')).toBe(handwritten);
+    await expect(compileProject(options)).resolves.toMatchObject({
+      changed: false,
+      compiled: false,
+    });
+  });
+
   it('compiles again where a source changed, inside the components’ directory or out of it', async () => {
     const dir = application();
     await compileProject({ projectDir: dir });
