@@ -16,11 +16,12 @@ import {
   wheresTogether,
 } from './reads.ts';
 import { planSchemaSql } from './schema-read.ts';
-import type { StatementRead } from './scopes.ts';
+import { type StatementRead, statementRead } from './scopes.ts';
 import { keepText, READS_ONLY, sentBy, sentCall, sessionText } from './sent.ts';
 import {
   COLLATED,
   type ColumnTypes,
+  namesVirtualTable,
   type PlanAnswers,
   sourcesOf,
   type TableSource,
@@ -281,27 +282,33 @@ class SqlitePlans {
   /** The plan of `sql` of its batch's `answers`. */
   #planned(sql: string, text: StatementText, answers: readonly unknown[]): Plan {
     const { conditions, named, scoped } = text;
-    const schema = schemaOf(answers[1]);
-    const read = bytecodeReads(instructionsOf(answers[0]), schema);
+    const catalog = schemaOf(answers[1]);
+    const read = bytecodeReads(instructionsOf(answers[0]), catalog.main);
     if (read.kind === 'writes') throw writes(sql);
     if (read.kind === 'unread') return this.#unplanned(sql, text);
     // Each b-tree it opens is a followed table's, or a fault; a virtual table its words call not —
     // an FTS table, one inside a view — reads what no plan says.
     const tables = [...read.tables].map((name) => this.#declared(name));
-    const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, scoped);
-    if (read.virtuals > called) return this.#unplanned(sql, text);
+    const sources = read.virtuals === 0 ? scoped : (scoped ?? statementRead(sql, 'catalog'));
+    const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, sources);
+    if (read.virtuals > called || (read.virtuals > 0 && namesVirtualTable(sql, catalog, sources))) {
+      return {
+        ...this.#everyTable(),
+        requestBound: `a statement whose plan may read a virtual table (\`${sql.slice(0, LIMITS.shownText)}\`)`,
+      };
+    }
     const columns = new Map(
       named.map((table, at) => [table, columnTypesOf(answers[at + PLAN_ANSWERS])]),
     );
     if (scoped !== undefined) {
       const { tables: opened, virtuals } = read;
-      return this.#scopedPlan(scoped, { columns, opened, schema, virtuals }, tables);
+      return this.#scopedPlan(scoped, { columns, opened, schema: catalog.main, virtuals }, tables);
     }
     if (conditions === undefined) return { tables };
     const only = this.#followed.byName.get(conditions.table);
     if (only === undefined || tables.some((table) => table !== only)) return { tables };
     const declared = columns.get(conditions.table) ?? new Map<string, string>();
-    const terms = this.#keyTerms(only, conditions.terms, schema, declared);
+    const terms = this.#keyTerms(only, conditions.terms, catalog.main, declared);
     return { keyed: new Map([[only, [{ terms }]]]), tables };
   }
 

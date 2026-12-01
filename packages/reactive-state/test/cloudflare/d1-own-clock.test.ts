@@ -18,10 +18,9 @@ import { authority } from './helpers.ts';
  * A route every visitor shares, whose render reads the application's tables in D1 through its
  * Drizzle, where D1 answers no plan of a statement, run in workerd by an engine over a Durable
  * Object's storage: the client reads its own clock to tell when it asks D1 again, which is no read
- * of the render's — the view is every visitor's still, of statements whose words say they read
- * followed tables alone. One that reads a table nothing follows makes it the request's, and so does
- * a read of the clock by the application's code, as ever. Each test of a follow of its own, whose
- * plans no other test asked.
+ * of the render's. Reads of `main`-qualified followed tables still produce shared views. A read of
+ * a table without a follow, or of the clock by the application's code, makes the view the
+ * request's. Each test uses a follow of its own.
  */
 
 const cards = sqliteTable('clock_cards', { id: text().primaryKey(), title: text().notNull() });
@@ -74,13 +73,21 @@ function refusing(refused: Refused, explained: string[]): D1Database {
  */
 function cardProgram(
   orm: ReturnType<typeof drizzle<typeof schema>>,
-  { also, clocked }: { readonly also: Also; readonly clocked: boolean },
+  {
+    also,
+    clocked,
+    qualified,
+  }: { readonly also: Also; readonly clocked: boolean; readonly qualified: boolean },
 ): ComponentProgram {
   return {
     buildId: BUILD,
     component: COMPONENT,
     evaluate: async (_props: unknown, $: RenderScope) => {
-      const [card] = await orm.select().from(cards).where(eq(cards.id, 'c1'));
+      const [card] = qualified
+        ? await orm.all<{ readonly title: string }>(
+            sql`select "title" from main."clock_cards" where "id" = ${'c1'}`,
+          )
+        : await orm.select().from(cards).where(eq(cards.id, 'c1'));
       const at = clocked ? ` at ${String(Date.now())}` : '';
       const more = also === undefined ? [] : await alsoRead(orm, also);
       const shown = more.map((value) => ` ${value}`).join('');
@@ -101,7 +108,9 @@ async function alsoRead(
   also: 'json' | 'note',
 ): Promise<readonly string[]> {
   if (also === 'note') {
-    const rows = await orm.select({ body: notes.body }).from(notes).where(eq(notes.id, 'n1'));
+    const rows = await orm.all<{ readonly body: string }>(
+      sql`select ${notes.body} from main.${notes} where ${eq(notes.id, 'n1')}`,
+    );
     return rows.map(({ body }) => body);
   }
   const rows = await orm.all<{ readonly v: string }>(
@@ -136,7 +145,7 @@ async function sharedAnswer(
       buildId: BUILD,
       database: followedDb(follow),
       externalPollMs: IDLE_POLL_MS,
-      programs: [cardProgram(orm, { also, clocked })],
+      programs: [cardProgram(orm, { also, clocked, qualified: refused !== 'none' })],
       routes: [ROUTE],
       sql: durableObjectSql(state.storage),
     });
