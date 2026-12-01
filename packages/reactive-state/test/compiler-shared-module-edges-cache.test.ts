@@ -5,7 +5,9 @@ import path from 'node:path';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { GENERATED } from '../src/compiler/app-route.ts';
 import { Modules } from '../src/compiler/modules.ts';
+import { OPERATION_STUB_PROLOGUE } from '../src/compiler/output-paths.ts';
 import { openTypeScript } from '../src/compiler/typescript.ts';
 
 const CHAIN = { count: 12, maxPerEdge: 2 } as const;
@@ -239,5 +241,28 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
     expect(modules.resolve('./target.ts', entry)).toBe(firstResolved);
     expect(modules.resolve('./missing.ts', entry)).toBeUndefined();
     expect(modules.resolutions()).toHaveLength(2);
+  });
+
+  it('keeps generated operation stubs filtered on resolution-cache hits', () => {
+    const dir = path.join(tempDir, 'resolve-generated-output-cache');
+    const srcDir = path.join(dir, 'src');
+    const importer = path.join(srcDir, 'app', 'page.ts');
+    const outDir = path.join(dir, '.reactive');
+    const stub = path.join(outDir, 'actions', 'audit.operations.ts');
+    const specifier = '../../.reactive/actions/audit.operations.ts';
+    mkdirSync(path.dirname(importer), { recursive: true });
+    mkdirSync(path.dirname(stub), { recursive: true });
+    writeFileSync(importer, `import { auditProject } from '${specifier}';\n`, 'utf8');
+    writeFileSync(
+      stub,
+      `${GENERATED} from actions/audit.operations.ts.\n${OPERATION_STUB_PROLOGUE}\n`,
+      'utf8',
+    );
+
+    using modules = new Modules(api, srcDir, outDir);
+
+    expect(modules.resolve(specifier, importer)).toBeUndefined();
+    expect(modules.resolve(specifier, importer)).toBeUndefined();
+    expect(modules.resolutions()).toStrictEqual([{ importer, specifier, file: stub }]);
   });
 });
