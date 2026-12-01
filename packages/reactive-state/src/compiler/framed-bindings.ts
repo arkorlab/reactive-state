@@ -194,7 +194,7 @@ function arrayTailOf(
 }
 
 /** A constant key follows only const variables, with parameter and block shadows left intact. */
-function constantKey(node: Expression): string | undefined {
+export function constantKey(node: Expression): string | undefined {
   if (RESOLVING_KEYS.has(node)) return undefined;
   RESOLVING_KEYS.add(node);
   try {

@@ -4,6 +4,7 @@ import {
   type Identifier,
   isBinaryExpression,
   isBlock,
+  isCallExpression,
   isElementAccessExpression,
   isExpressionStatement,
   isExpression,
@@ -38,12 +39,12 @@ export function framedRegExpReceiver(expression: Expression): boolean {
 }
 
 /** A directly preceding own callable on an unexposed local pattern replaces the native method. */
-export function framedOwnRegExpMethod(call: CallExpression): boolean {
+export function framedOwnRegExpMethod(call: CallExpression, selectedResult = false): boolean {
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   const method = frameMemberName(member);
   const source = patternSource(member.expression);
-  const { at, parent } = useOf(call);
+  const { at, parent } = callUse(call, selectedResult);
   if (
     method === undefined ||
     source === undefined ||
@@ -69,6 +70,18 @@ export function framedOwnRegExpMethod(call: CallExpression): boolean {
   );
 }
 
+/** A source-selected call result (`selected`) can be read through ordinary member syntax. */
+function callUse(call: CallExpression, selected: boolean): ReturnType<typeof useOf> {
+  let use = useOf(call);
+  if (!selected) return use;
+  while (
+    (isPropertyAccessExpression(use.parent) || isElementAccessExpression(use.parent)) &&
+    use.parent.expression === use.at
+  )
+    use = useOf(use.parent);
+  return use;
+}
+
 /** Whole immutable receiver aliases retain their native literal or construction. */
 function patternSource(expression: Expression): Expression | undefined {
   let value = unwrapped(expression);
@@ -88,7 +101,8 @@ function patternSource(expression: Expression): Expression | undefined {
     value = unwrapped(binding.initializer);
   }
   return value.kind === SyntaxKind.RegularExpressionLiteral ||
-    (isNewExpression(value) && framedNativeConstructor(value.expression, PATTERN))
+    ((isNewExpression(value) || isCallExpression(value)) &&
+      framedNativeConstructor(value.expression, PATTERN))
     ? value
     : undefined;
 }

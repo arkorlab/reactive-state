@@ -1,7 +1,7 @@
 import { type Dirent, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { dynamicSegmentOf, paramOfSegment } from '../routing.ts';
+import { COMPILE_ROUTE_DIRECTORY, dynamicSegmentOf, paramOfSegment } from '../routing.ts';
 import { PAGE_EXTENSIONS } from './page-extensions.ts';
 import { byCodeUnits } from './splice.ts';
 
@@ -43,6 +43,24 @@ const MIDDLEWARE_ELSEWISE = /^middleware\.(?:[cm]?[jt]s|[jt]sx)$/u;
  * `isMetadataRouteFile` helper recognizes only one suffix digit.
  */
 const METADATA_ROUTE = /^(?:(?:apple-icon|icon|opengraph-image|twitter-image)\d*|sitemap)$/u;
+
+/**
+ * The files Next.js renders in a page's place, or of a whole document, when it answers otherwise
+ * than the page: an error's, a not-found's, a forbidden's, an unauthorized's, a slot's default, and
+ * the root's own error and not-found documents.
+ */
+const BOUNDARIES: ReadonlySet<string> = new Set([
+  'default',
+  'error',
+  'forbidden',
+  'global-error',
+  'global-not-found',
+  'not-found',
+  'unauthorized',
+]);
+
+/** The boundaries Next.js reads in the app's own directory alone: the root's own documents. */
+const ROOT_BOUNDARIES: ReadonlySet<string> = new Set(['global-error', 'global-not-found']);
 
 /** The metadata files Next.js reads as code in the app's own directory alone. */
 const ROOT_METADATA_ROUTES: ReadonlySet<string> = new Set(['manifest', 'robots']);
@@ -96,6 +114,11 @@ export interface AppLayout {
   readonly wrappers: ReadonlyMap<string, readonly WrapperFile[]>;
   /** Each middleware file of another extension than `.ts`. */
   readonly misnamed: readonly string[];
+  /**
+   * Each fallback convention file (`BOUNDARIES`): `boundariesOf` selects those an actual page or
+   * slot's chain can render, and the app's own global fallbacks.
+   */
+  readonly boundaries: readonly string[];
   /**
    * The routes an intercepting route (`(.)photo`, `(..)photo`, `(...)photo`) stands in for on a
    * navigation, each written with its dynamic segments unnamed (`/boards/[]`), by the interceptor's
@@ -297,9 +320,64 @@ export function chainOf(directory: string, layout: AppLayout): readonly string[]
   return directoriesAlong(directory).filter((each) => layout.middleware.has(each));
 }
 
+/**
+ * Whether `page`, a file the walk records among the pages, is a named slot's `default`: a fallback
+ * the walk checks roots of, which no route serves and which runs only beside an actual page's chain
+ * (`boundariesOf`).
+ */
+function slotDefault(page: { readonly directory: string; readonly file: string }): boolean {
+  return (
+    path.basename(page.file, path.extname(page.file)) === 'default' &&
+    page.directory.split('/').some((segment) => segment.startsWith('@'))
+  );
+}
+
+/** The actual pages of `layout`: none of a named slot's `default` (`slotDefault`). */
+export function actualPages(layout: AppLayout): AppLayout['pages'] {
+  return layout.pages.filter((page) => !slotDefault(page));
+}
+
+/** The middleware around actual pages, handlers or the generated request route; no orphan's. */
+export function middlewareFilesOf(layout: AppLayout): readonly string[] {
+  const entries = [...layout.pages, ...layout.handlers, { directory: COMPILE_ROUTE_DIRECTORY }];
+  const active = new Set(entries.flatMap((entry) => chainOf(entry.directory, layout)));
+  return [...active].flatMap((id) => {
+    const file = layout.middleware.get(id);
+    return file === undefined ? [] : [file];
+  });
+}
+
 /** The layouts, templates, loading states and server response boundaries around a page in `directory`, outermost first. */
 export function wrappersOf(directory: string, layout: AppLayout): readonly WrapperFile[] {
   return directoriesAlong(directory).flatMap((each) => layout.wrappers.get(each) ?? []);
+}
+
+/**
+ * The fallback files an actual page's tree can render: its ancestor directories, the app's global
+ * fallbacks, and a direct named slot's default beside that chain even where the slot has no page.
+ * A default's synthetic node loads only the default itself, not the slot's own error or not-found
+ * files. Those are read where an actual page selects the slot's branch. A handler renders no page;
+ * an orphan segment's error or not-found file runs nowhere.
+ */
+export function boundariesOf(appDir: string, layout: AppLayout): readonly string[] {
+  const active = new Set([
+    '',
+    ...actualPages(layout).flatMap((page) => directoriesAlong(page.directory)),
+  ]);
+  return layout.boundaries.filter((file) => {
+    const directory = underDirectory(appDir, path.dirname(file));
+    if (active.has(directory)) {
+      return true;
+    }
+    if (
+      path.basename(file, path.extname(file)) !== 'default' ||
+      !path.posix.basename(directory).startsWith('@')
+    ) {
+      return false;
+    }
+    const parent = path.posix.dirname(directory);
+    return active.has(parent === '.' ? '' : parent);
+  });
 }
 
 /**
@@ -337,6 +415,7 @@ interface Walk {
   readonly middleware: Map<string, string>;
   readonly wrappers: Map<string, WrapperFile[]>;
   readonly misnamed: string[];
+  readonly boundaries: string[];
   /** The directories a parallel route's slot (`@slot`) is in. */
   readonly slotted: Set<string>;
 }
@@ -357,9 +436,7 @@ function recordFile(walk: Walk, file: string, directory: string): void {
     return;
   }
   const base = name.slice(0, -extension.length);
-  const slotDefault =
-    base === 'default' && directory.split('/').some((segment) => segment.startsWith('@'));
-  if (base === 'page' || slotDefault) {
+  if (base === 'page' || slotDefault({ directory, file })) {
     walk.pages.push({ directory, file });
   } else if (base === 'route') {
     walk.handlers.push({ directory, file });
@@ -368,6 +445,9 @@ function recordFile(walk: Walk, file: string, directory: string): void {
   } else if (WRAPPERS.has(base)) {
     const kind = base as WrapperKind;
     walk.wrappers.set(directory, [...(walk.wrappers.get(directory) ?? []), { file, kind }]);
+  }
+  if (BOUNDARIES.has(base) && (directory === '' || !ROOT_BOUNDARIES.has(base))) {
+    walk.boundaries.push(file);
   }
 }
 
@@ -420,6 +500,7 @@ function routeFileOf(
 export function scanApp(appDir: string, outDir: string): AppLayout {
   const walk: Walk = {
     appDir,
+    boundaries: [],
     handlers: [],
     metadata: [],
     middleware: new Map(),
@@ -444,6 +525,7 @@ export function scanApp(appDir: string, outDir: string): AppLayout {
     }
   }
   return {
+    boundaries: walk.boundaries.toSorted(byCodeUnits),
     handlers: walk.handlers
       .map((each) => routeFileOf(appDir, each))
       .toSorted((a, b) => byCodeUnits(a.page, b.page)),

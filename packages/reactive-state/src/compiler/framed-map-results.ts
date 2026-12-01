@@ -6,7 +6,6 @@ import {
   isArrayLiteralExpression,
   isBinaryExpression,
   isBlock,
-  isCallExpression,
   isElementAccessExpression,
   isExpressionStatement,
   isIdentifier,
@@ -16,13 +15,9 @@ import {
   isOmittedExpression,
   isPropertyAccessExpression,
   isSpreadElement,
-  isVariableDeclaration,
-  isVariableDeclarationList,
   type MethodDeclaration,
-  type NewExpression,
   type Node,
   SyntaxKind,
-  type TypeNode,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -30,52 +25,38 @@ import { globalPathOf } from './code-globals.ts';
 import { destructuredFirst } from './destructuring-order.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { framedAtMethod, framedReceiverDispatch } from './framed-at-methods.ts';
-import {
-  frameBindingOf,
-  frameMemberName,
-  frameTypeOf,
-  type FrameBinding,
-} from './framed-bindings.ts';
-import {
-  framedInstalledMethods,
-  framedMutatorsInstalled,
-  framedReceiverInstalled,
-  type InstalledMethod,
-} from './framed-collection-prototypes.ts';
-import { framedDeclaredAdmitted } from './framed-declared-collections.ts';
+import { frameBindingOf, frameMemberName, type FrameBinding } from './framed-bindings.ts';
+import { type InstalledMethod } from './framed-collection-prototypes.ts';
 import { unreferencedLocalFunction } from './framed-function-references.ts';
-import { framedMethodsWritten } from './framed-iteration-writes.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedLiteralObject } from './framed-literal-data.ts';
 import { framedMapChainValues } from './framed-map-chain-values.ts';
 import {
-  framedMapChain,
-  framedMapChainSets,
-  framedMapMutations,
-  framedMapSet,
-} from './framed-map-mutations.ts';
+  installedGetters,
+  unreadEntries,
+  unseenAdmits,
+  unseenChange,
+} from './framed-map-changes.ts';
+import { framedMapChain, framedMapChainSets, framedMapMutations } from './framed-map-mutations.ts';
+import {
+  freshMap,
+  MAP_KINDS,
+  type MapReading,
+  mapKinds,
+  nativeMap,
+  typedMapError,
+  type Formals,
+} from './framed-map-readings.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { framedCondition, framedNativeConstructor } from './framed-sources.ts';
-import { framedUnreadInput } from './framed-unread-inputs.ts';
 import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
-import { namesLocalMemberType, namesLocalTypeArgument } from './local-type-reading.ts';
+import { namesLocalMemberType } from './local-type-reading.ts';
 import { constantValue } from './numbers.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 
-const MAP_TYPES = new Set(['Map', 'ReadonlyMap', 'WeakMap']);
-const MAP_CONSTRUCTORS = new Set(['Map', 'WeakMap']);
+const COPY_CONSTRUCTORS = new Set(['Map']);
 const NATIVE_GETTERS = new Set(['Map.prototype.get', 'WeakMap.prototype.get']);
-const WEAK_MAPS = new Set(['WeakMap']);
-/** The native collections a get may be any of. */
-const MAP_KINDS: readonly string[] = ['Map', 'WeakMap'];
-
-interface MapReading {
-  readonly construction: NewExpression | undefined;
-  readonly bindings: ReadonlySet<FrameBinding>;
-  readonly type: TypeNode | undefined;
-  readonly sets: readonly CallExpression[];
-}
 
 interface MapValueReading {
   readonly values: readonly Expression[] | undefined;
@@ -84,6 +65,18 @@ interface MapValueReading {
   /** Whether a possible write stores a value the compile cannot read. */
   readonly unread: boolean;
 }
+
+interface CopyWalk {
+  readonly nativeCopies: boolean;
+  /** An own get that may answer any entry reads every write, whatever its key. */
+  readonly anyEntry: boolean;
+  readonly identity: (node: Expression) => MapReading | undefined;
+  overflow: boolean;
+  /** Whether a write of a copied source stores a value the compile cannot read. */
+  unread: boolean;
+}
+
+const COPY_LIMIT = 2048;
 
 /**
  * An own get's possible result, whether it may answer any entry by acting on the Map, and whether
@@ -98,49 +91,93 @@ interface OwnReading {
 /** How an installed get answers; see `getterAnswer`. */
 type GetterAnswer = 'closed' | 'entries' | 'error' | 'native' | 'unread';
 
+/** What one read of a Map's get asks: the call, the Map it reads, and how a value is judged. */
+interface MapRead {
+  readonly call: CallExpression;
+  readonly selection: MapSelection;
+  readonly selected: MapReading;
+  readonly names: ReadonlySet<string>;
+  readonly error: (value: Expression, local: boolean) => boolean;
+  readonly made: boolean;
+  readonly nativeCopies: boolean;
+  readonly identity: (node: Expression) => MapReading | undefined;
+}
+
+/** How a get's result is read: of a made Map, through native copies, past a caller's formals. */
+interface MapOptions {
+  readonly made: boolean;
+  readonly nativeCopies?: boolean;
+  readonly formals?: Formals;
+}
+
 /**
  * Native get results retain a selected entry or a directly written native Map value type; an own
  * get that acts on the Map may answer any entry, whatever the key. Where a replacement the reader
  * cannot read may answer or store instead (`unseenChange`), or a set chain may answer another
  * receiver than the Map (`elsewhereResult`), any entry may answer and no data proof stands, and the
- * get may answer an Error wherever the declared value type admits one.
+ * get may answer an Error wherever the declared value type admits one. Where `nativeCopies`, the
+ * entries of a Map copied in place are read from the Map it copies.
  */
 export function framedMapResult(
   call: CallExpression,
-  made: boolean,
+  made: boolean | MapOptions,
   names: ReadonlySet<string>,
   error: (value: Expression, local: boolean) => boolean,
 ): boolean | undefined {
+  const options: MapOptions = typeof made === 'boolean' ? { made } : made;
   const selection = mapGetSelection(call);
   if (selection === undefined) return undefined;
-  const selected = nativeMap(selection.receiver);
+  const identity = (node: Expression): MapReading | undefined => nativeMap(node, options.formals);
+  const selected = identity(selection.receiver);
   if (selected === undefined) return undefined;
-  if (!framedMapChain(selected, nativeMap).certain)
-    return elsewhereResult(call, selection, selected, {
-      names,
-      error: (value) => error(value, made),
-    });
+  const read: MapRead = {
+    call,
+    selection,
+    selected,
+    names,
+    error,
+    made: options.made,
+    nativeCopies: options.nativeCopies === true,
+    identity,
+  };
+  return framedMapChain(selected, identity).certain ? certainResult(read) : elsewhereResult(read);
+}
+
+/** A get through a chain that surely answers the Map: its own get, what it holds, its declared type. */
+function certainResult(read: MapRead): boolean | undefined {
+  const { call, selection, selected } = read;
   const own = ownResult(
     call,
     selection.borrowed ? new Set<FrameBinding>() : selected.bindings,
-    (value) => error(value, made),
+    (value) => read.error(value, read.made),
     installedGetters(call, mapKinds(selected)),
   );
   if (own.result === true) return true;
   const change = unseenChange(call, selected, own.result === false);
   const unseen = own.unread || change !== undefined;
-  const anyEntry = own.entries || unseen;
-  const reading = mapValues(call, selected, anyEntry ? undefined : selection.key, anyEntry);
+  const walk: CopyWalk = {
+    nativeCopies: read.nativeCopies,
+    anyEntry: own.entries || unseen,
+    identity: read.identity,
+    overflow: false,
+    unread: false,
+  };
+  const reading = mapValues(call, selected, walk.anyEntry ? undefined : selection.key, walk);
+  if (walk.overflow) return true;
   // A definite own get answers itself where only what the Map holds may have changed.
   if (change !== 'getter' && own.result === false && reading?.sameReceiver === true) return false;
-  if (unseen)
-    return unseenResult(reading, selected, { names, error: (value) => error(value, made) });
+  if (unseen) return unseenResult(reading, read);
   if (reading === undefined) return undefined;
+  return readingAnswer(reading, read);
+}
+
+/** An Error among the read values, a complete reading of known data, or what the declared type says. */
+function readingAnswer(reading: MapValueReading, read: MapRead): boolean | undefined {
   const { values } = reading;
-  if (values?.some((value) => error(value, made)) === true) return true;
-  const proven = !made && reading.complete;
-  if (proven && knownData(values, (value) => error(value, true))) return false;
-  return declaredError(selected, reading.unread, names);
+  if (values?.some((value) => read.error(value, read.made)) === true) return true;
+  const proven = !read.made && reading.complete;
+  if (proven && knownData(values, (value) => read.error(value, true))) return false;
+  return declaredError(read.selected, reading.unread, read.names);
 }
 
 /**
@@ -150,22 +187,24 @@ export function framedMapResult(
  * making rules out (`freshChain`); else what a replacement the reader cannot read leaves
  * (`unseenResult`): the declared value type, or anything.
  */
-function elsewhereResult(
-  call: CallExpression,
-  selection: MapSelection,
-  selected: MapReading,
-  context: {
-    readonly names: ReadonlySet<string>;
-    readonly error: (value: Expression) => boolean;
-  },
-): boolean | undefined {
-  const own = !selection.borrowed && !freshChain(selected);
+function elsewhereResult(read: MapRead): boolean | undefined {
+  const { call, selection, selected } = read;
+  const asked = (value: Expression) => read.error(value, read.made);
+  const own = !selection.borrowed && !freshChain(selected, read.identity);
   const readings = [
-    ownResult(call, new Set<FrameBinding>(), context.error, installedGetters(call, MAP_KINDS)),
-    ...(own ? [ownResult(call, selected.bindings, context.error, [])] : []),
+    ownResult(call, new Set<FrameBinding>(), asked, installedGetters(call, MAP_KINDS)),
+    ...(own ? [ownResult(call, selected.bindings, asked, [])] : []),
   ];
   if (readings.some((reading) => reading.result === true)) return true;
-  return unseenResult(mapValues(call, selected, undefined, true), selected, context);
+  const walk: CopyWalk = {
+    nativeCopies: read.nativeCopies,
+    anyEntry: true,
+    identity: read.identity,
+    overflow: false,
+    unread: false,
+  };
+  const reading = mapValues(call, selected, undefined, walk);
+  return walk.overflow ? true : unseenResult(reading, read);
 }
 
 /**
@@ -174,18 +213,12 @@ function elsewhereResult(
  * (`framedAtMethod`), which holds none of the Map's own methods. One that may return anything else,
  * its receiver among it, does not.
  */
-function freshChain(selected: MapReading): boolean {
-  const sets = framedMapChainSets(selected, nativeMap);
+function freshChain(selected: MapReading, identity: CopyWalk['identity']): boolean {
+  const sets = framedMapChainSets(selected, identity);
   return (
     sets.length > 0 &&
     sets.every((value) => framedAtMethod(value, (returned) => !freshMap(returned)) === false)
   );
-}
-
-/** A native Map or WeakMap constructed in place. */
-function freshMap(value: Expression): boolean {
-  const actual = unwrapped(value);
-  return isNewExpression(actual) && framedNativeConstructor(actual.expression, MAP_CONSTRUCTORS);
 }
 
 /**
@@ -193,63 +226,11 @@ function freshMap(value: Expression): boolean {
  * answers: an Error a value it may still answer holds, and one wherever the declared value type
  * admits one (`unseenAdmits`), else what the declared type says (`declaredError`); never data.
  */
-function unseenResult(
-  reading: MapValueReading | undefined,
-  selected: MapReading,
-  context: {
-    readonly names: ReadonlySet<string>;
-    readonly error: (value: Expression) => boolean;
-  },
-): boolean | undefined {
-  if (reading?.values?.some((value) => context.error(value)) === true) return true;
-  return unseenAdmits(selected)
+function unseenResult(reading: MapValueReading | undefined, read: MapRead): boolean | undefined {
+  if (reading?.values?.some((value) => read.error(value, read.made)) === true) return true;
+  return unseenAdmits(read.selected)
     ? true
-    : declaredError(selected, reading?.unread === true, context.names);
-}
-
-/**
- * The scope `unseenChange` reads writes of the get itself in, on the Map; what a plain own get or
- * set does with the Map, the reader reads with it.
- */
-const GETTER_SCOPE = {
-  members: new Set(['__proto__', 'get']),
-  attributed: new Set(['get', 'set']),
-};
-/** The scope `unseenChange` reads writes of a mutator in, on the Map. */
-const MUTATOR_SCOPE = {
-  members: new Set(['clear', 'delete', 'set']),
-  attributed: new Set(['set']),
-};
-
-/**
- * What a replacement the reader cannot read may change. `'getter'`, the get itself: a write of it
- * or of the Map's prototype on the Map, or a use that hands the Map on (`framedMethodsWritten`);
- * for a definite own get, also a prototype method that may write the Map's own members when
- * called on it (`framedReceiverInstalled`). `'contents'`, what the Map holds alone: a mutator the
- * prototype may be given (`framedMutatorsInstalled`) or the Map's own replaced unseen, a plain own
- * set, which the reader reads itself, excepted. When in doubt, the getter.
- */
-function unseenChange(
-  call: CallExpression,
-  selected: MapReading,
-  definite: boolean,
-): 'contents' | 'getter' | undefined {
-  const file = call.getSourceFile();
-  const kinds = mapKinds(selected);
-  if (framedMethodsWritten(selected.bindings, call, GETTER_SCOPE)) return 'getter';
-  if (definite && kinds.some((kind) => framedReceiverInstalled(file, kind))) return 'getter';
-  if (kinds.some((kind) => framedMutatorsInstalled(file, kind))) return 'contents';
-  return framedMethodsWritten(selected.bindings, call, MUTATOR_SCOPE) ? 'contents' : undefined;
-}
-
-/**
- * Whether the Map's declared value type admits an Error, as one none is declared for does: its
- * construction's own argument, else the value argument of the annotation of the name it is read
- * through, past local aliases (`framedDeclaredAdmitted`).
- */
-function unseenAdmits(selected: MapReading): boolean {
-  const written = selected.construction?.typeArguments;
-  return framedDeclaredAdmitted({ written, annotation: selected.type }, 'Map', 1);
+    : declaredError(read.selected, reading?.unread === true, read.names);
 }
 
 /**
@@ -277,15 +258,31 @@ function mapValues(
   call: CallExpression,
   selected: MapReading,
   key: Expression | undefined,
-  anyEntry: boolean,
+  walk: CopyWalk,
 ): MapValueReading | undefined {
   const entries = selected.construction?.arguments?.[0];
-  const initial = entries === undefined ? undefined : selectedValues(entries, key);
-  const context = { key, initial, identity: nativeMap, anyEntry };
+  const written = entries === undefined ? undefined : selectedValues(entries, key, walk);
+  const initial = written ?? copiedWrittenValues(call, entries, key, walk);
+  const reading = mapValuesWithInitial(call, selected, { ...walk, key, initial });
+  return reading !== undefined && walk.unread ? { ...reading, unread: true } : reading;
+}
+
+/** Apply source-known writes after a copied source's initial values have been collected. */
+function mapValuesWithInitial(
+  call: CallExpression,
+  selected: MapReading,
+  context: {
+    readonly key: Expression | undefined;
+    readonly initial: readonly Expression[] | undefined;
+    readonly anyEntry: boolean;
+    readonly identity: (node: Expression) => MapReading | undefined;
+  },
+): MapValueReading | undefined {
+  const { initial, identity } = context;
   const mutation = framedMapMutations(call, selected, context);
   if (mutation === undefined && selected.sets.length > 0) {
     if (selected.construction !== undefined) return undefined;
-    const chain = framedMapChain(selected, nativeMap);
+    const chain = framedMapChain(selected, identity);
     return chain.possible
       ? {
           values: framedMapChainValues(call, selected.sets),
@@ -303,13 +300,53 @@ function mapValues(
   };
 }
 
-/**
- * A written construction given an input the compile cannot read (`framedUnreadInput`) may hold an
- * Error where its declared value type admits one (`unseenAdmits`).
- */
-function unreadEntries(selected: MapReading): boolean {
-  const input = selected.construction?.arguments?.[0];
-  return input !== undefined && framedUnreadInput(input, true) && unseenAdmits(selected);
+/** A copied source Map contributes its earlier possible writes in the original read context. */
+function copiedWrittenValues(
+  call: CallExpression,
+  input: Expression | undefined,
+  key: Expression | undefined,
+  walk: CopyWalk,
+): readonly Expression[] | undefined {
+  if (input === undefined || !walk.nativeCopies) return undefined;
+  const chain = copiedChain(input, key, walk);
+  if (chain === undefined) return undefined;
+  let { initial } = chain;
+  for (let inner = chain.maps.pop(); inner !== undefined; inner = chain.maps.pop()) {
+    const reading = mapValuesWithInitial(call, inner, { ...walk, key, initial });
+    initial = reading?.values;
+    walk.unread ||= reading?.unread === true;
+  }
+  return initial;
+}
+
+/** The Maps a copied source goes through, outermost first, and the entries the innermost is given. */
+function copiedChain(
+  input: Expression,
+  key: Expression | undefined,
+  walk: CopyWalk,
+):
+  | { readonly maps: MapReading[]; readonly initial: readonly Expression[] | undefined }
+  | undefined {
+  const maps: MapReading[] = [];
+  const seen = new Set<Expression>();
+  let source: Expression | undefined = input;
+  let initial: readonly Expression[] | undefined;
+  while (source !== undefined) {
+    const current = unwrapped(source);
+    if (seen.has(current) || seen.size >= COPY_LIMIT) {
+      walk.overflow = true;
+      return undefined;
+    }
+    seen.add(current);
+    const inner = walk.identity(current);
+    if (inner === undefined) break;
+    maps.push(inner);
+    const entries = inner.construction?.arguments?.[0];
+    initial = entries === undefined ? undefined : selectedValues(entries, key, walk);
+    if (initial !== undefined) break;
+    source = entries;
+  }
+  return { maps, initial };
 }
 
 /** Only wholly known data or locally constructed Error words establish a data result. */
@@ -357,68 +394,6 @@ function mapGetSelection(call: CallExpression): MapSelection | undefined {
   return { receiver: member.expression, key, borrowed: false };
 }
 
-/** Native constructions and lexical whole aliases retain source identity without class inventories. */
-function nativeMap(node: Expression): MapReading | undefined {
-  let value = unwrapped(node);
-  const bindings = new Set<FrameBinding>();
-  const sets: CallExpression[] = [];
-  const seen = new Set<Node>();
-  let type: TypeNode | undefined;
-  for (;;) {
-    if (seen.has(value)) return undefined;
-    seen.add(value);
-    const set = mapSetLink(value);
-    if (set !== undefined) {
-      sets.push(set.call);
-      value = unwrapped(set.receiver);
-      continue;
-    }
-    if (!isIdentifier(value)) break;
-    const binding = mapBinding(value, bindings);
-    if (binding === undefined) return undefined;
-    bindings.add(binding);
-    type ??= binding.type;
-    const initializer = mapInitializer(binding);
-    if (initializer === undefined) break;
-    value = unwrapped(initializer);
-  }
-  if (isNewExpression(value) && framedNativeConstructor(value.expression, MAP_CONSTRUCTORS))
-    return { construction: value, bindings, type, sets };
-  type ??= frameTypeOf(node)?.type;
-  return type !== undefined && namesLocalMemberType(type, [], MAP_TYPES)
-    ? { construction: undefined, bindings, type, sets }
-    : undefined;
-}
-
-/** A written set call carries its explicit receiver while the chain keeps the original call node. */
-function mapSetLink(
-  value: Expression,
-): { readonly call: CallExpression; readonly receiver: Expression } | undefined {
-  if (!isCallExpression(value)) return undefined;
-  const source = framedMapSet(value);
-  return source === undefined ? undefined : { call: value, receiver: source.receiver };
-}
-
-/** Whole lexical aliases retain their own binding and stop repeated declaration cycles. */
-function mapBinding(
-  name: Identifier,
-  bindings: ReadonlySet<FrameBinding>,
-): FrameBinding | undefined {
-  const selected = frameBindingOf(name);
-  return selected === undefined || selected.keys.length > 0 || bindings.has(selected.binding)
-    ? undefined
-    : selected.binding;
-}
-
-/** Only a whole const declaration carries its native Map initializer into an alias read. */
-function mapInitializer(binding: FrameBinding): Expression | undefined {
-  return isVariableDeclaration(binding) &&
-    isVariableDeclarationList(binding.parent) &&
-    /^const\s/u.test(binding.parent.getText(binding.getSourceFile()))
-    ? binding.initializer
-    : undefined;
-}
-
 /**
  * Exact written entry keys select the last matching value; unknown keys retain all entry values.
  * The entries are read past a quiet comma and through unexposed whole `const` aliases
@@ -427,8 +402,9 @@ function mapInitializer(binding: FrameBinding): Expression | undefined {
 function selectedValues(
   node: Expression,
   key: Expression | undefined,
+  options: { readonly nativeCopies?: boolean },
 ): readonly Expression[] | undefined {
-  const value = framedQuietSource(node);
+  const value = framedQuietSource(options.nativeCopies === true ? copiedMapInput(node) : node);
   if (value === undefined || !isArrayLiteralExpression(value)) return undefined;
   const wanted = key === undefined ? undefined : constantValue(unwrapped(key));
   const values: Expression[] = [];
@@ -456,9 +432,19 @@ function selectedValues(
   return selected === undefined ? [] : [selected];
 }
 
-/** Written native generic arguments preserve Error value types without inspecting class members. */
-function typedMapError(type: TypeNode | undefined, names: ReadonlySet<string>): boolean {
-  return namesLocalTypeArgument(type, MAP_TYPES, 1, names);
+/** Inline native copies keep their original inner source without following mutable aliases. */
+function copiedMapInput(node: Expression): Expression {
+  let value = unwrapped(node);
+  while (
+    isNewExpression(value) &&
+    framedNativeConstructor(value.expression, COPY_CONSTRUCTORS) &&
+    value.arguments?.length === 1
+  ) {
+    const input = value.arguments[0];
+    if (input === undefined) break;
+    value = unwrapped(input);
+  }
+  return value;
 }
 
 /**
@@ -495,25 +481,6 @@ function ownResult(
   const entries = unread || answers.has('entries');
   const closed = definite !== undefined && !answers.has('native') && !entries;
   return { result: closed ? false : undefined, entries, unread };
-}
-
-/**
- * What the file may install as the get the prototype of each of the collection kinds holds
- * (`framedInstalledMethods`).
- */
-function installedGetters(
-  call: CallExpression,
-  kinds: readonly string[],
-): readonly InstalledMethod[] {
-  const file = call.getSourceFile();
-  return kinds.flatMap((kind) => framedInstalledMethods(file, kind, 'get'));
-}
-
-/** The native collections a Map reading may be: its construction's, or either for a type alone. */
-function mapKinds(selected: MapReading): readonly string[] {
-  const { construction } = selected;
-  if (construction === undefined) return MAP_KINDS;
-  return [framedNativeConstructor(construction.expression, WEAK_MAPS) ? 'WeakMap' : 'Map'];
 }
 
 /**

@@ -44,7 +44,8 @@ export function timeoutOf(milliseconds: number | undefined): number {
  */
 export class Call {
   readonly #what: string;
-  readonly #timer: ReturnType<typeof setTimeout>;
+  readonly #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly #enclosing: Call | undefined;
   /** What ends each run under way when the call's time is up. */
   readonly #running = new Set<(error: Error) => void>();
   #open = true;
@@ -58,29 +59,51 @@ export class Call {
    */
   #boundReads = 0;
   #lastBound: string | undefined;
+
+  /** Ends this call and every evaluation under it at its enclosing call's deadline. */
+  readonly #expire = (error: Error): void => {
+    this.#fault ??= { error };
+    this.#timedOut = error;
+    this.#open = false;
+    for (const end of this.#running) {
+      end(error);
+    }
+  };
+
   /** Whether a fault of the call was told to the application's `onError` where it was met. */
   reported = false;
 
+  /** The absolute end of the original call's allowance, on the monotonic clock. */
+  readonly deadline: number;
+
   /**
-   * `queued` says whether the call holds the authority's one queue while its code runs; a call
-   * apart from it (an operation on the application's own tables) is answered when it settles.
+   * `under` is the call this one runs inside, which it ends with, or whether the call holds the
+   * authority's one queue while its code runs: a call apart from it (an operation on the
+   * application's own tables) is answered when it settles.
    */
-  constructor(what: string, timeoutMs: number, queued = true) {
+  constructor(what: string, timeoutMs: number, under: Call | boolean = true, deadline?: number) {
     this.#what = what;
-    this.#timer = setTimeout(() => {
-      const consequence = queued
-        ? "it holds the authority's one queue, which every request waits in."
-        : "it runs apart from the authority's queue, which moves on, and its caller waits for it.";
-      const error = new Error(
-        `${what} did not settle within ${String(timeoutMs)} ms: ${consequence}`,
-      );
-      this.#fault ??= { error };
-      this.#timedOut = error;
-      this.#open = false;
-      for (const end of this.#running) {
-        end(error);
-      }
-    }, timeoutMs);
+    const enclosing = under instanceof Call ? under : undefined;
+    this.#enclosing = enclosing;
+    this.deadline = enclosing?.deadline ?? deadline ?? performance.now() + timeoutMs;
+    if (enclosing === undefined) {
+      const consequence =
+        under === false
+          ? "it runs apart from the authority's queue, which moves on, and its caller waits for it."
+          : "it holds the authority's one queue, which every request waits in.";
+      const expire = (): void => {
+        this.#expire(
+          new Error(`${what} did not settle within ${String(timeoutMs)} ms: ${consequence}`),
+        );
+      };
+      const remaining = this.deadline - performance.now();
+      if (remaining <= 0) expire();
+      else this.#timer = setTimeout(expire, remaining);
+    } else if (enclosing.#timedOut === undefined) {
+      enclosing.#running.add(this.#expire);
+    } else {
+      this.#expire(enclosing.#timedOut);
+    }
   }
 
   #stillOpen(): void {
@@ -197,6 +220,9 @@ export class Call {
   close(): void {
     this.#open = false;
     clearTimeout(this.#timer);
+    if (this.#enclosing !== undefined) {
+      this.#enclosing.#running.delete(this.#expire);
+    }
   }
 }
 

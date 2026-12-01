@@ -242,7 +242,7 @@ function reorderedArgumentPrefix(
  * exposure drops passes `reached` false, as for `framedArgumentPrefix`.
  */
 export function framedAppliedArguments(
-  call: CallExpression,
+  call: CallExpression | NewExpression,
   expression: Expression,
   reached = true,
 ): readonly Expression[] | undefined {

@@ -2,8 +2,8 @@ import {
   type Expression,
   type Identifier,
   isAsExpression,
+  isAwaitExpression,
   isBindingElement,
-  isCallExpression,
   isElementAccessExpression,
   isIdentifier,
   isNonNullExpression,
@@ -18,6 +18,7 @@ import {
 } from 'typescript/ast';
 
 import { readsOf } from './local-module-reads.ts';
+import { isInvocation } from './method-invocations.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { freshReceiverDefault, receiverKey } from './this-defaults.ts';
 import { prependBindingPath } from './this-rest-defaults.ts';
@@ -42,11 +43,11 @@ const ALIASES = new WeakMap<SourceFile, readonly Alias[]>();
 
 /** A write through an alias changes its referent; assigning the local binding changes no receiver. */
 export function receiverWrite(target: Node, operation: Node): boolean {
-  if (isIdentifier(target) && !isCallExpression(operation)) {
+  if (isIdentifier(target) && !isInvocation(operation)) {
     return false;
   }
   const receiver =
-    !isCallExpression(operation) &&
+    !isInvocation(operation) &&
     (isPropertyAccessExpression(target) || isElementAccessExpression(target))
       ? target.expression
       : target;
@@ -70,6 +71,48 @@ export function receiverOf(node: Node, whole = false): boolean {
     value = next;
   }
   return false;
+}
+
+/** The selected receiver members a reference retains, with unknown keys left conservative. */
+export function receiverPath(node: Node): readonly (string | undefined)[] | undefined {
+  const seen = new Set<Node>();
+  const state: WalkState = { path: [], selected: false, whole: false };
+  let value = node;
+  while (!seen.has(value)) {
+    seen.add(value);
+    if (value.kind === SyntaxKind.ThisKeyword) {
+      return state.path;
+    }
+    const next = nextValue(value, state);
+    if (next === undefined) {
+      return undefined;
+    }
+    value = next;
+  }
+  return undefined;
+}
+
+/** Await positions within a source receiver path, retained as possible fulfilled values. */
+export function receiverAwaitedAt(node: Node): readonly number[] {
+  const seen = new Set<Node>();
+  const state: WalkState = { path: [], selected: false, whole: false };
+  const suffixes: number[] = [];
+  let value = node;
+  while (!seen.has(value)) {
+    seen.add(value);
+    if (value.kind === SyntaxKind.ThisKeyword) {
+      return suffixes.map((suffix) => state.path.length - suffix);
+    }
+    if (isAwaitExpression(value)) {
+      suffixes.push(state.path.length);
+    }
+    const next = nextValue(value, state);
+    if (next === undefined) {
+      return [];
+    }
+    value = next;
+  }
+  return [];
 }
 
 /** Advances one step backward from `value` toward its underlying receiver expression. */
@@ -111,6 +154,7 @@ function aliasValue(name: Identifier, state: WalkState): Expression | undefined 
 /** Wrappers preserving the same object reference. */
 function wrapped(node: Node): node is Node & { readonly expression: Expression } {
   return (
+    isAwaitExpression(node) ||
     isParenthesizedExpression(node) ||
     isNonNullExpression(node) ||
     isAsExpression(node) ||

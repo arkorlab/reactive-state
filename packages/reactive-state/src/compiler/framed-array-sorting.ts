@@ -58,7 +58,11 @@ function mayDefaultCompare(
 }
 
 /** A direct or unexposed constant literal may prove that fewer than two defined values exist. */
-function smallLiteral(receiver: Expression, call: CallExpression): number | undefined {
+export function smallLiteral(
+  receiver: Expression,
+  call: CallExpression,
+  countUndefined = false,
+): number | undefined {
   const origin = unwrapped(receiver);
   let value = origin;
   const aliases = new Set<FrameBinding>();
@@ -79,7 +83,9 @@ function smallLiteral(receiver: Expression, call: CallExpression): number | unde
   }
   if (!isArrayLiteralExpression(value)) return undefined;
   if (value.elements.some((each) => isSpreadElement(each))) return undefined;
-  const count = value.elements.filter((each) => !absentValue(each)).length;
+  const count = value.elements.filter((each) =>
+    countUndefined ? !isOmittedExpression(each) : !absentValue(each),
+  ).length;
   if (count > 1 || aliases.size === 0) return count;
   return isIdentifier(origin) && exposedArray(origin, aliases, call) ? undefined : count;
 }

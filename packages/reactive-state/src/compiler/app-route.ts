@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { COMPILE_ROUTE_DIRECTORY, dynamicSegmentOf } from '../routing.ts';
@@ -25,6 +25,29 @@ const SERVED: readonly string[] = COMPILE_ROUTE_DIRECTORY.split('/').filter(
   (segment) => dynamicSegmentOf(segment) === undefined,
 );
 
+/** The name Next.js reads an application's instrumentation by. */
+const INSTRUMENTATION = 'instrumentation';
+
+/** Whether a convention path is a file, following links and ignoring missing targets. */
+function isFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The application's instrumentation — `instrumentation.ts` — where it has one, where Next.js reads
+ * one, as it reads a proxy: code it runs as the server starts, and for each request's error.
+ */
+export function instrumentationOf(appDir: string): string | undefined {
+  const directory = path.dirname(appDir);
+  return PAGE_EXTENSIONS.map((extension) =>
+    path.join(directory, `${INSTRUMENTATION}.${extension}`),
+  ).find((file) => isFile(file));
+}
+
 /** The names Next.js reads an application's proxy by: `proxy`, and `middleware`, its older name. */
 const PROXY_NAMES: readonly string[] = ['proxy', 'middleware'];
 
@@ -37,7 +60,7 @@ export function proxyOf(appDir: string): string | undefined {
   const directory = path.dirname(appDir);
   return PROXY_NAMES.flatMap((name) =>
     PAGE_EXTENSIONS.map((extension) => path.join(directory, `${name}.${extension}`)),
-  ).find((file) => existsSync(file));
+  ).find((file) => isFile(file));
 }
 
 /** The compile's route in the `app` directory `appDir`, by its path. */
@@ -95,7 +118,7 @@ function collisionOf(served: readonly string[]): string | undefined {
   for (const [at, segment] of SERVED.entries()) {
     const given = served[at];
     const kind = given === undefined ? undefined : dynamicSegmentOf(given)?.kind;
-    if (given === undefined || (kind === undefined && given !== segment)) {
+    if (given === undefined || (kind === undefined && given.toLowerCase() !== segment)) {
       return undefined;
     }
     if (kind === 'catchall' || kind === 'optional-catchall') {
