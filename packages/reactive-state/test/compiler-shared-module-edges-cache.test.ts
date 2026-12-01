@@ -6,10 +6,12 @@ import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { GENERATED } from '../src/compiler/app-route.ts';
+import { compileApp } from '../src/compiler/index.ts';
 import { Modules } from '../src/compiler/modules.ts';
 import { OPERATION_STUB_PROLOGUE } from '../src/compiler/output-paths.ts';
 import { TypeSession } from '../src/compiler/type-checker.ts';
 import { openTypeScript } from '../src/compiler/typescript.ts';
+import { application, removed } from './fixtures/application.ts';
 
 const CHAIN = { count: 12, maxPerEdge: 2 } as const;
 
@@ -76,6 +78,26 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
       .filter((resolution) => resolution.importer.startsWith(chainDir));
 
     expect(recordedChainEdges).toHaveLength(chainEdges);
+  });
+
+  it('reuses syntax-only aggregate results across repeated imports', () => {
+    const dir = path.join(tempDir, 'repeated-syntax-only-chain');
+    mkdirSync(dir, { recursive: true });
+
+    for (let index = 0; index < CHAIN.count; index += 1) {
+      const body =
+        index === CHAIN.count - 1
+          ? `export function step${String(index)}(value: number): number { return value + 1; }\n`
+          : `import { step${String(index + 1)} } from './c-${String(index + 1)}.ts';\nexport function step${String(index)}(value: number): number { return step${String(index + 1)}(value) + 1; }\n`;
+      writeFileSync(path.join(dir, `c-${String(index)}.ts`), body, 'utf8');
+    }
+
+    using modules = new Modules(api, dir);
+    const parse = vi.spyOn(modules, 'parse');
+    expect(modules.targetOf('./c-0.ts', path.join(dir, 'first.ts')).unsettled).toBeUndefined();
+    const parsesAfterFirstImport = parse.mock.calls.length;
+    expect(modules.targetOf('./c-0.ts', path.join(dir, 'second.ts')).unsettled).toBeUndefined();
+    expect(parse).toHaveBeenCalledTimes(parsesAfterFirstImport);
   });
 
   it('preserves breadth-first attribution and self-attribution after caching shared nodes', () => {
@@ -272,6 +294,87 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
       expect(modules.unsettledOf(entry)).toBeUndefined();
     } finally {
       checked.mockRestore();
+    }
+  });
+
+  it('invalidates an aggregate after a later same-config program rebuild', () => {
+    const dir = path.join(tempDir, 'aggregate-revision-order');
+    const helper = path.join(dir, 'helper.ts');
+    const later = path.join(dir, 'later.ts');
+    const late = path.join(dir, 'late-global.ts');
+    const entry = path.join(dir, 'entry.ts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'global-box.ts'),
+      'export {};\ndeclare global { interface GlobalBox { readonly stack: string; } }\n',
+      'utf8',
+    );
+    const typedSource = (name: string): string =>
+      `import type {} from './global-box.ts';\nexport function ${name}(entries: readonly [string, GlobalBox][]) { const values = new Map<string, GlobalBox>(entries); return values.get('a')?.stack; }\n`;
+    writeFileSync(helper, typedSource('first'), 'utf8');
+    writeFileSync(later, typedSource('second'), 'utf8');
+    writeFileSync(
+      entry,
+      "import { first } from './helper.ts';\nimport { second } from './later.ts';\nexport { first, second };\n",
+      'utf8',
+    );
+    writeFileSync(
+      late,
+      'export {};\ndeclare global { interface LateGlobal { readonly value: string; } }\n',
+      'utf8',
+    );
+
+    using modules = new Modules(api, dir);
+    const originalParse = modules.parse.bind(modules);
+    const parse = vi.spyOn(modules, 'parse');
+    const checked = vi.spyOn(TypeSession.prototype, 'checked');
+    let laterParses = 0;
+    let addedLateRoot = false;
+    parse.mockImplementation((file, syntax) => {
+      const parsed = originalParse(file, syntax);
+      laterParses += Number(file === later);
+      if (file === later && laterParses === 2) {
+        originalParse(late, false);
+        addedLateRoot = true;
+      }
+      return parsed;
+    });
+    try {
+      expect(modules.unsettledOf(entry)).toBeUndefined();
+      expect(addedLateRoot).toBe(true);
+      expect(checked.mock.calls.some(([file]) => file === helper)).toBe(true);
+      expect(checked.mock.calls.some(([file]) => file === later)).toBe(true);
+      const parsesAfterFirstQuery = parse.mock.calls.length;
+      expect(modules.unsettledOf(entry)).toBeUndefined();
+      expect(parse.mock.calls.length).toBeGreaterThan(parsesAfterFirstQuery);
+    } finally {
+      parse.mockRestore();
+      checked.mockRestore();
+    }
+  });
+
+  it('does not rebuild a shared checker for each sequential component root', async () => {
+    const component = (ambient: boolean, name: string): string =>
+      `${ambient ? "import type {} from '@/components/global-box.ts';\n" : ''}import { f } from '@/components/checker-helper.ts';\nexport default function ${name}() { return <div>{f([])}</div>; }\n`;
+    const app = await application({
+      'components/checker-helper.ts':
+        "export function f(entries: readonly [string, GlobalBox][]) { const values = new Map<string, GlobalBox>(entries); return values.get('a')?.stack; }\n",
+      'components/global-box.ts':
+        'export {};\ndeclare global { interface GlobalBox { readonly stack: string; } }\n',
+      'components/zz-rebuild-one.reactive.tsx': component(false, 'RebuildOne'),
+      'components/zz-rebuild-two.reactive.tsx': component(true, 'RebuildTwo'),
+    });
+    const checked = vi.spyOn(TypeSession.prototype, 'checked');
+    const helper = path.join(app.src, 'components/checker-helper.ts');
+    try {
+      compileApp({ api, appDir: app.appDir, outDir: app.out, srcDir: app.src });
+      const programs = checked.mock.results.flatMap((result, index) =>
+        checked.mock.calls[index]?.[0] === helper && result.type === 'return' ? [result.value] : [],
+      );
+      expect(new Set(programs).size).toBe(1);
+    } finally {
+      checked.mockRestore();
+      await removed(app);
     }
   });
 

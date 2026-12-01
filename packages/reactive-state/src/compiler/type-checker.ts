@@ -252,7 +252,11 @@ export class TypeSession implements Disposable {
       if (this.#programs.size > 0) {
         const config = this.#configOf(file);
         const known = this.#programs.get(config);
-        if (known !== undefined && known.texts.get(file) !== text) {
+        if (
+          known !== undefined &&
+          known.texts.get(file) !== text &&
+          known.program?.getSourceFile(file)?.text !== text
+        ) {
           this.#revisions.set(config, (this.#revisions.get(config) ?? 0) + 1);
         }
       }
@@ -265,9 +269,10 @@ export class TypeSession implements Disposable {
     return this.#queries;
   }
 
-  /** Monotonic revision of the checker program for `file`, including pending text changes. */
-  revision(file: string): number {
-    return this.#revisions.get(this.#configOf(file)) ?? 0;
+  /** The config and monotonic revision of the checker program for `file`. */
+  revision(file: string): readonly [string, number] {
+    const config = this.#configOf(file);
+    return [config, this.#revisions.get(config) ?? 0];
   }
 
   /**

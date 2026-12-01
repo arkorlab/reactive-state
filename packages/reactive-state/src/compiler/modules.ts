@@ -175,13 +175,23 @@ export class Modules implements Disposable {
   readonly #derived = new Set<string>();
   /** Whether the read under way met a cycle, whose modules' kinds wait on one another's. */
   #cycled = false;
+  readonly #unsettled = new Map<
+    string,
+    {
+      readonly reason: string | undefined;
+      readonly revisions: ReadonlyMap<string, readonly [string, number]>;
+    }
+  >();
   /**
    * What makes each file's own code answer otherwise, keyed with the type-session revision when
    * analysis consulted the checker (`undefined` when it did not).
    */
   readonly #ownUnsettled = new Map<
     string,
-    { readonly reason: string | undefined; readonly revision: number | undefined }
+    {
+      readonly reason: string | undefined;
+      readonly revision: readonly [string, number] | undefined;
+    }
   >();
   /** Direct runtime shared-module imports of each file, read once per compile. */
   readonly #sharedEdges = new Map<string, readonly string[]>();
@@ -256,11 +266,10 @@ export class Modules implements Disposable {
   /** What makes `file`'s own code answer otherwise, cached across unrelated checker rebuilds. */
   #ownUnsettledOf(file: string, sourceFile: SourceFile): string | undefined {
     const known = this.#ownUnsettled.get(file);
-    if (
-      known !== undefined &&
-      (known.revision === undefined || known.revision === this.#types.revision(file))
-    ) {
-      return known.reason;
+    if (known !== undefined) {
+      if (known.revision === undefined) return known.reason;
+      const [config, revision] = this.#types.revision(file);
+      if (known.revision[0] === config && known.revision[1] === revision) return known.reason;
     }
     const queriesBefore = this.#types.queries();
     const reason = unsettledIn(sourceFile);
@@ -397,12 +406,27 @@ export class Modules implements Disposable {
    * what that imports in turn, a cycle too.
    */
   unsettledOf(file: string): string | undefined {
+    const known = this.#unsettled.get(file);
+    if (
+      known !== undefined &&
+      [...known.revisions].every(([config, [revisionFile, revision]]) => {
+        const [currentConfig, currentRevision] = this.#types.revision(revisionFile);
+        return config === currentConfig && revision === currentRevision;
+      })
+    ) {
+      return known.reason;
+    }
     const seen = new Set<string>([file]);
     const pending = [file];
+    const revisions = new Map<string, readonly [string, number]>();
     let reason: string | undefined;
     for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
       const { name, sourceFile } = this.parse(next, false);
       const own = this.#ownUnsettledOf(next, sourceFile);
+      const revision = this.#ownUnsettled.get(next)?.revision;
+      if (revision !== undefined && !revisions.has(revision[0])) {
+        revisions.set(revision[0], [next, revision[1]]);
+      }
       if (own !== undefined) {
         reason = next === file ? `its code ${own}` : `\`${name}\`, which it imports, ${own}`;
         break;
@@ -414,6 +438,7 @@ export class Modules implements Disposable {
         }
       }
     }
+    this.#unsettled.set(file, { reason, revisions });
     return reason;
   }
 
