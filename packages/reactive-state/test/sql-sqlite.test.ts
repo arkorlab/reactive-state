@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { bytecodeReads, type SchemaEntry } from '../src/sql/sqlite/bytecode.ts';
 import { followedSqliteTable } from '../src/sql/sqlite/capture.ts';
+import { textOf, unplannedRead } from '../src/sql/sqlite/unplanned.ts';
 import { holdsKind, sqliteKeyText } from '../src/sql/sqlite/values.ts';
 import {
   conditionsOf,
@@ -15,6 +16,27 @@ import {
  * What a statement of D1 is followed by: the conditions of one table's statement as Drizzle writes
  * it, each value as the text the log keeps of the row, and the tables its bytecode reads.
  */
+
+describe('shareable reads with no SQLite plan', () => {
+  it.each([
+    ['a constant', 'select 1', true],
+    ['a qualified relation', 'select "title" from main."tasks"', true],
+    ['a terminated main relation', 'select title from main.tasks;', true],
+    ['two statements', 'select title from main.tasks; select 1;', false],
+    ['a quoted main schema', 'select "title" from "MAIN"."tasks"', true],
+    [
+      'a join of qualified relations',
+      'select 1 from main."tasks" join "main"."tasks" as "t" on 1',
+      true,
+    ],
+    ['an unqualified relation', 'select "title" from "tasks"', false],
+    ['an unfollowed main relation', 'select "title" from main."notes"', false],
+    ['a table function', 'select "value" from json_each(?)', false],
+    ['a nested unqualified relation', 'select 1 where exists (select 1 from "tasks")', false],
+  ] as const)('classifies %s', (_name, sql, shareable) => {
+    expect(unplannedRead(sql, textOf(sql), ['tasks']) === undefined).toBe(shareable);
+  });
+});
 
 describe("the conditions of a statement of one table's", () => {
   it.each([
