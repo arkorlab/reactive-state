@@ -269,35 +269,47 @@ describe(
 
     it('sends no statement of an attempt that ran past its time before it wrote, and runs the operation again', async () => {
       const setup = await openedWith(schema, DDL);
-      const later = Promise.withResolvers<unknown>();
-      const attempts = [
-        async (): Promise<void> => {
-          await wait(TIME.pastMs);
-          try {
-            await setup.orm.insert(tasks).values({ id: 'late', title: 'Late' });
-            later.resolve('sent');
-          } catch (error) {
-            later.resolve(error);
-          }
-        },
-        async (): Promise<void> => {
-          await setup.orm.insert(tasks).values({ id: 'now', title: 'Again' });
-        },
-      ];
+      const resume = Promise.withResolvers<undefined>();
+      const started = Promise.withResolvers<{ readonly body: Promise<unknown> }>();
+      const firstAttempt = async (): Promise<unknown> => {
+        await resume.promise;
+        return rejection(setup.orm.insert(tasks).values({ id: 'late', title: 'Late' }));
+      };
+      const retry = async (): Promise<void> => {
+        await setup.orm.insert(tasks).values({ id: 'now', title: 'Again' });
+      };
       let runs = 0;
-      const late = async (): Promise<void> => {
-        const attempt = attempts[runs];
+      const late = (): Promise<unknown> => {
         runs += 1;
-        await attempt?.();
+        if (runs !== 1) return retry();
+        const body = firstAttempt();
+        started.resolve({ body });
+        return body;
       };
       const { engine, session } = await withOperations(setup, { late }, TIME.timeoutMs);
       const call = callOf('late');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+        resume.resolve(undefined);
+      });
 
-      const first = await rejection(engine.operate(session, call));
-      const sent = await later.promise;
-      const again = await engine.operate(session, call);
+      const running = rejection(engine.operate(session, call));
+      const { body } = await started.promise;
+      await vi.advanceTimersByTimeAsync(TIME.timeoutMs);
+      const first = await running;
 
       expect((first as Error).message).toContain('did not settle within');
+      await expect(engine.operate(session, call)).rejects.toMatchObject({
+        code: 'TOO_MANY_OPERATIONS',
+        status: 429,
+      });
+
+      resume.resolve(undefined);
+      // The flight registered its ID cleanup on this exact promise before answering the deadline.
+      const sent = await body;
+      const again = await engine.operate(session, call);
+
       expect(said(sent)).toContain('sends no more statements');
       expect(again).toMatchObject({ deduplicated: false, result: null });
       expect(runs).toBe(2);

@@ -73,6 +73,14 @@ async function wait(ms: number): Promise<void> {
   });
 }
 
+async function waitPastDeadline(): Promise<void> {
+  await wait(TIME.pastMs);
+}
+
+function throwAfterRead(): never {
+  throw new Error('after the function');
+}
+
 /**
  * `engineOf`, made again where the one read of the log its start makes ran past the limit of a
  * machine under load: the limit an operation has is the limit of that read too.
@@ -144,22 +152,25 @@ async function opened(way: (typeof WAYS)[number]) {
 
 type Opened = Awaited<ReturnType<typeof opened>>;
 
-/** What each operation of `texts` does: sends its statement, and then waits past its time or throws. */
+/** Each operation sends its statement, then runs `afterRead`. The test can await the body itself. */
 function operationsOf(
   setup: Opened,
-  tally: { runs: number },
+  tally: { body: Promise<void>; runs: number },
   texts: Readonly<Record<string, string>>,
-  then: 'throw' | 'wait',
+  afterRead: () => Promise<void>,
 ) {
   return Object.fromEntries(
     Object.entries(texts).map(([name, statement]) => {
+      const run = async (): Promise<void> => {
+        await setup.orm.execute(raw.raw(statement));
+        await afterRead();
+      };
       return [
         name,
-        async (): Promise<void> => {
+        (): Promise<void> => {
           tally.runs += 1;
-          await setup.orm.execute(raw.raw(statement));
-          if (then === 'wait') await wait(TIME.pastMs);
-          else throw new Error('after the function');
+          tally.body = run();
+          return tally.body;
         },
       ];
     }),
@@ -198,19 +209,19 @@ async function functionsNamed(setup: { readonly pg: unknown }, name: string): Pr
   return rows[0]?.n;
 }
 
-/** An engine of the operations of `texts`, sent as `then` says, of a short time to answer in. */
+/** An engine of the operations of `texts`, each with a short time to answer in. */
 async function engineWith(
   setup: Opened,
   texts: Readonly<Record<string, string>>,
-  then: 'throw' | 'wait',
+  afterRead: () => Promise<void>,
 ) {
-  const tally = { runs: 0 };
+  const tally = { body: Promise.resolve(), runs: 0 };
   const rendering = await engineSure(
     setup,
     (_props, $) => $.h('p', null, 'shown'),
     {
       [MODULE]: {
-        ...operationsOf(setup, tally, texts, then),
+        ...operationsOf(setup, tally, texts, afterRead),
         probe: async (): Promise<void> => {
           await setup.orm.execute(raw`select count(*) from tasks`);
           throw new Error('The probe asks what the set says of a read.');
@@ -248,7 +259,7 @@ describe.each(WAYS)('an operation that reads through a function that writes, thr
     'is not sent again after a fault of its time, as `%s`',
     async (name) => {
       const setup = await opened(way);
-      const { engine, session, tally } = await engineWith(setup, WRITING, 'wait');
+      const { engine, session, tally } = await engineWith(setup, WRITING, waitPastDeadline);
 
       const first = await rejection(engine.operate(session, callOf(name)));
       const again = await rejection(engine.operate(session, callOf(name)));
@@ -266,7 +277,7 @@ describe.each(WAYS)('an operation that reads through a function that writes, thr
     'answers a failure, not a refusal, where its code throws after it, and keeps it',
     async () => {
       const setup = await opened(way);
-      const { engine, session, tally } = await engineWith(setup, WRITING, 'throw');
+      const { engine, session, tally } = await engineWith(setup, WRITING, throwAfterRead);
 
       const first = await rejection(engine.operate(session, callOf('plain')));
       const again = await rejection(engine.operate(session, callOf('plain')));
@@ -332,15 +343,44 @@ describe.each(WAYS)(
       'answers a refusal where its code throws after it, and is sent again after a fault of its time, as `%s`',
       async (name) => {
         const setup = await opened(way);
-        const thrown = await engineWith(setup, READING, 'throw');
+        const thrown = await engineWith(setup, READING, throwAfterRead);
         const refused = await rejection(thrown.engine.operate(thrown.session, callOf(name)));
-        const waited = await engineWith(setup, READING, 'wait');
-
-        await rejection(waited.engine.operate(waited.session, callOf(name)));
-        await rejection(waited.engine.operate(waited.session, callOf(name)));
 
         expect(refused).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
-        expect(waited.tally.runs).toBe(2);
+
+        let read = Promise.withResolvers<undefined>();
+        let finish = Promise.withResolvers<undefined>();
+        const waited = await engineWith(setup, READING, () => {
+          read.resolve(undefined);
+          return finish.promise;
+        });
+        const call = callOf(name);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+          for (const runs of [1, 2]) {
+            read = Promise.withResolvers<undefined>();
+            finish = Promise.withResolvers<undefined>();
+            const answer = rejection(waited.engine.operate(waited.session, call));
+
+            await expect(Promise.race([read.promise, answer])).resolves.toBeUndefined();
+
+            await vi.advanceTimersByTimeAsync(TIME.timeoutMs);
+
+            await expect(answer).resolves.toMatchObject({
+              message: expect.stringContaining(
+                `did not settle within ${String(TIME.timeoutMs)} ms`,
+              ),
+            });
+            expect(waited.tally.runs).toBe(runs);
+
+            // The operation id remains reserved until the promise returned by the body settles.
+            finish.resolve(undefined);
+            await waited.tally.body;
+          }
+        } finally {
+          finish.resolve(undefined);
+          vi.useRealTimers();
+        }
       },
       TEST_TIMEOUT_MS,
     );
@@ -353,7 +393,7 @@ describe('an operation that calls a function by a name of Unicode escapes with a
     async () => {
       const setup = await opened('a PGlite');
       const texts = { escaped: 'select U&"b!0075mp" UESCAPE \'!\'()' };
-      const { engine, session, tally } = await engineWith(setup, texts, 'wait');
+      const { engine, session, tally } = await engineWith(setup, texts, waitPastDeadline);
 
       const first = await rejection(engine.operate(session, callOf('escaped')));
       const again = await rejection(engine.operate(session, callOf('escaped')));
@@ -412,7 +452,7 @@ describe.each(WAYS)(
       async () => {
         const setup = await opened(way);
         const texts = { count: 'select count(*) from tasks', later: 'select later_bump()' };
-        const { engine, session, tally } = await engineWith(setup, texts, 'wait');
+        const { engine, session, tally } = await engineWith(setup, texts, waitPastDeadline);
         await rejection(engine.operate(session, callOf('count')));
         await (setup.pg as { query: (statement: string) => Promise<unknown> }).query(
           'CREATE FUNCTION later_bump() RETURNS int LANGUAGE plpgsql AS $$ BEGIN INSERT INTO bumps VALUES (1); RETURN 1; END $$',
