@@ -381,9 +381,9 @@ function wrapped(binding: CountedBinding, kept: Kept): CountedBinding {
  * `binding`, a D1 binding, whose `run()` and `all()` answer each statement's own changes in
  * `meta.changes`, not the rows the change log's triggers wrote beside them, by its type: the same
  * wrapper of the same binding, and a wrapper as it is. The follow's client, and a session of it, is
- * refused: around it, a server operation's statements would hold the reads of the head, and tell
- * less of what they wrote; the binding the follow is given is wrapped,
- * `follow.client(ownChanges(binding))`.
+ * refused: around it, a server operation would be told of the reads of the head beside each of its
+ * statements, and what they wrote be read of the reads' answers too; the binding the follow is
+ * given is wrapped, `follow.client(ownChanges(binding))`.
  */
 export function ownChanges<B extends CountedBinding>(binding: B): B {
   if (TRACKED.has(binding)) {

@@ -1,0 +1,366 @@
+import {
+  type ArrowFunction,
+  type CallExpression,
+  type ClassLikeDeclaration,
+  type Expression,
+  type FunctionDeclaration,
+  type FunctionExpression,
+  isBinaryExpression,
+  isCallExpression,
+  isClassDeclaration,
+  isClassExpression,
+  isClassStaticBlockDeclaration,
+  isComputedPropertyName,
+  isElementAccessExpression,
+  isArrowFunction,
+  isConstructorDeclaration,
+  isExpressionWithTypeArguments,
+  isFunctionDeclaration,
+  isFunctionExpression,
+  isGetAccessorDeclaration,
+  isMethodDeclaration,
+  isSetAccessorDeclaration,
+  isSpreadElement,
+  isIdentifier,
+  isModuleDeclaration,
+  isPropertyAccessExpression,
+  isPropertyDeclaration,
+  isVariableDeclaration,
+  isVariableDeclarationList,
+  type ModuleDeclaration,
+  type Node,
+  type Statement,
+  SyntaxKind,
+} from 'typescript/ast';
+
+import { calledMember, literalName, unwrapped } from './bounded.ts';
+import { reflectSetPublications } from './commonjs-set-publications.ts';
+import { literalKey } from './exported-values.ts';
+import { frameBindingOf } from './framed-bindings.ts';
+import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { framedNativeArguments } from './framed-native-arguments.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
+import { nativeCallableSource } from './native-out-writes.ts';
+import { type Keys, readsGlobal, visibleDeclarationAt } from './write-declarations.ts';
+
+interface CommonJSExport {
+  readonly value: Expression;
+  readonly path: Keys;
+  readonly descriptor?: 'value' | 'map';
+  readonly whole?: true;
+}
+
+const cached = new WeakMap<Statement, readonly CommonJSExport[]>();
+const METHODS = {
+  assign: 'Object.assign',
+  defineProperties: 'Object.defineProperties',
+  defineProperty: 'Object.defineProperty',
+  reflectDefineProperty: 'Reflect.defineProperty',
+  reflectSet: 'Reflect.set',
+} as const;
+const CALL_PUBLICATIONS: ReadonlySet<string> = new Set(Object.values(METHODS));
+const ARGUMENTS = { descriptorSlots: 3 } as const;
+const PUBLISHES_VALUE = new Set([
+  SyntaxKind.AmpersandAmpersandEqualsToken,
+  SyntaxKind.BarBarEqualsToken,
+  SyntaxKind.EqualsToken,
+  SyntaxKind.QuestionQuestionEqualsToken,
+]);
+
+/** These written argument values cannot select a parameter's undefined default. */
+const DEFINED_ARGUMENTS = new Set([
+  SyntaxKind.ArrayLiteralExpression,
+  SyntaxKind.ArrowFunction,
+  SyntaxKind.BigIntLiteral,
+  SyntaxKind.ClassExpression,
+  SyntaxKind.FalseKeyword,
+  SyntaxKind.FunctionExpression,
+  SyntaxKind.NewExpression,
+  SyntaxKind.NoSubstitutionTemplateLiteral,
+  SyntaxKind.NullKeyword,
+  SyntaxKind.NumericLiteral,
+  SyntaxKind.ObjectLiteralExpression,
+  SyntaxKind.StringLiteral,
+  SyntaxKind.TemplateExpression,
+  SyntaxKind.TrueKeyword,
+]);
+
+/** Only whole immutable lexical bindings retain their original export-target identity. */
+function exportAlias(node: Expression): Expression | undefined {
+  if (!isIdentifier(node)) return undefined;
+  const selected = frameBindingOf(node);
+  if (selected === undefined || selected.keys.length > 0) return undefined;
+  const { binding } = selected;
+  return isVariableDeclaration(binding) &&
+    isIdentifier(binding.name) &&
+    isVariableDeclarationList(binding.parent) &&
+    /^const\b/u.test(binding.parent.getText())
+    ? binding.initializer
+    : undefined;
+}
+
+/** The exported member selected by an unshadowed CommonJS target, with unknown keys retained. */
+function exportedPath(node: Expression, whole = false): Keys | undefined {
+  const path: (string | undefined)[] = [];
+  const seen = new Set<Expression>();
+  let at = unwrapped(node);
+  for (;;) {
+    if (seen.has(at)) return undefined;
+    seen.add(at);
+    if (isPropertyAccessExpression(at) || isElementAccessExpression(at)) {
+      path.unshift(isPropertyAccessExpression(at) ? at.name.text : literalName(at));
+      at = unwrapped(at.expression);
+      continue;
+    }
+    if (!isIdentifier(at)) return undefined;
+    if (readsGlobal(at)) return globalExportPath(at.text, path, whole);
+    const alias = exportAlias(at);
+    if (alias === undefined) return undefined;
+    at = unwrapped(alias);
+  }
+}
+
+/** The original global export root keeps whole-object and unknown-member selection unchanged. */
+function globalExportPath(name: string, path: Keys, whole: boolean): Keys | undefined {
+  if (name === 'exports') return whole || path.length > 0 ? path : undefined;
+  if (name !== 'module' || path.length === 0) return undefined;
+  return path[0] === 'exports' || path[0] === undefined ? path.slice(1) : undefined;
+}
+
+/** Fixed tuples retain source paths; unresolved spread containers retain all visible imports. */
+function assignedExports(
+  call: CallExpression,
+  given: readonly Expression[],
+  path: Keys,
+): readonly CommonJSExport[] {
+  const sources = given[0]?.kind === SyntaxKind.SpreadElement ? given : given.slice(1);
+  const pending = [...sources];
+  const seen = new Set<Expression>();
+  const found: CommonJSExport[] = [];
+  for (let argument = pending.pop(); argument !== undefined; argument = pending.pop()) {
+    if (seen.has(argument)) continue;
+    seen.add(argument);
+    if (!isSpreadElement(argument)) {
+      found.push({ value: argument, path });
+      continue;
+    }
+    const values = framedAppliedArguments(call, argument.expression);
+    if (values === undefined) found.push({ value: argument.expression, path, whole: true });
+    else pending.push(...values);
+  }
+  return [...found, { value: call, path }];
+}
+
+/** Native descriptor calls retain possible key and descriptor slots without shifting past spreads. */
+function descriptorExports(
+  call: CallExpression,
+  method: string,
+  given: readonly Expression[],
+  path: Keys,
+): readonly CommonJSExport[] {
+  const second = nativeArgumentAt(call, given, 1);
+  const count = method === METHODS.defineProperties ? 2 : ARGUMENTS.descriptorSlots;
+  const selected = framedArgumentPrefix(call, given, count);
+  const whole = selected.unknown ? { whole: true as const } : {};
+  if (method === METHODS.defineProperties) {
+    return second.map((value) => ({ value, path, descriptor: 'map', ...whole }));
+  }
+  if (method !== METHODS.defineProperty && method !== METHODS.reflectDefineProperty) return [];
+  const descriptors = nativeArgumentAt(call, given, 2);
+  return second.flatMap((key) => {
+    return descriptors.map((value) => {
+      return {
+        value,
+        path: [...path, literalKey(unwrapped(key))],
+        descriptor: 'value' as const,
+        ...whole,
+      };
+    });
+  });
+}
+
+interface NativePublication {
+  readonly method: string;
+  readonly given: readonly Expression[];
+}
+
+/** The existing native owner proof retains the publisher's lexical meaning through wrappers. */
+function publicationMethod(source: Expression): string | undefined {
+  const member = calledMember(unwrapped(source));
+  const receiver = member === undefined ? undefined : unwrapped(member.of);
+  if (member === undefined || receiver === undefined || !isIdentifier(receiver)) return undefined;
+  if (!readsGlobal(receiver)) return undefined;
+  const method = `${receiver.text}.${member.name}`;
+  return CALL_PUBLICATIONS.has(method) ? method : undefined;
+}
+
+/** A fixed ignored call receiver leaves later source spreads in their original native positions. */
+function publicationArguments(call: CallExpression): NativePublication | undefined {
+  const direct = publicationMethod(call.expression);
+  if (direct !== undefined) return { method: direct, given: call.arguments };
+  const wrapper = calledMember(unwrapped(call.expression));
+  const method = wrapper?.name === 'call' ? publicationMethod(wrapper.of) : undefined;
+  const first = call.arguments[0];
+  if (method !== undefined && first !== undefined && !isSpreadElement(first))
+    return { method, given: call.arguments.slice(1) };
+  const native = framedNativeArguments(call, CALL_PUBLICATIONS);
+  if (native === undefined || native.constructed || native.args === undefined) return undefined;
+  const selected = publicationMethod(nativeCallableSource(native.target).source);
+  return selected === undefined ? undefined : { method: selected, given: native.args };
+}
+
+/** Native export-target calls publish source members or selected data descriptor values. */
+function callExports(call: CallExpression): readonly CommonJSExport[] {
+  const publication = publicationArguments(call);
+  if (publication === undefined) return [];
+  const { method, given } = publication;
+  if (method === METHODS.reflectSet)
+    return reflectSetPublications(call, given, (value) => exportedPath(value, true));
+  return nativeArgumentAt(call, given, 0).flatMap((target) => {
+    const path = exportedPath(target, true);
+    if (path === undefined) return [];
+    return method === METHODS.assign
+      ? assignedExports(call, given, path)
+      : descriptorExports(call, method, given, path);
+  });
+}
+
+/** Only an extends expression can execute as a class's heritage. */
+function eagerBases(node: ClassLikeDeclaration, visit: (node: Node) => void): void {
+  const clauses = node.heritageClauses;
+  if (clauses === undefined) return;
+  for (const clause of clauses) {
+    if (clause.token !== SyntaxKind.ExtendsKeyword) continue;
+    for (const base of clause.types) {
+      if (isExpressionWithTypeArguments(base)) visit(base.expression);
+    }
+  }
+}
+
+/** A member's computed name executes at definition, independently of its deferred body. */
+function eagerName(node: Node): Node | undefined {
+  if (
+    isPropertyDeclaration(node) ||
+    isMethodDeclaration(node) ||
+    isGetAccessorDeclaration(node) ||
+    isSetAccessorDeclaration(node)
+  ) {
+    return isComputedPropertyName(node.name) ? node.name.expression : undefined;
+  }
+  return undefined;
+}
+
+/** Class definition evaluates heritage, computed keys, static fields and blocks, but no methods. */
+function eagerClassParts(node: ClassLikeDeclaration, visit: (node: Node) => void): void {
+  eagerBases(node, visit);
+  for (const member of node.members) {
+    if (isClassStaticBlockDeclaration(member)) {
+      visit(member.body);
+      continue;
+    }
+    const name = eagerName(member);
+    if (name !== undefined) visit(name);
+    if (
+      isPropertyDeclaration(member) &&
+      member.initializer !== undefined &&
+      member.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true
+    ) {
+      visit(member.initializer);
+    }
+  }
+}
+
+/** An unresolved argument position may be omitted or undefined; written defined values skip defaults. */
+function mayUseDefault(call: CallExpression, index: number): boolean {
+  const argument = call.arguments[index];
+  return (
+    argument === undefined ||
+    call.arguments.slice(0, index + 1).some((given) => isSpreadElement(given)) ||
+    !DEFINED_ARGUMENTS.has(unwrapped(argument).kind)
+  );
+}
+
+/** Only a written local callee or a whole immutable alias supplies a startup function body. */
+function localFunction(
+  expression: Expression,
+): ArrowFunction | FunctionDeclaration | FunctionExpression | undefined {
+  const seen = new Set<Expression>();
+  let at = unwrapped(expression);
+  for (;;) {
+    if (seen.has(at)) return undefined;
+    seen.add(at);
+    if (isArrowFunction(at) || isFunctionExpression(at)) return at;
+    if (!isIdentifier(at)) return undefined;
+    const own = visibleDeclarationAt(at, at.text)?.own;
+    if (own !== undefined && (isFunctionDeclaration(own) || isFunctionExpression(own))) return own;
+    const alias = exportAlias(at);
+    if (alias === undefined) return undefined;
+    at = unwrapped(alias);
+  }
+}
+
+/** Direct calls initialize parameters even for generators; only nongenerator bodies run at entry. */
+function eagerCallParts(call: CallExpression, visit: (node: Node) => void): void {
+  const fn = localFunction(call.expression);
+  if (fn === undefined) return;
+  const parameters = fn.parameters.entries();
+  for (const [index, parameter] of parameters) {
+    visit(parameter.name);
+    if (parameter.initializer !== undefined && mayUseDefault(call, index))
+      visit(parameter.initializer);
+  }
+  if (fn.body !== undefined && (isArrowFunction(fn) || fn.asteriskToken === undefined))
+    visit(fn.body);
+}
+
+/** Identifier namespaces execute their bodies; ambient declarations and external modules do not. */
+function runtimeNamespace(node: ModuleDeclaration): boolean {
+  return (
+    isIdentifier(node.name) &&
+    !node.getSourceFile().isDeclarationFile &&
+    node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) !== true
+  );
+}
+
+/** Startup export assignments in one statement, excluding deferred functions and instance fields. */
+export function commonJSExportsIn(statement: Statement): readonly CommonJSExport[] {
+  const known = cached.get(statement);
+  if (known !== undefined) return known;
+  const found: CommonJSExport[] = [];
+  const visited = new Set<Node>();
+  const visit = (node: Node): void => {
+    if (visited.has(node)) return;
+    visited.add(node);
+    if (
+      isArrowFunction(node) ||
+      isConstructorDeclaration(node) ||
+      isFunctionDeclaration(node) ||
+      isFunctionExpression(node) ||
+      isGetAccessorDeclaration(node) ||
+      isMethodDeclaration(node) ||
+      isSetAccessorDeclaration(node)
+    ) {
+      return;
+    }
+    if (isModuleDeclaration(node)) {
+      if (runtimeNamespace(node) && node.body !== undefined) visit(node.body);
+      return;
+    }
+    if (isClassDeclaration(node) || isClassExpression(node)) {
+      eagerClassParts(node, visit);
+      return;
+    }
+    if (isBinaryExpression(node) && PUBLISHES_VALUE.has(node.operatorToken.kind)) {
+      const path = exportedPath(node.left);
+      if (path !== undefined) found.push({ value: node.right, path });
+    }
+    if (isCallExpression(node)) {
+      found.push(...callExports(node));
+      eagerCallParts(node, visit);
+    }
+    node.forEachChild(visit);
+  };
+  visit(statement);
+  cached.set(statement, found);
+  return found;
+}

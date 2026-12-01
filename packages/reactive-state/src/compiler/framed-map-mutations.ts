@@ -180,9 +180,12 @@ export function framedMapMutations(
 
 /** Matching writes retain lexical aliases, branches, captured maps and repeated read boundaries. */
 function possibleWrites(context: WriteContext): readonly MapWrite[] {
-  const { read } = context;
+  const { read, selected } = context;
   const writes: MapWrite[] = [];
   const pending: Node[] = [read.getSourceFile()];
+  // A construction handed over from another module keeps its set chain written there.
+  const home = selected.construction?.getSourceFile();
+  if (home !== undefined && home !== read.getSourceFile()) pending.push(home);
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;
     if (isCallExpression(node)) {

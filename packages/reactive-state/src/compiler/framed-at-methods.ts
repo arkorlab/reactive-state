@@ -16,6 +16,8 @@ import {
   isElementAccessExpression,
   isExpressionStatement,
   isExpressionWithTypeArguments,
+  isFunctionDeclaration,
+  isFunctionExpression,
   isHeritageClause,
   isIdentifier,
   isInterfaceDeclaration,
@@ -30,6 +32,7 @@ import {
   isVariableDeclaration,
   isVariableStatement,
   type MethodDeclaration,
+  type FunctionDeclaration,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
@@ -45,9 +48,9 @@ import { framedWrittenTargets } from './framed-written-targets.ts';
 import { constantValue } from './numbers.ts';
 import { isTypeOnly } from './scope.ts';
 
-/** Result-sensitive selectors inspect only source-proven synchronous own method bodies. */
+/** Result-sensitive selectors inspect source-proven own bodies at the requested fulfillment boundary. */
 
-type MethodValue = Expression | MethodDeclaration;
+type MethodValue = Expression | MethodDeclaration | FunctionDeclaration;
 
 interface FunctionReading {
   readonly node: Node;
@@ -175,22 +178,30 @@ function returnedBy(node: Node, fn: Answering): boolean {
 export function framedAtMethod(
   value: MethodValue | undefined,
   error: (value: Expression) => boolean,
+  awaited = false,
 ): boolean | undefined {
   if (value === undefined) return undefined;
   const functions = writtenFunctions(value);
   if (functions === undefined) return undefined;
   let unknown = false;
   for (const fn of functions) {
-    const result = methodResult(fn, error);
+    const result = methodResult(fn, error, awaited);
     if (result === true) return true;
     if (result === undefined) unknown = true;
   }
   return unknown ? undefined : false;
 }
 
-/** A synchronous expression body or direct return, with no arbitrary control-flow inference. */
-function methodResult(fn: Answering, error: (value: Expression) => boolean): boolean | undefined {
-  if (answersLater(fn) || fn.body === undefined) return undefined;
+/** The written expression body or direct return at the requested fulfillment boundary. */
+function methodResult(
+  fn: Answering,
+  error: (value: Expression) => boolean,
+  awaited: boolean,
+): boolean | undefined {
+  const generator =
+    (isFunctionDeclaration(fn) || isFunctionExpression(fn) || isMethodDeclaration(fn)) &&
+    fn.asteriskToken !== undefined;
+  if ((answersLater(fn) && (!awaited || generator)) || fn.body === undefined) return undefined;
   if (!isBlock(fn.body)) return returnedError(fn.body, error);
   for (const statement of fn.body.statements) {
     if (isReturnStatement(statement))
@@ -222,7 +233,8 @@ function quietStatement(statement: Node): boolean {
 
 /** A proven own callable keeps its original lexical declaration through const aliases. */
 function writtenFunctions(value: MethodValue): readonly Answering[] | undefined {
-  const node = isMethodDeclaration(value) ? value : unwrapped(value);
+  const node =
+    isMethodDeclaration(value) || isFunctionDeclaration(value) ? value : unwrapped(value);
   const pending: FunctionReading[] = [{ node, seen: new Set<Node>() }];
   const found = new Set<Answering>();
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
@@ -306,7 +318,7 @@ function returnedError(value: Expression, error: (value: Expression) => boolean)
 }
 
 /** A literal method selection, after the existing own-function proof checked prior effects. */
-function writtenMember(member: Expression): MethodValue | undefined {
+function writtenMember(member: Expression): Expression | MethodDeclaration | undefined {
   const keys: string[] = [];
   let value = unwrapped(member);
   while (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
@@ -333,7 +345,10 @@ function writtenMember(member: Expression): MethodValue | undefined {
 }
 
 /** Later spreads or opaque fields cannot establish the value of an earlier selected entry. */
-function literalMember(value: ObjectLiteralExpression, key: string): MethodValue | undefined {
+function literalMember(
+  value: ObjectLiteralExpression,
+  key: string,
+): Expression | MethodDeclaration | undefined {
   for (const property of value.properties.toReversed()) {
     if (isSpreadAssignment(property)) return undefined;
     const name = writtenArrayKey(property.name);

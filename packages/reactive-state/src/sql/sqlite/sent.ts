@@ -29,10 +29,14 @@ import {
  *
  * An answer that shows a statement wrote no row ends it `none`, not `landed`, on clear evidence
  * alone, and only of statements of `INSERT`, `UPDATE`, `DELETE` or `REPLACE`, or of a `WITH …`
- * clause before one, that name no `pragma_` function (a batch's every one).
- * - The `meta` of a `run` or `all` (a batch's every result) says `changes` and `rows_written` both
- *   0 and `changed_db` false, and the schemas of `main` and `temp` show no trigger or view that
- *   names a `pragma_` function, which writes uncounted.
+ * clause before one, that name no `pragma_` function: a batch's every one, but for those that read
+ * alone, as said above, which write nothing beside them.
+ * - The `meta` of a `run` or `all` (a batch's every result, one of each of its statements, a
+ *   read's too) says `changes` and `rows_written` both 0 and `changed_db` false, and the schemas
+ *   of `main` and `temp` show no trigger or view that names a `pragma_` function, which writes
+ *   uncounted. Miniflare's D1 and the file in D1's shape answer a read's counts of the read's own,
+ *   its `changes` by what SQLite's `total_changes()` moved by; a D1 that answered it the count of
+ *   the write before it (SQLite's `changes()`) would end such a batch `landed`.
  * - A `raw`, or a `first()` of no column, answers no row, or `null`, of a statement with a
  *   `RETURNING` clause whose list is plain (`*`, names, `AS` aliases: a function may
  *   `RAISE(IGNORE)` after a row is written) and no conflict clause (`OR IGNORE`, `ON CONFLICT`),
@@ -123,8 +127,12 @@ function answeredUnwritten(
 ): Promise<boolean> {
   const { name } = asked;
   const [text] = texts;
-  // Only the counts of a statement of rows mean anything, of every statement of a batch.
-  const counted = texts.length > 0 && texts.every((each) => each !== undefined && countsRows(each));
+  // Only the counts of a statement of rows mean anything, of every statement of a batch but its
+  // reads, which write nothing. A call of reads alone is told to no operation (`sentTo`), so a
+  // read is asked this beside a write alone: in a batch.
+  const counted =
+    texts.length > 0 &&
+    texts.every((each) => each !== undefined && (countsRows(each) || readsOnly(each)));
   if (!counted) return NOT;
   const { counts } = asked;
   if (name === 'batch') {
