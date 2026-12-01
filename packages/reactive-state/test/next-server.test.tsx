@@ -463,6 +463,8 @@ describe('the server runtime', () => {
   });
 
   describe('operate', () => {
+    const capacity = refusal(429, 'TOO_MANY_OPERATIONS', 'Try again shortly.');
+
     it('sends a form’s text fields — React’s own left out — and JSON as it is, under an id of its own', async () => {
       hoisted.client['operate']?.mockResolvedValue(operated(null));
       const form = new FormData();
@@ -582,6 +584,44 @@ describe('the server runtime', () => {
       await expect(outcome).resolves.toBeNull();
       expect(hoisted.client['operate']).toHaveBeenCalledTimes(2);
       expect(hoisted.refresh).toHaveBeenCalledExactlyOnceWith();
+    });
+
+    it('keeps resending under the same id after an unknown outcome and a capacity refusal', async () => {
+      vi.useFakeTimers();
+      hoisted.client['operate']
+        ?.mockResolvedValueOnce(refusal(500, 'INTERNAL_ERROR', 'The operation did not settle.'))
+        .mockResolvedValueOnce(capacity)
+        .mockResolvedValueOnce(operated('done'));
+
+      const result = operate('actions/todos', 'completeProject', ['p1'], BUILD);
+      await Promise.all([expect(result).resolves.toBe('done'), vi.runAllTimersAsync()]);
+      const ids = (hoisted.client['operate']?.mock.calls as [string, OperationCall][]).map(
+        ([, call]) => call.operationId,
+      );
+
+      expect(ids).toHaveLength(3);
+      expect(new Set(ids).size).toBe(1);
+      expect(hoisted.refresh).toHaveBeenCalledExactlyOnceWith();
+    });
+
+    it('does not resend a capacity refusal on the first attempt', async () => {
+      vi.useFakeTimers();
+      hoisted.client['operate']
+        ?.mockResolvedValueOnce(capacity)
+        .mockResolvedValueOnce(operated('done'));
+
+      const result = operate('actions/todos', 'completeProject', ['p1'], BUILD);
+      await Promise.all([
+        expect(result).rejects.toMatchObject({
+          code: 'TOO_MANY_OPERATIONS',
+          outcome: 'refused',
+          status: 429,
+        }),
+        vi.runAllTimersAsync(),
+      ]);
+
+      expect(hoisted.client['operate']).toHaveBeenCalledTimes(1);
+      expect(hoisted.refresh).not.toHaveBeenCalled();
     });
 
     it('sends a call the authority refused no more, and says it was refused', async () => {

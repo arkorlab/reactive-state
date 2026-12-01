@@ -23,8 +23,9 @@ import { expireKeptRootsOf } from './kept.ts';
  * Function's arguments are the browser's to choose, and an id it chose could name another session's
  * operation. A call whose outcome is unknown — the authority could not be reached, did not answer
  * in time, or answered a fault of its own — is sent again under the same id, which the authority
- * runs once at most; one the authority refused is not, since it would refuse it again. Once the operation has run, the route
- * is rendered again in the same answer (`refresh`), so the page shows what it changed. Of a build
+ * runs at most once at a time. A definite refusal on the first attempt is returned. A busy
+ * response after an unknown outcome uses the same retry budget. Once the operation has run, the
+ * route is rendered again in the same answer (`refresh`), so the page shows what it changed. Of a build
  * whose roots the deployment's cache keeps, an operation that ran first expires the session's kept
  * roots at once (`revalidateTag` of a window of none), so that the render is the authority's, not
  * the one kept from before the operation, while the browser keeps the pages it prefetched where the
@@ -136,8 +137,12 @@ function isUnknown(failure: Failure): boolean {
   return failure.status >= HTTP_INTERNAL_ERROR || failure.code === AUTHORITY_UNAVAILABLE;
 }
 
-/** Whether a resend may answer more than this did: an unknown outcome the authority keeps none of. */
-function isResendable(failure: Failure): boolean {
+/** Whether another attempt may resolve the outcome within the retry budget. */
+function isResendable(failure: Failure, unknownBefore: boolean): boolean {
+  if (unknownBefore && failure.code === 'TOO_MANY_OPERATIONS') {
+    // The previous attempt may still hold this ID while its application body settles.
+    return true;
+  }
   return isUnknown(failure) && !SETTLED_UNKNOWN.has(failure.code);
 }
 
@@ -259,7 +264,11 @@ export async function operate(
   // Once an attempt's outcome was unknown, a later refusal does not say it never ran: the session
   // may have ended meanwhile, with the record of it, or a newer build may refuse the resend.
   let unknownBefore = false;
-  for (let retry = 0; !result.ok && isResendable(result) && retry < MAX_RETRIES; retry += 1) {
+  for (
+    let retry = 0;
+    !result.ok && isResendable(result, unknownBefore) && retry < MAX_RETRIES;
+    retry += 1
+  ) {
     unknownBefore = true;
     await sleep(RETRY_DELAY_MS * 2 ** retry);
     result = await client.operate(session, call);
