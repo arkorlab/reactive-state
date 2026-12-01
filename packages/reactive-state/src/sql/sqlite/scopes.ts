@@ -426,8 +426,11 @@ class Reader {
 
 /** Catalog checks accept unquoted sources. The text fallback accepts quoted or bare main names. */
 export function statementRead(sql: string, mode: ReadMode = 'keys'): StatementRead | undefined {
-  const tokens = plainTokensOf(sql);
-  if (tokens === undefined) return undefined;
+  const plain = plainTokensOf(sql);
+  if (plain === undefined) return undefined;
+  // The text fallback may prove a read with a single statement terminator.
+  const tokens = mode === 'main' && isChar(plain.at(-1), ';') ? plain.slice(0, -1) : plain;
+  if (mode === 'main' && tokens.some((token) => isChar(token, ';'))) return undefined;
   if (tokens.some((token) => token.kind === 'word' && REFUSED.has(token.text))) return undefined;
   const reader = new Reader(placesOf(tokens), mode);
   if (reader.select(tokens, undefined) === undefined) return undefined;

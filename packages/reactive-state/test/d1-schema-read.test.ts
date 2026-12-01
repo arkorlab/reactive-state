@@ -218,6 +218,48 @@ describe('what a plan of a D1 statement reads of the schema', () => {
     ]);
   });
 
+  it('reads temporary view and virtual table names without temporary b-tree roots', async () => {
+    const binding = await followed();
+    await ran(binding, [
+      'CREATE TEMP VIEW post_drafts AS SELECT title FROM main.posts',
+      'CREATE TEMP TABLE draft_titles (id INTEGER PRIMARY KEY, title TEXT)',
+      'CREATE INDEX temp.draft_titles_by_title ON draft_titles (title)',
+      'CREATE VIRTUAL TABLE temp.title_search USING fts5(title)',
+    ]);
+    const orm = drizzle(follow.client(binding) as never, { schema });
+    const prepared = vi.spyOn(binding, 'prepare');
+
+    await notedBy(() => orm.select({ title: posts.title }).from(posts).where(eq(posts.id, 1)));
+    const queries = schemaTexts(prepared);
+
+    expect(queries).toHaveLength(1);
+
+    const [read = ''] = queries;
+    const rows = await rowsOf(binding, read);
+    const names = rows.map((row) => row['name']);
+
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        home: 'temp',
+        name: 'post_drafts',
+        rootpage: 0,
+        sql: null,
+        type: 'view',
+      }),
+    );
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        home: 'temp',
+        name: 'title_search',
+        rootpage: 0,
+        sql: null,
+        type: 'table',
+      }),
+    );
+    expect(names).not.toContain('draft_titles');
+    expect(names).not.toContain('draft_titles_by_title');
+  });
+
   it('reads the statement of a table it names in another case, whose collation keeps it whole', async () => {
     const tags = sqliteTable(
       'tags',

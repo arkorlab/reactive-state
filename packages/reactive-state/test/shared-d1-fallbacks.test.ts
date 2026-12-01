@@ -121,6 +121,7 @@ const ALSO = {
   },
   mainBare: (orm: Orm) =>
     orm.all<Row>(sql`select CARDS.title as v from MAIN.CARDS where CARDS.id = ${'c1'}`),
+  mainTerminated: (orm: Orm) => orm.all<Row>(sql`select CARDS.title as v from MAIN.CARDS;`),
   mainNote: (orm: Orm) =>
     orm.all<Row>(sql`select "body" as "v" from main."notes" where "id" = ${'n1'}`),
   ordered: (orm: Orm) => orm.select({ v: cards.title }).from(cards).orderBy(cards.title).limit(1),
@@ -620,6 +621,7 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
   it.each([
     ['quoted', 'upper'],
     ['unquoted', 'mainBare'],
+    ['unquoted with a terminal semicolon', 'mainTerminated'],
   ] as const)(
     'is every visitor’s of a main table name in other capitals (%s), of no plan',
     async (_, also) => {

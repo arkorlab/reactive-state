@@ -21,6 +21,8 @@ describe('shareable reads with no SQLite plan', () => {
   it.each([
     ['a constant', 'select 1', true],
     ['a qualified relation', 'select "title" from main."tasks"', true],
+    ['a terminated main relation', 'select title from main.tasks;', true],
+    ['two statements', 'select title from main.tasks; select 1;', false],
     ['a quoted main schema', 'select "title" from "MAIN"."tasks"', true],
     [
       'a join of qualified relations',

@@ -282,7 +282,7 @@ class SqlitePlans {
   /** The plan of `sql` of its batch's `answers`. */
   #planned(sql: string, text: StatementText, answers: readonly unknown[]): Plan {
     const { conditions, named, scoped } = text;
-    const schema = schemaOf(answers[1]);
+    const { catalog, main: schema } = schemaOf(answers[1]);
     const read = bytecodeReads(instructionsOf(answers[0]), schema);
     if (read.kind === 'writes') throw writes(sql);
     if (read.kind === 'unread') return this.#unplanned(sql, text);
@@ -291,7 +291,7 @@ class SqlitePlans {
     const tables = [...read.tables].map((name) => this.#declared(name));
     const sources = read.virtuals === 0 ? scoped : (scoped ?? statementRead(sql, 'catalog'));
     const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, sources);
-    if (read.virtuals > called || (read.virtuals > 0 && namesVirtualTable(sql, schema, sources))) {
+    if (read.virtuals > called || (read.virtuals > 0 && namesVirtualTable(sql, catalog, sources))) {
       return {
         ...this.#everyTable(),
         requestBound: `a statement whose plan may read a virtual table (\`${sql.slice(0, LIMITS.shownText)}\`)`,
