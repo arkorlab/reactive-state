@@ -10,11 +10,14 @@ import { preparation } from './context.ts';
 
 /**
  * The JSON the application's `prepareOperation` hook answered for the operation under way, or
- * `undefined` where it answered none or no hook is named. Read by a server operation alone
- * (`TypeError` wherever else the authority runs the application's code: a render, a route
- * middleware, a shared view, or outside any evaluation). The hook runs on the application's server,
- * for the application's own call: a value of it is as private as the application makes it, and what
- * the operation returns or throws is kept as any result is.
+ * `undefined` where it answered none or no hook is named. Read it in the operation's own async
+ * context. A read outside an operation's context or after it settles or times out throws a
+ * `TypeError`. Prefer awaited queries. Before registering a third-party callback or event listener,
+ * read the value in the operation and pass it explicitly.
+ *
+ * The hook runs on the application's server for the application's own call. A value of it is as
+ * private as the application makes it, and what the operation returns or throws is kept as any
+ * result is.
  */
 export function prepared(): Json | undefined {
   const read = preparation();

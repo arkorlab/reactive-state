@@ -3,6 +3,7 @@ import path from 'node:path';
 import { type AppInput, type CompiledComponent, emitStub, relativeSpecifier } from './emit-app.ts';
 import { header } from './emit-authority.ts';
 import {
+  emitOperationPreparation,
   emitRequestSession,
   type HostOptions,
   type Named,
@@ -13,6 +14,7 @@ import {
   REQUEST_SESSION,
 } from './emit-host.ts';
 import { ReactiveCompileError } from './errors.ts';
+import { unusedName } from './splice.ts';
 
 /**
  * What the host's options (`HostOptions`) make of the compile beyond what each output writes of
@@ -255,13 +257,20 @@ export function emitStubs(
       ),
     );
   }
-  if (named) {
-    put(
-      path.join(outDir, `${REQUEST_SESSION}.ts`),
-      emitRequestSession(
-        { prepareOperation, session, sessionChange },
-        header("the application's components", 'components'),
-      ),
+  if (!named) return;
+
+  const banner = header("the application's components", 'components');
+  let prepareFrom: string | undefined;
+  if (prepareOperation !== undefined) {
+    const modules = [...app.operations, ...app.hooks];
+    const preparation = unusedName('operation-preparation', (name) =>
+      modules.some(({ id }) => id.toLowerCase() === name),
     );
+    put(path.join(outDir, `${preparation}.ts`), emitOperationPreparation(prepareOperation, banner));
+    prepareFrom = `./${preparation}`;
   }
+  put(
+    path.join(outDir, `${REQUEST_SESSION}.ts`),
+    emitRequestSession({ session, sessionChange }, banner, prepareFrom),
+  );
 }

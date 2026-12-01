@@ -234,22 +234,38 @@ function reexport(named: Named, as: string): string {
   return `export { ${named.name} as ${as} } from ${JSON.stringify(named.specifier)};`;
 }
 
+/** The module loaded by the preparation function. Its only export is the hook, even if the
+ * application's module exports a callable `then`, which a dynamic import would call. */
+export function emitOperationPreparation(named: Named, header: string): string {
+  return [header, reexport(named, 'prepareOperation'), ''].join('\n');
+}
+
 /**
- * The re-export of the application's session source, of its applier of a session change and of its
- * hook that prepares an operation (`<out>/request-session.ts`), which the elements, the stubs and
- * the route import them by: one name each, whatever the application's is.
+ * The application's session source, its session-change applier and its operation preparation
+ * (`<out>/request-session.ts`), under the names the elements, stubs and route import. Preparation
+ * loads its module when called because the render also imports this file and the stubs.
  */
 export function emitRequestSession(
-  host: Pick<HostOptions, 'prepareOperation' | 'session' | 'sessionChange'>,
+  { session, sessionChange }: Pick<HostOptions, 'session' | 'sessionChange'>,
   header: string,
+  prepareFrom?: string,
 ): string {
   return [
     header,
-    ...(host.session === undefined ? [] : [reexport(host.session, 'session')]),
-    ...(host.sessionChange === undefined ? [] : [reexport(host.sessionChange, 'sessionChange')]),
-    ...(host.prepareOperation === undefined
+    ...(session === undefined ? [] : [reexport(session, 'session')]),
+    ...(sessionChange === undefined ? [] : [reexport(sessionChange, 'sessionChange')]),
+    ...(prepareFrom === undefined
       ? []
-      : [reexport(host.prepareOperation, 'prepareOperation')]),
+      : [
+          '',
+          'export async function prepareOperation(',
+          "  operation: import('@arkorlab/reactive-state/next').OperationToPrepare,",
+          '): Promise<unknown> {',
+          "  const prepare: import('@arkorlab/reactive-state/next').OperationPreparation =",
+          `    (await import(${JSON.stringify(prepareFrom)})).prepareOperation;`,
+          '  return prepare(operation);',
+          '}',
+        ]),
     '',
   ].join('\n');
 }

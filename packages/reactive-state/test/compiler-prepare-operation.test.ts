@@ -6,12 +6,21 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { type Compiled, compileApp, openTypeScript } from '../src/compiler/index.ts';
 import { loaderOptions, projectOfLoader, withReactiveState } from '../src/next/config.ts';
-import { application, type Application, cli, output, removed } from './fixtures/application.ts';
+import {
+  application,
+  type Application,
+  cli,
+  node,
+  output,
+  removed,
+  source,
+  typeCheck,
+} from './fixtures/application.ts';
 
 /**
  * How the application names its preparation of an operation: the compile's `--prepare-operation`
- * and `withReactiveState`'s `prepareOperation`. The compile re-exports it beside the session source
- * and the change applier, and hands it to each stub's `operate`.
+ * and `withReactiveState`'s `prepareOperation`. The compile puts the function that loads it beside
+ * the session source and change applier, and hands that function to each stub's `operate`.
  */
 
 // A whole compile of the fixture runs well past vitest's five seconds on a loaded machine.
@@ -32,7 +41,7 @@ function actionOf({ app, result }: Compile): string {
   throw new Error('The compile wrote no stub.');
 }
 
-/** The re-export the command line wrote, or nothing where it wrote none. */
+/** The session module the command line wrote, or nothing where it wrote none. */
 async function written(app: Application): Promise<string> {
   try {
     return await readFile(path.join(app.out, 'request-session.ts'), 'utf8');
@@ -92,14 +101,18 @@ describe('the preparation of an operation', () => {
     }
   });
 
-  it('is re-exported beside the session source and the change applier', () => {
+  it('is wrapped beside the session source and the change applier', () => {
     expect(all.result.refusals).toStrictEqual([]);
 
     const reexport = output(all.result, all.app, 'request-session.ts');
 
     expect(reexport).toContain('export { appSession as session } from "@/session";');
     expect(reexport).toContain('export { applySessionChange as sessionChange } from "@/session";');
-    expect(reexport).toContain('export { prepareOperation as prepareOperation } from "@/session";');
+    expect(reexport).toContain('export async function prepareOperation(');
+    expect(reexport).toContain('(await import("./operation-preparation")).prepareOperation;');
+    expect(output(all.result, all.app, 'operation-preparation.ts')).toContain(
+      'export { prepareOperation as prepareOperation } from "@/session";',
+    );
   });
 
   it('is handed to each stub’s operate, beside the others', () => {
@@ -113,18 +126,85 @@ describe('the preparation of an operation', () => {
     );
   });
 
+  it('loads the preparation module only when the generated hook is called', async () => {
+    const settings = await source('components/publication-settings.reactive.tsx');
+    const app = await application({
+      'components/publication-settings.reactive.tsx': settings.replace(
+        '@/actions/publication',
+        '@/Operation-Preparation',
+      ),
+      'Operation-Preparation.ts': await source('actions/publication.ts'),
+      'prepare.ts': [
+        "console.log('preparation module loaded');",
+        "export function then(): string { return 'prepared'; }",
+      ].join('\n'),
+      'operation-session.ts': [
+        'export function appSession(): null {',
+        "  console.log('session read');",
+        '  return null;',
+        '}',
+      ].join('\n'),
+    });
+    apps.push(app);
+    const generated = cli(
+      app.src,
+      '--out',
+      app.out,
+      '--app',
+      app.appDir,
+      '--session',
+      '../src/operation-session.ts#appSession',
+      '--prepare-operation',
+      '../src/prepare.ts#then',
+    );
+
+    expect(generated.error).toBeUndefined();
+    expect(generated.status).toBe(0);
+
+    // Resolve the generated sibling as Next does when running it directly in Node.
+    const run = node(
+      [
+        "import { registerHooks } from 'node:module';",
+        'registerHooks({ resolve(specifier, context, nextResolve) {',
+        "  const file = specifier === './operation-preparation$2' ? specifier + '.ts' : specifier;",
+        '  return nextResolve(file, context);',
+        '} });',
+        "const { prepareOperation, session } = await import('./.reactive/request-session.ts');",
+        'await session();',
+        "console.log(await prepareOperation({ args: [], module: 'actions/items', name: 'add' }));",
+      ].join('\n'),
+      app.root,
+    );
+
+    expect(run.error).toBeUndefined();
+    expect(run.status).toBe(0);
+    expect(run.stdout.trim().split('\n')).toStrictEqual([
+      'session read',
+      'preparation module loaded',
+      'prepared',
+    ]);
+
+    const checked = typeCheck(app);
+
+    expect(checked.error).toBeUndefined();
+    expect(checked.stdout).toBe('');
+    expect(checked.status).toBe(0);
+  });
+
   it('adds nothing to a stub where none is named', () => {
     const stub = actionOf(none);
 
     expect(stub).not.toContain('prepareOperation');
     expect(output(none.result, none.app, 'request-session.ts')).not.toContain('prepareOperation');
+    expect(none.result.outputs.has(path.join(none.app.out, 'operation-preparation.ts'))).toBe(
+      false,
+    );
   });
 
   it('is named by the command line’s --prepare-operation', () => {
     expect(ran.status).toBe(0);
-    expect(ran.written).toContain(
-      'export { prepareOperation as prepareOperation } from "@/session";',
-    );
+    expect(ran.written).toContain('export async function prepareOperation(');
+    expect(ran.written).toContain('(await import("./operation-preparation")).prepareOperation;');
     expect(ran.written).toContain('export { appSession as session } from "@/session";');
     expect(ran.written).not.toContain('as sessionChange }');
   });
