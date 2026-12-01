@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -19,7 +19,8 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
 
   beforeAll(() => {
     api = openTypeScript();
-    tempDir = mkdtempSync(path.join(os.tmpdir(), 'rs-shared-edges-cache-'));
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'rs-shared-edges-cache-'));
+    tempDir = realpathSync(directory);
   });
 
   afterAll(() => {
