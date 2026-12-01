@@ -1,16 +1,18 @@
 import { refresh } from 'next/cache';
 import { unstable_rethrow } from 'next/navigation';
 
-import { AUTHORITY_UNAVAILABLE, type Failure } from '../client/index.ts';
+import { AUTHORITY_UNAVAILABLE, type Failure, type SessionId } from '../client/index.ts';
 import {
   type Json,
   type OperationArgument,
   type OperationCall,
+  PREPARED_LIMIT,
   REQUEST_LIMITS,
 } from '../program.ts';
 import { type JsonBudget, jsonBudget, spendJson, toJson } from '../runtime/json.ts';
+import { argumentsOf } from '../runtime/operation-arguments.ts';
 import { operationDigest } from '../runtime/outcome.ts';
-import { HTTP_INTERNAL_ERROR } from '../status.ts';
+import { HTTP_INTERNAL_ERROR, HTTP_UNAUTHORIZED } from '../status.ts';
 import { authority, requestSession, type SessionSource } from './authority.ts';
 import { expireKeptRootsOf } from './kept.ts';
 
@@ -158,6 +160,31 @@ function isResendable(failure: Failure, unknownBefore: boolean): boolean {
 export type SessionChange = (change: Json) => void | Promise<void>;
 
 /**
+ * The operation a hook prepares, as the application's server is about to send it: where it is, and
+ * what its function will read.
+ */
+export interface OperationToPrepare {
+  readonly module: string;
+  readonly name: string;
+  /** As the operation will read them: copies, JSON as it crosses, a form as a FormData of its text entries. */
+  readonly args: readonly unknown[];
+}
+
+/**
+ * How the application prepares an operation on its own server (`prepareOperation` of
+ * `withReactiveState`, `--prepare-operation` of the compile). The Server Action runs it once
+ * for a call after the application's session source authenticates the request and supplies an
+ * unexpired assertion. The hook receives request arguments and runs before the authority's
+ * operation checks. Authorize the caller for the operation and resource before reading protected
+ * context, and keep state changes in the authorized operation.
+ *
+ * The hook returns up to 4 KiB of JSON for `prepared()` of `./server`. The result is typed `unknown`
+ * so an interface-typed object is accepted, and the runtime checks the JSON. An `undefined` result
+ * omits preparation. A hook error ends the Server Action before it sends the operation.
+ */
+export type OperationPreparation = (operation: OperationToPrepare) => unknown;
+
+/**
  * What a stub runs an operation by: the build, and the application's session source, where it
  * signs its users in itself (`SessionSource`). A stub of the demo's sessions names the build alone.
  */
@@ -166,6 +193,8 @@ export interface OperatedBy {
   readonly session?: SessionSource | undefined;
   /** How the application applies the session change an operation asks for (`SessionChange`). */
   readonly sessionChange?: SessionChange | undefined;
+  /** How the application prepares the operation before it is sent (`OperationPreparation`). */
+  readonly prepareOperation?: OperationPreparation | undefined;
   /**
    * Whether the build keeps its roots in the deployment's cache (`prefetchCache: 'remote'`): an
    * operation that ran expires the session's at once (`revalidateTag` of a window of none), before
@@ -214,6 +243,51 @@ async function applied(
 }
 
 /**
+ * What the application's hook prepares for an operation, checked: JSON of `PREPARED_LIMIT` bytes at
+ * most, or `undefined` for none. The hook is handed copies of the arguments, so that what it does to
+ * them changes nothing that is sent. An error it throws is logged, and thrown as the Server Action's
+ * error; nothing is sent. The log names the operation and holds the hook's error, never what was
+ * prepared.
+ */
+async function preparedBy(
+  call: OperationCall,
+  prepare: OperationPreparation,
+): Promise<Json | undefined> {
+  const { module, name } = call;
+  const args = argumentsOf(
+    call.args.map((argument) =>
+      'json' in argument ? { json: structuredClone(argument.json) } : argument,
+    ),
+  );
+  let answer: unknown;
+  try {
+    answer = await prepare({ args, module, name });
+  } catch (error) {
+    // Next.js's control flow — `redirect()`, `notFound()` — is no failure to log.
+    unstable_rethrow(error);
+    // eslint-disable-next-line no-console -- logged, then thrown as the Server Action's error
+    console.error(
+      `The preparation of ${module}#${name} failed; the operation was not sent:`,
+      error,
+    );
+    throw error;
+  }
+  if (answer === undefined) {
+    return undefined;
+  }
+  const where = `The preparation of ${module}#${name}`;
+  // A value of the answer writes a byte of its text at least: more values than bytes is too large.
+  const json: Json = toJson(answer, where, PREPARED_LIMIT);
+  const bytes = new TextEncoder().encode(JSON.stringify(json)).byteLength;
+  if (bytes > PREPARED_LIMIT) {
+    throw new TypeError(
+      `${where} is ${String(bytes)} bytes of JSON, ${String(PREPARED_LIMIT)} at most.`,
+    );
+  }
+  return json;
+}
+
+/**
  * The error of a call to `module#name` the authority answered `failure` to: one of an outcome
  * unknown — it may have run — or a refusal, which says it did not.
  */
@@ -233,6 +307,30 @@ function operationError(of: {
   );
 }
 
+/** The call of `args` to `module#name`, prepared where the application's hook says to be. */
+async function callOf(
+  call: OperationCall,
+  session: SessionId,
+  prepare: OperationPreparation | undefined,
+): Promise<OperationCall> {
+  if (prepare === undefined) return call;
+  if (session === null || typeof session === 'string' || session.expires <= Date.now()) {
+    throw operationError({
+      failure: {
+        code: 'UNAUTHENTICATED',
+        message: 'Sign in first.',
+        ok: false,
+        status: HTTP_UNAUTHORIZED,
+      },
+      module: call.module,
+      name: call.name,
+      unknown: false,
+    });
+  }
+  const prepared = await preparedBy(call, prepare);
+  return prepared === undefined ? call : { ...call, prepared };
+}
+
 /**
  * Runs `name` of the `'use server'` module `module` in the authority with `args`, and answers what
  * it returned. Throws an `OperationError` when it was refused, or when whether it ran is unknown.
@@ -246,12 +344,16 @@ export async function operate(
   const {
     build,
     kept,
+    prepareOperation,
     session: source,
     sessionChange,
   } = typeof built === 'string' ? { build: built } : built;
+  if (prepareOperation !== undefined && source === undefined) {
+    throw new TypeError('prepareOperation requires an application session source.');
+  }
   // The arguments share one count of values, as many as the authority's text of them could hold.
   const budget = jsonBudget(REQUEST_LIMITS.arguments);
-  const call: OperationCall = {
+  const encoded: OperationCall = {
     args: args.map((argument, index) => encodeArgument(argument, index, budget)),
     build,
     module,
@@ -259,6 +361,8 @@ export async function operate(
     operationId: crypto.randomUUID(),
   };
   const session = await requestSession(source);
+  // Prepared once: a resend below sends this call again, not a new preparation.
+  const call = await callOf(encoded, session, prepareOperation);
   const client = authority();
   let result = await client.operate(session, call);
   // Once an attempt's outcome was unknown, a later refusal does not say it never ran: the session

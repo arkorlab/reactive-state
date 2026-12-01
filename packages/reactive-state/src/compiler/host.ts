@@ -1,8 +1,11 @@
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 
+import { isGeneratedFile } from './app-route.ts';
 import { type AppInput, type CompiledComponent, emitStub, relativeSpecifier } from './emit-app.ts';
 import { header } from './emit-authority.ts';
 import {
+  emitOperationPreparation,
   emitRequestSession,
   type HostOptions,
   type Named,
@@ -13,6 +16,7 @@ import {
   REQUEST_SESSION,
 } from './emit-host.ts';
 import { ReactiveCompileError } from './errors.ts';
+import { byCodeUnits, unusedName } from './splice.ts';
 
 /**
  * What the host's options (`HostOptions`) make of the compile beyond what each output writes of
@@ -26,6 +30,8 @@ export interface HostInput {
   readonly session?: string;
   /** The module and the export that applies a session change an operation asks for. */
   readonly sessionChange?: string;
+  /** The module and the export that prepares an operation on the application's server. */
+  readonly prepareOperation?: string;
   /** The private cache its roots render inside for a link's prefetch (`--prefetch`), where said. */
   readonly prefetch?: string;
   /** Where those roots are kept, `private` or `remote` (`--prefetch-cache`), where said. */
@@ -42,19 +48,44 @@ export function givenHost(given: {
   readonly database?: string | undefined;
   readonly session?: string | undefined;
   readonly sessionChange?: string | undefined;
+  readonly prepareOperation?: string | undefined;
   readonly prefetch?: string | undefined;
   readonly prefetchCache?: string | undefined;
   readonly share?: boolean | undefined;
 }): HostInput & { readonly database?: string } {
-  const { database, prefetch, prefetchCache, session, sessionChange, share } = given;
+  const { database, prefetch, prefetchCache, prepareOperation, session, sessionChange, share } =
+    given;
   return {
     ...(database !== undefined && { database }),
     ...(session !== undefined && { session }),
     ...(sessionChange !== undefined && { sessionChange }),
+    ...(prepareOperation !== undefined && { prepareOperation }),
     ...(prefetch !== undefined && { prefetch }),
     ...(prefetchCache !== undefined && { prefetchCache }),
     ...(share === false && { share: false }),
   };
+}
+
+/**
+ * The host options a compile's digest reads in one list, in the order it has always held them: what
+ * the digest says of where the roots a prefetch carries are kept it says beside this list, where
+ * said alone, so that a project that says nothing of it digests as it did before. A preparation
+ * hook also depends on which sibling module names the compile can use in its output directory.
+ */
+export function hostDigest(
+  options: HostInput,
+  outDir: string,
+): readonly (boolean | string | undefined)[] {
+  return [
+    options.session,
+    options.prefetch,
+    options.share,
+    options.sessionChange,
+    options.prepareOperation,
+    ...(options.prepareOperation === undefined
+      ? []
+      : [...blockedPreparationNames(outDir)].toSorted(byCodeUnits)),
+  ];
 }
 
 /**
@@ -70,10 +101,23 @@ export function hostOf(options: HostInput): HostOptions {
     'session-change applier',
     '@/session#applySessionChange',
   );
+  const prepareOperation = namedBy(
+    options.prepareOperation,
+    '--prepare-operation',
+    'operation preparation',
+    '@/session#prepareOperation',
+  );
+  if (prepareOperation !== undefined && session === undefined) {
+    throw new ReactiveCompileError(
+      "`--prepare-operation` requires the application's own session source (`--session`).",
+      { fileName: '--prepare-operation', position: { character: 0, line: 0 } },
+    );
+  }
   const prefetch = options.prefetch === undefined ? undefined : prefetchOf(options.prefetch);
   const prefetchCache = prefetchCacheOf(options.prefetchCache, { prefetch, session });
   return {
     prefetch,
+    prepareOperation,
     session,
     sessionChange,
     ...(prefetchCache !== undefined && { prefetchCache }),
@@ -177,10 +221,32 @@ function refuseOutputTaken(app: AppInput): void {
   ].find((module) => module.id === REQUEST_SESSION);
   if (taken !== undefined) {
     throw new ReactiveCompileError(
-      `The compile writes the session source's re-export as \`${REQUEST_SESSION}\`, where this module's would be written (\`--session\`, \`--session-change\`): name the module otherwise.`,
+      `The compile writes the session source's re-export as \`${REQUEST_SESSION}\`, where this module's would be written (\`--session\`, \`--session-change\`, \`--prepare-operation\`): name the module otherwise.`,
       { fileName: taken.fileName, position: { character: 0, line: 0 } },
     );
   }
+}
+
+/** The preparations the compile writes, and `.mts`, which TypeScript checks ahead of `.d.mts`. */
+const PREPARATION_FILE = /^(operation-preparation(?:\$(?:[2-9]|[1-9]\d+))?)\.(?:d\.mts|mjs|mts)$/u;
+
+/** Which preparation module names already resolve to an output the compile cannot reuse. */
+function blockedPreparationNames(outDir: string): Set<string> {
+  let files: readonly string[] = [];
+  try {
+    files = readdirSync(outDir);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+  const blocked = new Set<string>();
+  for (const file of files) {
+    const name = PREPARATION_FILE.exec(file.toLowerCase())?.[1];
+    if (name === undefined) continue;
+    const generated = file === `${name}.mjs` || file === `${name}.d.mts`;
+    if (generated && isGeneratedFile(path.join(outDir, file))) continue;
+    blocked.add(name);
+  }
+  return blocked;
 }
 
 /**
@@ -196,7 +262,9 @@ export function emitStubs(
 ): void {
   const session = app.host?.session;
   const sessionChange = app.host?.sessionChange;
-  const named = session !== undefined || sessionChange !== undefined;
+  const prepareOperation = app.host?.prepareOperation;
+  const named =
+    session !== undefined || sessionChange !== undefined || prepareOperation !== undefined;
   if (named) {
     refuseOutputTaken(app);
   }
@@ -212,6 +280,7 @@ export function emitStubs(
           ? {
               from,
               kept: app.host?.prefetchCache === 'remote',
+              prepareOperation: prepareOperation !== undefined,
               session: session !== undefined,
               sessionChange: sessionChange !== undefined,
             }
@@ -219,13 +288,21 @@ export function emitStubs(
       ),
     );
   }
-  if (named) {
-    put(
-      path.join(outDir, `${REQUEST_SESSION}.ts`),
-      emitRequestSession(
-        { session, sessionChange },
-        header("the application's components", 'components'),
-      ),
-    );
+  if (!named) return;
+
+  const banner = header("the application's components", 'components');
+  let prepareFrom: string | undefined;
+  if (prepareOperation !== undefined) {
+    const blocked = blockedPreparationNames(outDir);
+    const name = unusedName('operation-preparation', (stem) => blocked.has(stem));
+    const runtime = `${name}.mjs`;
+    const text = emitOperationPreparation(prepareOperation, banner);
+    put(path.join(outDir, runtime), text);
+    put(path.join(outDir, `${name}.d.mts`), text);
+    prepareFrom = `./${runtime}`;
   }
+  put(
+    path.join(outDir, `${REQUEST_SESSION}.ts`),
+    emitRequestSession({ session, sessionChange }, banner, prepareFrom),
+  );
 }

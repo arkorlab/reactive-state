@@ -1,4 +1,5 @@
 import type { Json, OperationCall, OperationReceipt } from '../program.ts';
+import { argumentsOf } from '../runtime/operation-arguments.ts';
 import { evaluate, type ExternalWriteEnd } from '../server/context.ts';
 import {
   HTTP_CONFLICT,
@@ -16,7 +17,7 @@ import {
 } from './evaluation.ts';
 import type { Core, Session } from './model.ts';
 import { type OperationOutcome, operationResult } from './operation-results.ts';
-import { argumentsOf } from './requests.ts';
+import { sessionLasts, sessionRevoked } from './sessions.ts';
 import { Transaction } from './transaction.ts';
 import { scopeOf } from './views.ts';
 
@@ -62,6 +63,8 @@ const SHOWN_STATEMENT = 80;
 
 /** What an operation is, which one operation id names: the function, and what it was sent. */
 function fingerprintOf(call: OperationCall): string {
+  // The preparation is left out: it is the application server's own context, as the session is,
+  // which keys the record of an operation rather than fingerprinting it.
   return digest(['operation', call.module, call.name, call.args]);
 }
 
@@ -309,6 +312,14 @@ export class Running {
         this.#changeSession(change, fromTransaction);
       },
       externalWrite: (sql) => this.#externalWrite(sql),
+      prepared: () => {
+        if (this.#timer.settled) {
+          throw new TypeError(
+            'prepared() was read after the server operation that started it had settled or timed out: its preparation belongs to that call alone, and code that outlives it is not handed it.',
+          );
+        }
+        return this.#call.prepared;
+      },
     };
   }
 
@@ -363,11 +374,11 @@ export class Running {
    * operation runs no more — and how each ends says what its answer may be. An attempt whose answer
    * is a fault's, or of an outcome unknown, sends no more of them; one whose answer was kept sends
    * them as before, but for one whose answer is a refusal. A run apart from the queue sends none
-   * once its session was ended (`#revoked`).
+   * once its session was ended (`sessionRevoked`).
    */
   #externalWrite(sql: string): (ended: ExternalWriteEnd) => void {
     if (this.#settled === 'kept' && !this.#refusalKept) {
-      if (!this.#queued && this.#revoked()) throw signInFirst();
+      if (!this.#queued && sessionRevoked(this.#core, this.#session)) throw signInFirst();
       return () => {
         // Its answer is kept: a resend answers that, whatever this statement does.
       };
@@ -383,7 +394,7 @@ export class Running {
     // of the run is what was sent before it. The refusal, and a storage that fails the look at the
     // session or the record, are the call's outcome, whatever the code does with the error.
     try {
-      if (!this.#queued && this.#revoked()) {
+      if (!this.#queued && sessionRevoked(this.#core, this.#session)) {
         throw signInFirst();
       }
       if (!this.#marked) {
@@ -409,7 +420,7 @@ export class Running {
   #mark(): void {
     // After a commit, its record says it committed already, which a resend answers as unsettled.
     // A session that was ended makes none: nothing would sweep it, and no resend is presented.
-    if (this.#committed === null && this.#lasting()) {
+    if (this.#committed === null && sessionLasts(this.#core, this.#session)) {
       const { db } = this.#core;
       const revision = db.revision();
       this.#core.sweep();
@@ -556,32 +567,9 @@ export class Running {
     return result;
   }
 
-  /**
-   * Whether the operation's record is wanted: an asserted session keeps it whatever became of its
-   * assertion, which may be asserted anew and present the same id; a demo session keeps it while
-   * its row exists, expired or not, and nothing once it was ended, which no resend can present.
-   */
-  #lasting(): boolean {
-    const { id, key } = this.#session;
-    return key !== undefined || this.#core.db.session(id) !== undefined;
-  }
-
-  /**
-   * Whether the session was ended since the run began — a demo session's row gone, an asserted
-   * session's key ended: its expiry is no end, a call that began while it lasted runs on — which
-   * the queue's order spared a run that held it, whose logout waited behind it.
-   */
-  #revoked(): boolean {
-    const { id, key } = this.#session;
-    const { clock, db } = this.#core;
-    if (key === undefined) return db.session(id) === undefined;
-    const until = db.endedUntil(key);
-    return until !== undefined && until > clock();
-  }
-
   /** Where it is asked: whether the answer is kept, which a session that was ended forgoes. */
   #alive(checkSession: boolean): void {
-    if (checkSession && !this.#lasting()) {
+    if (checkSession && !sessionLasts(this.#core, this.#session)) {
       this.#keeping = false;
     }
   }

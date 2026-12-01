@@ -157,6 +157,55 @@ describe('compileProject', () => {
     expect(again).toMatchObject({ changed: false, compiled: false });
   });
 
+  it('moves the preparation bridge when a handwritten module is added beside it', async () => {
+    const dir = application({
+      'src/session.ts': [
+        'export function session() { return null; }',
+        'export function prepareOperation() { return { available: true }; }',
+        '',
+      ].join('\n'),
+    });
+    const options = {
+      prepareOperation: '@/session#prepareOperation',
+      projectDir: dir,
+      session: '@/session#session',
+    };
+    const out = path.join(dir, '.reactive');
+    const requestSession = path.join(out, 'request-session.ts');
+    const sibling = path.join(out, 'operation-preparation.mts');
+    const handwritten = 'export const title = "Application settings";\n';
+
+    await compileProject(options);
+
+    expect(readFileSync(requestSession, 'utf8')).toContain('import("./operation-preparation.mjs")');
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
+
+    writeFileSync(sibling, handwritten, { flag: 'wx' });
+
+    await expect(compileProject(options)).resolves.toMatchObject({ changed: true, compiled: true });
+    expect(readFileSync(requestSession, 'utf8')).toContain(
+      'import("./operation-preparation$2.mjs")',
+    );
+    expect(
+      ['.mjs', '.d.mts'].map((extension) =>
+        readFileSync(path.join(out, `operation-preparation$2${extension}`), 'utf8'),
+      ),
+    ).toStrictEqual([
+      expect.stringContaining('export { prepareOperation as prepareOperation } from "@/session";'),
+      expect.stringContaining('prepareOperation'),
+    ]);
+    expect(
+      ['.mjs', '.d.mts'].some((extension) =>
+        existsSync(path.join(out, `operation-preparation${extension}`)),
+      ),
+    ).toBe(false);
+    expect(readFileSync(sibling, 'utf8')).toBe(handwritten);
+    await expect(compileProject(options)).resolves.toMatchObject({
+      changed: false,
+      compiled: false,
+    });
+  });
+
   it('compiles again where a source changed, inside the components’ directory or out of it', async () => {
     const dir = application();
     await compileProject({ projectDir: dir });
