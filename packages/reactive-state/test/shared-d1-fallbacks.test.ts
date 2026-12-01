@@ -131,6 +131,7 @@ const ALSO = {
         where "id" in (select "value" from json_each(${'["c1"]'}))`,
     );
   },
+  tempSearch: (orm: Orm) => orm.all<Row>(sql`select "body" as "v" from temp."search_preview"`),
   unquoted: (orm: Orm) => {
     return orm.all<Row>(
       sql`select cards.title as v from cards, json_each(${'[1]'}) where json_each.value = 1 and cards.id = ${'c1'}`,
@@ -563,6 +564,33 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
 
     expect(answer.kind).toBe('session');
     expect(textOf(answer.result.tree)).toBe('First First');
+  });
+
+  it('keeps a qualified JSON read shared beside a same-named temporary view', async () => {
+    const { binding, explained, shared } = await opened('none', {
+      also: 'qualifiedAlias',
+      qualified: true,
+    });
+    await binding
+      .prepare('CREATE TEMP VIEW cards AS SELECT id, name AS title FROM main.labels')
+      .run();
+    const answer = await shared();
+
+    expect(answer.kind).toBe('shared');
+    expect(textOf(answer.result.tree)).toBe('First First');
+    expect(explained).not.toContain(PROBE);
+  });
+
+  it('keeps a direct read of a temporary full-text view request-bound', async () => {
+    const { binding, explained, shared } = await opened('none', { also: 'tempSearch' });
+    await binding
+      .prepare('CREATE TEMP VIEW search_preview AS SELECT body FROM main.notes_fts')
+      .run();
+    const answer = await shared();
+
+    expect(answer.kind).toBe('session');
+    expect(textOf(answer.result.tree)).toBe('First N1');
+    expect(explained).not.toContain(PROBE);
   });
 
   it('renders such a read again of a change of the card, not of another followed table', async () => {

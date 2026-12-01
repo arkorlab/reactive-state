@@ -191,7 +191,9 @@ describe('the virtual tables a statement opens, counted by table', () => {
       { name: 'json_each', rootpage: 0, sql: null, tableName: 'json_each', type: 'table' },
     ];
 
-    expect(namesVirtualTable(statement, catalog, statementRead(statement))).toBe(true);
+    expect(
+      namesVirtualTable(statement, { main: catalog, temporary: [] }, statementRead(statement)),
+    ).toBe(true);
   });
 
   it.each([
@@ -204,8 +206,26 @@ describe('the virtual tables a statement opens, counted by table', () => {
       { name: 'cards_fts', rootpage: 0, sql: null, tableName: 'cards_fts', type: 'table' },
     ];
 
-    expect(namesVirtualTable(statement, catalog, statementRead(statement))).toBe(true);
+    expect(
+      namesVirtualTable(statement, { main: catalog, temporary: [] }, statementRead(statement)),
+    ).toBe(true);
   });
+
+  it.each([
+    ['select title from main.cards', false],
+    ['select title from cards', true],
+    ['select title from temp.cards', true],
+  ] as const)(
+    'checks the temporary catalog by relation qualification in %s',
+    (statement, named) => {
+      const temporary = [
+        { name: 'cards', rootpage: 0, sql: null, tableName: 'cards', type: 'view' },
+      ];
+      const shape = statementRead(statement, 'catalog');
+
+      expect(namesVirtualTable(statement, { main: SCHEMA, temporary }, shape)).toBe(named);
+    },
+  );
 
   it('is the request’s where one FTS table is opened twice, and no function is called', async () => {
     const noted = await shared((orm) => {

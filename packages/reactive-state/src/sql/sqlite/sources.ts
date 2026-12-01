@@ -121,29 +121,46 @@ function catalogNamed(sql: string, catalog: ReadonlySet<string>): boolean {
   return false;
 }
 
-/**
- * Whether a statement may read a catalog virtual table, directly or through a view. Its plan
- * cannot match a virtual cursor to a JSON function by counting alone. A catalog table may take
- * the function's name, or SQLite may omit the JSON source and still open the virtual table.
- */
-export function namesVirtualTable(
-  sql: string,
-  schema: readonly SchemaEntry[],
-  scoped: StatementRead | undefined,
-): boolean {
-  const names = new Set(
+/** Main schema rows and the temporary objects that may open a virtual cursor. */
+export interface PlanCatalog {
+  readonly main: readonly SchemaEntry[];
+  readonly temporary: readonly SchemaEntry[];
+}
+
+/** Virtual tables and views of one schema, by the names SQLite compares. */
+function virtualNames(schema: readonly SchemaEntry[]): Set<string> {
+  return new Set(
     schema
       .filter((entry) => entry.type === 'view' || (entry.type === 'table' && entry.rootpage === 0))
       .map((entry) => folded(entry.name)),
   );
-  if (names.size === 0) return false;
+}
+
+/**
+ * Whether a statement may read a catalog virtual table, directly or through a view. Its plan
+ * needs catalog evidence to attribute a virtual cursor to a JSON function. An explicit
+ * main-schema relation is matched in that schema. Unresolved names are checked in both schemas.
+ */
+export function namesVirtualTable(
+  sql: string,
+  catalog: PlanCatalog,
+  scoped: StatementRead | undefined,
+): boolean {
+  const mainNames = virtualNames(catalog.main);
+  const temporaryNames = virtualNames(catalog.temporary);
+  if (mainNames.size === 0 && temporaryNames.size === 0) return false;
   if (scoped !== undefined) {
     return (
-      scoped.functions.some((name) => names.has(name)) ||
-      scoped.occurrences.some(({ table }) => table !== undefined && names.has(folded(table)))
+      scoped.functions.some((name) => mainNames.has(name) || temporaryNames.has(name)) ||
+      scoped.occurrences.some(({ main, table }) => {
+        if (table === undefined) return false;
+        const name = folded(table);
+        return mainNames.has(name) || (!main && temporaryNames.has(name));
+      })
     );
   }
-  return catalogNamed(sql, names);
+  for (const name of temporaryNames) mainNames.add(name);
+  return catalogNamed(sql, mainNames);
 }
 
 /** Each column's declared type, by the column's name. */

@@ -1,5 +1,5 @@
 import type { Instruction, SchemaEntry } from './bytecode.ts';
-import type { ColumnTypes } from './sources.ts';
+import type { ColumnTypes, PlanCatalog } from './sources.ts';
 
 /**
  * What a batch of D1 answers a plan: each statement's rows, as the schema's entries, a table's columns
@@ -19,10 +19,7 @@ function rowsOf(result: unknown): readonly Readonly<Record<string, unknown>>[] {
 }
 
 /** The main schema and temporary catalog entries from the same plan batch. */
-export function schemaOf(result: unknown): {
-  readonly catalog: readonly SchemaEntry[];
-  readonly main: readonly SchemaEntry[];
-} {
+export function schemaOf(result: unknown): PlanCatalog {
   const main: SchemaEntry[] = [];
   const temporary: SchemaEntry[] = [];
   for (const row of rowsOf(result)) {
@@ -35,7 +32,7 @@ export function schemaOf(result: unknown): {
       type: String(row['type']),
     });
   }
-  return { catalog: temporary.length === 0 ? main : [...main, ...temporary], main };
+  return { main, temporary };
 }
 
 /** Each column's declared type of a batch's result of `PRAGMA table_info`, by the column's name. */
