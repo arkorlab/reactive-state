@@ -25,7 +25,12 @@ export function framedArrayRemoval(
 ): boolean | undefined {
   const selected = removal(call);
   if (selected === undefined) return undefined;
-  if (!selected.borrowed && arrayMethodMayBeOverridden(call, selected.method)) return true;
+  if (
+    !selected.borrowed &&
+    proof.writerOrigins !== true &&
+    arrayMethodMayBeOverridden(call, selected.method)
+  )
+    return true;
   const index = selected.method === 'pop' ? -1 : 0;
   return selectedError(
     selected.receiver,

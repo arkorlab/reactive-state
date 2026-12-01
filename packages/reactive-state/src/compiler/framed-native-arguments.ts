@@ -32,12 +32,14 @@ interface NativeFrameArguments {
  * A Reflect wrapper's argument tuple keeps the narrower loop rule, so that a use in a loop's condition
  * or update leaves the entries a reader proved, and its refusal, in place. A reader that answers for
  * an exposed tuple by what was written into it (`applied`) is `exempting` instead: a write there
- * reaches the next pass's call, and the stale literal entries would be read as data.
+ * reaches the next pass's call, and the stale literal entries would be read as data. An optional
+ * proof, given in place of `exempting` or after it, adds reflected constructors.
  */
 export function framedNativeArguments(
   node: Node,
   names: ReadonlySet<string>,
-  exempting = false,
+  exempting: boolean | ((target: Expression) => boolean) = false,
+  additionallyConstructed?: (target: Expression) => boolean,
 ): NativeFrameArguments | undefined {
   if (!isCallExpression(node) && !isNewExpression(node)) return undefined;
   if (framedNativeConstructor(node.expression, names))
@@ -47,7 +49,12 @@ export function framedNativeArguments(
       applied: undefined,
       constructed: isNewExpression(node),
     };
-  return isCallExpression(node) ? indirectArguments(node, names, exempting) : undefined;
+  if (!isCallExpression(node)) return undefined;
+  const proofs: Proofs =
+    typeof exempting === 'function'
+      ? { exempting: false, additionallyConstructed: exempting }
+      : { exempting, additionallyConstructed };
+  return indirectArguments(node, names, proofs);
 }
 
 /**
@@ -67,16 +74,22 @@ export function framedUnresolvedCall(
     : undefined;
 }
 
+/** What a caller asks of a wrapper's argument tuple (`exempting`) and of its target (`additionallyConstructed`). */
+interface Proofs {
+  readonly exempting: boolean;
+  readonly additionallyConstructed: ((target: Expression) => boolean) | undefined;
+}
+
 /** A resolved wrapper prefix fixes the target, ignored receiver and native argument list positions. */
 function indirectArguments(
   call: CallExpression,
   names: ReadonlySet<string>,
-  exempting: boolean,
+  proofs: Proofs,
 ): NativeFrameArguments | undefined {
   const callee = unwrapped(call.expression);
   const path = globalPathOf(callee)?.join('.');
   if (path === 'Reflect.apply' || path === 'Reflect.construct')
-    return reflectedArguments(call, names, path === 'Reflect.construct', exempting);
+    return reflectedArguments(call, names, path === 'Reflect.construct', proofs);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
   const method = frameMemberName(callee);
   if (
@@ -100,12 +113,16 @@ function reflectedArguments(
   call: CallExpression,
   names: ReadonlySet<string>,
   constructed: boolean,
-  exempting: boolean,
+  { exempting, additionallyConstructed }: Proofs,
 ): NativeFrameArguments | undefined {
   const values = knownArguments(call, WRAPPER.slots);
   const target = values?.[0];
   const applied = values?.[constructed ? 1 : 2];
-  if (target === undefined || applied === undefined || !framedNativeConstructor(target, names))
+  if (target === undefined || applied === undefined) return undefined;
+  if (
+    !framedNativeConstructor(target, names) &&
+    !(constructed && additionallyConstructed?.(target) === true)
+  )
     return undefined;
   return { target, applied, args: framedAppliedArguments(call, applied, exempting), constructed };
 }
