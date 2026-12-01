@@ -1,7 +1,7 @@
 import type { ExternalChanges, ExternalStore } from '../../authority/external.ts';
 import { tableReads } from '../../server/context.ts';
 import type { D1Binding } from './client.ts';
-import { type FollowedSqliteStore, readBySql, sqliteStore } from './store.ts';
+import { type FollowedSqliteStore, sqliteStore } from './store.ts';
 
 /**
  * A D1 binding of a function that answers the binding of now, or none: what a follow is given where
@@ -151,8 +151,5 @@ export function lateStore(current: BindingOfNow, followed: FollowedSqliteStore):
       const read = await store.changes(since, limit);
       return { ...read, epoch: `${String(generation)}:${read.epoch}` };
     },
-    count: (table) => readBySql(table.name),
-    find: (table) => readBySql(table.name),
-    get: (table) => readBySql(table.name),
   };
 }

@@ -9,7 +9,8 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { Engine } from '../src/authority/node-engine.ts';
 import { type OperationCall, PROTOCOL_VERSION } from '../src/program.ts';
 import { database, table, text as field } from '../src/server/schema.ts';
-import { engineOf, openedWith } from './support/drizzle.ts';
+import { databaseFor, engineOf, openedWith } from './support/drizzle.ts';
+import { followInternals } from './support/follow-store.ts';
 
 /**
  * What the authority answers, and keeps, of an operation that writes the application's own tables
@@ -90,7 +91,7 @@ async function later(insert: () => Promise<unknown>, noted: { error?: unknown })
 async function setupOf() {
   const setup = await openedWith(schema, DDL);
   const declared = database({
-    ...setup.follow.tables,
+    ...followInternals(setup.follow).tables,
     notes: table({ body: field({ maxLength: 64 }) }),
   });
   return { declared, setup };
@@ -251,7 +252,7 @@ function engineAt(
 ): Engine {
   return new Engine({
     buildId: BUILD,
-    database: database(setup.follow.tables),
+    database: databaseFor(setup),
     externalPollMs: IDLE_POLL_MS,
     filename,
     operations: { [MODULE]: operations },
@@ -265,7 +266,6 @@ function engineAt(
         writable: [],
       },
     ],
-    stores: { [setup.follow.storeName]: setup.follow.store(setup.pg) },
     timeoutMs: TIME.timeoutMs,
   });
 }
