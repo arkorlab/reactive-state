@@ -19,6 +19,7 @@ import type { HookModule } from './hooks.ts';
 import { importDeclarations } from './imports.ts';
 import type { ComponentManifest, Manifest } from './manifest.ts';
 import type { OperationModule } from './operations.ts';
+import { OPERATION_STUB_PROLOGUE } from './output-paths.ts';
 import { NO_ROUTING, type Routing } from './routes.ts';
 import type { Ref, Sides } from './sides.ts';
 import type { Site } from './sites.ts';
@@ -406,9 +407,7 @@ export function emitStub(
   });
   return [
     header(operation.fileName, 'module'),
-    "'use server';",
-    '',
-    `import { operate } from '${NEXT}';`,
+    OPERATION_STUB_PROLOGUE,
     ...(host?.session === true ? [`import { session as ${session} } from ${host.from};`] : []),
     ...(host?.sessionChange === true
       ? [`import { sessionChange as ${change} } from ${host.from};`]

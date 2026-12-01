@@ -10,6 +10,10 @@ import { ReactiveCompileError } from './errors.ts';
  * where links or another spelling lead to that directory.
  */
 
+/** The operation stub's generated code before any application imports or functions. */
+export const OPERATION_STUB_PROLOGUE =
+  "'use server';\n\nimport { operate } from '@arkorlab/reactive-state/next';";
+
 /** The inode value where the filesystem supplies no file identity. */
 const UNKNOWN_INODE = 0n;
 

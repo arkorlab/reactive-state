@@ -240,13 +240,9 @@ describe('a module of server operations registered by its file’s name', () => 
     ).toStrictEqual([['auditProject', 'function']]);
   });
 
-  it.for([
-    { directory: '.reactive', module: 'audit.operations', operation: 'auditProject' },
-    { directory: '.REACTIVE', module: 'audit.operations', operation: 'auditProject' },
-    { directory: '.reactive', module: 'publication', operation: 'publishBoard' },
-  ])(
-    'keeps a checked build current when a page under middleware imports $module with --out $directory',
-    async ({ directory, module, operation }, { skip }) => {
+  it.for(['.reactive', '.REACTIVE'])(
+    'keeps a checked build current when a page under middleware imports the generated stub with --out %s',
+    async (directory, { skip }) => {
       const app = await application({
         [AUDIT]: AUDIT_SOURCE,
         [NOTES]: NOTES_SOURCE,
@@ -256,11 +252,11 @@ describe('a module of server operations registered by its file’s name', () => 
           '}',
         ),
         'app/audit/page.tsx': file(
-          `import { ${operation} } from '../../../.reactive/actions/${module}';`,
+          "import { auditProject } from '../../../.reactive/actions/audit.operations';",
           'export default function Page() {',
           '  async function audit() {',
           "    'use server';",
-          `    await ${operation}('p1');`,
+          "    await auditProject('p1');",
           '  }',
           '  return <form action={audit}><button type="submit">Audit</button></form>;',
           '}',

@@ -34,7 +34,7 @@ import { isGeneratedFile } from './app-route.ts';
 import { isErased, readsCodeGlobal } from './code-globals.ts';
 import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
-import { containsDirectory, directoryMatcher } from './output-paths.ts';
+import { containsDirectory, directoryMatcher, OPERATION_STUB_PROLOGUE } from './output-paths.ts';
 import { browserMapped, ManifestStore, packageFiles, type Side } from './packages.ts';
 import { unsettledIn } from './settled.ts';
 import { TypeSession } from './type-checker.ts';
@@ -105,10 +105,6 @@ const SERVER_PACKAGE = /^@arkorlab\/reactive-state\/(?!(?:program|react|store)$)
 
 /** What a module that opens with a directive is, whatever it imports. */
 const DIRECTED = { 'use client': 'client', 'use server': 'operations' } as const;
-
-/** The lines `emitStub` writes immediately after its generated-file banner. */
-const OPERATION_STUB =
-  "\n'use server';\n\nimport { operate } from '@arkorlab/reactive-state/next';\n";
 
 /** Paths retain their existing package-identity classification. */
 const PATH = /^(?:\.{1,2}(?:\/|$)|\/)/u;
@@ -259,7 +255,7 @@ export class Modules implements Disposable {
     }
     if (!inside || !isGeneratedFile(file)) return false;
     const text = readFileSync(file, 'utf8');
-    return text.startsWith(OPERATION_STUB, text.indexOf('\n'));
+    return text.startsWith(`${OPERATION_STUB_PROLOGUE}\n`, text.indexOf('\n') + 1);
   }
 
   /**

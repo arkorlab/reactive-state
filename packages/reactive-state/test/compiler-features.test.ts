@@ -10,6 +10,7 @@ import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/ind
 import {
   application,
   type Application,
+  cli,
   compiledApp,
   node,
   output,
@@ -3227,6 +3228,36 @@ describe('the compiler, beyond the application as it is written', () => {
       source: modulePath,
     });
   });
+
+  it(
+    'keeps a checked build current when a page under middleware imports an operation stub',
+    { timeout: 120_000 },
+    async () => {
+      const { app, compiled } = await compiling({
+        'app/audit/middleware.ts': file(
+          'export default async function middleware(_context: unknown, next: () => Promise<Response>) {',
+          '  return next();',
+          '}',
+        ),
+        'app/audit/page.tsx': file(
+          "import { publishBoard } from '../../../.reactive/actions/publication';",
+          'export default function Page() {',
+          '  async function audit() {',
+          "    'use server';",
+          "    await publishBoard('p1');",
+          '  }',
+          '  return <form action={audit}><button type="submit">Audit</button></form>;',
+          '}',
+        ),
+      });
+
+      writeOutputs(compiled.outputs, app.out);
+      const checked = cli(app.src, '--out', app.out, '--app', app.appDir, '--check');
+
+      expect(checked.stderr).toBe('');
+      expect(checked.status).toBe(0);
+    },
+  );
 
   it('takes server operations nested in an object and an array a Client Component is handed', async () => {
     const { app, compiled } = await compiling({
