@@ -1,10 +1,11 @@
 import {
-  type CallExpression,
   type Expression,
   type Identifier,
   isCallExpression,
+  isElementAccessExpression,
   isIdentifier,
   isNewExpression,
+  isPropertyAccessExpression,
   isVariableDeclaration,
   isVariableDeclarationList,
   type Node,
@@ -25,19 +26,22 @@ import { isTypeOnly, readsBinding } from './scope.ts';
 
 /**
  * Selected constructor aliases do not excuse earlier own bind replacements or prototype exposures.
- * A reader whose proof an exposure drops passes `reached` false, to count only a loop body's uses.
+ * A reader whose proof an exposure drops passes `reach` false, to count only a loop body's uses; a
+ * function `reach` names the reads that leave the bind unchanged, under main's loop rule.
  */
 export function unchangedNativeBind(
   target: Expression,
-  call: CallExpression,
+  call: Expression,
   names: ReadonlySet<string>,
-  reached = true,
+  reach: boolean | ((name: Identifier) => boolean) = true,
 ): boolean {
-  const scope = { reads: constructorReads(target), later: reachedLoopRead(reached) };
+  const quietRead = typeof reach === 'function' ? reach : undefined;
+  const scope = { reads: constructorReads(target), later: reachedLoopRead(reach !== false) };
   const pending: Node[] = [call.getSourceFile()];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;
-    if (isIdentifier(node) && bindExposure(node, call, names, scope)) return false;
+    if (isIdentifier(node) && quietRead?.(node) !== true && bindExposure(node, call, names, scope))
+      return false;
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -63,13 +67,16 @@ function constructorReads(target: Expression): ReadonlySet<Identifier> {
       break;
     value = unwrapped(binding.initializer);
   }
+  while (isPropertyAccessExpression(value) || isElementAccessExpression(value))
+    value = unwrapped(value.expression);
+  if (isIdentifier(value)) selected.add(value);
   return selected;
 }
 
 /** Same-owner later reads are excluded unless repeated; captured earlier mutation remains possible. */
 function bindExposure(
   name: Identifier,
-  call: CallExpression,
+  call: Expression,
   names: ReadonlySet<string>,
   scope: { readonly reads: ReadonlySet<Identifier>; readonly later: typeof repeatedFrameRead },
 ): boolean {

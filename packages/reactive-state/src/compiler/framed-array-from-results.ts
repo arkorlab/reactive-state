@@ -4,6 +4,7 @@ import {
   type Expression,
   type FunctionDeclaration,
   type FunctionExpression,
+  type Identifier,
   isArrayLiteralExpression,
   isArrowFunction,
   isBlock,
@@ -32,7 +33,9 @@ import {
 import { answersLater, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedNativeErrorInput } from './framed-native-error-inputs.ts';
 import {
   framedQuietData,
@@ -51,6 +54,8 @@ import { isTypeOnly } from './scope.ts';
 /** Closed native Array.from mappers run for every finite source position, including holes. */
 
 const FROM = new Set(['Array.from']);
+const PROMISE_RESOLVE = new Set(['Promise.resolve']);
+const PROMISE = new Set(['Promise']);
 const ERRORS = new Set([...STANDARD_ERRORS, 'AggregateError', 'DOMException']);
 const NATIVES = new Set(FROM);
 for (const name of ERRORS) NATIVES.add(name);
@@ -68,6 +73,43 @@ export function framedArrayFromResult(
   keys: readonly string[],
   error: (value: Expression, path: readonly string[]) => boolean,
 ): boolean {
+  return arrayFromResult(node, keys, error, true);
+}
+
+/** Finite quiet mapper results retain their actual returned expression for write origins. */
+export function framedArrayFromHeld(
+  call: CallExpression,
+  index: number | undefined,
+  held?: (value: Expression, keys: readonly string[], requiresAwait: boolean) => void,
+  keys: readonly string[] = [],
+): boolean {
+  const args = framedArgumentPrefix(call);
+  const source = args.values[0];
+  const literal = source === undefined ? undefined : framedQuietSource(source);
+  if (literal === undefined || !isArrayLiteralExpression(literal)) return false;
+  const elements = framedAppliedArguments(call, literal);
+  if (elements === undefined) return false;
+  const indices = index === undefined ? elements.map((_value, at) => at) : [index];
+  let found = false;
+  const remember = (
+    value: Expression,
+    remaining: readonly string[],
+    requiresAwait = false,
+  ): boolean => {
+    held?.(value, remaining, requiresAwait);
+    found = true;
+    return false;
+  };
+  for (const at of indices) arrayFromResult(call, [String(at), ...keys], remember, false);
+  return found;
+}
+
+function arrayFromResult(
+  node: Expression,
+  keys: readonly string[],
+  error: (value: Expression, path: readonly string[], requiresAwait?: boolean) => boolean,
+  original: boolean,
+): boolean {
   const selected = selectionOf(node, keys);
   if (selected === undefined) return false;
   const { call } = selected;
@@ -83,29 +125,114 @@ export function framedArrayFromResult(
     return false;
   const fn = mapperOf(callback);
   const returned = fn === undefined ? undefined : mapperReturn(fn);
-  if (fn === undefined || returned === undefined || !quietArguments(call.arguments, callback))
+  if (
+    fn === undefined ||
+    returned === undefined ||
+    !quietArguments(call.arguments, callback, !original)
+  )
     return false;
   const literal = framedQuietSource(source, false);
   if (literal === undefined || !isArrayLiteralExpression(literal)) return false;
   const values = framedAppliedArguments(call, literal);
   const slots = values === undefined ? [] : mappedSlots(values, selected.index);
-  if (slots.length === 0) return false;
-  if (
-    !framedQuietTextPrefix(call, NATIVES) ||
-    !framedQuietTextPrefix(node, NATIVES, (prior) => prior === call)
-  )
-    return false;
-  const given = inputReturn(fn, returned);
-  return slots.some((value) => {
-    if (given && isSpreadElement(value)) return true;
-    const result = given ? value : returned;
-    return (
-      !isOmittedExpression(unwrapped(result)) &&
-      sparseConstructionQuiet(value, call, node) &&
-      originalError(result, node) &&
-      error(result, selected.keys)
-    );
+  const promise = !original && promisedInput(fn, returned, call);
+  const read: SlotRead = {
+    original,
+    fn,
+    returned,
+    call,
+    node,
+    selected,
+    error,
+    promise,
+    given: promise || inputReturn(fn, returned),
+  };
+  return slots.some((value) => slotError(value, read));
+}
+
+interface SlotRead {
+  readonly original: boolean;
+  readonly fn: Mapper;
+  readonly returned: Expression;
+  readonly call: CallExpression;
+  readonly node: Expression;
+  readonly selected: Selection;
+  readonly error: (value: Expression, path: readonly string[], requiresAwait?: boolean) => boolean;
+  readonly promise: boolean;
+  readonly given: boolean;
+}
+
+/**
+ * The mapper's result for one written element the mapped slot may come from. Where the original
+ * caller reads a spread that may supply the mapper's input, it is taken for an error (the caller
+ * refuses more, never less); a held read keeps the spread as the element it holds.
+ */
+function slotError(value: Expression, read: SlotRead): boolean {
+  const { original, fn, returned, call, node, selected, error, promise, given } = read;
+  if (original && given && isSpreadElement(value)) return true;
+  const result = given ? value : returned;
+  projectedInputs({
+    original,
+    fn,
+    result,
+    returned,
+    input: value,
+    keys: selected.keys,
+    call,
+    error,
   });
+  return (
+    !isOmittedExpression(unwrapped(result)) &&
+    sparseConstructionQuiet(value, call, node) &&
+    originalProof(original, result, node, call) &&
+    error(result, selected.keys, promise)
+  );
+}
+
+/** A native resolve of the mapper input preserves it only after its result is awaited. */
+function promisedInput(fn: Mapper, returned: Expression, call: CallExpression): boolean {
+  const value = unwrapped(returned);
+  if (!isCallExpression(value) || value.arguments.length !== 1) return false;
+  const input = value.arguments[0];
+  return (
+    input !== undefined &&
+    !isSpreadElement(input) &&
+    inputReturn(fn, input) &&
+    framedNativeConstructor(value.expression, PROMISE_RESOLVE) &&
+    unchangedNativeBind(value.expression, call, PROMISE)
+  );
+}
+
+/** Selected literal members can return the mapper input at their original source path. */
+function projectedInputs(input: {
+  readonly original: boolean;
+  readonly fn: Mapper;
+  readonly result: Expression;
+  readonly returned: Expression;
+  readonly input: Expression;
+  readonly keys: readonly string[];
+  readonly call: CallExpression;
+  readonly error: (value: Expression, path: readonly string[]) => boolean;
+}): void {
+  const { original, result, returned, keys, call, fn, error } = input;
+  if (original || result !== returned) return;
+  for (const selected of framedSelectedValues(returned, keys, call))
+    if (inputReturn(fn, selected.value)) error(input.input, selected.keys);
+}
+
+/** The Error-specific origin and prefix checks remain unchanged for the original caller. */
+function originalProof(
+  original: boolean,
+  result: Expression,
+  node: Expression,
+  call: CallExpression,
+): boolean {
+  return (
+    !original ||
+    (framedQuietTextPrefix(call, NATIVES) &&
+      framedQuietTextPrefix(node, NATIVES, (prior) => prior === call) &&
+      originalError(result, node))
+  );
 }
 
 /**
@@ -300,18 +427,52 @@ function parametersOf(fn: {
 }
 
 /** Every original argument is evaluated, including ignored tails and finite spread containers. */
-function quietArguments(args: readonly Expression[], callback: Expression): boolean {
+function quietArguments(args: readonly Expression[], callback: Expression, held: boolean): boolean {
   const pending = [...args];
   const seen = new Set<Expression>();
   for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
     if (value === callback || unwrapped(value) === unwrapped(callback)) continue;
-    if (framedQuietInputs([value], NATIVES)) continue;
+    if (framedQuietInputs([value], NATIVES) || (held && quietPromiseInput(value, callback)))
+      continue;
     const source = framedQuietSource(isSpreadElement(value) ? value.expression : value, false);
     if (source === undefined || seen.has(source) || !isArrayLiteralExpression(source)) return false;
     seen.add(source);
     pending.push(...source.elements);
   }
   return true;
+}
+
+/** A single unchanged native resolve keeps its written input as a possible fulfillment. */
+function quietPromiseInput(expression: Expression, callback: Expression): boolean {
+  const value = unwrapped(expression);
+  return (
+    isCallExpression(value) &&
+    value.arguments.length === 1 &&
+    framedNativeConstructor(value.expression, PROMISE_RESOLVE) &&
+    unchangedNativeBind(value.expression, value, PROMISE, (name) =>
+      quietMapperResolveRead(name, callback),
+    ) &&
+    framedQuietInputs(value.arguments, NATIVES)
+  );
+}
+
+/** A closed mapper's native resolve reads its own first input after array creation. */
+function quietMapperResolveRead(name: Identifier, callback: Expression): boolean {
+  const fn = mapperOf(callback);
+  const returned = fn === undefined ? undefined : mapperReturn(fn);
+  const call = returned === undefined ? undefined : unwrapped(returned);
+  if (fn === undefined || call === undefined || !isCallExpression(call)) return false;
+  const method = unwrapped(call.expression);
+  const input = call.arguments[0];
+  return (
+    isPropertyAccessExpression(method) &&
+    method.expression === name &&
+    framedNativeConstructor(method, PROMISE_RESOLVE) &&
+    call.arguments.length === 1 &&
+    input !== undefined &&
+    !isSpreadElement(input) &&
+    inputReturn(fn, input)
+  );
 }
 
 /** Original inputs and fresh native Error constructions retain their own words and source owner. */
