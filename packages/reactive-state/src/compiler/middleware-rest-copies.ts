@@ -1,0 +1,79 @@
+import {
+  type ArrayLiteralExpression,
+  type BindingElement,
+  type Expression,
+  type Identifier,
+  isArrayBindingPattern,
+  isArrayLiteralExpression,
+  isBindingElement,
+  isIdentifier,
+  isObjectBindingPattern,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
+  isSourceFile,
+  isSpreadElement,
+  type Node,
+  type ObjectLiteralExpression,
+} from 'typescript/ast';
+
+import { memberName } from './write-member-names.ts';
+
+/**
+ * What a rest element copies of a written collection, as `middleware-shared-writes.ts` reads it: a
+ * shell of its own, holding the values the collection's members hold — but those its pattern takes
+ * beside the rest (`const { decision: taken, ...copy } = holder`).
+ */
+
+/** The rest element `name` is bound by itself, where it is one: `copy` of `{ ...copy }`. */
+export function restElementOf(name: Identifier): BindingElement | undefined {
+  const element = name.parent;
+  return isBindingElement(element) && element.dotDotDotToken !== undefined ? element : undefined;
+}
+
+/**
+ * Whether a write into what the code selects as `value` reaches what `rest` copies of `collection`:
+ * a value within one of its members, but none the pattern takes beside the rest.
+ */
+export function copiedBelow(
+  value: Expression | undefined,
+  collection: ArrayLiteralExpression | ObjectLiteralExpression,
+  rest: BindingElement,
+): boolean {
+  if (value === undefined || value === collection) return false;
+  let member: Node = value;
+  while (member.parent !== collection) {
+    if (isSourceFile(member.parent)) return false;
+    member = member.parent;
+  }
+  return !takenBeside(rest, member, collection);
+}
+
+/** Whether the pattern of `rest` takes `member`, of `collection`, beside the rest it copies into. */
+function takenBeside(
+  rest: BindingElement,
+  member: Node,
+  collection: ArrayLiteralExpression | ObjectLiteralExpression,
+): boolean {
+  const pattern = rest.parent;
+  if (isArrayLiteralExpression(collection)) {
+    const elements: readonly Node[] = collection.elements;
+    const index = elements.indexOf(member);
+    const shifted = elements.slice(0, index).some((each) => isSpreadElement(each));
+    return isArrayBindingPattern(pattern) && !shifted && index < pattern.elements.indexOf(rest);
+  }
+  const key =
+    isPropertyAssignment(member) || isShorthandPropertyAssignment(member)
+      ? memberName(member.name)
+      : undefined;
+  return (
+    key !== undefined &&
+    isObjectBindingPattern(pattern) &&
+    pattern.elements.some((element) => element !== rest && takenKey(element) === key)
+  );
+}
+
+/** The key an element of an object's pattern takes its member by, where the code writes it. */
+function takenKey(element: BindingElement): string | undefined {
+  if (element.propertyName !== undefined) return memberName(element.propertyName);
+  return element.name !== undefined && isIdentifier(element.name) ? element.name.text : undefined;
+}
