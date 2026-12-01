@@ -608,7 +608,7 @@ function pastParenthesis(tokens: readonly Token[], at: number): number | undefin
  * The index past the common table that begins at `at` of `tokens`: `name [(columns)] AS [NOT]
  * [MATERIALIZED] (…)`; none where it is malformed.
  */
-function pastTable(tokens: readonly Token[], at: number): number | undefined {
+export function pastTable(tokens: readonly Token[], at: number): number | undefined {
   if (nameOf(tokens[at]) === undefined) return undefined;
   let index = at + 1;
   if (isChar(tokens[index], '(')) {

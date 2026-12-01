@@ -265,11 +265,10 @@ export function sessionChanger(): ((change: Json) => void) | undefined {
 }
 
 /**
- * What answers the preparation of the operation under way (`Evaluation.prepared`): none outside an
- * operation — a render, a shared view, a route's middleware, or no evaluation at all. In an
- * evaluation that has settled it is `'settled'`: code a library runs in the async context of an
- * earlier run — a timer the operation left behind, a callback of a pooled socket — is not handed
- * that run's preparation.
+ * The preparation reader (`Evaluation.prepared`) of the operation in the current async context,
+ * or none outside an operation. A closed operation slot answers `'settled'`, including when a
+ * timer or a library callback retains that context. Where a library dispatches callbacks in its
+ * own context, a caller needs to bind the callback or read the preparation before registering it.
  */
 export function preparation(): (() => Json | undefined) | 'settled' | undefined {
   const slot = storage().getStore();

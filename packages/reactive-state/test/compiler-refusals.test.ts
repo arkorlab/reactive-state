@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { compileApp } from '../src/compiler/index.ts';
 import { application, positionOf, refusalOf, source, variant } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
@@ -11209,7 +11210,8 @@ const REFUSED: readonly Refused[] = [
 ];
 
 describe('the compiler refuses', () => {
-  const { apps, compile } = compilerApplications();
+  const fixtures = compilerApplications();
+  const { apps, compile } = fixtures;
 
   it.each(REFUSED)(
     '$what',
@@ -11227,6 +11229,26 @@ describe('the compiler refuses', () => {
       });
     },
   );
+
+  it('operation preparation without a session source', async () => {
+    const app = await application();
+    apps.push(app);
+    const compiled = compileApp({
+      api: fixtures.api,
+      appDir: app.appDir,
+      outDir: app.out,
+      prepareOperation: '@/session#prepareOperation',
+      srcDir: app.src,
+    });
+
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: '--prepare-operation',
+      message: expect.stringContaining(
+        "requires the application's own session source (`--session`)",
+      ) as unknown,
+    });
+    expect(compiled.outputs.size).toBe(0);
+  });
 
   it('no tuple rest of an `Array` the module declares itself, which is no array', async () => {
     // The twin of 'tuple rest Array index retains frames': the name is the module's own type here,

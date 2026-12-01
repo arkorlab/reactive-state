@@ -81,8 +81,11 @@ const SUMMARY_KEPT = [
   'async function kept(session: Parameters<typeof keptRootTag>[0], props: { projectId: string }) {',
   "  'use cache: remote';",
   '  cacheLife("status");',
-  '  cacheTag(await keptRootTag(session), await keptUserTag(session.user));',
-  '  return renderRoot({ component: "components/project-summary", elements, props, session, prefetchable: true, expire, update, view });',
+  '  const [rendered] = await globalThis.Promise.all([',
+  '    renderRoot({ component: "components/project-summary", elements, props, session, prefetchable: true, expire, update, view }),',
+  '    globalThis.Promise.all([keptRootTag(session), keptUserTag(session.user)]).then((tags) => cacheTag(...tags)),',
+  '  ]);',
+  '  return rendered;',
   '}',
   '',
 ].join('\n');
@@ -182,8 +185,9 @@ describe('where the roots a prefetch carries are kept', () => {
     for (const root of ['project-summary', 'project-access', 'project-commands']) {
       const entry = output(remote.result, remote.app, `components/${root}.root.tsx`);
 
+      expect(entry).toContain('  \'use cache: remote\';\n  cacheLife("status");');
       expect(entry).toContain(
-        '  \'use cache: remote\';\n  cacheLife("status");\n  cacheTag(await keptRootTag(session), await keptUserTag(session.user));\n',
+        'globalThis.Promise.all([keptRootTag(session), keptUserTag(session.user)]).then((tags) => cacheTag(...tags))',
       );
     }
   });

@@ -318,6 +318,8 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
     const given = { children: props.children, frame };
     return { given, shown: caught ?? given };
   });
+  // The frame whose stream ended with an application refusal.
+  const [refusedAt, setRefusedAt] = useState<Frame | undefined>(undefined);
   useEffect(() => {
     runtime?.settled(catchUpKey(state.given.frame));
   }, [runtime, state.given.frame]);
@@ -373,6 +375,8 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
       const switching = insteadOf(runtime, given.frame, { prefetchable, view });
       current =
         (switching !== undefined && waits(switching) ? use(switching.caught) : switching) ?? given;
+      // Returning to the frame left behind may follow it again, as after a detach.
+      setRefusedAt(undefined);
     }
     setState({ given, shown: current });
   }
@@ -439,10 +443,11 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
     }
   }, [controller, current.frame, root, router, runtime, session]);
   // Let go of — unmounted, or hidden with its route in a hidden `<Activity>` — the root leaves the
-  // page what it showed last.
+  // page what it showed last. Showing it again checks its stream's refusal with the authority.
   useEffect(() => {
     return () => {
       runtime?.detach(root, showing.current);
+      setRefusedAt(undefined);
     };
   }, [root, runtime]);
   // A render of the route the root does not show tells of its revision all the same.
@@ -453,7 +458,6 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
   // which ended the stream: not followed while the root shows it, and followed again once the route
   // renders the root as it is now — the refusal gone, another frame shown — which lets the page's
   // hold go (`Revocation`) with nothing else of the stream changed.
-  const [refusedAt, setRefusedAt] = useState<Frame | undefined>(undefined);
   const follows =
     runtime !== null && controller !== null && followed(status, current.frame, refusedAt);
   // The stream follows what the view shows: another view is followed with its own subscription.

@@ -2,6 +2,7 @@ import { isRedirectError } from 'next/dist/client/components/redirect-error';
 import { redirect } from 'next/navigation';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
+import type { AssertedSession } from '../src/asserted.ts';
 import type { AuthorityClient } from '../src/client/index.ts';
 import type * as Authority from '../src/next/authority.ts';
 import { operate, type OperationPreparation } from '../src/next/index.ts';
@@ -22,16 +23,20 @@ const hoisted = vi.hoisted(
   (): {
     client: Record<string, ReturnType<typeof vi.fn>>;
     refresh: ReturnType<typeof vi.fn<() => void>>;
-    session: string | null;
-  } => ({ client: {}, refresh: vi.fn<() => void>(), session: 'session-1' }),
+    session: AssertedSession | null;
+  } => ({ client: {}, refresh: vi.fn<() => void>(), session: null }),
 );
+
+const DEMO_SESSION = 'demo-session';
+const SIGNED_IN = { id: 'session-1', user: 'alice' } as const;
 
 vi.mock(import('next/cache'), () => ({ refresh: hoisted.refresh }));
 vi.mock(import('../src/next/authority.ts'), async (importOriginal) => {
   return {
     ...(await importOriginal<typeof Authority>()),
     authority: () => hoisted.client as unknown as AuthorityClient,
-    requestSession: () => Promise.resolve(hoisted.session),
+    requestSession: (source?: Authority.SessionSource) =>
+      Promise.resolve(source === undefined ? DEMO_SESSION : source()),
   };
 });
 
@@ -58,13 +63,14 @@ async function run(
   return operate('actions/people', 'invite', args, {
     build: BUILD,
     ...(prepareOperation !== undefined && { prepareOperation }),
+    session: () => hoisted.session,
   });
 }
 
 describe('the preparation of an operation', () => {
   beforeEach(() => {
     hoisted.refresh.mockReset();
-    hoisted.session = 'session-1';
+    hoisted.session = { ...SIGNED_IN, expires: Date.now() + 60_000 };
     hoisted.client = { operate: vi.fn().mockResolvedValue(OK) };
   });
 
@@ -151,13 +157,39 @@ describe('the preparation of an operation', () => {
     }
   });
 
-  it('is not run for a request of no session', async () => {
-    hoisted.session = null;
+  it('requires an application session source when a hook is configured', async () => {
     const prepare = vi.fn<OperationPreparation>(() => ({ a: 1 }));
+    const call = operate('actions/people', 'invite', [], {
+      build: BUILD,
+      prepareOperation: prepare,
+    });
 
-    await run(prepare);
-
+    await expect(call).rejects.toBeInstanceOf(TypeError);
+    await expect(call).rejects.toThrow('prepareOperation requires an application session source');
     expect(prepare).not.toHaveBeenCalled();
+    expect(hoisted.client['operate']).not.toHaveBeenCalled();
+  });
+
+  it.each(['no session', 'an expired session'] as const)(
+    'refuses preparation when the application supplies %s',
+    async (state) => {
+      hoisted.session =
+        state === 'no session' ? null : { ...SIGNED_IN, expires: Date.now() - 1000 };
+      const prepare = vi.fn<OperationPreparation>(() => ({ a: 1 }));
+
+      await expect(run(prepare)).rejects.toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(hoisted.client['operate']).not.toHaveBeenCalled();
+    },
+  );
+
+  it('sends an ordinary demo operation when no hook is configured', async () => {
+    await expect(operate('actions/people', 'invite', [], BUILD)).resolves.toBe('done');
+
+    expect(hoisted.client['operate']).toHaveBeenCalledWith(
+      DEMO_SESSION,
+      expect.objectContaining({ build: BUILD }),
+    );
     expect(sent()[0]).not.toHaveProperty('prepared');
   });
 
@@ -232,27 +264,27 @@ describe('the preparation of an operation', () => {
 
     expect(prepare).not.toHaveBeenCalled();
   });
-});
 
-describe('the type of the preparation', () => {
-  it('accepts an object typed by an interface, which has no index signature', async () => {
-    interface Account {
-      readonly id: number;
-      readonly login: string;
-    }
-    const account: Account = { id: 1, login: 'octocat' };
-    const prepare: OperationPreparation = () => Promise.resolve({ account });
+  describe('the type of the preparation', () => {
+    it('accepts an object typed by an interface, which has no index signature', async () => {
+      interface Account {
+        readonly id: number;
+        readonly login: string;
+      }
+      const account: Account = { id: 1, login: 'octocat' };
+      const prepare: OperationPreparation = () => Promise.resolve({ account });
 
-    expectTypeOf(prepare).returns.toEqualTypeOf<unknown>();
+      expectTypeOf(prepare).returns.toEqualTypeOf<unknown>();
 
-    await run(prepare);
+      await run(prepare);
 
-    expect(sent()[0]?.prepared).toStrictEqual({ account: { id: 1, login: 'octocat' } });
-  });
+      expect(sent()[0]?.prepared).toStrictEqual({ account: { id: 1, login: 'octocat' } });
+    });
 
-  it('still refuses what is not JSON, at run time', async () => {
-    await expect(run(() => ({ when: new Date() }))).rejects.toThrow(TypeError);
+    it('still refuses what is not JSON, at run time', async () => {
+      await expect(run(() => ({ when: new Date() }))).rejects.toThrow(TypeError);
 
-    expect(hoisted.client['operate']).not.toHaveBeenCalled();
+      expect(hoisted.client['operate']).not.toHaveBeenCalled();
+    });
   });
 });

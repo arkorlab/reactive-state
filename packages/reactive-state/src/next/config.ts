@@ -50,8 +50,10 @@ export interface ReactiveStateOptions {
   /**
    * The module and the export that prepares an operation on the application's server, before its
    * Server Action calls the authority (`OperationPreparation` of `./next`): `<specifier>#<export>`.
-   * What it answers, JSON of 4 KiB at most, travels with the call, and the operation reads it with
-   * `prepared()` of `./server`. Unless said, nothing is prepared.
+   * The default omits preparation. A configured hook requires the application's `session` source
+   * and must authorize the caller for the operation and resource before reading protected context.
+   * Keep the hook read-only. Its JSON result of up to 4 KiB travels with the call for `prepared()`
+   * of `./server`.
    */
   readonly prepareOperation?: string;
   /**
@@ -63,8 +65,12 @@ export interface ReactiveStateOptions {
   /**
    * Where the roots a prefetch carries are kept: `'private'`, by the browser alone, unless said; or
    * `'remote'`, by the deployment's cache too — keyed by the reader's session, for a reload, a new
-   * tab or a prefetch to be answered without the authority — of an application that names its
-   * `prefetch` and its own `session`. A root of a persistent state, or of a route, stays private.
+   * tab or a prefetch to be answered from the cache — of an application that names its
+   * `prefetch` and its own `session`. A miss waits for the cache lookup before the authority renders.
+   * For access-controlled roots, expire the affected user's kept renders on every access change
+   * (`expireKeptRootsOfUser` of `./next`). Use private caching where
+   * the application cannot invalidate them at once. A root of a persistent state, or of a route,
+   * stays private.
    */
   readonly prefetchCache?: 'private' | 'remote';
   /**

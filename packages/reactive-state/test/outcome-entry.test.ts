@@ -1,7 +1,10 @@
 import { readFile } from 'node:fs/promises';
 
+import { type API, ScriptKind } from 'typescript/sync';
 import { describe, expect, it } from 'vitest';
 
+import { runtimeModuleSpecifiers } from '../src/compiler/middleware-runtime-imports.ts';
+import { openTypeScript } from '../src/compiler/typescript.ts';
 import * as entry from '../src/outcome.ts';
 
 /**
@@ -17,6 +20,12 @@ const refused = Object.assign(new Error('hidden'), {
 /** The text of a module of the package's, by its path from `src`. */
 async function sourceOf(file: string): Promise<string> {
   return readFile(new URL(`../src/${file}`, import.meta.url), 'utf8');
+}
+
+/** The runtime module references in `source`, including side-effect imports and load calls. */
+function referencesOf(api: API, file: string, source: string): readonly string[] {
+  using parsed = api.createSourceFile(file, source, { scriptKind: ScriptKind.TS });
+  return runtimeModuleSpecifiers(parsed.sourceFile);
 }
 
 describe('the outcome entry', () => {
@@ -43,11 +52,9 @@ describe('the outcome entry', () => {
   it('imports the module of no imports alone', async () => {
     const own = await sourceOf('outcome.ts');
     const reader = await sourceOf('runtime/outcome.ts');
+    using api = openTypeScript();
 
-    expect(own.split(" from '").length - 1).toBe(1);
-    expect(own).toContain(" from './runtime/outcome.ts';");
-    expect(reader).not.toContain(" from '");
-    expect(reader).not.toContain('import(');
-    expect(reader).not.toContain('require(');
+    expect(referencesOf(api, 'outcome.ts', own)).toStrictEqual(['./runtime/outcome.ts']);
+    expect(referencesOf(api, 'runtime/outcome.ts', reader)).toStrictEqual([]);
   });
 });

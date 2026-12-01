@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -115,6 +115,22 @@ describe('a shared render of an event stream’s whose candidates D1 fails', () 
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('keeps qualified joins on the planned tables when a stream reuses the plan', async () => {
+    const { binding, candidates } = await failingCandidates();
+    const orm = drizzle(followDrizzle(schema).client(binding) as never, { schema });
+    const read = async () => {
+      return orm.all(
+        sql`select "projects"."title" from main."tasks" inner join main."projects"
+          on "tasks"."project_id" = "projects"."id" where "tasks"."code" = ${'a'}`,
+      );
+    };
+    await sharedRender(read, false);
+    const stream = await sharedRender(read, true);
+
+    expect(candidates).toStrictEqual([]);
+    expect(projectsIn(stream.reads)).toStrictEqual([{ table: 'projects', where: {} }]);
   });
 
   it('notes nothing of the client’s clock, as it fails and for the while after', async () => {

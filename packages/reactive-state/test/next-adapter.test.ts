@@ -384,10 +384,14 @@ const TOLD = [
     options: { sessionChange: '@/session#applySessionChange' },
   },
   {
-    compile: { prepareOperation: '@/session#prepareOperation' },
-    host: { ...NOTHING, prepareOperation: { name: 'prepareOperation', specifier: '@/session' } },
+    compile: { prepareOperation: '@/session#prepareOperation', session: '@/session#session' },
+    host: {
+      ...NOTHING,
+      prepareOperation: { name: 'prepareOperation', specifier: '@/session' },
+      session: { name: 'session', specifier: '@/session' },
+    },
     id: 'prepare-operation',
-    options: { prepareOperation: '@/session#prepareOperation' },
+    options: { prepareOperation: '@/session#prepareOperation', session: '@/session#session' },
   },
   {
     compile: { prefetch: '30/60/300' },

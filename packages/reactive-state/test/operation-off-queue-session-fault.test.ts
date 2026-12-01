@@ -3,7 +3,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { AuthorityEngine } from '../src/authority/engine.ts';
 import { nodeSql } from '../src/authority/node-sql.ts';
 import { PROTOCOL_VERSION, type RenderScope } from '../src/program.ts';
-import { inPglite, openedAtEnd, settled, tasks, wait } from './support/apart.ts';
+import { inPglite, openedAtEnd, settled, tasks, WAIT } from './support/apart.ts';
 import { databaseFor } from './support/drizzle.ts';
 
 /**
@@ -16,9 +16,6 @@ import { databaseFor } from './support/drizzle.ts';
 const BUILD = 'b_drizzle';
 const MODULE = 'actions/session-fault';
 const TEST_TIMEOUT_MS = 20_000;
-/** Long enough that the hook, called on a turn of its own, has run. */
-const HOOK_MS = 50;
-
 /** What `promise` settles to, or the error it is rejected with. */
 async function outcome(promise: Promise<unknown>): Promise<unknown> {
   try {
@@ -108,14 +105,22 @@ describe.each([
         gate.resolve(undefined);
 
         const answer = await settled(first);
-        await wait(HOOK_MS);
-        const again = await settled(outcome(engine.operate(sessionId, call)));
 
         expect(answer).toMatchObject({ message: 'disk I/O error' });
         expect(answer).not.toMatchObject({ code: 'OPERATION_REJECTED' });
-        expect(told.map((error) => (error as Error).message)).toContain('disk I/O error');
+        await expect
+          .poll(() => told.map((error) => (error as Error).message), { timeout: WAIT.answeredMs })
+          .toContain('disk I/O error');
+
+        const ids = () => setup.orm.select({ id: tasks.id }).from(tasks).orderBy(tasks.id);
+
+        await expect(ids()).resolves.toStrictEqual([{ id: 'a' }]);
+
+        const again = await settled(outcome(engine.operate(sessionId, call)));
+
         expect(again).toMatchObject({ deduplicated: false, result: 'done' });
         expect(runs).toBe(2);
+        await expect(ids()).resolves.toStrictEqual([{ id: 'a' }, { id: 'late' }]);
       },
     );
   },

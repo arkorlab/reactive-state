@@ -400,7 +400,7 @@ function inputDigest(layout: ProjectLayout, options: ProjectOptions): string {
     JSON.stringify({
       app: path.relative(layout.projectDir, layout.appDir),
       database: options.database,
-      host: hostDigest(options),
+      host: hostDigest(options, layout.outDir),
       // Where said alone: a project that says nothing of it digests as it did before.
       ...(options.prefetchCache !== undefined && { prefetchCache: options.prefetchCache }),
       out: path.relative(layout.projectDir, layout.outDir),

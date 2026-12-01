@@ -6,7 +6,8 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { Engine } from '../src/authority/node-engine.ts';
 import type { OperationCall, RenderScope } from '../src/program.ts';
 import { prepared } from '../src/server/index.ts';
-import { inPglite, settled } from './support/apart.ts';
+import { followDrizzle } from '../src/sql/index.ts';
+import { inPglite, schema, settled } from './support/apart.ts';
 import { db } from './support/app/db.ts';
 import { engineOf } from './support/drizzle.ts';
 import { application, BUILD } from './support/program.ts';
@@ -24,6 +25,87 @@ function attempt(read: () => unknown): { answered: unknown } | { threw: string }
   } catch (error) {
     return { threw: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
   }
+}
+
+const POOL_TEST_TIMEOUT_MS = 60_000;
+const PREPARATIONS = ['A', 'B', 'C', 'D'];
+
+interface PoolRead {
+  readonly after: unknown;
+  readonly before: unknown;
+  readonly inCallback: { readonly answered?: unknown; readonly threw?: string };
+}
+
+/** Reads the preparation in consecutive operations reusing one connection. */
+async function readsThroughPool(
+  mode: 'raw' | 'followed',
+): Promise<{ readonly connections: number; readonly seen: PoolRead[] }> {
+  const raw = await PGlite.create();
+  const server = new PGLiteSocketServer({
+    db: raw,
+    host: '127.0.0.1',
+    maxConnections: 3,
+    port: 0,
+  });
+  await server.start();
+  const port = Number(server.getServerConn().split(':').at(-1));
+  const pool = new Pool({
+    database: 'postgres',
+    host: '127.0.0.1',
+    idleTimeoutMillis: 0,
+    max: 1,
+    port,
+    ssl: false,
+    user: 'postgres',
+  });
+  let connections = 0;
+  pool.on('connect', () => {
+    connections += 1;
+  });
+  onTestFinished(async () => {
+    await pool.end();
+    await server.stop();
+    await raw.close();
+  });
+  const client = mode === 'followed' ? followDrizzle(schema).client(pool) : pool;
+  const module = 'actions/apart';
+  const setup = await inPglite();
+  const { engine, session } = await engineOf(
+    setup,
+    (_props, $: RenderScope) => Promise.resolve($.h('p', null, 'x')),
+    {
+      [module]: {
+        viaCallback: async (): Promise<unknown> => {
+          const before = prepared();
+          const inCallback = await new Promise<unknown>((resolve, reject) => {
+            client.query('SELECT pg_sleep(0.05)', (error: Error | null | undefined) => {
+              if (error === null || error === undefined) resolve(attempt(() => prepared()));
+              else reject(error);
+            });
+          });
+          return { after: prepared(), before, inCallback };
+        },
+      },
+    },
+  );
+  const bob = (await engine.login('bob')).sessionId;
+  const sessions = [session, bob, session, bob];
+  const calls: OperationCall[] = PREPARATIONS.map((who) => {
+    return {
+      args: [],
+      build: 'b_drizzle',
+      module,
+      name: 'viaCallback',
+      operationId: crypto.randomUUID(),
+      prepared: { who },
+    };
+  });
+  const seen: PoolRead[] = [];
+  for (const [index, call] of calls.entries()) {
+    const receipt = await settled(engine.operate(sessions[index] ?? session, call), 30_000);
+    seen.push(receipt.result as unknown as PoolRead);
+  }
+  return { connections, seen };
 }
 
 describe('prepared() once the operation settled', () => {
@@ -98,77 +180,12 @@ describe('prepared() once the operation settled', () => {
 
   it(
     'hands no run the value of another, in a callback of a pooled connection',
-    {
-      timeout: 60_000,
-    },
+    { timeout: POOL_TEST_TIMEOUT_MS },
     async () => {
-      const raw = await PGlite.create();
-      const server = new PGLiteSocketServer({
-        db: raw,
-        host: '127.0.0.1',
-        maxConnections: 3,
-        port: 0,
-      });
-      await server.start();
-      const port = Number(server.getServerConn().split(':').at(-1));
-      const pool = new Pool({
-        database: 'postgres',
-        host: '127.0.0.1',
-        max: 1,
-        port,
-        ssl: false,
-        user: 'postgres',
-      });
-      onTestFinished(async () => {
-        await pool.end();
-        await server.stop();
-        await raw.close();
-      });
-      const module = 'actions/apart';
-      const setup = await inPglite();
-      const { engine, session } = await engineOf(
-        setup,
-        (_props, $: RenderScope) => Promise.resolve($.h('p', null, 'x')),
-        {
-          [module]: {
-            viaCallback: async (): Promise<unknown> => {
-              const before = prepared();
-              const inCallback = await new Promise<unknown>((resolve) => {
-                pool.query('SELECT pg_sleep(0.05)', () => {
-                  resolve(attempt(() => prepared()));
-                });
-              });
-              return { after: prepared(), before, inCallback };
-            },
-          },
-        },
-      );
-      const bob = (await engine.login('bob')).sessionId;
-      const sessions = [session, bob, session, bob];
-      const calls: OperationCall[] = ['A', 'B', 'C', 'D'].map((who) => {
-        return {
-          args: [],
-          build: 'b_drizzle',
-          module,
-          name: 'viaCallback',
-          operationId: crypto.randomUUID(),
-          prepared: { who },
-        };
-      });
-
-      const seen: {
-        after: unknown;
-        before: unknown;
-        inCallback: { answered?: unknown; threw?: string };
-      }[] = [];
-      // One after another: no two runs at once, the pool's one connection reused.
-      for (const [index, call] of calls.entries()) {
-        const receipt = await settled(engine.operate(sessions[index] ?? session, call), 30_000);
-        seen.push(receipt.result as (typeof seen)[number]);
-      }
+      const { seen } = await readsThroughPool('raw');
 
       expect(seen.map((run) => [run.before, run.after])).toStrictEqual(
-        ['A', 'B', 'C', 'D'].map((who) => [{ who }, { who }]),
+        PREPARATIONS.map((who) => [{ who }, { who }]),
       );
 
       // A callback of the first run's connection, once that run has settled: B, C and D are refused.
@@ -182,6 +199,24 @@ describe('prepared() once the operation settled', () => {
       ]);
       // Its own run's callback, where it ran in time, reads its own value.
       expect([undefined, { who: 'A' }]).toContainEqual(seen[0]?.inCallback.answered);
+    },
+  );
+});
+
+describe('prepared() in a followed pool query callback', () => {
+  it(
+    'reads each operation’s own preparation as the connection is reused',
+    { timeout: POOL_TEST_TIMEOUT_MS },
+    async () => {
+      const { connections, seen } = await readsThroughPool('followed');
+
+      expect(connections).toBe(1);
+      expect(seen.map((run) => [run.before, run.after])).toStrictEqual(
+        PREPARATIONS.map((who) => [{ who }, { who }]),
+      );
+      expect(seen.map((run) => run.inCallback)).toStrictEqual(
+        PREPARATIONS.map((who) => ({ answered: { who } })),
+      );
     },
   );
 });

@@ -7,6 +7,8 @@ import { type Evaluation, evaluate, type TableRead } from '../src/server/context
 import { followDrizzle } from '../src/sql/index.ts';
 import { bytecodeReads, type Instruction } from '../src/sql/sqlite/bytecode.ts';
 import { localD1 } from '../src/sql/sqlite/local-d1.ts';
+import { statementRead } from '../src/sql/sqlite/scopes.ts';
+import { namesVirtualTable } from '../src/sql/sqlite/sources.ts';
 
 /**
  * A virtual table is one table however many times a statement opens it: SQLite names the table's
@@ -56,6 +58,7 @@ async function shared(
   const created = [
     'CREATE TABLE cards (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL)',
     "CREATE VIRTUAL TABLE cards_fts USING fts5(title, content='cards', content_rowid='rowid')",
+    'CREATE VIEW listed_cards AS SELECT id, title FROM cards',
     ...follow.captureSql(),
   ];
   await local.batch(created.map((each) => local.prepare(each)));
@@ -104,11 +107,35 @@ describe('the virtual tables a statement opens, counted by table', () => {
   it('is every visitor’s of a function of JSON a `WITH` reads twice', async () => {
     const noted = await shared((orm) => {
       return orm.all(
-        sql`with "j" as (select "value" as "v" from json_each(${IDS})) select "title" from "cards" where "id" in (select "v" from "j") and "id" in (select "v" from "j")`,
+        sql`with "j" as (select "value" as "v" from json_each(${IDS})) select "title" from "cards" /* cards_fts is a separate index */ where "id" in (select "v" from "j") and "id" in (select "v" from "j")`,
       );
     });
 
     expect(noted.bound).toStrictEqual([]);
+    expect(noted.read).toContain('cards');
+  });
+
+  it('shares a JSON CTE whose name also names a catalog virtual table', async () => {
+    const noted = await shared((orm) => {
+      return orm.all(
+        sql`with "cards_fts" as (select "value" from json_each(${IDS}))
+          select "title" from "cards" where "id" in (select "value" from /* the CTE */ "cards_fts")`,
+      );
+    });
+
+    expect(noted.bound).toStrictEqual([]);
+    expect(noted.read).toContain('cards');
+  });
+
+  it('keeps a qualified catalog search request-bound despite the CTE name', async () => {
+    const noted = await shared((orm) => {
+      return orm.all(
+        sql`with "cards_fts" as (select "value" from json_each(${IDS}))
+          select f.rowid from main."cards_fts" as f where f.title match ${'First'}`,
+      );
+    });
+
+    expect(noted.bound).toHaveLength(1);
     expect(noted.read).toContain('cards');
   });
 
@@ -131,6 +158,74 @@ describe('the virtual tables a statement opens, counted by table', () => {
 
     expect(noted.bound).toHaveLength(1);
   });
+
+  it('notes the FTS dependency when SQLite leaves out a JSON left join', async () => {
+    const noted = await shared((orm) => {
+      return orm.all(
+        sql`select distinct f.rowid from cards_fts as f left join json_each(${IDS}) as j on j.value = f.rowid where f.title match ${'First'}
+          union all select "rowid" from "cards_fts" where "title" match ${'Second'}`,
+      );
+    });
+
+    expect(noted.bound).toHaveLength(1);
+    expect(noted.read).toContain('cards');
+  });
+
+  it('notes the FTS dependency when a JSON CTE is unused', async () => {
+    const noted = await shared((orm) => {
+      return orm.all(
+        sql`with "j" as (select "value" from json_each(${IDS})) select "rowid" from "cards_fts" where "cards_fts" match ${'First'}`,
+      );
+    });
+
+    expect(noted.bound).toHaveLength(1);
+    expect(noted.read).toContain('cards');
+  });
+
+  it.each([
+    'select "value" from json_each(?)',
+    'with json_each as (select 1) select "value" from json_each(?)',
+  ])('treats a catalog table function name as ambiguous in %s', (statement) => {
+    const catalog = [
+      ...SCHEMA,
+      { name: 'json_each', rootpage: 0, sql: null, tableName: 'json_each', type: 'table' },
+    ];
+
+    expect(
+      namesVirtualTable(statement, { main: catalog, temporary: [] }, statementRead(statement)),
+    ).toBe(true);
+  });
+
+  it.each([
+    'select "listed_cards"."title" from "listed_cards" join json_each(?) "items" on "listed_cards"."id" = "items"."value"',
+    'with "cards_fts" as (select "value" from json_each(?)) select "title" from "listed_cards" where "id" in (select "value" from "cards_fts")',
+  ])('treats a view as a possible source of a virtual cursor in %s', (statement) => {
+    const catalog = [
+      ...SCHEMA,
+      { name: 'listed_cards', rootpage: 0, sql: null, tableName: 'listed_cards', type: 'view' },
+      { name: 'cards_fts', rootpage: 0, sql: null, tableName: 'cards_fts', type: 'table' },
+    ];
+
+    expect(
+      namesVirtualTable(statement, { main: catalog, temporary: [] }, statementRead(statement)),
+    ).toBe(true);
+  });
+
+  it.each([
+    ['select title from main.cards', false],
+    ['select title from cards', true],
+    ['select title from temp.cards', true],
+  ] as const)(
+    'checks the temporary catalog by relation qualification in %s',
+    (statement, named) => {
+      const temporary = [
+        { name: 'cards', rootpage: 0, sql: null, tableName: 'cards', type: 'view' },
+      ];
+      const shape = statementRead(statement, 'catalog');
+
+      expect(namesVirtualTable(statement, { main: SCHEMA, temporary }, shape)).toBe(named);
+    },
+  );
 
   it('is the request’s where one FTS table is opened twice, and no function is called', async () => {
     const noted = await shared((orm) => {

@@ -1,8 +1,11 @@
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 
+import { isGeneratedFile } from './app-route.ts';
 import { type AppInput, type CompiledComponent, emitStub, relativeSpecifier } from './emit-app.ts';
 import { header } from './emit-authority.ts';
 import {
+  emitOperationPreparation,
   emitRequestSession,
   type HostOptions,
   type Named,
@@ -14,6 +17,7 @@ import {
 } from './emit-host.ts';
 import { ReactiveCompileError } from './errors.ts';
 import { operationOutputCheck } from './output-paths.ts';
+import { byCodeUnits, unusedName } from './splice.ts';
 
 /**
  * What the host's options (`HostOptions`) make of the compile beyond what each output writes of
@@ -66,15 +70,22 @@ export function givenHost(given: {
 /**
  * The host options a compile's digest reads in one list, in the order it has always held them: what
  * the digest says of where the roots a prefetch carries are kept it says beside this list, where
- * said alone, so that a project that says nothing of it digests as it did before.
+ * said alone, so that a project that says nothing of it digests as it did before. A preparation
+ * hook also depends on which sibling module names the compile can use in its output directory.
  */
-export function hostDigest(options: HostInput): readonly (boolean | string | undefined)[] {
+export function hostDigest(
+  options: HostInput,
+  outDir: string,
+): readonly (boolean | string | undefined)[] {
   return [
     options.session,
     options.prefetch,
     options.share,
     options.sessionChange,
     options.prepareOperation,
+    ...(options.prepareOperation === undefined
+      ? []
+      : [...blockedPreparationNames(outDir)].toSorted(byCodeUnits)),
   ];
 }
 
@@ -97,6 +108,12 @@ export function hostOf(options: HostInput): HostOptions {
     'operation preparation',
     '@/session#prepareOperation',
   );
+  if (prepareOperation !== undefined && session === undefined) {
+    throw new ReactiveCompileError(
+      "`--prepare-operation` requires the application's own session source (`--session`).",
+      { fileName: '--prepare-operation', position: { character: 0, line: 0 } },
+    );
+  }
   const prefetch = options.prefetch === undefined ? undefined : prefetchOf(options.prefetch);
   const prefetchCache = prefetchCacheOf(options.prefetchCache, { prefetch, session });
   return {
@@ -211,6 +228,28 @@ function refuseOutputTaken(app: AppInput): void {
   }
 }
 
+/** The preparations the compile writes, and `.mts`, which TypeScript checks ahead of `.d.mts`. */
+const PREPARATION_FILE = /^(operation-preparation(?:\$(?:[2-9]|[1-9]\d+))?)\.(?:d\.mts|mjs|mts)$/u;
+
+/** Which preparation module names already resolve to an output the compile cannot reuse. */
+function blockedPreparationNames(outDir: string): Set<string> {
+  let files: readonly string[] = [];
+  try {
+    files = readdirSync(outDir);
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+  const blocked = new Set<string>();
+  for (const file of files) {
+    const name = PREPARATION_FILE.exec(file.toLowerCase())?.[1];
+    if (name === undefined) continue;
+    const generated = file === `${name}.mjs` || file === `${name}.d.mts`;
+    if (generated && isGeneratedFile(path.join(outDir, file))) continue;
+    blocked.add(name);
+  }
+  return blocked;
+}
+
 /**
  * The stub of each `'use server'` module, handed the application's session source where it signs
  * its users in itself — and told whether the build keeps its roots in the deployment's cache, whose
@@ -253,13 +292,21 @@ export function emitStubs(
       ),
     );
   }
-  if (named) {
-    put(
-      path.join(outDir, `${REQUEST_SESSION}.ts`),
-      emitRequestSession(
-        { prepareOperation, session, sessionChange },
-        header("the application's components", 'components'),
-      ),
-    );
+  if (!named) return;
+
+  const banner = header("the application's components", 'components');
+  let prepareFrom: string | undefined;
+  if (prepareOperation !== undefined) {
+    const blocked = blockedPreparationNames(outDir);
+    const name = unusedName('operation-preparation', (stem) => blocked.has(stem));
+    const runtime = `${name}.mjs`;
+    const text = emitOperationPreparation(prepareOperation, banner);
+    put(path.join(outDir, runtime), text);
+    put(path.join(outDir, `${name}.d.mts`), text);
+    prepareFrom = `./${runtime}`;
   }
+  put(
+    path.join(outDir, `${REQUEST_SESSION}.ts`),
+    emitRequestSession({ session, sessionChange }, banner, prepareFrom),
+  );
 }

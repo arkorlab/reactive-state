@@ -9,7 +9,7 @@ import {
   type Setup,
   tasks,
   WAIT,
-  wait,
+  WAITING,
   within,
   openedAtEnd,
   settled,
@@ -135,7 +135,8 @@ describe.each([
       const first = engine.operate(session, call);
       await settled(started.promise);
       const second = engine.operate(session, call);
-      await wait(WAIT.blockedMs);
+      // Stats queues behind the resend while the first call's gate is closed.
+      await engine.stats();
       gate.resolve(undefined);
       const answers = await settled(Promise.all([first, second]));
 
@@ -181,7 +182,7 @@ describe.each([
     const first = rejection(engine.operate(session, call));
     await settled(started.promise);
     const second = rejection(engine.operate(session, call));
-    await wait(WAIT.blockedMs);
+    await engine.stats();
     gate.resolve(undefined);
 
     await expect(settled(first)).resolves.toMatchObject({
@@ -218,7 +219,7 @@ describe.each([
       const first = rejection(engine.operate(session, call));
       await settled(written.promise);
       const second = rejection(engine.operate(session, call));
-      await wait(WAIT.blockedMs);
+      await engine.stats();
       gate.resolve(undefined);
 
       await expect(settled(first)).resolves.toMatchObject({
@@ -252,7 +253,7 @@ describe.each([
       const early = await within(closing, WAIT.blockedMs);
       gate.resolve(undefined);
 
-      expect(early).toBe('waiting');
+      expect(early).toBe(WAITING);
       expect(refused).toBeInstanceOf(Error);
       await expect(settled(running)).resolves.toMatchObject({ result: 'done' });
 
@@ -277,7 +278,7 @@ describe.each([
       const first = engine.operate(session, call);
       await settled(started.promise);
       const waiting = engine.operate(session, call);
-      await wait(WAIT.blockedMs);
+      await engine.stats();
 
       const closing = engine.close();
       const fresh = await rejection(engine.operate(session, callOf('slow')));
@@ -376,7 +377,7 @@ describe.each([
       gate.resolve(undefined);
       await settled(running);
 
-      expect(early).toBe('waiting');
+      expect(early).toBe(WAITING);
       await expect(settled(shown)).resolves.toBe('a,b');
     },
   );
@@ -414,7 +415,7 @@ describe('an application that declares a table the authority holds', () => {
       gate.resolve(undefined);
       await settled(running);
 
-      expect(early).toBe('waiting');
+      expect(early).toBe(WAITING);
       await expect(settled(shown)).resolves.toBe('shown');
     },
   );

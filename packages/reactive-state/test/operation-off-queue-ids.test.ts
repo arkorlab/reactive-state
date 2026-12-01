@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Engine } from '../src/authority/node-engine.ts';
 import {
@@ -15,6 +15,7 @@ import {
   type Setup,
   tasks,
   WAIT,
+  WAITING,
   wait,
   within,
   openedAtEnd,
@@ -33,6 +34,7 @@ import { clientOf } from './support/frames.ts';
 const BUILD = 'b_drizzle';
 const MODULE = 'actions/ids';
 const TEST_TIMEOUT_MS = 20_000;
+const CALL_TIMEOUT_MS = 1000;
 const SET_TITLE = 'u_title';
 /** The clock of an asserted test, and how far its assertions reach and the clock moves. */
 const CLOCK = { assertedMs: 60_000, movedMs: 10_000, shortMs: 5000, start: 1_000_000 } as const;
@@ -80,6 +82,41 @@ function titleBinding(tree: Parameters<typeof clientOf>[0]): string {
     throw new Error('title is no state a setter writes.');
   }
   return binding;
+}
+
+/** An engine whose operation waits while the page can set a task's title. */
+async function withWaitingOperation(
+  setup: Setup,
+  started: PromiseWithResolvers<undefined>,
+  gate: PromiseWithResolvers<undefined>,
+  timeoutMs?: number,
+) {
+  const updaters: Readonly<Record<string, ProgramUpdater>> = {
+    [SET_TITLE]: { keys: ['title'], kind: 'set' },
+  };
+  const db = followedDb(setup.follow);
+  const opened = await engineOf(
+    setup,
+    (_props, $: RenderScope) => {
+      return $.client({
+        props: {},
+        slots: {},
+        states: { title: db.tasks.where(eq(tasks.id, 'a')).title },
+      });
+    },
+    {
+      [MODULE]: {
+        slow: async (): Promise<string> => {
+          started.resolve(undefined);
+          await gate.promise;
+          return 'done';
+        },
+      },
+    },
+    { ...(timeoutMs !== undefined && { timeoutMs }), updaters, writable: ['title'] },
+  );
+  openedAtEnd(gate);
+  return opened;
 }
 
 /** An engine of the application's sessions, of a clock the test moves, with `operations`. */
@@ -201,31 +238,7 @@ describe.each([
       const setup = await open();
       const started = Promise.withResolvers<undefined>();
       const gate = Promise.withResolvers<undefined>();
-      const updaters: Readonly<Record<string, ProgramUpdater>> = {
-        [SET_TITLE]: { keys: ['title'], kind: 'set' },
-      };
-      const db = followedDb(setup.follow);
-      const { engine, rendered, session } = await engineOf(
-        setup,
-        (_props, $: RenderScope) => {
-          return $.client({
-            props: {},
-            slots: {},
-            states: { title: db.tasks.where(eq(tasks.id, 'a')).title },
-          });
-        },
-        {
-          [MODULE]: {
-            slow: async (): Promise<string> => {
-              started.resolve(undefined);
-              await gate.promise;
-              return 'done';
-            },
-          },
-        },
-        { updaters, writable: ['title'] },
-      );
-      openedAtEnd(gate);
+      const { engine, rendered, session } = await withWaitingOperation(setup, started, gate);
       const binding = titleBinding((await rendered()).tree);
       const operationId = crypto.randomUUID();
       const running = engine.operate(session, callOf('slow', operationId));
@@ -241,9 +254,64 @@ describe.each([
       const refused = await settled(update);
       const rows = await rowsOf(setup, "SELECT title FROM tasks WHERE id = 'a'");
 
-      expect(early).toBe('waiting');
+      expect(early).toBe(WAITING);
       expect(refused).toMatchObject({ code: 'OPERATION_REUSED', status: 409 });
       expect(rows).toStrictEqual([{ title: 'one' }]);
+    },
+  );
+});
+
+describe('a field update of a timed-out operation’s id', () => {
+  it(
+    'refuses the update while the body runs and accepts its retry after settlement',
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const setup = await inPglite();
+      const started = Promise.withResolvers<undefined>();
+      const gate = Promise.withResolvers<undefined>();
+      const { engine, rendered, session } = await withWaitingOperation(
+        setup,
+        started,
+        gate,
+        CALL_TIMEOUT_MS,
+      );
+      const binding = titleBinding((await rendered()).tree);
+      const call = callOf('slow');
+      const field = {
+        binding,
+        operationId: call.operationId,
+        updaterId: SET_TITLE,
+        value: 'changed',
+      };
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      const running = outcome(engine.operate(session, call));
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(CALL_TIMEOUT_MS);
+
+      await expect(running).resolves.toMatchObject({
+        message: expect.stringContaining('did not settle within 1000 ms'),
+      });
+
+      const update = within(outcome(engine.update(session, field)), WAIT.blockedMs);
+      await vi.advanceTimersByTimeAsync(WAIT.blockedMs);
+
+      await expect(update).resolves.toMatchObject({ code: 'TOO_MANY_OPERATIONS', status: 429 });
+
+      gate.resolve(undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+
+      await expect(engine.update(session, field)).resolves.toMatchObject({
+        deduplicated: false,
+        operationId: call.operationId,
+      });
+      await expect(rowsOf(setup, "SELECT title FROM tasks WHERE id = 'a'")).resolves.toStrictEqual([
+        { title: 'changed' },
+      ]);
     },
   );
 });

@@ -42,7 +42,7 @@ describe('the preparation of an operation, on the object', () => {
     expect(none.result).toBeNull();
   });
 
-  it('is in no table of the object, and a resend after eviction is answered from the record', async () => {
+  it('is absent from object storage and a resend after eviction uses the record', async () => {
     const stub = authority();
     const alice = await signIn(stub, 'alice');
     const sent = call('wasPrepared', 'op-kept', { secret: MARKER });
@@ -52,15 +52,17 @@ describe('the preparation of an operation, on the object', () => {
     const again = valueOf(
       await stub.operate(alice, call('wasPrepared', 'op-kept', { secret: 'another' })),
     );
-    const stored = await inObject(stub, (_instance, state) => {
+    const stored = await inObject(stub, async (_instance, state) => {
       const { sql } = state.storage;
       const tables = Array.from(
         sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf_%'"),
         (row) => row['name'] as string,
       );
-      return tables.flatMap((name) =>
+      const rows = tables.flatMap((name) =>
         Array.from(sql.exec(`SELECT * FROM "${name}"`), (row) => JSON.stringify(row)),
       );
+      const entries = await state.storage.list();
+      return [...rows, ...Array.from(entries, (entry) => JSON.stringify(entry))];
     });
 
     expect(first.result).toBe(true);
