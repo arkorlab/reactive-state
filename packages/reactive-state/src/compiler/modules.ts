@@ -175,8 +175,6 @@ export class Modules implements Disposable {
   readonly #derived = new Set<string>();
   /** Whether the read under way met a cycle, whose modules' kinds wait on one another's. */
   #cycled = false;
-  /** What makes each shared file answer otherwise as it runs, read once: none of a settled one. */
-  readonly #unsettled = new Map<string, { readonly reason: string | undefined }>();
   /**
    * What makes each file's own code answer otherwise, keyed with the type-session revision when
    * analysis consulted the checker (`undefined` when it did not).
@@ -257,9 +255,11 @@ export class Modules implements Disposable {
 
   /** What makes `file`'s own code answer otherwise, cached across unrelated checker rebuilds. */
   #ownUnsettledOf(file: string, sourceFile: SourceFile): string | undefined {
-    const revision = this.#types.revision(file);
     const known = this.#ownUnsettled.get(file);
-    if (known !== undefined && (known.revision === undefined || known.revision === revision)) {
+    if (
+      known !== undefined &&
+      (known.revision === undefined || known.revision === this.#types.revision(file))
+    ) {
       return known.reason;
     }
     const queriesBefore = this.#types.queries();
@@ -397,10 +397,6 @@ export class Modules implements Disposable {
    * what that imports in turn, a cycle too.
    */
   unsettledOf(file: string): string | undefined {
-    const known = this.#unsettled.get(file);
-    if (known !== undefined) {
-      return known.reason;
-    }
     const seen = new Set<string>([file]);
     const pending = [file];
     let reason: string | undefined;
@@ -418,7 +414,6 @@ export class Modules implements Disposable {
         }
       }
     }
-    this.#unsettled.set(file, { reason });
     return reason;
   }
 

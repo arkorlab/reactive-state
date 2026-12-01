@@ -98,6 +98,7 @@ interface Parsed {
 
 /** A program made of the session's texts under one `tsconfig.json`, and what it was made of. */
 interface Checked {
+  readonly revision: number;
   readonly dispose: () => void;
   readonly program: Program | undefined;
   readonly checker: Checker | undefined;
@@ -155,7 +156,7 @@ export class TypeSession implements Disposable {
    * whose program, or whose `Error`, TypeScript cannot give answers nothing, and every question of
    * it admits an Error.
    */
-  #made(config: string): Checked {
+  #made(config: string, revision: number): Checked {
     const texts = new Map([...this.#texts].filter(([file]) => this.#configOf(file) === config));
     const files = new Map<string, SourceFile | undefined>();
     try {
@@ -175,9 +176,18 @@ export class TypeSession implements Disposable {
       const dispose = (): void => {
         snapshot.dispose();
       };
-      return { dispose, program, checker, globals: checker && globalsOf(checker), texts, files };
+      return {
+        revision,
+        dispose,
+        program,
+        checker,
+        globals: checker && globalsOf(checker),
+        texts,
+        files,
+      };
     } catch {
       return {
+        revision,
         dispose: keep,
         program: undefined,
         checker: undefined,
@@ -237,7 +247,16 @@ export class TypeSession implements Disposable {
   /** Records what a parse of the session's was made of. */
   add(sourceFile: SourceFile, fileName: string, text: string): void {
     const file = path.resolve(this.#api.getCurrentDirectory(), fileName);
-    this.#texts.set(file, text);
+    if (this.#texts.get(file) !== text) {
+      this.#texts.set(file, text);
+      if (this.#programs.size > 0) {
+        const config = this.#configOf(file);
+        const known = this.#programs.get(config);
+        if (known !== undefined && known.texts.get(file) !== text) {
+          this.#revisions.set(config, (this.#revisions.get(config) ?? 0) + 1);
+        }
+      }
+    }
     PARSED.set(sourceFile, { session: this, file, text });
   }
 
@@ -246,7 +265,7 @@ export class TypeSession implements Disposable {
     return this.#queries;
   }
 
-  /** Monotonic revision for the checker program that holds `file`. */
+  /** Monotonic revision of the checker program for `file`, including pending text changes. */
   revision(file: string): number {
     return this.#revisions.get(this.#configOf(file)) ?? 0;
   }
@@ -259,11 +278,13 @@ export class TypeSession implements Disposable {
     this.#queries += 1;
     const config = this.#configOf(file);
     const known = this.#programs.get(config);
-    if (known?.texts.get(file) === text) return known;
+    const revision = this.#revisions.get(config) ?? 0;
+    if (known?.revision === revision && known.texts.get(file) === text) return known;
     known?.dispose();
-    const made = this.#made(config);
+    const nextRevision = revision + 1;
+    const made = this.#made(config, nextRevision);
     this.#programs.set(config, made);
-    this.#revisions.set(config, (this.#revisions.get(config) ?? 0) + 1);
+    this.#revisions.set(config, nextRevision);
     return made;
   }
 

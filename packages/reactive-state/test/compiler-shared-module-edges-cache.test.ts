@@ -222,6 +222,75 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
     expect(modules.targetOf('./wrapper2.ts', path.join(dir, 'entry.ts')).unsettled).toBeUndefined();
   });
 
+  it('rechecks cached importer after same-config text expansion', () => {
+    const dir = path.join(tempDir, 'type-session-added-wrapper');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions: { strict: true } }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(dir, 'global-box.ts'),
+      'export {};\ndeclare global { interface GlobalBox { readonly stack: string; } }\n',
+      'utf8',
+    );
+    const helper = path.join(dir, 'helper.ts');
+    const wrapper = path.join(dir, 'wrapper.ts');
+    const entry = path.join(dir, 'entry.ts');
+    writeFileSync(
+      helper,
+      "export function f(entries: readonly [string, GlobalBox][]) { const m = new Map<string, GlobalBox>(entries); return m.get('a')?.stack; }\n",
+      'utf8',
+    );
+    writeFileSync(
+      wrapper,
+      "import type {} from './global-box.ts';\nexport { f } from './helper.ts';\n",
+      'utf8',
+    );
+    writeFileSync(entry, "export { f } from './helper.ts';\n", 'utf8');
+
+    const checked = vi.spyOn(TypeSession.prototype, 'checked');
+    const queriesFor = (file: string): number =>
+      checked.mock.calls.filter(([checkedFile]) => checkedFile === file).length;
+    const resultsFor = (file: string): readonly unknown[] =>
+      checked.mock.results.flatMap((result, index) =>
+        checked.mock.calls[index]?.[0] === file && result.type === 'return' ? [result.value] : [],
+      );
+    try {
+      using modules = new Modules(api, dir);
+      expect(modules.unsettledOf(entry)).toMatch(/^`helper\.ts`, which it imports,/u);
+      modules.parse(wrapper, false);
+      expect(modules.unsettledOf(entry)).toBeUndefined();
+      const helperProgram = resultsFor(helper)[0];
+      expect(helperProgram).toBeDefined();
+      const wrapperReason = modules.unsettledOf(wrapper);
+      expect(queriesFor(wrapper)).toBe(0);
+      expect(wrapperReason).toBeUndefined();
+      expect(resultsFor(helper).some((program) => program !== helperProgram)).toBe(true);
+      expect(modules.unsettledOf(helper)).toBeUndefined();
+      expect(modules.unsettledOf(entry)).toBeUndefined();
+    } finally {
+      checked.mockRestore();
+    }
+  });
+
+  it('skips revisions for syntax-only diagnostics', () => {
+    const dir = path.join(tempDir, 'syntax-only-revision');
+    const file = path.join(dir, 'plain.ts');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, 'export const value = 1;\n', 'utf8');
+
+    const revision = vi.spyOn(TypeSession.prototype, 'revision');
+    try {
+      using modules = new Modules(api, dir);
+      expect(modules.unsettledOf(file)).toBeUndefined();
+      expect(revision).not.toHaveBeenCalled();
+    } finally {
+      revision.mockRestore();
+    }
+  });
+
   it('keeps type diagnostics cached when a different configuration rebuilds its program', () => {
     const dir = path.join(tempDir, 'type-session-separate-programs');
     const firstConfig = path.join(dir, 'first');
