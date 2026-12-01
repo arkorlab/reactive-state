@@ -239,35 +239,43 @@ describe('a module of server operations registered by its file’s name', () => 
     ).toStrictEqual([['auditProject', 'function']]);
   });
 
-  it('keeps a checked build current when a page under middleware imports the generated stub', async () => {
-    const { app, compiled } = await compiledWith({
-      [AUDIT]: AUDIT_SOURCE,
-      [NOTES]: NOTES_SOURCE,
-      'app/audit/middleware.ts': file(
-        'export default async function middleware(_context: unknown, next: () => Promise<Response>) {',
-        '  return next();',
-        '}',
-      ),
-      'app/audit/page.tsx': file(
-        "import { auditProject } from '../../../.reactive/actions/audit.operations';",
-        'export default function Page() {',
-        '  async function audit() {',
-        "    'use server';",
-        "    await auditProject('p1');",
-        '  }',
-        '  return <form action={audit}><button type="submit">Audit</button></form>;',
-        '}',
-      ),
-    });
+  it.for(['.reactive', '.REACTIVE'])(
+    'keeps a checked build current when a page under middleware imports the generated stub with --out %s',
+    async (directory, { skip }) => {
+      const app = await application({
+        [AUDIT]: AUDIT_SOURCE,
+        [NOTES]: NOTES_SOURCE,
+        'app/audit/middleware.ts': file(
+          'export default async function middleware(_context: unknown, next: () => Promise<Response>) {',
+          '  return next();',
+          '}',
+        ),
+        'app/audit/page.tsx': file(
+          "import { auditProject } from '../../../.reactive/actions/audit.operations';",
+          'export default function Page() {',
+          '  async function audit() {',
+          "    'use server';",
+          "    await auditProject('p1');",
+          '  }',
+          '  return <form action={audit}><button type="submit">Audit</button></form>;',
+          '}',
+        ),
+      });
+      apps.push(app);
+      await mkdir(app.out);
+      const outDir = path.join(app.root, directory);
+      skip(!existsSync(outDir), 'The fixture volume distinguishes directory names by case.');
+      const compiled = compileApp({ api, appDir: app.appDir, outDir, srcDir: app.src });
 
-    expect(compiled.refusals).toStrictEqual([]);
+      expect(compiled.refusals).toStrictEqual([]);
 
-    writeOutputs(compiled.outputs, app.out);
-    const checked = cli(app.src, '--out', app.out, '--app', app.appDir, '--check');
+      writeOutputs(compiled.outputs, outDir);
+      const checked = cli(app.src, '--out', outDir, '--app', app.appDir, '--check');
 
-    expect(checked.stderr).toBe('');
-    expect(checked.status).toBe(0);
-  });
+      expect(checked.stderr).toBe('');
+      expect(checked.status).toBe(0);
+    },
+  );
 
   it('moves the build’s id where it changes, or a module only it imports does, and says it read both', async () => {
     const { app, compiled: first } = await compiledWith({

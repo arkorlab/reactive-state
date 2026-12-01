@@ -34,6 +34,7 @@ import { isGeneratedFile } from './app-route.ts';
 import { isErased, readsCodeGlobal } from './code-globals.ts';
 import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
+import { containsDirectory, directoryMatcher } from './output-paths.ts';
 import { browserMapped, ManifestStore, packageFiles, type Side } from './packages.ts';
 import { unsettledIn } from './settled.ts';
 import { TypeSession } from './type-checker.ts';
@@ -154,7 +155,7 @@ const RANK: Readonly<Record<DependedKind, number>> = {
 export class Modules implements Disposable {
   readonly #api: API;
   readonly #srcDir: string;
-  readonly #outDir: string | undefined;
+  readonly #isOutputDirectory: ((candidate: string) => boolean) | undefined;
   readonly #stack = new DisposableStack();
   readonly #parsed = new Map<string, ParsedModule>();
   readonly #checked = new Set<string>();
@@ -180,7 +181,7 @@ export class Modules implements Disposable {
   constructor(api: API, srcDir: string, outDir?: string) {
     this.#api = api;
     this.#srcDir = srcDir;
-    this.#outDir = outDir === undefined ? undefined : realFile(outDir);
+    this.#isOutputDirectory = outDir === undefined ? undefined : directoryMatcher(realFile(outDir));
     this.#types = this.#stack.use(
       new TypeSession(api, outDir, (specifier, importer) => {
         this.resolve(specifier, importer);
@@ -243,10 +244,12 @@ export class Modules implements Disposable {
 
   /** A generated stub is an output, even where an application's page imports it. */
   #operationOutput(file: string): boolean {
-    if (this.#outDir === undefined || !file.endsWith(OPERATIONS_SUFFIX)) return false;
-    const relative = path.relative(this.#outDir, file);
+    const matches = this.#isOutputDirectory;
     return (
-      !path.isAbsolute(relative) && !relative.startsWith(`..${path.sep}`) && isGeneratedFile(file)
+      matches !== undefined &&
+      file.endsWith(OPERATIONS_SUFFIX) &&
+      isGeneratedFile(file) &&
+      containsDirectory(matches, path.dirname(file))
     );
   }
 

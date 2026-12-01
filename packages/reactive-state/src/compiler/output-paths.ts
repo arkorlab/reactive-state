@@ -1,15 +1,39 @@
-import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { type BigIntStats, lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { isGeneratedFile } from './app-route.ts';
 import { ReactiveCompileError } from './errors.ts';
 
+/**
+ * The physical output paths used by source discovery and operation stub placement. Discovery
+ * skips the output directory by identity, and stubs stay inside the directory it names, even
+ * where links or another spelling lead to that directory.
+ */
+
 /** The inode value where the filesystem supplies no file identity. */
 const UNKNOWN_INODE = 0n;
 
+function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
+/** A file blocking an output path is a compiler refusal at that output's source. */
+function outputPathError(error: unknown, fileName: string, subject: string): never {
+  if (!hasCode(error, 'ENOTDIR')) throw error;
+  throw new ReactiveCompileError(
+    `${subject} has a parent path that is not a directory. Choose a dedicated output directory.`,
+    { cause: error, fileName, position: { character: 0, line: 0 } },
+  );
+}
+
 /** Whether a path names the given directory, including another spelling on the same volume. */
 export function directoryMatcher(directory: string): (candidate: string) => boolean {
-  const target = statSync(directory, { bigint: true, throwIfNoEntry: false });
+  let target: BigIntStats | undefined;
+  try {
+    target = statSync(directory, { bigint: true });
+  } catch (error) {
+    if (!hasCode(error, 'ENOENT')) outputPathError(error, '--out', 'The output directory');
+  }
   if (target?.isDirectory() !== true || target.ino === UNKNOWN_INODE) {
     return (candidate) => candidate === directory;
   }
@@ -48,19 +72,25 @@ export function realLocation(location: string): string {
 export function operationOutputCheck(outDir: string): (file: string, sourceName: string) => void {
   const matches = directoryMatcher(realLocation(outDir));
   return (file, sourceName) => {
-    const inside = containsDirectory(matches, realLocation(path.dirname(file)));
-    if (
-      inside &&
-      (lstatSync(file, { throwIfNoEntry: false }) === undefined || isGeneratedFile(file))
-    ) {
-      return;
+    const subject = `The operation stub for \`${sourceName}\``;
+    let inside: boolean;
+    try {
+      inside = containsDirectory(matches, realLocation(path.dirname(file)));
+      if (
+        inside &&
+        (lstatSync(file, { throwIfNoEntry: false }) === undefined || isGeneratedFile(file))
+      ) {
+        return;
+      }
+    } catch (error) {
+      outputPathError(error, sourceName, subject);
     }
     const reason = inside
       ? 'would replace an existing file, directory or link that the compile does not own'
       : 'would be written outside the output directory';
-    throw new ReactiveCompileError(
-      `The operation stub for \`${sourceName}\` ${reason}. Choose a dedicated output directory.`,
-      { fileName: sourceName, position: { character: 0, line: 0 } },
-    );
+    throw new ReactiveCompileError(`${subject} ${reason}. Choose a dedicated output directory.`, {
+      fileName: sourceName,
+      position: { character: 0, line: 0 },
+    });
   };
 }

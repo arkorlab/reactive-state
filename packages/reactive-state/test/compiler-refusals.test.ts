@@ -11443,19 +11443,23 @@ describe('the compiler refuses', () => {
     },
   );
 
-  it.each([
-    ['parent directory is linked to the source', 'parent'],
-    ['destination is linked to the source', 'destination'],
-    ['destination is handwritten', 'regular'],
-  ] as const)('an operation stub whose %s', async (_name, kind) => {
-    const file = 'reports/summary.operations.ts';
+  it.for([
+    { kind: 'parent', title: 'parent directory is linked to the source' },
+    { kind: 'destination', title: 'destination is linked to the source' },
+    { kind: 'regular', title: 'destination is handwritten' },
+    { kind: 'blocked-ancestor', title: 'parent has a file above it' },
+    { kind: 'blocked-parent', title: 'parent path is a file' },
+  ] as const)('an operation stub whose $title', async ({ kind }, { skip }) => {
+    const file = 'reports/recent/summary.operations.ts';
     const text =
       "'use server';\nexport async function summary(): Promise<string> { return 'summary'; }\n";
     const app = await application({ [file]: text });
     apps.push(app);
     const implementation = path.join(app.src, file);
     const stub = path.join(app.out, file);
-    await placeStubConflict(kind, implementation, stub, text);
+    const occupied = await placeStubConflict({ implementation, kind, stub, text }, () => {
+      skip(true, 'This Windows environment cannot create file symbolic links.');
+    });
     const compiled = compile(app);
 
     expect(compiled.outputs.size).toBe(0);
@@ -11465,8 +11469,24 @@ describe('the compiler refuses', () => {
       reason: expect.stringContaining('operation stub') as unknown,
     });
     await expect(
-      Promise.all([readFile(implementation, 'utf8'), readFile(stub, 'utf8')]),
+      Promise.all([readFile(implementation, 'utf8'), readFile(occupied, 'utf8')]),
     ).resolves.toStrictEqual([text, text]);
+  });
+
+  it('an output directory with a file in its path', async () => {
+    const app = await application();
+    apps.push(app);
+    const parent = path.join(app.root, 'output-parent');
+    const text = 'a handwritten file\n';
+    await writeFile(parent, text, { flag: 'wx' });
+    const compiled = compile({ ...app, out: path.join(parent, 'generated') });
+
+    expect(compiled.outputs.size).toBe(0);
+    expect(refusalOf(compiled)).toMatchObject({
+      fileName: '--out',
+      reason: expect.stringContaining('parent path') as unknown,
+    });
+    await expect(readFile(parent, 'utf8')).resolves.toBe(text);
   });
 });
 
@@ -11480,12 +11500,26 @@ async function outputDirectory(root: string, target: string, linked: boolean): P
 
 /** Sets up a source link or a handwritten file at the compiler's proposed destination. */
 async function placeStubConflict(
-  kind: 'destination' | 'parent' | 'regular',
-  implementation: string,
-  stub: string,
-  text: string,
-): Promise<void> {
+  {
+    implementation,
+    kind,
+    stub,
+    text,
+  }: {
+    readonly implementation: string;
+    readonly kind: 'blocked-ancestor' | 'blocked-parent' | 'destination' | 'parent' | 'regular';
+    readonly stub: string;
+    readonly text: string;
+  },
+  skipFileLink: () => void,
+): Promise<string> {
   const parent = path.dirname(stub);
+  if (kind === 'blocked-parent' || kind === 'blocked-ancestor') {
+    const blocked = kind === 'blocked-parent' ? parent : path.dirname(parent);
+    await mkdir(path.dirname(blocked), { recursive: true });
+    await writeFile(blocked, text, { flag: 'wx' });
+    return blocked;
+  }
   if (kind === 'parent') {
     await mkdir(path.dirname(parent), { recursive: true });
     await symlink(
@@ -11493,9 +11527,23 @@ async function placeStubConflict(
       parent,
       process.platform === 'win32' ? 'junction' : 'dir',
     );
-    return;
+    return stub;
   }
   await mkdir(parent, { recursive: true });
-  if (kind === 'destination') await symlink(implementation, stub, 'file');
-  else await writeFile(stub, text, { flag: 'wx' });
+  if (kind === 'regular') {
+    await writeFile(stub, text, { flag: 'wx' });
+    return stub;
+  }
+  try {
+    await symlink(implementation, stub, 'file');
+  } catch (error) {
+    const unavailable =
+      error instanceof Error &&
+      'code' in error &&
+      typeof error.code === 'string' &&
+      ['EACCES', 'ENOSYS', 'ENOTSUP', 'EPERM'].includes(error.code);
+    if (!unavailable || process.platform !== 'win32') throw error;
+    skipFileLink();
+  }
+  return stub;
 }
