@@ -84,6 +84,11 @@ export interface Evaluation {
    */
   readonly changeSession?: ((change: Json) => void) | undefined;
   /**
+   * What the application's own server prepared for the operation (`prepared`): the JSON it sent with
+   * the call, or none where it sent none. An operation's alone.
+   */
+  readonly prepared?: (() => Json | undefined) | undefined;
+  /**
    * Told of a connection of the application's own tables the operation uses (`followDrizzle`'s
    * PGlite, a connection checked out of its pool), with a probe of whether it is in a transaction
    * now: one connection is one probe however often it is told. What it answers unregisters the
@@ -257,6 +262,20 @@ async function endedBy(
  */
 export function sessionChanger(): ((change: Json) => void) | undefined {
   return storage().getStore()?.evaluation.changeSession;
+}
+
+/**
+ * The preparation reader (`Evaluation.prepared`) of the operation in the current async context,
+ * or none outside an operation. A closed operation slot answers `'settled'`, including when a
+ * timer or a library callback retains that context. Where a library dispatches callbacks in its
+ * own context, a caller needs to bind the callback or read the preparation before registering it.
+ */
+export function preparation(): (() => Json | undefined) | 'settled' | undefined {
+  const slot = storage().getStore();
+  if (slot?.evaluation.prepared === undefined) {
+    return undefined;
+  }
+  return slot.open ? slot.evaluation.prepared : 'settled';
 }
 
 /**
