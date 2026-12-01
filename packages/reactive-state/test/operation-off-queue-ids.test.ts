@@ -15,6 +15,7 @@ import {
   type Setup,
   tasks,
   WAIT,
+  WAITING,
   wait,
   within,
   openedAtEnd,
@@ -253,7 +254,7 @@ describe.each([
       const refused = await settled(update);
       const rows = await rowsOf(setup, "SELECT title FROM tasks WHERE id = 'a'");
 
-      expect(early).toBe('waiting');
+      expect(early).toBe(WAITING);
       expect(refused).toMatchObject({ code: 'OPERATION_REUSED', status: 409 });
       expect(rows).toStrictEqual([{ title: 'one' }]);
     },

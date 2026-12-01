@@ -260,7 +260,7 @@ export class AuthorityEngine {
     this.#tail.stop();
     await this.#shared.stop();
     await this.#queue;
-    // Each run apart from the queue ends in it, so the queue is waited for again.
+    // Off-queue calls finalize their outcomes in the queue, which is drained again below.
     await this.#operations.settled();
     await this.#queue;
     this.#closed = true;
@@ -675,7 +675,7 @@ export class AuthorityEngine {
     });
   }
 
-  /** Closes the authority once; every call, at once or later, is answered by the first's end. */
+  /** Closes the authority after pending call outcomes. Every caller waits for the same shutdown. */
   async close(): Promise<void> {
     this.#closing ??= this.#shutdown();
     return this.#closing;

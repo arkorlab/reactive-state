@@ -604,6 +604,31 @@ describe('the server runtime', () => {
       expect(hoisted.refresh).toHaveBeenCalledExactlyOnceWith();
     });
 
+    it('keeps the outcome unknown after the retry budget is spent on capacity refusals', async () => {
+      vi.useFakeTimers();
+      hoisted.client['operate']
+        ?.mockResolvedValueOnce(refusal(500, 'INTERNAL_ERROR', 'The operation did not settle.'))
+        .mockResolvedValue(capacity);
+
+      const result = operate('actions/todos', 'completeProject', ['p1'], BUILD);
+      await Promise.all([
+        expect(result).rejects.toMatchObject({
+          code: 'TOO_MANY_OPERATIONS',
+          outcome: 'unknown',
+          status: 429,
+        }),
+        vi.runAllTimersAsync(),
+      ]);
+      const ids = (hoisted.client['operate']?.mock.calls as [string, OperationCall][]).map(
+        ([, call]) => call.operationId,
+      );
+
+      expect(ids).toHaveLength(4);
+      expect(new Set(ids).size).toBe(1);
+      expect(operationOutcome(await masked(result))).toBe('unknown');
+      expect(hoisted.refresh).not.toHaveBeenCalled();
+    });
+
     it('does not resend a capacity refusal on the first attempt', async () => {
       vi.useFakeTimers();
       hoisted.client['operate']

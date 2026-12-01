@@ -112,10 +112,15 @@ describe.each([
           .poll(() => told.map((error) => (error as Error).message), { timeout: WAIT.answeredMs })
           .toContain('disk I/O error');
 
+        const ids = () => setup.orm.select({ id: tasks.id }).from(tasks).orderBy(tasks.id);
+
+        await expect(ids()).resolves.toStrictEqual([{ id: 'a' }]);
+
         const again = await settled(outcome(engine.operate(sessionId, call)));
 
         expect(again).toMatchObject({ deduplicated: false, result: 'done' });
         expect(runs).toBe(2);
+        await expect(ids()).resolves.toStrictEqual([{ id: 'a' }, { id: 'late' }]);
       },
     );
   },

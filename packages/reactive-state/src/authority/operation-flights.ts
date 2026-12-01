@@ -229,7 +229,7 @@ export class OperationFlights {
     this.#closing = true;
   }
 
-  /** Waits for every run under way; each is bounded by its own time. */
+  /** Waits for pending authority outcomes, each bounded by its own deadline. */
   async settled(): Promise<void> {
     while (this.#flying.size > 0) {
       await Promise.all([...this.#flying.values()].map(({ done }) => done));

@@ -25,6 +25,8 @@ const DDL = `
  * How long a call that should be answered at once is given, and how long one that should wait is.
  */
 export const WAIT = { answeredMs: 3000, blockedMs: 300 } as const;
+/** The wait elapsed while the promise was still pending. */
+export const WAITING = Symbol('waiting');
 /** A pool's connections, and those of the store's own pool and of the socket's spare. */
 const CONNECTIONS = { pool: 3, served: 5 } as const;
 /**
@@ -91,27 +93,28 @@ export async function wait(ms: number): Promise<void> {
   });
 }
 
-/** What `promise` settles to, or `'waiting'` if it has not within `ms`. */
-export async function within<T>(promise: Promise<T>, ms: number): Promise<T | 'waiting'> {
-  const waiting = (async () => {
-    await wait(ms);
-    return 'waiting' as const;
-  })();
-  return Promise.race([promise, waiting]);
+/** What `promise` settles to, or `WAITING` if it has not within `ms`. */
+export async function within<T>(promise: Promise<T>, ms: number): Promise<T | typeof WAITING> {
+  const { promise: waiting, resolve } = Promise.withResolvers<typeof WAITING>();
+  const timer = setTimeout(() => {
+    resolve(WAITING);
+  }, ms);
+  try {
+    return await Promise.race([promise, waiting]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
  * Waits for `step` at most `TEARDOWN_MS`, and goes on: a teardown that waits on its own never ends.
  */
 export async function bounded(step: Promise<unknown>): Promise<void> {
-  const ended = (async () => {
-    try {
-      await step;
-    } catch {
-      // A step that failed has ended all the same.
-    }
-  })();
-  await Promise.race([ended, wait(TEARDOWN_MS)]);
+  try {
+    await within(step, TEARDOWN_MS);
+  } catch {
+    // A step that failed has ended all the same.
+  }
 }
 
 /**
@@ -119,7 +122,7 @@ export async function bounded(step: Promise<unknown>): Promise<void> {
  */
 export async function settled<T>(promise: Promise<T>, ms: number = WAIT.answeredMs): Promise<T> {
   const answer = await within(promise, ms);
-  if (answer === 'waiting') {
+  if (answer === WAITING) {
     throw new Error(`Nothing was answered within ${String(ms)} ms.`);
   }
   return answer;

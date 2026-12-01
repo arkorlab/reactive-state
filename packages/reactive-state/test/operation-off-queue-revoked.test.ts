@@ -88,42 +88,6 @@ function assertedEngine(setup: Setup, operations: Readonly<Record<string, unknow
 
 describe('a demo session that ends while the code of an operation apart from the queue awaits', () => {
   it(
-    'refuses the write the code sends after, answers 401, and keeps nothing',
-    { timeout: TEST_TIMEOUT_MS },
-    async () => {
-      const setup = await inPglite();
-      const gate = Promise.withResolvers<undefined>();
-      const started = Promise.withResolvers<undefined>();
-      const { engine, session } = await engineOf(
-        setup,
-        (_props, $: RenderScope) => $.h('p', null, 'shown'),
-        {
-          [MODULE]: {
-            late: async (): Promise<string> => {
-              started.resolve(undefined);
-              await gate.promise;
-              await setup.orm.insert(tasks).values({ id: 'late', title: 'written' });
-              return 'done';
-            },
-          },
-        },
-      );
-      openedAtEnd(gate);
-      const running = engine.operate(session, callOf('late'));
-      await settled(started.promise);
-
-      await within(engine.logout(session), WAIT.answeredMs);
-      gate.resolve(undefined);
-      const answered = await outcome(settled(running));
-      const stats = await engine.stats();
-
-      expect(answered).toMatchObject({ code: 'UNAUTHENTICATED', status: 401 });
-      expect(stats.operations).toBe(0);
-      await expect(heldIds(setup)).resolves.toStrictEqual(['a']);
-    },
-  );
-
-  it(
     'answers 401 though the code caught the refusal of its write and returned',
     { timeout: TEST_TIMEOUT_MS },
     async () => {

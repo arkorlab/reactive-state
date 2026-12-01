@@ -928,13 +928,15 @@ describe('the caps on the Node host’s streams', () => {
 
     await readers[0]?.cancel();
     controllers[0]?.abort();
-    await vi.waitFor(async () => {
-      const again = new AbortController();
-      controllers.push(again);
-      const response = await fetch(url, { headers, signal: again.signal });
-
-      expect(response.status).toBe(200);
+    await vi.waitFor(() => {
+      expect(app.streams()).toBe(MAX_STREAMS_PER_SESSION - 1);
     });
+
+    const replacement = await fetch(url, { headers });
+    await replacement.body?.cancel();
+
+    expect(replacement.status).toBe(200);
+
     for (const controller of controllers) {
       controller.abort();
     }

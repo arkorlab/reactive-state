@@ -8,6 +8,7 @@ import {
   type Setup,
   tasks,
   WAIT,
+  WAITING,
   within,
   openedAtEnd,
   settled,
@@ -233,7 +234,7 @@ describe.each([
       const early = await within(closing, WAIT.blockedMs);
       gate.resolve(undefined);
 
-      expect(early).toBe('waiting');
+      expect(early).toBe(WAITING);
       expect(refused).toBeInstanceOf(Error);
       await expect(settled(running)).resolves.toMatchObject({ result: 'done' });
 
@@ -357,7 +358,7 @@ describe.each([
       gate.resolve(undefined);
       await settled(running);
 
-      expect(early).toBe('waiting');
+      expect(early).toBe(WAITING);
       await expect(settled(shown)).resolves.toBe('a,b');
     },
   );
@@ -395,7 +396,7 @@ describe('an application that declares a table the authority holds', () => {
       gate.resolve(undefined);
       await settled(running);
 
-      expect(early).toBe('waiting');
+      expect(early).toBe(WAITING);
       await expect(settled(shown)).resolves.toBe('shown');
     },
   );

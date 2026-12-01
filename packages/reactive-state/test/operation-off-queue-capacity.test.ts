@@ -1,7 +1,7 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { OperationCall } from '../src/program.ts';
-import { inPglite, openedAtEnd, settled, within } from './support/apart.ts';
+import { bounded, inPglite, openedAtEnd, settled, within } from './support/apart.ts';
 import { engineOf } from './support/drizzle.ts';
 
 const BUILD = 'b_drizzle';
@@ -58,6 +58,21 @@ async function open(timeoutMs: number, capacity = PER_SESSION) {
     operate,
   };
 }
+
+describe('the waits used by off-queue tests', () => {
+  it('answers a waiting value and clears each timer when the work settles first', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const error = new Error('The work failed.');
+
+    await expect(settled(Promise.resolve('waiting'))).resolves.toBe('waiting');
+    await expect(within(Promise.reject(error), CALL_TIMEOUT_MS)).rejects.toBe(error);
+    await expect(bounded(Promise.reject(error))).resolves.toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe('the engine’s capacity for operations running apart from the queue', () => {
   it(

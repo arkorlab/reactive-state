@@ -91,10 +91,11 @@ describe('a server operation apart from the queue, in a Durable Object', () => {
     const first = stub.operate(session, sent);
     await started();
     const second = stub.operate(session, sent);
-    await within(second, WAIT.blockedMs);
+    const early = await within(second, WAIT.blockedMs);
     apart.open = true;
     const answers = [valueOf(await first), valueOf(await second)];
 
+    expect(early).toBe('waiting');
     expect(apart.runs).toBe(1);
     expect(answers[0]).toMatchObject({ deduplicated: false, result: 'done' });
     expect(answers[1]).toStrictEqual({ ...answers[0], deduplicated: true });
