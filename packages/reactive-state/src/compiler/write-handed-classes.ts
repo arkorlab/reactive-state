@@ -1,0 +1,93 @@
+import {
+  type ClassElement,
+  type ClassLikeDeclaration,
+  type Expression,
+  isClassStaticBlockDeclaration,
+  isElementAccessExpression,
+  isExpressionWithTypeArguments,
+  isGetAccessorDeclaration,
+  isIdentifier,
+  isMethodDeclaration,
+  isPrivateIdentifier,
+  isPropertyAccessExpression,
+  isPropertyDeclaration,
+  isSetAccessorDeclaration,
+  isTypeReferenceNode,
+  type Node,
+  SyntaxKind,
+} from 'typescript/ast';
+
+import { unwrapped } from './bounded.ts';
+import { frameTypeOf } from './framed-bindings.ts';
+import type { Callees } from './write-handed-formals.ts';
+import { memberName } from './write-member-names.ts';
+
+/**
+ * How the classes of the application's declare their members, for what a call of a member of
+ * `this`, `super` or a value a class is declared as may run (`write-handed-this.ts`,
+ * `write-handed-climb.ts`): a class and the classes it extends, and the names it declares.
+ */
+
+/** How far a class's bases are read. */
+const BASES = 8;
+
+/** Whether a class member is static: one marked so, or a `static { … }` block, whose `this` is the class. */
+export function isStatic(member: Node): boolean {
+  if (isClassStaticBlockDeclaration(member)) return true;
+  const { modifiers } = member as { readonly modifiers?: readonly Node[] };
+  return modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true;
+}
+
+/** A class and the classes it extends, as far as `BASES` reads. */
+export function lineOf(
+  made: ClassLikeDeclaration,
+  callees: Callees,
+): readonly ClassLikeDeclaration[] {
+  const line = [made];
+  for (let index = 0; index < line.length && line.length <= BASES; index += 1) {
+    const base = line[index]?.heritageClauses
+      ?.find((clause) => clause.token === SyntaxKind.ExtendsKeyword)
+      ?.types.at(0);
+    if (base !== undefined && isExpressionWithTypeArguments(base))
+      line.push(...callees.classesOf(base.expression).filter((each) => !line.includes(each)));
+  }
+  return line;
+}
+
+/** The name a class declares a method, a field or an accessor under; `null` of one it computes of anything else. */
+export function declaredName(member: ClassElement): string | null | undefined {
+  const named =
+    isMethodDeclaration(member) ||
+    isPropertyDeclaration(member) ||
+    isGetAccessorDeclaration(member) ||
+    isSetAccessorDeclaration(member);
+  if (!named) return undefined;
+  if (isPrivateIdentifier(member.name)) return member.name.text;
+  return memberName(member.name) ?? null;
+}
+
+/** Whether `made` or a class it extends declares an instance member `name`, or one under a key it computes. */
+function declaresMember(made: ClassLikeDeclaration, name: string, callees: Callees): boolean {
+  return lineOf(made, callees).some((each) => {
+    return each.members.some((member) => {
+      if (isStatic(member)) return false;
+      const declared = declaredName(member);
+      return declared === null || declared === name;
+    });
+  });
+}
+
+/**
+ * Whether `at`, a member a call names, is off a value declared as a class of the application's that
+ * declares that member, or one under a key it computes, whatever the name: `target.replace(value)`
+ * of `target: Store`.
+ */
+export function declaredMethod(at: Node, name: string, callees: Callees): boolean {
+  const member = unwrapped(at as Expression);
+  if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
+  const typed = frameTypeOf(member.expression);
+  if (typed === undefined || typed.keys.length > 0) return false;
+  const { type } = typed;
+  if (!isTypeReferenceNode(type) || !isIdentifier(type.typeName)) return false;
+  return callees.classesOf(type.typeName).some((made) => declaresMember(made, name, callees));
+}
