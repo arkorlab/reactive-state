@@ -294,10 +294,13 @@ describe(
         resume.resolve(undefined);
       });
 
-      const running = rejection(engine.operate(session, call));
+      const running = engine.operate(session, call);
+
+      await expect(Promise.race([started.promise, running])).resolves.toHaveProperty('body');
+
       const { body } = await started.promise;
       await vi.advanceTimersByTimeAsync(TIME.timeoutMs);
-      const first = await running;
+      const first = await rejection(running);
 
       expect((first as Error).message).toContain('did not settle within');
       await expect(engine.operate(session, call)).rejects.toMatchObject({
