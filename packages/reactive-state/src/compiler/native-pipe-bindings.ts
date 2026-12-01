@@ -1,0 +1,145 @@
+import {
+  type CallExpression,
+  type Expression,
+  isArrayLiteralExpression,
+  isFunctionDeclaration,
+  isIdentifier,
+  isReturnStatement,
+  isSpreadElement,
+  SyntaxKind,
+  isCallExpression,
+  isElementAccessExpression,
+  isPropertyAccessExpression,
+} from 'typescript/ast';
+
+import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
+import { functionNodes } from './cross-functions.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { answersOf } from './kept-code.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
+import { nativeCallableSource } from './native-out-writes.ts';
+import { assignedTo, declaringOf } from './write-declarations.ts';
+
+/** A native invocation's possible destination arguments and opaque applied holders. */
+interface PipeBinding {
+  readonly source: Expression;
+  readonly destinations: readonly Expression[];
+  readonly appliedHolders: readonly Expression[];
+}
+
+interface PipeInvocation {
+  readonly target: Expression;
+  readonly index: number;
+  readonly applied: boolean;
+}
+
+/** Pipe-only invocation candidates supplement the original generic bound and receiver analyses. */
+export function invokedPipeBinding(call: CallExpression): PipeBinding | undefined {
+  const invoked = pipeInvocation(call);
+  if (invoked === undefined) return undefined;
+  const binding = nativeCallableSource(invoked.target).source;
+  if (!isCallExpression(binding)) return undefined;
+  const binder = unwrapped(binding.expression);
+  if (
+    (!isPropertyAccessExpression(binder) && !isElementAccessExpression(binder)) ||
+    frameMemberName(binder) !== 'bind'
+  )
+    return undefined;
+  const captured = nativeArgumentAt(binding, binding.arguments, 1);
+  const prefix = framedArgumentPrefix(binding, binding.arguments, 2);
+  if (!prefix.unknown && (prefix.alternatives?.length ?? 0) === 0 && prefix.values[1] !== undefined)
+    return { source: binder.expression, destinations: captured, appliedHolders: [] };
+  const supplied = invocationDestinations(call, invoked);
+  return {
+    source: binder.expression,
+    destinations: [...captured, ...supplied.destinations],
+    appliedHolders: supplied.appliedHolders,
+  };
+}
+
+/** Unbound wrappers keep their native instance target and original invocation argument positions. */
+export function wrappedPipeInvocation(call: CallExpression): PipeBinding | undefined {
+  const invoked = pipeInvocation(call);
+  if (invoked === undefined || invoked.target === unwrapped(call.expression)) return undefined;
+  return { source: invoked.target, ...invocationDestinations(call, invoked) };
+}
+
+/** Original wrapper positions retain the invoked target without constructing a synthetic call. */
+function pipeInvocation(call: CallExpression): PipeInvocation | undefined {
+  const callee = unwrapped(call.expression);
+  if (globalPathOf(callee)?.join('.') === 'Reflect.apply') {
+    const prefix = framedArgumentPrefix(call, call.arguments, 1);
+    const target = prefix.values[0];
+    return target === undefined ? undefined : { target, index: 2, applied: true };
+  }
+  if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
+    const method = frameMemberName(callee);
+    if (method === 'call' || method === 'apply')
+      return { target: callee.expression, index: 1, applied: method === 'apply' };
+  }
+  return { target: callee, index: 0, applied: false };
+}
+
+/** Applied tuples select their first value; opaque lists remain holders rather than pipe pairs. */
+function invocationDestinations(
+  call: CallExpression,
+  invoked: PipeInvocation,
+): Pick<PipeBinding, 'destinations' | 'appliedHolders'> {
+  const selected = nativeArgumentAt(call, call.arguments, invoked.index);
+  if (!invoked.applied) return { destinations: selected, appliedHolders: [] };
+  const destinations: Expression[] = [];
+  const appliedHolders: Expression[] = [];
+  const candidates = selected.flatMap((value) => {
+    const tuple = closedReturnedTuple(value);
+    return tuple === undefined ? [value, ...appliedReturnHolders(value)] : [tuple];
+  });
+  for (const list of candidates) {
+    const given = framedAppliedArguments(call, list);
+    if (given === undefined) appliedHolders.push(list);
+    else destinations.push(...nativeArgumentAt(call, given, 0));
+  }
+  return { destinations, appliedHolders };
+}
+
+/** A fresh inline tuple of a closed zero-input helper supplies only its actual native argument slots. */
+function closedReturnedTuple(list: Expression): Expression | undefined {
+  const call = unwrapped(list);
+  if (!isCallExpression(call) || call.arguments.length > 0) return undefined;
+  const callee = unwrapped(call.expression);
+  const fn = isIdentifier(callee) ? declaringOf(callee)?.own : undefined;
+  if (
+    fn === undefined ||
+    !isFunctionDeclaration(fn) ||
+    fn.body === undefined ||
+    fn.asteriskToken !== undefined ||
+    fn.parameters.length > 0 ||
+    fn.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword) === true ||
+    assignedTo(fn).length > 0
+  )
+    return undefined;
+  const [statement, ...remaining] = fn.body.statements;
+  if (
+    statement === undefined ||
+    remaining.length > 0 ||
+    !isReturnStatement(statement) ||
+    statement.expression === undefined
+  )
+    return undefined;
+  const tuple = unwrapped(statement.expression);
+  if (
+    !isArrayLiteralExpression(tuple) ||
+    tuple.elements.some((element) => isSpreadElement(element))
+  )
+    return undefined;
+  return tuple;
+}
+
+/** Source-known list helpers add their possible returned holders beside the original opaque call. */
+function appliedReturnHolders(list: Expression): readonly Expression[] {
+  const source = unwrapped(list);
+  return isCallExpression(source)
+    ? functionNodes(source.expression).flatMap((fn) => answersOf(fn))
+    : [];
+}

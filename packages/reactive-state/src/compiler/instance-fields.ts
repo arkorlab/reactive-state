@@ -1,0 +1,266 @@
+import {
+  type Block,
+  type CallExpression,
+  type ClassLikeDeclaration,
+  type ConstructorDeclaration,
+  type Expression,
+  type FunctionDeclaration,
+  type FunctionExpression,
+  isArrowFunction,
+  isBinaryExpression,
+  isCallExpression,
+  isClassDeclaration,
+  isClassExpression,
+  isConstructorDeclaration,
+  isElementAccessExpression,
+  isExpressionWithTypeArguments,
+  isFunctionDeclaration,
+  isFunctionExpression,
+  isIdentifier,
+  isObjectLiteralExpression,
+  isPropertyAccessExpression,
+  isPropertyDeclaration,
+  isReturnStatement,
+  isSourceFile,
+  isSpreadElement,
+  type Node,
+  SyntaxKind,
+} from 'typescript/ast';
+
+import { unwrapped } from './bounded.ts';
+import { candidatesOf } from './class-candidates.ts';
+import { ownsThis } from './class-member-entries.ts';
+import { globalPathOf } from './code-globals.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { framedQuietData } from './framed-native-evaluation.ts';
+import { memberName } from './write-member-names.ts';
+
+/**
+ * The instance fields a source class's own code fills as a `new` of it runs, before any method
+ * does: its own initializers; its parameter properties, `constructor(readonly box: Box)`; and what
+ * its constructor's own code — none of a function within it, which may run later or never — gives
+ * a member of `this`, by `=`, `??=`, `||=` or `&&=`, or copies onto it, `Object.assign(this, …)`.
+ * A function a `new` may make instances of — no arrow, no generator, no async function — fills
+ * its instance's fields by its own code alike. Each field says which constructor's code fills it,
+ * whose formals its value may read; and a class names the source classes its `extends` may be,
+ * whose constructors its own hands what `super(…)` is.
+ */
+
+/** What a `new` may make an instance of in the code: a class, or a function. */
+export type Constructible = ClassLikeDeclaration | FunctionDeclaration | FunctionExpression;
+
+/** The code that runs as an instance is made: a class's constructor, or a function itself. */
+export type ConstructorLike = ConstructorDeclaration | FunctionDeclaration | FunctionExpression;
+
+/** A field of an instance, and what fills it. */
+export interface InstanceField {
+  /** The keys it is at off the instance: none the code computes; none at all of what is copied. */
+  readonly keys: readonly (string | undefined)[];
+  /** What the class's code fills it with. */
+  readonly value: Expression;
+  /** The constructor whose code fills it, of whose formals its value may be. */
+  readonly owner?: ConstructorLike;
+}
+
+/** The bases a class's `extends` may be: source classes, and whether it may be anything else. */
+export interface Bases {
+  readonly classes: readonly ClassLikeDeclaration[];
+  readonly other: boolean;
+}
+
+/** The operators that give the member on their left what stands on their right. */
+const GIVING: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandEqualsToken,
+  SyntaxKind.BarBarEqualsToken,
+  SyntaxKind.EqualsToken,
+  SyntaxKind.QuestionQuestionEqualsToken,
+]);
+
+/** The modifiers that make a constructor's parameter a field of the instance too. */
+const PARAMETER_PROPERTIES: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.OverrideKeyword,
+  SyntaxKind.PrivateKeyword,
+  SyntaxKind.ProtectedKeyword,
+  SyntaxKind.PublicKeyword,
+  SyntaxKind.ReadonlyKeyword,
+]);
+
+/** The modifiers of a property no instance holds. */
+const NO_INSTANCE: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AbstractKeyword,
+  SyntaxKind.DeclareKeyword,
+  SyntaxKind.StaticKeyword,
+]);
+
+/** Whether `node` is what a `new` may make an instance of: a class, or a function with a body. */
+export function isConstructible(node: Node): node is Constructible {
+  if (isClassDeclaration(node) || isClassExpression(node)) return true;
+  return (
+    (isFunctionDeclaration(node) || isFunctionExpression(node)) &&
+    node.body !== undefined &&
+    node.asteriskToken === undefined &&
+    node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword) !== true
+  );
+}
+
+/** Every class or function a constructed value may be, through lexical aliases. */
+export function constructiblesOf(value: Node): readonly Constructible[] {
+  return candidatesOf(value).values.filter((each) => isConstructible(each));
+}
+
+/** Whether `declared` is a class. */
+function isClassLike(declared: Constructible): declared is ClassLikeDeclaration {
+  return isClassDeclaration(declared) || isClassExpression(declared);
+}
+
+/** The code that runs as a `new` of `declared` does: a class's constructor with a body, past overloads. */
+export function constructorOf(declared: Constructible): ConstructorLike | undefined {
+  if (!isClassLike(declared)) return declared;
+  return declared.members.find(
+    (member): member is ConstructorDeclaration =>
+      isConstructorDeclaration(member) && member.body !== undefined,
+  );
+}
+
+/** Whether `node` is code of `ctor`'s own: no function, arrow or class stands between them. */
+export function directlyIn(node: Node, ctor: ConstructorLike): boolean {
+  for (let at = node.parent; at !== ctor; at = at.parent) {
+    if (isSourceFile(at) || ownsThis(at) || isArrowFunction(at)) return false;
+  }
+  return true;
+}
+
+/** The nodes of `ctor`'s own code — its body's, none of a function or a class within it — in turn. */
+function ownNodes(body: Block, visit: (node: Node) => void): void {
+  const pending: Node[] = [body];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (node !== body && (ownsThis(node) || isArrowFunction(node))) continue;
+    visit(node);
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+}
+
+/** Each class's or function's fields, as `instanceFields` reads them once: `null` where none are followed. */
+const FIELDS = new WeakMap<Constructible, readonly InstanceField[] | null>();
+
+/** The fields of a class's own initializers and constructor. */
+function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[] | undefined {
+  const fields: InstanceField[] = [];
+  let replaced = false;
+  for (const member of declared.members) {
+    if (
+      isPropertyDeclaration(member) &&
+      member.initializer !== undefined &&
+      member.modifiers?.some((modifier) => NO_INSTANCE.has(modifier.kind)) !== true
+    )
+      fields.push({ keys: [memberName(member.name)], value: member.initializer });
+    if (!isConstructorDeclaration(member) || member.body === undefined) continue;
+    replaced ||= freshReplacement(member.body);
+    fields.push(...parameterFields(member), ...constructorFields(member, member.body));
+  }
+  return replaced ? undefined : fields;
+}
+
+/**
+ * The fields of `declared`'s own code — a class's, or a function's a `new` runs; none where its
+ * constructor answers a fresh object instead.
+ */
+export function instanceFields(declared: Constructible): readonly InstanceField[] | undefined {
+  const known = FIELDS.get(declared);
+  if (known !== undefined) return known ?? undefined;
+  let fields: readonly InstanceField[] | undefined;
+  if (isClassLike(declared)) fields = declaredFields(declared);
+  else if (declared.body !== undefined && !freshReplacement(declared.body))
+    fields = constructorFields(declared, declared.body);
+  FIELDS.set(declared, fields ?? null);
+  return fields;
+}
+
+/** The parameters `ctor` makes fields of, each holding what its parameter is given. */
+function parameterFields(ctor: ConstructorDeclaration): readonly InstanceField[] {
+  return ctor.parameters.flatMap((parameter) => {
+    return isIdentifier(parameter.name) &&
+      parameter.modifiers?.some((modifier) => PARAMETER_PROPERTIES.has(modifier.kind)) === true
+      ? [{ keys: [parameter.name.text], value: parameter.name, owner: ctor }]
+      : [];
+  });
+}
+
+/** Only a single closed fresh data return excludes every original instance path. */
+function freshReplacement(body: Block): boolean {
+  const statement = body.statements[0];
+  if (
+    statement === undefined ||
+    body.statements.length !== 1 ||
+    !isReturnStatement(statement) ||
+    statement.expression === undefined
+  )
+    return false;
+  const value = unwrapped(statement.expression);
+  return isObjectLiteralExpression(value) && framedQuietData(value);
+}
+
+/** What `ctor`'s own code gives a member of `this`, or copies onto it; returns erase none of it. */
+function constructorFields(ctor: ConstructorLike, body: Block): readonly InstanceField[] {
+  const fields: InstanceField[] = [];
+  ownNodes(body, (node) => {
+    if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind)) {
+      const keys = thisFields(node.left);
+      if (keys !== undefined) fields.push({ keys, value: node.right, owner: ctor });
+    }
+    if (isCallExpression(node))
+      for (const source of copiedOntoThis(node))
+        fields.push({ keys: [], value: source, owner: ctor });
+  });
+  return fields;
+}
+
+/** What `Object.assign(this, …)` copies the members of onto the instance; none of another call. */
+export function copiedOntoThis(call: CallExpression): readonly Expression[] {
+  const [target, ...sources] = call.arguments;
+  if (
+    target === undefined ||
+    unwrapped(target).kind !== SyntaxKind.ThisKeyword ||
+    globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.assign'
+  )
+    return [];
+  return sources.filter((source) => !isSpreadElement(source));
+}
+
+/** The member path `expression` writes of `this`, where it is one: `['box']` of `this.box`. */
+export function thisFields(expression: Expression): readonly (string | undefined)[] | undefined {
+  let value = unwrapped(expression);
+  const keys: (string | undefined)[] = [];
+  while (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+    keys.unshift(frameMemberName(value));
+    value = unwrapped(value.expression);
+  }
+  return value.kind === SyntaxKind.ThisKeyword && keys.length > 0 ? keys : undefined;
+}
+
+/** The `super(…)` calls of `ctor`'s own code, each of which hands its base constructor arguments. */
+export function superCalls(ctor: ConstructorLike): readonly CallExpression[] {
+  const found: CallExpression[] = [];
+  if (ctor.body !== undefined)
+    ownNodes(ctor.body, (node) => {
+      if (isCallExpression(node) && node.expression.kind === SyntaxKind.SuperKeyword)
+        found.push(node);
+    });
+  return found;
+}
+
+/** What `declared`'s `extends` may be; none where it extends nothing, as a function does not. */
+export function basesOf(declared: Constructible): Bases | undefined {
+  if (!isClassLike(declared)) return undefined;
+  const clause = declared.heritageClauses?.find((each) => each.token === SyntaxKind.ExtendsKeyword);
+  const [base] = clause?.types ?? [];
+  if (base === undefined) return undefined;
+  if (!isExpressionWithTypeArguments(base)) return { classes: [], other: true };
+  const { values, unresolved } = candidatesOf(base.expression);
+  const classes = values.filter(
+    (value): value is ClassLikeDeclaration => isClassDeclaration(value) || isClassExpression(value),
+  );
+  return { classes, other: unresolved || classes.length < values.length };
+}
