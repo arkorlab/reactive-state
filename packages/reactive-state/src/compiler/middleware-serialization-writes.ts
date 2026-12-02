@@ -4,7 +4,9 @@ import {
   type Identifier,
   isArrayLiteralExpression,
   isClassExpression,
-  isGetAccessorDeclaration,
+  isArrowFunction,
+  isFunctionDeclaration,
+  isFunctionExpression,
   isIdentifier,
   isMethodDeclaration,
   isObjectLiteralExpression,
@@ -13,12 +15,14 @@ import {
   isSpreadAssignment,
   type NewExpression,
   type Node,
+  type ObjectLiteralElementLike,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { type Answering, parametersOf } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { prototypeInitializer } from './exported-prototypes.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { declarationOf } from './framed.ts';
@@ -31,6 +35,7 @@ import {
 import { selectedValue } from './middleware-selections.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { calleeMutatesThis } from './settled-calls.ts';
+import { assignedTo, declaringOf } from './write-declarations.ts';
 import { memberName } from './write-member-names.ts';
 import { writtenBy } from './written.ts';
 
@@ -82,30 +87,56 @@ export function serializationMutation(
   if (value === undefined || !reading.retains(value)) return false;
   return (
     given.unknown ||
-    serializationReceiverWrites(selectedValue(value) ?? value, reading.functionOf) ||
+    serializationReceiverWrites(selectedValue(value) ?? value, reading.primitives) ||
     !readonlyReplacer(given.values[1], reading)
   );
 }
 
-/** A literal receiver's own serialization method runs before any replacer. */
+/** Serialization looks up the receiver's effective hook before invoking its replacer. */
 export function serializationReceiverWrites(
   source: Expression,
-  functionOf: SerializationReading['functionOf'],
+  primitives: ReadonlySet<SyntaxKind>,
 ): boolean {
   const receiver = unwrapped(source);
   if (!isObjectLiteralExpression(receiver)) return false;
   for (const property of receiver.properties.toReversed()) {
-    if (isSpreadAssignment(property) || memberName(property.name) !== 'toJSON') continue;
-    if (isMethodDeclaration(property) || isGetAccessorDeclaration(property))
-      return calleeMutatesThis(property);
-    let value: Expression | undefined;
-    if (isPropertyAssignment(property)) value = property.initializer;
-    else if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
-      value = property.name;
-    const callable = value === undefined ? undefined : functionOf(value);
-    return callable !== undefined && calleeMutatesThis(callable);
+    if (isSpreadAssignment(property)) return true;
+    const name = memberName(property.name);
+    if (name === undefined) return true;
+    if (name !== 'toJSON') continue;
+    return ownHookWrites(property, primitives);
   }
-  return false;
+  const prototype = prototypeInitializer(receiver);
+  return prototype !== undefined && unwrapped(prototype).kind !== SyntaxKind.NullKeyword;
+}
+
+/** An own method runs with the receiver. An accessor can supply an unknown callable. */
+function ownHookWrites(
+  property: ObjectLiteralElementLike,
+  primitives: ReadonlySet<SyntaxKind>,
+): boolean {
+  if (isMethodDeclaration(property)) return calleeMutatesThis(property);
+  if (isPropertyAssignment(property)) return hookValueWrites(property.initializer, primitives);
+  if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
+    return hookValueWrites(property.name, primitives);
+  return true;
+}
+
+/** Only an unchanged, known function body or a noncallable value proves a hook harmless. */
+function hookValueWrites(expression: Expression, primitives: ReadonlySet<SyntaxKind>): boolean {
+  const value = framedQuietSource(expression);
+  if (value === undefined) return true;
+  if (nonCallback(value, primitives)) return false;
+  if (isFunctionExpression(value) || isArrowFunction(value)) return calleeMutatesThis(value);
+  if (!isIdentifier(value)) return true;
+  const own = declaringOf(value)?.own;
+  return (
+    own === undefined ||
+    !isFunctionDeclaration(own) ||
+    own.body === undefined ||
+    assignedTo(own).length > 0 ||
+    calleeMutatesThis(own)
+  );
 }
 
 /** A literal noncallback is ignored or lists properties; a local callback must keep its inputs. */

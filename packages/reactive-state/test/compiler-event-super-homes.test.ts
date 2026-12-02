@@ -32,7 +32,7 @@ describe('lexical Event super receivers', () => {
     },
     { code: 'return { get stamp() { return super.timeStamp; } };', native: false },
     { code: 'return class extends Event { static { void super.timeStamp; } };', native: false },
-  ])('retains the instance home for $code', ({ code, native }) => {
+  ])('classifies the Event super receiver for $code', ({ code, native }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,

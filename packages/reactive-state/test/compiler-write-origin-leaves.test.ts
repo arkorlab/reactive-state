@@ -13,13 +13,14 @@ import {
 import { assert, describe, expect, it } from 'vitest';
 
 import { runsPerCall } from '../src/compiler/kept-code.ts';
-import { runsPerCall as keptRunsPerCall } from '../src/compiler/kept.ts';
+import { isKept, runsPerCall as keptRunsPerCall } from '../src/compiler/kept.ts';
 import { numericKey } from '../src/compiler/native-prototype-numeric-keys.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { arrayOrigins, fixedElements } from '../src/compiler/write-array-origins.ts';
 import { declaringOf, initializedBy } from '../src/compiler/write-declarations.ts';
 import { memberPatternTargets } from '../src/compiler/write-member-patterns.ts';
 import { staticName, staticOwner } from '../src/compiler/write-statics.ts';
+import { writtenBy } from '../src/compiler/written.ts';
 
 /** Collects parse-only AST nodes in source order for direct checks of staged readers. */
 function nodesOf(root: Node): readonly Node[] {
@@ -156,6 +157,27 @@ describe('when a class member runs', () => {
 
     expect(runsPerCall(call)).toBe(deferred);
     expect(keptRunsPerCall(call)).toBe(deferred);
+  });
+
+  it.each([
+    { code: "['choice' + ++count]() {}", kept: false },
+    { code: '@decorate(++count) choice() {}', kept: false },
+    { code: 'choice(@decorate(++count) param) {}', kept: false },
+    { code: 'choice(param = ++count) {}', kept: true },
+    { code: 'choice() { ++count; }', kept: true },
+  ])('classifies retained state written in $code', ({ code, kept }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'class.ts',
+      `function makeChoice() { let count = 0; return class Choice { ${code} }; } const choice = makeChoice();`,
+    );
+    const count = nodesOf(parsed.sourceFile).find(
+      (node) => isIdentifier(node) && node.text === 'count' && !isVariableDeclaration(node.parent),
+    );
+    assert(count !== undefined && isIdentifier(count));
+
+    expect(isKept(count, writtenBy)).toBe(kept);
   });
 
   it('only names members that shadow a base static member', () => {

@@ -363,7 +363,7 @@ function serializationMutation(
   if (value === undefined || !collectionArgument(value, declared)) return false;
   return (
     given.unknown ||
-    serializationReceiverWrites(selectedValue(value)?.value ?? value, sourceFunction) ||
+    serializationReceiverWrites(selectedValue(value)?.value ?? value, PRIMITIVES) ||
     !readonlyReplacer(given.values[1], visiting)
   );
 }

@@ -35,7 +35,7 @@ import { unwrapped } from './bounded.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { isIterator } from './iterators.ts';
 import { keptAliasOf } from './kept-aliases.ts';
-import { runsPerCall } from './kept-code.ts';
+import { isCodeAt, runsPerCall } from './kept-code.ts';
 import {
   declares,
   extendWatchedDeclarations,
@@ -43,7 +43,6 @@ import {
   holderGraphIn,
   isCalledAsLoads,
   isCalledInPlace,
-  isCodeAt,
   isFunctionCode,
   isWithin,
   type WatchState,
@@ -100,8 +99,10 @@ function directlyKept(name: Identifier, writtenBy: WrittenBy): boolean {
   // The function within the one that declares the name that holds where it is written, if any.
   let inner: Node | undefined;
   let child: Node = name;
+  let grandchild: Node | undefined;
   for (let at: Node = name.parent; !isSourceFile(at); at = at.parent) {
-    const code = isCodeAt(at, child);
+    const code = isCodeAt(at, child, grandchild);
+    grandchild = child;
     child = at;
     if (!code) {
       continue;

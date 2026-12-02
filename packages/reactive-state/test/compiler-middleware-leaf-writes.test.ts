@@ -72,6 +72,34 @@ describe('middleware collection copies', () => {
   });
 });
 
+describe('lexical arguments in middleware replacers', () => {
+  it.each([
+    { callback: '(_key, value) => value', mutated: false, name: 'a readonly callback' },
+    {
+      callback: '() => { const source = arguments[0]; source.push(3); return null; }',
+      mutated: true,
+      name: 'the enclosing serializer arguments',
+    },
+  ])('checks $name', ({ callback, mutated }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'serializer.ts',
+      `
+        const labels = [1, 2];
+        function asText(items) {
+          return JSON.stringify(items, ${callback});
+        }
+        asText(labels);
+      `,
+    );
+    const labels = variableAt(parsed.sourceFile, 0);
+    assert(isIdentifier(labels.name));
+
+    expect(mutatedCollection(labels.name, labels.initializer)).toBe(mutated);
+  });
+});
+
 describe('middleware native callbacks', () => {
   it.each([
     { labels: '[1, 2]', method: 'reduce', returned: 'list', retained: true },
@@ -151,5 +179,49 @@ describe('middleware native callbacks', () => {
     assert(isIdentifier(collection.name));
 
     expect(mutatedCollection(collection.name, collection.initializer)).toBe(mutated);
+  });
+});
+
+describe('middleware serialization hooks', () => {
+  it.each([
+    { fields: '...{ toJSON() { this.status = 1; } }', mutated: true },
+    { fields: '__proto__: { toJSON() { this.status = 1; } }', mutated: true },
+    { fields: 'toJSON: externalHook', mutated: true },
+    { fields: 'toJSON', mutated: true },
+    { fields: 'toJSON: null, ...options', mutated: true },
+    { fields: 'toJSON: null, [key]: externalHook', mutated: true },
+    { fields: 'get toJSON() { return externalHook; }', mutated: true },
+    { fields: '...options, toJSON: null', mutated: false },
+    { fields: 'toJSON() { return this.status; }, __proto__: options', mutated: false },
+    { fields: '__proto__: null, ["__proto__"]: options', mutated: false },
+    { fields: 'toJSON: function () { return this.status; }', mutated: false },
+  ])('checks the effective serialization hook in { $fields }', ({ fields, mutated }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'hooks.ts',
+      `const row = { status: 0, ${fields} }; JSON.stringify(row);`,
+    );
+    const row = variableAt(parsed.sourceFile, 0);
+    assert(isIdentifier(row.name));
+
+    expect(mutatedCollection(row.name, row.initializer)).toBe(mutated);
+  });
+
+  it.each([
+    { assignment: '', mutated: false },
+    { assignment: 'format = externalHook;', mutated: true },
+  ])('checks a named hook with assignment "$assignment"', ({ assignment, mutated }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'named-hook.ts',
+      `function format() { return this.status; }
+      ${assignment} const row = { status: 0, toJSON: format }; JSON.stringify(row);`,
+    );
+    const row = variableAt(parsed.sourceFile, parsed.sourceFile.statements.length - 2);
+    assert(isIdentifier(row.name));
+
+    expect(mutatedCollection(row.name, row.initializer)).toBe(mutated);
   });
 });

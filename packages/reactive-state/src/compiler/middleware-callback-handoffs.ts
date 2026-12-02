@@ -129,8 +129,10 @@ function reducerCanRepeat(receiver: ArrayLiteralExpression | undefined, initial:
   );
 }
 
-/** Runtime reads of the callback's implicit arguments may retain values handed to it. */
+/** Runtime reads of a callback's own or lexically captured arguments may expose a collection. */
 export function callbackReadsArguments(callback: Answering): boolean {
+  const owner = isArrowFunction(callback) ? enclosingArgumentsCallable(callback) : callback;
+  if (owner === undefined) return false;
   const pending: Node[] = [callback];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;
@@ -139,7 +141,7 @@ export function callbackReadsArguments(callback: Answering): boolean {
       node.text === 'arguments' &&
       readsBinding(node) &&
       frameDeclarationOf(node) === undefined &&
-      enclosingArgumentsCallable(node) === callback
+      enclosingArgumentsCallable(node) === owner
     )
       return true;
     node.forEachChild((child) => {
