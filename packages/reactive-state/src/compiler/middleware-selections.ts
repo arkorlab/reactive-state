@@ -154,7 +154,7 @@ function readLiteralSelection(
     }
     const key = keys.shift();
     if (key !== undefined) {
-      const selected = literalMember(value, key, rest);
+      const selected = literalMember(value, key, rest, keys.length);
       if (selected?.kind === undefined) return selected;
       rest = continuedRestRead(rest, keys.length);
       value = unwrapped(selected);
@@ -215,8 +215,9 @@ function constantOf(name: Identifier): Expression | undefined {
  * retained value; a rest copy may also retain a value from a spread under a known key.
  */
 export function unreadReaches(written: Expression, collection: Node): boolean {
+  let at = unwrapped(written);
   for (
-    let at = unwrapped(written);
+    ;
     isPropertyAccessExpression(at) || isElementAccessExpression(at);
     at = unwrapped(at.expression)
   ) {
@@ -231,7 +232,14 @@ export function unreadReaches(written: Expression, collection: Node): boolean {
     // An unread bracket can remain its original syntax node instead of becoming undefined.
     if (!isElementAccessExpression(value) || memberKey(value) !== undefined) return false;
   }
-  return false;
+  return unreadRestAlias(at);
+}
+
+/** A const alias retains an unresolved rest slot as a possible write receiver. */
+function unreadRestAlias(root: Expression): boolean {
+  if (!isIdentifier(root)) return false;
+  const source = constantOf(root);
+  return source !== undefined && isUnreadRest(readLiteralSelection(source, []));
 }
 
 /** An unresolved rest member may select a retained value from a spread or computed entry. */

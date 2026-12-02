@@ -24,6 +24,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { constantInitializer } from './framed-native-calls.ts';
@@ -227,27 +228,43 @@ export function literalMember(
   value: Expression,
   name: string,
   rest: RestMemberRead | undefined,
+  remaining: number,
 ): Expression | typeof UNREAD_REST | undefined {
   if (isObjectLiteralExpression(value)) {
-    for (const property of value.properties.toReversed()) {
-      const entry = literalProperty(property);
-      if (entry === undefined) return undefined;
-      if (entry.name === name) return entry.value;
-    }
+    // Combined paths may be reading a copied key before the innermost rest boundary.
+    const copied = rest !== undefined && (rest.element === undefined || remaining < rest.remaining);
+    return literalObjectMember(value, name, copied);
   }
   return isArrayLiteralExpression(value) ? restArrayMember(value, name, rest) : undefined;
+}
+
+function literalObjectMember(
+  value: ObjectLiteralExpression,
+  name: string,
+  copied: boolean,
+): Expression | undefined {
+  for (const property of value.properties.toReversed()) {
+    if (copied && isPrototypeEntry(property)) continue;
+    const entry = literalProperty(property);
+    if (entry === undefined) return undefined;
+    if (entry.name === name) return entry.value;
+  }
+  return undefined;
 }
 
 /** One explicitly named own data property. */
 function literalProperty(
   property: ObjectLiteralElementLike,
 ): { readonly name: string; readonly value: Expression } | undefined {
-  if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) return undefined;
-  if (!isIdentifier(property.name)) return undefined;
-  return {
-    name: property.name.text,
-    value: isPropertyAssignment(property) ? property.initializer : property.name,
-  };
+  if (isPropertyAssignment(property)) {
+    // Ordinary reads retain the existing handling of explicitly written prototype initializers.
+    if (isPrototypeEntry(property) && !isIdentifier(property.name)) return undefined;
+    const name = memberName(property.name);
+    return name === undefined ? undefined : { name, value: property.initializer };
+  }
+  return isShorthandPropertyAssignment(property) && isIdentifier(property.name)
+    ? { name: property.name.text, value: property.name }
+    : undefined;
 }
 
 /** Only a fixed position selects an element exactly. */

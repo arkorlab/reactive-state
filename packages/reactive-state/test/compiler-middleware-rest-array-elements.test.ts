@@ -85,7 +85,7 @@ describe('object rest copies of spread elements', () => {
     assert(value !== undefined && wrapper !== undefined);
     const receiver = read.expression;
 
-    expect(unreadReaches(receiver, value)).toBe(retained);
+    expect(selectedValue(receiver) === value || unreadReaches(receiver, value)).toBe(retained);
     expect(holds(receiver, wrapper, true)).toBe(false);
   });
 });
@@ -228,5 +228,63 @@ describe('member reads through successive rest copies', () => {
     assert(read !== undefined && isExpressionStatement(read));
 
     expect(selectedValue(read.expression)?.getText()).toBe("'heading'");
+  });
+});
+
+describe('written property names in an object rest selection', () => {
+  it.each([
+    {
+      source: 'const { ...copy } = { "decision": "quoted" }; copy.decision;',
+      selected: '"quoted"',
+      what: 'a quoted own field',
+    },
+    {
+      source: 'const { ...copy } = { 0x1: "numbered" }; copy[1];',
+      selected: '"numbered"',
+      what: 'a numeric own field',
+    },
+    {
+      source: 'const { ...copy } = { ["decision"]: "computed" }; copy.decision;',
+      selected: '"computed"',
+      what: 'a computed own field',
+    },
+    {
+      source: 'const { ...copy } = { __proto__: { title: "prototype" } }; copy.__proto__;',
+      selected: undefined,
+      what: 'a prototype initializer',
+    },
+    {
+      source: 'const { ...copy } = { "__proto__": { title: "prototype" } }; copy.__proto__;',
+      selected: undefined,
+      what: 'a quoted prototype initializer',
+    },
+    {
+      source: 'const { ...copy } = { ["__proto__"]: "own", __proto__: null }; copy.__proto__;',
+      selected: '"own"',
+      what: 'a computed own prototype-named field',
+    },
+    {
+      source: 'const __proto__ = "own"; const { ...copy } = { __proto__ }; copy.__proto__;',
+      selected: '"own"',
+      what: 'a shorthand own prototype-named field',
+    },
+    {
+      source: 'const { __proto__: { ...copy } } = { __proto__: { title: "prefix" } }; copy.title;',
+      selected: '"prefix"',
+      what: 'a prototype read before the copied field',
+    },
+    {
+      source:
+        'const { ...outer } = { __proto__: { title: "prototype" } }; const { ...copy } = outer.__proto__; copy.title;',
+      selected: undefined,
+      what: 'a prototype initializer across two rest copies',
+    },
+  ])('selects the own value for $what', ({ source, selected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'rest.ts', source);
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(read !== undefined && isExpressionStatement(read));
+
+    expect(selectedValue(read.expression)?.getText()).toBe(selected);
   });
 });

@@ -540,6 +540,31 @@ const REFUSED: readonly Refused[] = [
       reason: 'A collection (`card`) read by both the guard and the host is mutated',
     };
   }),
+  ...['.title', '.details.title', '["details"].title'].map((member): Refused => {
+    return {
+      what: `a const alias of a nested rest member written through ${member}`,
+      file: 'app/boards/[projectId]/middleware.ts',
+      from: 'LITERAL_CONTAINER_MIDDLEWARE',
+      to: [
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const card = { title: "original", details: { title: "original" } };',
+        '  const { ...outer } = { slots: [card] };',
+        '  const { ...inner } = outer.slots;',
+        '  const payload = inner[0]!;',
+        '  await requirePublishedProject(params.projectId);',
+        `  payload${member} = "updated";`,
+        '  const response = await next();',
+        `  response.headers.set("X-Card-Title", card${member});`,
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ].join('\n'),
+      original: 'LITERAL_CONTAINER_MIDDLEWARE',
+      marker: 'const card',
+      reason: 'A collection (`card`) read by both the guard and the host is mutated',
+    };
+  }),
   {
     what: 'rest member snapshot after a guard write',
     file: 'app/boards/[projectId]/middleware.ts',
