@@ -1,12 +1,14 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   type NewExpression,
   type ObjectLiteralExpression,
   type SpreadAssignment,
   isComputedPropertyName,
   isGetAccessorDeclaration,
   isIdentifier,
+  isObjectLiteralExpression,
   isParenthesizedTypeNode,
   isPropertyAssignment,
   isSetAccessorDeclaration,
@@ -27,8 +29,10 @@ import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { selectedError } from './framed-array-selections.ts';
 import { arrayError } from './framed-arrays.ts';
-import { frameTypeOf } from './framed-bindings.ts';
+import { frameTypeOf, type FrameBinding } from './framed-bindings.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { framedPrimitiveParameterIterable } from './framed-parameter-iterables.ts';
+import { framedPatternDefaults } from './framed-pattern-defaults.ts';
 import {
   framedChangedRecord,
   framedFormRecord,
@@ -173,7 +177,7 @@ function recordValueWords(
 }
 
 function stringRecord(value: Expression): boolean {
-  const selection = frameTypeOf(value);
+  const selection = frameTypeOf(value, quietRecordDefaults);
   if (selection === undefined) return false;
   let memberType = selection.type;
   for (const key of selection.keys) {
@@ -193,6 +197,25 @@ function stringRecord(value: Expression): boolean {
   const [keys, values] = type.typeArguments ?? [];
   return (
     builtin && keys !== undefined && hasStringKey(keys) && values?.kind === SyntaxKind.StringKeyword
+  );
+}
+
+/** A binding default can replace the annotated field with independently supplied values. */
+function quietRecordDefaults(name: Identifier, binding: FrameBinding): boolean {
+  return (
+    framedPatternDefaults(name, binding)?.every((value) => {
+      const record = unwrapped(value);
+      return (
+        isObjectLiteralExpression(record) &&
+        record.properties.every((field) => {
+          return (
+            isPropertyAssignment(field) &&
+            !isComputedPropertyName(field.name) &&
+            framedQuietPrimitive(field.initializer)
+          );
+        })
+      );
+    }) === true
   );
 }
 

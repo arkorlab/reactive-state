@@ -2,6 +2,7 @@ import {
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
+  isArrowFunction,
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
@@ -35,6 +36,7 @@ import { targetsOf } from './kept-code.ts';
 import { readsOf } from './local-module-reads.ts';
 import { writesOf } from './local-writes.ts';
 import { middlewareArrayComparison } from './middleware-array-elements.ts';
+import { callbackReadsArguments } from './middleware-callback-handoffs.ts';
 import { middlewareCopiedCollections } from './middleware-enumerations.ts';
 import { middlewareLiteralCollection } from './middleware-literal-containers.ts';
 import { copiedBelow, restElementOf, restSourceSelection } from './middleware-rest-copies.ts';
@@ -74,6 +76,8 @@ const PRIMITIVES = new Set([
   SyntaxKind.StringLiteral,
   SyntaxKind.TrueKeyword,
 ]);
+
+const OWN_ARGUMENT_READS = new WeakMap<Answering, boolean>();
 
 const READ_ONLY_CALLS = new Set([
   'Boolean',
@@ -360,13 +364,25 @@ function writtenParameter(
   index: number,
   visiting: ReadonlySet<Identifier>,
 ): boolean {
-  const parameter = fn === undefined ? undefined : parametersOf(fn)[index];
+  if (fn === undefined) return true;
+  const parameter = parametersOf(fn)[index];
   return (
     parameter === undefined ||
+    readsOwnArguments(fn) ||
     bindingIdentifiers(parameter.name).some((name) =>
-      unsafeCollection(name, undefined, fn ?? ownerOf(name), visiting),
+      unsafeCollection(name, undefined, fn, visiting),
     )
   );
+}
+
+/** An ordinary helper can reach its inputs through its implicit arguments object. */
+function readsOwnArguments(fn: Answering): boolean {
+  if (isArrowFunction(fn)) return false;
+  const known = OWN_ARGUMENT_READS.get(fn);
+  if (known !== undefined) return known;
+  const reads = callbackReadsArguments(fn);
+  OWN_ARGUMENT_READS.set(fn, reads);
+  return reads;
 }
 
 /**
