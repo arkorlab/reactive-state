@@ -19,7 +19,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { initializerOf, takenApartOf } from './framed.ts';
+import { initializerOf, takenApartOf } from './framed-declarations.ts';
 import { isStickyPattern, keepsPatternIndex, symbolPatternChanges } from './pattern-writes.ts';
 import {
   argumentAt,

@@ -125,7 +125,10 @@ export function frameBindingContainer(element: BindingElement): FrameSelection |
 }
 
 /** The written type of an expression, selecting members after following lexical variable aliases. */
-export function frameTypeOf(node: Expression): FrameTypeSelection | undefined {
+export function frameTypeOf(
+  node: Expression,
+  acceptsBinding?: (name: Identifier, binding: FrameBinding) => boolean,
+): FrameTypeSelection | undefined {
   let value = unwrapped(node);
   let keys: readonly string[] = [];
   const seen = new Set<FrameBinding>();
@@ -139,7 +142,12 @@ export function frameTypeOf(node: Expression): FrameTypeSelection | undefined {
     }
     if (!isIdentifier(value)) return undefined;
     const selected = selectedWith(value, keys);
-    if (selected === undefined || seen.has(selected.binding)) return undefined;
+    if (
+      selected === undefined ||
+      seen.has(selected.binding) ||
+      acceptsBinding?.(value, selected.binding) === false
+    )
+      return undefined;
     const { binding } = selected;
     seen.add(binding);
     ({ keys } = selected);

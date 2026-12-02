@@ -628,6 +628,33 @@ describe('query parameter types that do not prove string records', () => {
   });
 });
 
+describe('unresolved query parameter member types', () => {
+  it.each([
+    { type: '{ [name: string]: Record<string, string> }', what: 'an index signature' },
+    { type: '{ query: Record<string, string> | Error }', what: 'a union with an Error' },
+  ])('keeps $what opaque', ({ type }) => {
+    const body = `function query(options: ${type}) { return new URLSearchParams({ ...options.query }); } return query;`;
+
+    expect(convertsSuppliedError(body)).toBe(true);
+  });
+});
+
+describe('destructured query parameter defaults', () => {
+  it.each([
+    { binding: 'query = fallback', opaque: true, what: 'an unread fallback' },
+    { binding: 'query = { search: "draft" }', opaque: false, what: 'written string fields' },
+    { binding: 'query', opaque: false, what: 'the written record alone' },
+  ])('reads $what through a local alias', ({ binding, opaque }) => {
+    const body = `function queryText(options: { query?: Record<string, string> }, fallback: { search: unknown }) {
+      const { ${binding} } = options;
+      const selected = query;
+      return new URLSearchParams({ ...selected });
+    } return queryText;`;
+
+    expect(convertsSuppliedError(body)).toBe(opaque);
+  });
+});
+
 function convertsSuppliedError(body: string): boolean {
   using api = openTypeScript();
   const source = `function frames(error: Error, key: string, flag: boolean, options: Record<string, string> | undefined) { ${body} }`;
