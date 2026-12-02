@@ -7,7 +7,6 @@ import {
   isNewExpression,
   isObjectLiteralExpression,
   isParameterDeclaration,
-  isSpreadElement,
   isVariableDeclaration,
   isVariableStatement,
   isVoidExpression,
@@ -53,11 +52,9 @@ export function framedParameterInputs(
   );
   const index = parameters.indexOf(parameter);
   if (index === -1 || parameter.dotDotDotToken !== undefined) return undefined;
-  const prefix = framedArgumentPrefix(call, given);
+  const prefix = framedArgumentPrefix(call, given, index + 1);
   if (prefix.alternatives !== undefined) return undefined;
-  const direct = given.every((argument) => !isSpreadElement(argument));
-  if (!direct && index >= 2) return undefined;
-  const argument = direct ? given[index] : prefix.values[index];
+  const argument = prefix.values[index];
   if (argument === undefined) {
     if (prefix.unknown) return undefined;
     return parameter.initializer === undefined ? [] : [parameter.initializer];

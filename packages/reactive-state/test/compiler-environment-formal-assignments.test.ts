@@ -28,6 +28,18 @@ function assignsSource(root: Node): boolean {
 
 describe('writes through local function input fields', () => {
   it.each([
+    [
+      'function edit(a, b, { item }) { item.title = 1; } edit(...[0, 0, { item: settings }]);',
+      true,
+    ],
+    [
+      'function edit(a, b, { item } = { item: settings }) { item.title = 1; } edit(...[0, 0]);',
+      true,
+    ],
+    [
+      'function edit(a, b, { item }) { item.title = 1; } edit(...[0, settings, { item: {} }]);',
+      false,
+    ],
     ['function edit({ item } = { item: settings }) { item.title = 1; } edit();', true],
     ['function edit({ item } = { item: settings }) { item.title = 1; } edit(undefined);', true],
     ['function edit({ item } = { item: settings }) { item.title = 1; } edit({ item: {} });', false],
@@ -35,6 +47,22 @@ describe('writes through local function input fields', () => {
     ['function edit(item) { ({ item } = next); } edit(settings);', false],
     ['function edit(item) { [item] = next; } edit(settings);', false],
     ['function edit(item) { ({ row: item.title } = next); } edit(settings);', true],
+    [
+      'function edit(items, index) { items[index].title = 1; } edit([{}, settings], position);',
+      true,
+    ],
+    [
+      'function edit(view, index) { view.rows[index].item.title = 1; } edit({ rows: [{ item: settings }] }, position);',
+      true,
+    ],
+    [
+      'function edit(view, section, index) { view[section][index].item.title = 1; } edit({ rows: [{ item: settings }] }, group, position);',
+      true,
+    ],
+    [
+      'function edit(items, index) { items[index].item.title = 1; } edit([{ item: {}, other: settings }], position);',
+      false,
+    ],
   ] as const)('classifies %s', (source, writes) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'settings.ts', source);

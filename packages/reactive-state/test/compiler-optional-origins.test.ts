@@ -24,11 +24,19 @@ function awaitedQueuedError(
 
 describe('opt-in stream and factory callback origins', () => {
   it.each([
-    { replacement: '', queued: true },
-    { replacement: 'saved.value.message = "changed";', queued: true },
-    { replacement: 'saved.value = { message: "replacement" };', queued: undefined },
+    { what: 'an unchanged saved chunk', replacement: '', queued: true },
+    {
+      what: 'a mutated saved chunk',
+      replacement: 'saved.value.message = "changed";',
+      queued: true,
+    },
+    {
+      what: 'a replaced saved chunk',
+      replacement: 'saved.value = { message: "replacement" };',
+      queued: undefined,
+    },
   ])(
-    'keeps the queued value only while the saved result still holds it ($queued)',
+    'keeps the queued value only while the saved result still holds it ($what)',
     ({ replacement, queued }) => {
       using api = openTypeScript();
       using parsed = parseModule(
