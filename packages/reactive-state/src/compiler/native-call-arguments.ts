@@ -7,6 +7,13 @@ import {
 
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 
+/** Only fixed splice controls are excluded. An earlier spread can shift an argument into an insertion. */
+export function nativeSpliceArguments(given: readonly Expression[]): readonly Expression[] {
+  const [start, count] = given;
+  if (start !== undefined && isSpreadElement(start)) return given;
+  return given.slice(count !== undefined && isSpreadElement(count) ? 1 : 2);
+}
+
 /** Possible values in one native argument position, without ordinary callee parameter flow. */
 export function nativeArgumentAt(
   call: CallExpression | NewExpression,

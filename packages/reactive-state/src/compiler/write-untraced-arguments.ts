@@ -28,7 +28,7 @@ import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arg
 import { framedNativeConstructor } from './framed-sources.ts';
 import { handedValues } from './generator-yields.ts';
 import { answersOf } from './kept-code.ts';
-import { nativeArgumentAt } from './native-call-arguments.ts';
+import { nativeArgumentAt, nativeSpliceArguments } from './native-call-arguments.ts';
 import { readsBinding } from './scope.ts';
 import { branchArms } from './write-branch-arms.ts';
 import { type CallFrame, frameInto, framesKey } from './write-call-frames.ts';
@@ -78,11 +78,12 @@ const BORROWED_SINGLE_VALUE = new Set([
   'Set.prototype.add',
   'WeakSet.prototype.add',
 ]);
+const BORROWED_SPLICE = new Set(['Array.prototype.splice']);
 const BORROWED_MUTATORS = new Set([
   ...BORROWED_MAP_SETTERS,
   ...BORROWED_SINGLE_VALUE,
+  ...BORROWED_SPLICE,
   'Array.prototype.push',
-  'Array.prototype.splice',
   'Array.prototype.unshift',
 ]);
 const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
@@ -99,6 +100,11 @@ interface CollectionWrite {
 
 interface CollectionCall extends CollectionWrite {
   readonly returnsReceiver: boolean;
+}
+
+interface BorrowedArguments {
+  readonly args: readonly Expression[] | undefined;
+  readonly applied?: Expression | undefined;
 }
 
 interface IndexedWrite {
@@ -164,14 +170,20 @@ function indexAlias(
   }
 }
 
-/** Only the first positional argument of a native array fill becomes an element. */
+/** A proven native array method retains only its possible insertion arguments. */
 function collectionMethodInputs(
   call: CallExpression,
   receiver: Expression,
   method: string,
 ): readonly Expression[] {
-  if (method === 'fill' && framedWrittenArray(receiver, true) !== undefined)
-    return nativeArgumentAt(call, call.arguments, 0);
+  if (
+    (method === 'fill' || method === 'splice') &&
+    framedWrittenArray(receiver, true) !== undefined
+  ) {
+    return method === 'fill'
+      ? nativeArgumentAt(call, call.arguments, 0)
+      : argumentValues(nativeSpliceArguments(call.arguments));
+  }
   return argumentValues(call.arguments);
 }
 
@@ -185,15 +197,23 @@ function borrowedWrite(
   call: CallExpression,
   target: Expression,
   receiver: Expression,
-  given: readonly Expression[],
+  input: BorrowedArguments,
 ): CollectionCall {
   const map = framedNativeConstructor(target, BORROWED_MAP_SETTERS);
   const returnsReceiver = map || framedNativeConstructor(target, BORROWED_SINGLE_VALUE);
+  const { args, applied } = input;
+  if (args === undefined) {
+    return { receiver, values: applied === undefined ? [] : [applied], returnsReceiver };
+  }
   const slots = map ? [0, 1] : [0];
-  const values = returnsReceiver
-    ? slots.flatMap((slot) => nativeArgumentAt(call, given, slot))
-    : argumentValues(given);
-  return { receiver, values, returnsReceiver };
+  if (returnsReceiver) {
+    const values = slots.flatMap((slot) => nativeArgumentAt(call, args, slot));
+    return { receiver, values, returnsReceiver };
+  }
+  const inserted = framedNativeConstructor(target, BORROWED_SPLICE)
+    ? nativeSpliceArguments(args)
+    : args;
+  return { receiver, values: argumentValues(inserted), returnsReceiver };
 }
 
 /** Resolve native call/apply arguments, keeping an unresolved applied list whole. */
@@ -206,13 +226,12 @@ function borrowedCollectionInputs(
     const unresolved = framedUnresolvedCall(call, BORROWED_MUTATORS);
     return unresolved === undefined
       ? undefined
-      : borrowedWrite(call, target, unresolved.receiver, unresolved.args);
+      : borrowedWrite(call, target, unresolved.receiver, unresolved);
   }
   const slot = globalPathOf(unwrapped(call.expression))?.join('.') === 'Reflect.apply' ? 1 : 0;
   const receiver = framedArgumentPrefix(call, call.arguments, slot + 1, false).values[slot];
   if (receiver === undefined) return undefined;
-  const given = native.args ?? (native.applied === undefined ? [] : [native.applied]);
-  return borrowedWrite(call, native.target, receiver, given);
+  return borrowedWrite(call, native.target, receiver, native);
 }
 
 /** The receiver and the arguments of a mutating collection call. */

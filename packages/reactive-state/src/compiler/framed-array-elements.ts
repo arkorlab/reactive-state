@@ -13,7 +13,6 @@ import {
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
-  isSpreadElement,
   isVariableDeclaration,
   isSourceFile,
   SyntaxKind,
@@ -46,6 +45,7 @@ import { madeWithin } from './framed-recursion.ts';
 import { framedCondition } from './framed-sources.ts';
 import { framedConsumedArguments } from './framed-text-arguments.ts';
 import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
+import { nativeSpliceArguments } from './native-call-arguments.ts';
 import { constantValue } from './numbers.ts';
 import { isTypeOnly } from './scope.ts';
 
@@ -362,9 +362,7 @@ function insertedArguments(
   if (method !== 'push' && method !== 'unshift' && method !== 'splice' && method !== 'fill')
     return [];
   if (method === 'fill') return framedConsumedArguments(call, given, 1);
-  if (method !== 'splice') return given;
-  const spread = given.findIndex((each) => isSpreadElement(each));
-  return given.slice(spread === -1 ? 2 : Math.min(spread, 2));
+  return method === 'splice' ? nativeSpliceArguments(given) : given;
 }
 
 const MOVING = new Set(['copyWithin', 'reverse', 'shift', 'sort', 'splice', 'unshift']);

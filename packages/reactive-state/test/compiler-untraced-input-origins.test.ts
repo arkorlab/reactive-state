@@ -284,6 +284,49 @@ describe('inputs of calls with untraced answers', () => {
     },
     {
       source:
+        'const labels = [0]; Array.prototype.splice.call(labels, startIndex, deleteCount); show(labels);',
+      expected: [],
+    },
+    {
+      source:
+        'const labels = [0]; Reflect.apply(Array.prototype.splice, labels, [startIndex, deleteCount, published]); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source: 'const labels = [0]; Array.prototype.splice.apply(labels, entries); show(labels);',
+      expected: ['entries'],
+    },
+    {
+      source:
+        'const labels = [0]; Array.prototype.splice.call(labels, startIndex, ...entries, published); show(labels);',
+      expected: ['entries', 'published'],
+    },
+    {
+      source:
+        'const labels = [0]; Array.prototype.splice.call(labels, ...[startIndex, deleteCount], published); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = [0]; labels.splice(startIndex, deleteCount, published); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source: 'const labels = [0]; labels.splice(startIndex, ...entries, published); show(labels);',
+      expected: ['entries', 'published'],
+    },
+    {
+      source:
+        'const labels = { splice(start, count) { this.range = [start, count]; } }; labels.splice(startIndex, deleteCount); show(labels);',
+      expected: ['deleteCount', 'startIndex'],
+    },
+    {
+      source:
+        'const labels = [0]; labels.splice = function (start, count) { this.push(start, count); return []; }; labels.splice(startIndex, deleteCount); show(labels);',
+      expected: ['deleteCount', 'startIndex'],
+    },
+    {
+      source:
         'const labels = new Map(); Reflect.apply(Map.prototype.set, labels, entries); show(labels);',
       expected: ['entries'],
     },
@@ -310,27 +353,26 @@ describe('inputs of calls with untraced answers', () => {
       source: 'const labels = new Map(); Map.prototype.get.call(labels, key); show(labels);',
       expected: [],
     },
-  ])(
-    'tracks written inputs of a borrowed collection mutation in $source',
-    ({ source, expected }) => {
-      using api = openTypeScript();
-      using parsed = parseModule(api, 'labels.ts', source);
-      const statement = parsed.sourceFile.statements.at(-1);
-      assert(
-        statement !== undefined &&
-          isExpressionStatement(statement) &&
-          isCallExpression(statement.expression),
+  ])('tracks written inputs of a collection mutation in $source', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'labels.ts', source);
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(
+      statement !== undefined &&
+        isExpressionStatement(statement) &&
+        isCallExpression(statement.expression),
+    );
+    const values = untracedArguments(statement.expression, false).values;
+    const inputs = values
+      .map(({ value }) => value.getText())
+      .filter((value) =>
+        ['deleteCount', 'entries', 'key', 'published', 'startIndex'].includes(value),
       );
-      const values = untracedArguments(statement.expression, false).values;
-      const inputs = values
-        .map(({ value }) => value.getText())
-        .filter((value) => ['entries', 'key', 'published', 'startIndex'].includes(value));
 
-      expect(
-        [...new Set(inputs)].toSorted((left, right) => left.localeCompare(right)),
-      ).toStrictEqual(expected);
-    },
-  );
+    expect([...new Set(inputs)].toSorted((left, right) => left.localeCompare(right))).toStrictEqual(
+      expected,
+    );
+  });
 
   it('reuses derived mutation inputs for another read of the same declaration', () => {
     using api = openTypeScript();

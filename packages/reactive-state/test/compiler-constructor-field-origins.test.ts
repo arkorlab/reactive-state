@@ -55,6 +55,39 @@ describe('a constructor’s assigned fields', () => {
     ]);
   });
 
+  it('collects instance writes made while evaluating a field initializer', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      `const ready = 'ready';
+       class Card {
+         label = 'draft';
+         initialized = (this.label = ready, true);
+         confirmed = (() => { this.label = 'confirmed'; return true; })();
+         deferred = () => { this.label = 'later'; };
+         static label = 'class';
+         static status = (this.label = 'static', true);
+         constructor(readonly labelSource: string) { this.label = labelSource; }
+       }`,
+    );
+    const node = parsed.sourceFile.statements.at(-1);
+    assert(node !== undefined && isClassDeclaration(node));
+    const fields = instanceFields(node);
+
+    expect(fields?.map(({ keys, value }) => [keys[0], value.getText()])).toStrictEqual([
+      ['label', "'draft'"],
+      ['label', 'ready'],
+      ['initialized', '(this.label = ready, true)'],
+      ['label', "'confirmed'"],
+      ['confirmed', "(() => { this.label = 'confirmed'; return true; })()"],
+      ['deferred', "() => { this.label = 'later'; }"],
+      ['labelSource', 'labelSource'],
+      ['label', 'labelSource'],
+    ]);
+    expect(fields?.find(({ value }) => value.getText() === 'ready')?.owner).toBeUndefined();
+  });
+
   it('keeps writes in source order and expands a known spread to copied objects', () => {
     using api = openTypeScript();
     using parsed = parseModule(

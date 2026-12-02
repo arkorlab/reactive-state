@@ -40,9 +40,10 @@ import { memberName } from './write-member-names.ts';
 
 /**
  * The instance fields a source class's own code fills as a `new` of it runs, before any method
- * does: its own initializers; its parameter properties, `constructor(readonly box: Box)`; and what
- * its constructor gives a member of `this`, by `=`, `??=`, `||=` or `&&=`, or copies onto it,
- * `Object.assign(this, …)`. A synchronous arrow called in place shares the constructor's `this`.
+ * does: its own initializers and the writes they run; its parameter properties,
+ * `constructor(readonly box: Box)`; and what its constructor gives a member of `this`, by `=`,
+ * `??=`, `||=` or `&&=`, or copies onto it, `Object.assign(this, …)`. A synchronous arrow called
+ * in place shares the enclosing `this`.
  * A function a `new` may make instances of — no arrow, no generator, no async function — fills
  * its instance's fields by its own code alike. Each field says which constructor's code fills it,
  * whose formals its value may read; and a class names the source classes its `extends` may be,
@@ -139,8 +140,8 @@ interface Visit {
 }
 
 /** Calls and writes run after their operands, including any synchronous arrow body on the way. */
-function ownNodes(body: Block, visit: (node: Node) => void): void {
-  const pending: Visit[] = [{ node: body, after: false }];
+function ownNodes(root: Node, visit: (node: Node) => void): void {
+  const pending: Visit[] = [{ node: root, after: false }];
   const children: Node[] = [];
   for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
     const { node } = step;
@@ -180,14 +181,18 @@ function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[
       isPropertyDeclaration(member) &&
       member.initializer !== undefined &&
       member.modifiers?.some((modifier) => NO_INSTANCE.has(modifier.kind)) !== true
-    )
-      fields.push({ keys: [memberName(member.name)], value: member.initializer });
+    ) {
+      fields.push(...writtenFields(member.initializer), {
+        keys: [memberName(member.name)],
+        value: member.initializer,
+      });
+    }
   }
   const ctor = constructorOf(declared);
   if (ctor?.body === undefined || !isConstructorDeclaration(ctor)) return fields;
   if (freshReplacement(ctor.body)) return undefined;
   // The class initializes its own fields before the constructor's writes to the instance.
-  return [...fields, ...parameterFields(ctor), ...constructorFields(ctor, ctor.body)];
+  return [...fields, ...parameterFields(ctor), ...writtenFields(ctor.body, ctor)];
 }
 
 /**
@@ -200,7 +205,7 @@ export function instanceFields(declared: Constructible): readonly InstanceField[
   let fields: readonly InstanceField[] | undefined;
   if (isClassLike(declared)) fields = declaredFields(declared);
   else if (declared.body !== undefined && !freshReplacement(declared.body))
-    fields = constructorFields(declared, declared.body);
+    fields = writtenFields(declared.body, declared);
   FIELDS.set(declared, fields ?? null);
   return fields;
 }
@@ -229,17 +234,17 @@ function freshReplacement(body: Block): boolean {
   return isObjectLiteralExpression(value) && framedQuietData(value);
 }
 
-/** What `ctor`'s own code gives a member of `this`, or copies onto it; returns erase none of it. */
-function constructorFields(ctor: ConstructorLike, body: Block): readonly InstanceField[] {
+/** What this initializer or constructor writes or copies onto its own receiver. */
+function writtenFields(root: Node, owner?: ConstructorLike): readonly InstanceField[] {
   const fields: InstanceField[] = [];
-  ownNodes(body, (node) => {
+  const context = owner === undefined ? {} : { owner };
+  ownNodes(root, (node) => {
     if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind)) {
       const keys = thisFields(node.left);
-      if (keys !== undefined) fields.push({ keys, value: node.right, owner: ctor });
+      if (keys !== undefined) fields.push({ ...context, keys, value: node.right });
     }
     if (isCallExpression(node))
-      for (const source of copiedFieldValues(node))
-        fields.push({ keys: [], value: source, owner: ctor });
+      for (const value of copiedFieldValues(node)) fields.push({ ...context, keys: [], value });
   });
   return fields;
 }
