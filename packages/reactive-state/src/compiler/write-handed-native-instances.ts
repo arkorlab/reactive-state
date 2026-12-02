@@ -1,20 +1,28 @@
 import {
+  type CallExpression,
   type Expression,
   type Identifier,
+  isArrowFunction,
   isCallExpression,
+  isElementAccessExpression,
+  isFunctionExpression,
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
   isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
+  isPropertyAssignment,
   isSpreadAssignment,
   isVariableDeclaration,
-  type Node,
+  type MethodDeclaration,
+  type ObjectLiteralExpression,
   type ParameterDeclaration,
+  type PropertyAssignment,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { useOf } from './code-globals.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { assignedTo } from './write-declarations.ts';
 import type { Callees } from './write-handed-formals.ts';
@@ -135,6 +143,7 @@ function look(at: Expression, key: string, callees: Callees, left: number): Foun
   const declaration = frameDeclarationOf(at);
   if (declaration === undefined || !unpatched(at, key)) return undefined;
   if (isParameterDeclaration(declaration)) {
+    if (assignedTo(declaration, at).length > 0) return undefined;
     const controller = isController(declaration, callees);
     return controller === undefined ? undefined : { kind: controller };
   }
@@ -145,10 +154,13 @@ function look(at: Expression, key: string, callees: Callees, left: number): Foun
 }
 
 /** The kind a method of a stream hands out: `source.getReader()`, `sink.getWriter()`. */
-function answeredKind(call: Expression, callees: Callees, steps: number): NativeClass | undefined {
-  if (!isCallExpression(call)) return undefined;
+function answeredKind(
+  call: CallExpression,
+  callees: Callees,
+  steps: number,
+): NativeClass | undefined {
   const callee = unwrapped(call.expression);
-  if (!isPropertyAccessExpression(callee)) return undefined;
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
   const name = frameMemberName(callee);
   const answer = name === undefined ? undefined : ANSWERS.get(name);
   if (name === undefined || answer === undefined) return undefined;
@@ -161,8 +173,8 @@ function answeredKind(call: Expression, callees: Callees, steps: number): Native
  * source a `ReadableStream` is constructed with, a method of an object written there.
  */
 function isController(formal: ParameterDeclaration, callees: Callees): NativeClass | undefined {
-  const method: Node = formal.parent;
-  if (!isMethodDeclaration(method) || method.parameters[0] !== formal) return undefined;
+  const method = controllerMember(formal);
+  if (method === undefined) return undefined;
   const name = memberName(method.name);
   if (name === undefined || !SOURCE_METHODS.has(name)) return undefined;
   const source = method.parent;
@@ -170,10 +182,32 @@ function isController(formal: ParameterDeclaration, callees: Callees): NativeCla
   const made = source.parent;
   if (!isNewExpression(made) || made.arguments?.[0] !== source) return undefined;
   if (callees.nativePathOf(made.expression) !== 'ReadableStream') return undefined;
-  const own = source.properties.filter(
-    (each) => !isSpreadAssignment(each) && memberName(each.name) === name,
-  );
-  return own.length === 1 ? 'ReadableStreamController' : undefined;
+  return selectedSourceMethod(source, name) === method ? 'ReadableStreamController' : undefined;
+}
+
+/** A stream source calls either a shorthand method or an own function-valued field. */
+function controllerMember(
+  formal: ParameterDeclaration,
+): MethodDeclaration | PropertyAssignment | undefined {
+  const fn = formal.parent;
+  if (isMethodDeclaration(fn))
+    return fn.parameters[0] === formal && fn.asteriskToken === undefined ? fn : undefined;
+  if (!isArrowFunction(fn) && !isFunctionExpression(fn)) return undefined;
+  if (fn.parameters[0] !== formal || (isFunctionExpression(fn) && fn.asteriskToken !== undefined))
+    return undefined;
+  const { parent } = useOf(fn);
+  return isPropertyAssignment(parent) && unwrapped(parent.initializer) === fn ? parent : undefined;
+}
+
+/** Only the final closed source field determines which callback the stream invokes. */
+function selectedSourceMethod(source: ObjectLiteralExpression, name: string) {
+  for (const property of source.properties.toReversed()) {
+    if (isSpreadAssignment(property)) return undefined;
+    const key = memberName(property.name);
+    if (key === undefined) return undefined;
+    if (key === name) return property;
+  }
+  return undefined;
 }
 
 /** Whether no code gives `name` a member `key`, one by a key it cannot read, or a prototype. */

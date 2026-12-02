@@ -17,13 +17,13 @@ import { environmentAsyncCallbackInputs } from './environment-async-callback-inp
 import { eventSourceCalls } from './event-parameter-inputs.ts';
 import { framedEnvironmentArrayCallbackError } from './framed-array-callback-errors.ts';
 import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
-import { framedFactoryArguments } from './framed-factory-arguments.ts';
+import { framedFactoryArguments, framedParameterInputs } from './framed-factory-arguments.ts';
 import { framedFactoryCall } from './framed-factory-calls.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedHeldValues } from './framed-held-members.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedParameterWrites } from './framed-parameter-writes.ts';
 import { framedLocalCallable } from './framed-values.ts';
+import { framedWrittenTargets } from './framed-written-targets.ts';
 
 const LIMIT = 2048;
 const NO_TYPES: ReadonlySet<string> = new Set();
@@ -34,10 +34,16 @@ export function environmentFormalWrite(
   target: Node,
   isEnvironment: (value: Node) => boolean,
 ): boolean {
-  if (isBinaryExpression(node) && node.left === target && isIdentifier(target)) return false;
+  if (
+    isIdentifier(target) &&
+    isBinaryExpression(node) &&
+    framedWrittenTargets(node).includes(target)
+  )
+    return false;
   let current = target;
   const keys: string[] = [];
   while (isExpression(current)) {
+    current = unwrapped(current);
     if (isIdentifier(current) && formalEnvironment(current, node, isEnvironment, keys)) return true;
     if (!isPropertyAccessExpression(current) && !isElementAccessExpression(current)) break;
     const key = frameMemberName(current);
@@ -170,15 +176,11 @@ function destructuredInputs(
   if (!isIdentifier(name)) return undefined;
   const selected = frameBindingOf(name);
   if (selected === undefined || selected.keys.length === 0) return undefined;
-  const parameters = frame.fn.parameters.filter(
-    (parameter) => !isIdentifier(parameter.name) || parameter.name.text !== 'this',
+  if (!isParameterDeclaration(selected.binding)) return undefined;
+  const inputs = framedParameterInputs(call, frame.fn, selected.binding, frame.given) ?? [];
+  return inputs.flatMap((input) =>
+    framedSelectedValues(input, selected.keys, call)
+      .filter((each) => each.keys.length === 0)
+      .map((each) => each.value),
   );
-  const index = parameters.indexOf(selected.binding as (typeof parameters)[number]);
-  if (index === -1 || frame.given === null) return [];
-  const prefix = framedArgumentPrefix(call, frame.given, index + 1);
-  const actual = prefix.values[index];
-  if (actual === undefined || prefix.unknown || prefix.alternatives !== undefined) return [];
-  return framedSelectedValues(actual, selected.keys, call)
-    .filter((each) => each.keys.length === 0)
-    .map((each) => each.value);
 }

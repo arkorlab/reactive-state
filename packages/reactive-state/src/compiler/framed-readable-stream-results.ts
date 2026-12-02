@@ -1,15 +1,24 @@
 import {
+  type BinaryExpression,
   type CallExpression,
   type Expression,
+  isArrayLiteralExpression,
   isAwaitExpression,
+  isBinaryExpression,
+  isBlock,
   isCallExpression,
   isElementAccessExpression,
+  isExpressionStatement,
   isIdentifier,
   isNewExpression,
+  isObjectLiteralExpression,
   isPropertyAccessExpression,
   isVariableDeclaration,
   isVariableDeclarationList,
+  isVariableStatement,
   type NewExpression,
+  SyntaxKind,
+  type VariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -48,6 +57,7 @@ export function framedReadableStreamResult(
 ): true | undefined {
   const selected = selectedRead(node, selection.keys, writerOrigins);
   if (selected === undefined) return undefined;
+  if (writerOrigins && savedChunkReplaced(node, selected.keys)) return undefined;
   const source = streamSource(selected.stream);
   if (
     source === undefined ||
@@ -64,6 +74,54 @@ export function framedReadableStreamResult(
   )
     return undefined;
   return error(start.value, selection.made, selected.keys) ? true : undefined;
+}
+
+/** A finished plain assignment can replace the queued slot before any observation of a saved read. */
+function savedChunkReplaced(node: Expression, keys: readonly string[]): boolean {
+  const read = unwrapped(node);
+  if (!isAwaitExpression(read)) return false;
+  const { at, parent } = useOf(read);
+  if (!isVariableDeclaration(parent) || parent.initializer !== at) return false;
+  const write = assignmentAfter(parent);
+  if (write === undefined) return false;
+  const target = unwrapped(write.left);
+  if (
+    (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) ||
+    frameMemberName(target) !== 'value'
+  )
+    return false;
+  const receiver = unwrapped(target.expression);
+  if (!isIdentifier(receiver) || frameBindingOf(receiver)?.binding !== parent) return false;
+  const replacement = unwrapped(write.right);
+  return (
+    framedQuietPrimitive(replacement) ||
+    (keys.length === 0 &&
+      (isObjectLiteralExpression(replacement) || isArrayLiteralExpression(replacement)) &&
+      framedQuietData(replacement))
+  );
+}
+
+/** An immediate assignment after one whole const has no intervening result reads. */
+function assignmentAfter(binding: VariableDeclaration): BinaryExpression | undefined {
+  const list = binding.parent;
+  if (
+    !isIdentifier(binding.name) ||
+    !isVariableDeclarationList(list) ||
+    list.declarations.length !== 1 ||
+    !/^const\b/u.test(list.getText(binding.getSourceFile()))
+  )
+    return undefined;
+  const statement = list.parent;
+  if (!isVariableStatement(statement) || !isBlock(statement.parent)) return undefined;
+  const { statements } = statement.parent;
+  const next = statements[statements.indexOf(statement) + 1];
+  const value =
+    next !== undefined && isExpressionStatement(next) ? unwrapped(next.expression) : undefined;
+  return value !== undefined &&
+    isBinaryExpression(value) &&
+    value.operatorToken.kind === SyntaxKind.EqualsToken
+    ? value
+    : undefined;
 }
 
 /** Only the directly awaited first default read and its value slot retain a queued source. */

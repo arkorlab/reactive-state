@@ -36,19 +36,30 @@ export function framedFactoryArguments(
 ): readonly Expression[] {
   const { resolve, given } = argumentContext(call, context);
   const parameter = returnedParameter(returned, fn, resolve);
-  if (parameter === undefined || given === null) return [returned];
+  if (parameter === undefined) return [returned];
+  return framedParameterInputs(call, fn, parameter, given) ?? [returned];
+}
+
+/** Possible actual values of one formal, including its default when the argument can be undefined. */
+export function framedParameterInputs(
+  call: CallExpression,
+  fn: Answering,
+  parameter: ParameterDeclaration,
+  given: readonly Expression[] | null,
+): readonly Expression[] | undefined {
+  if (given === null) return undefined;
   const parameters = fn.parameters.filter(
     (each) => !isIdentifier(each.name) || each.name.text !== 'this',
   );
   const index = parameters.indexOf(parameter);
-  if (index === -1 || parameter.dotDotDotToken !== undefined) return [returned];
+  if (index === -1 || parameter.dotDotDotToken !== undefined) return undefined;
   const prefix = framedArgumentPrefix(call, given);
-  if (prefix.alternatives !== undefined) return [returned];
+  if (prefix.alternatives !== undefined) return undefined;
   const direct = given.every((argument) => !isSpreadElement(argument));
-  if (!direct && index >= 2) return [returned];
+  if (!direct && index >= 2) return undefined;
   const argument = direct ? given[index] : prefix.values[index];
   if (argument === undefined) {
-    if (prefix.unknown) return [returned];
+    if (prefix.unknown) return undefined;
     return parameter.initializer === undefined ? [] : [parameter.initializer];
   }
   const values = undefinedValue(argument) ? [] : [argument];

@@ -18,7 +18,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { argumentAt, globalPath } from './native-prototype-write-calls.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 
@@ -46,18 +46,18 @@ const ASKING: ReadonlySet<string> = new Set([
   'Object.getOwnPropertyNames',
   'Object.getOwnPropertySymbols',
   'Object.getPrototypeOf',
-  'Object.hasOwn',
   'Object.keys',
   'Reflect.getPrototypeOf',
-  'Reflect.has',
   'Reflect.ownKeys',
 ]);
 
-/** The natives that answer the value of the member of the first value they are given, by a key. */
+/** The natives that read a member's value, descriptor or presence by a key. */
 const ANSWERING: ReadonlySet<string> = new Set([
   'Object.getOwnPropertyDescriptor',
+  'Object.hasOwn',
   'Reflect.get',
   'Reflect.getOwnPropertyDescriptor',
+  'Reflect.has',
 ]);
 
 /** The natives that answer what a value inherits. */
@@ -159,7 +159,7 @@ function restoresLink(parent: Node, at: Node): boolean {
   if (!LINKING.has(nativeOf(parent) ?? '')) return false;
   const saved = savedPrototypeOf(at);
   const target = argumentAt(parent, 0);
-  return saved !== undefined && target !== undefined && sameText(saved, target);
+  return saved !== undefined && target !== undefined && sameLinkTarget(saved, target);
 }
 
 /** The value `Object.getPrototypeOf` is asked of, where `name` is a constant that holds its answer. */
@@ -173,9 +173,24 @@ function savedPrototypeOf(name: Identifier): Expression | undefined {
     : undefined;
 }
 
-/** Whether two nodes are written alike. */
-function sameText(left: Node, right: Node): boolean {
-  return left.getText(left.getSourceFile()) === right.getText(right.getSourceFile());
+/** A restore keeps the same unmodified lexical target or the same native global path. */
+function sameLinkTarget(left: Expression, right: Expression): boolean {
+  const saved = unwrapped(left);
+  const target = unwrapped(right);
+  if (isIdentifier(saved) && isIdentifier(target)) {
+    const binding = frameDeclarationOf(saved);
+    const other = frameDeclarationOf(target);
+    if (binding !== undefined || other !== undefined)
+      return binding !== undefined && binding === other && assignedTo(binding, saved).length === 0;
+  }
+  const path = globalPath(saved);
+  const targetPath = globalPath(target);
+  return (
+    path !== undefined &&
+    targetPath !== undefined &&
+    path.length === targetPath.length &&
+    path.every((key, index) => key === targetPath[index])
+  );
 }
 
 /** Whether `at` is only tested for truth by `parent`, which runs nothing of it. */
