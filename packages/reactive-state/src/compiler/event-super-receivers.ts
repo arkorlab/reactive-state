@@ -1,5 +1,4 @@
 import {
-  type ClassDeclaration,
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
   type Expression,
@@ -34,6 +33,7 @@ import { closedEventSubclass } from './event-subclass-clock.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedSubclassChain, framedSubclassConstructor } from './framed-constructors.ts';
 import { framedQuietGetter, framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { heritageReference } from './local-type-class-bases.ts';
 import { memberName } from './write-declarations.ts';
 
 /** Native super lookup starts on the lexical base prototype, separately from receiver own data. */
@@ -177,7 +177,7 @@ function prototypeMember(
 
 /** Existing closure proof accepts one direct construction read, never an exposed instance alias. */
 export function immediateGetterCreation(
-  owner: ClassDeclaration,
+  owner: ClassLikeDeclaration,
   getter: GetAccessorDeclaration,
 ): Expression | undefined {
   const key = memberName(getter.name);
@@ -196,16 +196,23 @@ export function immediateGetterCreation(
 /** The same original immediate read follows one typed NewExpression and source class binding. */
 function immediateGetterRead(
   node: Node,
-  owner: ClassDeclaration,
+  owner: ClassLikeDeclaration,
   key: string,
 ): Expression | undefined {
   if (!isNewExpression(node)) return undefined;
   const target = unwrapped(node.expression);
-  if (!isIdentifier(target) || frameDeclarationOf(target) !== owner) return undefined;
+  if (!givenClass(target, owner)) return undefined;
   const read = node.parent;
   return (isPropertyAccessExpression(read) || isElementAccessExpression(read)) &&
     read.expression === node &&
     frameMemberName(read) === key
     ? node
     : undefined;
+}
+
+/** An immediate construction must name the original class, possibly by its local literal binding. */
+function givenClass(target: Expression, owner: ClassLikeDeclaration): boolean {
+  if (isClassExpression(owner))
+    return target === owner || heritageReference(target).binding === owner;
+  return isIdentifier(target) && frameDeclarationOf(target) === owner;
 }

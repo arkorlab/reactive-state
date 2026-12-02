@@ -41,6 +41,7 @@ export const SCHEMA: readonly string[] = [
   'CREATE TABLE IF NOT EXISTS deliveries (consumer TEXT PRIMARY KEY, revision INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS views (key TEXT PRIMARY KEY, route TEXT NOT NULL, params TEXT NOT NULL, build TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER NOT NULL, epoch INTEGER NOT NULL, digest TEXT NOT NULL, dependencies TEXT NOT NULL, revision INTEGER NOT NULL, observed INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS artifacts (view TEXT NOT NULL, generation INTEGER NOT NULL, profile TEXT NOT NULL, deployment TEXT NOT NULL, etag TEXT NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (view, generation, profile))',
+  'CREATE TABLE IF NOT EXISTS children (key TEXT PRIMARY KEY, generation INTEGER NOT NULL, digest TEXT NOT NULL, given INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS ended (key TEXT PRIMARY KEY, until INTEGER NOT NULL)',
   "INSERT OR IGNORE INTO meta VALUES ('revision', '0')",
 ];
@@ -62,8 +63,8 @@ export const SCHEMA_VERSION = 5;
  * deleted, while one the declaration gained since — which no commit wrote — is made.
  * Schema 4's artifacts are let go of whole: they name no deployment of the site, so none answers a
  * question that names one, and a gate asks for each view's anew, as for a view that has none.
- * `ended` came after schema 5 and is schema 5's still: made as a database opens, empty, which an
- * authority that knows nothing of it leaves alone.
+ * `ended` and `children` came after schema 5 and are schema 5's still: made as a database opens,
+ * empty, which an authority that knows nothing of them leaves alone.
  */
 export const MIGRATIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['3', [SEEDED, DELETED_AS_SEEDED]],
