@@ -7127,6 +7127,11 @@ describe('middleware rest copies', () => {
       binding:
         'const { 1: ignored, ...rest } = { ...[...["label"], decision], category: "sample" };',
     },
+    {
+      spread: 'a nested array spread with fixed indices',
+      binding:
+        'const { 1: ignored, ...rest } = { ...[...[...["label"]], decision], category: "sample" };',
+    },
   ])('excludes a key in $spread selected beside the rest', async ({ binding }) => {
     const app = await application({
       'domain/change-category.ts':

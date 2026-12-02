@@ -1,0 +1,45 @@
+import { isExpressionStatement, isVariableStatement } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
+
+import { holds, unreadReaches } from '../src/compiler/middleware-selections.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+
+describe('object rest copies of array elements', () => {
+  it.each([
+    { rest: 'const { ...copy } = { ...[...items] };', access: 'copy[0]', retained: true },
+    {
+      rest: 'const { ...copy } = { ...["heading", ...items] };',
+      access: 'copy[0]',
+      retained: false,
+    },
+    {
+      rest: 'const { 0: picked, ...copy } = { ...[...items] };',
+      access: 'copy[0]',
+      retained: false,
+    },
+    { rest: 'const { ...copy } = { ...[...items] };', access: 'copy', retained: false },
+  ])('tracks the possible retained value of $access after $rest', ({ rest, access, retained }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'rest.ts',
+      `
+      const card = { title: 'card' };
+      const items = [card];
+      ${rest}
+      ${access};
+    `,
+    );
+    const [card, items, , read] = parsed.sourceFile.statements;
+    assert(card !== undefined && isVariableStatement(card));
+    assert(items !== undefined && isVariableStatement(items));
+    assert(read !== undefined && isExpressionStatement(read));
+    const value = card.declarationList.declarations[0]?.initializer;
+    const wrapper = items.declarationList.declarations[0]?.initializer;
+    assert(value !== undefined && wrapper !== undefined);
+    const receiver = read.expression;
+
+    expect(unreadReaches(receiver, value)).toBe(retained);
+    expect(holds(receiver, wrapper, true)).toBe(false);
+  });
+});
