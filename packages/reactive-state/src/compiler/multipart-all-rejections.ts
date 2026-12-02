@@ -1,0 +1,150 @@
+import {
+  type CallExpression,
+  type Expression,
+  isCallExpression,
+  isExpression,
+  isGetAccessorDeclaration,
+  isIdentifier,
+  isNewExpression,
+  isObjectLiteralExpression,
+  isVariableDeclaration,
+} from 'typescript/ast';
+
+import { unwrapped } from './bounded.ts';
+import { functionSources } from './cross-functions.ts';
+import { arrayProjectedViews } from './framed-array-projections.ts';
+import { frameBindingOf } from './framed-bindings.ts';
+import { framedSelectedMembers } from './framed-forwarded-selections.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedNativeConstructor } from './framed-sources.ts';
+import { yieldedAnswers } from './generator-yields.ts';
+import { multipartMapperInputs } from './multipart-mapper-inputs.ts';
+import { sourceHelperAnswers } from './multipart-promise-candidates.ts';
+import { receiverSources } from './receiver-sources.ts';
+import { callableAnswers } from './write-call-returns.ts';
+import { nativePrefixArguments } from './write-prototype-arguments.ts';
+
+const ALL: ReadonlySet<string> = new Set(['Promise.all']);
+const SETS: ReadonlySet<string> = new Set(['Set']);
+const ARRAY_FROM: ReadonlySet<string> = new Set(['Array.from']);
+const OBJECT_VALUES: ReadonlySet<string> = new Set(['Object.values']);
+const INPUT_LIMIT = 2048;
+
+/** Every source-visible native Promise.all input may supply its rejection reason. */
+export function allRejectionInputs(value: CallExpression): readonly Expression[] | undefined {
+  const input = nativePrefixArguments(value, ALL, 1)?.[0];
+  return input === undefined ? [] : iterableRejectionInputs(input, value);
+}
+
+/** Source-known iterable elements may each supply a rejection reason. */
+export function iterableRejectionInputs(
+  input: Expression,
+  point: CallExpression,
+): readonly Expression[] | undefined {
+  const pending: Expression[] = [input];
+  const seen = new Set<Expression>();
+  const found: Expression[] = [];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const current = unwrapped(next);
+    if (seen.has(current)) continue;
+    seen.add(current);
+    if (seen.size > INPUT_LIMIT || pending.length + found.length > INPUT_LIMIT) return undefined;
+    if (collectIterableSources(current, pending, found)) return undefined;
+    pending.push(
+      ...receiverSources(current, [])
+        .filter(isExpression)
+        .filter((source) => unwrapped(source) !== current),
+    );
+    const choices = framedSelectedMembers(current, [], point);
+    for (const choice of choices) {
+      if (choice.keys.length > 0 || unwrapped(choice.value) === current) continue;
+      found.push(choice.value);
+      pending.push(choice.value);
+    }
+    if (pending.length + found.length > INPUT_LIMIT) return undefined;
+  }
+  return found;
+}
+
+/** A source-known native collection or producer contributes possible original elements. */
+function collectIterableSources(
+  current: Expression,
+  pending: Expression[],
+  found: Expression[],
+): boolean {
+  if (isNewExpression(current) && framedNativeConstructor(current.expression, SETS)) {
+    const source = framedArgumentPrefix(current, current.arguments ?? [], 1).values[0];
+    if (source !== undefined) pending.push(source);
+  }
+  if (!isCallExpression(current)) return false;
+  pending.push(...sourceHelperAnswers(current));
+  const yielded = functionSources(current.expression).functions.flatMap((fn) => yieldedAnswers(fn));
+  pending.push(...yielded);
+  found.push(...yielded);
+  if (collectArraySource(current, pending, found)) return true;
+  collectObjectValues(current, pending, found);
+  found.push(...current.arguments.filter(isExpression));
+  return false;
+}
+
+/** Source arrays and written mapper answers can supply native Array.from or mapped inputs. */
+function collectArraySource(
+  current: CallExpression,
+  pending: Expression[],
+  found: Expression[],
+): boolean {
+  const prefix = nativePrefixArguments(current, ARRAY_FROM, 2);
+  const source = prefix?.[0];
+  if (source !== undefined) pending.push(source);
+  const mapper = prefix?.[1];
+  const mapped =
+    mapper === undefined
+      ? []
+      : functionSources(mapper).functions.flatMap((fn) => callableAnswers(fn, true));
+  const projected = (arrayProjectedViews(current, undefined, () => false) ?? []).map(
+    (view) => view.value,
+  );
+  const original = multipartMapperInputs(current);
+  if (original === undefined) return true;
+  pending.push(...mapped, ...projected, ...original);
+  found.push(...mapped, ...projected, ...original);
+  return false;
+}
+
+/** Native enumeration can supply both data values and written getter answers. */
+function collectObjectValues(
+  current: CallExpression,
+  pending: Expression[],
+  found: Expression[],
+): void {
+  const source = nativePrefixArguments(current, OBJECT_VALUES, 1)?.[0];
+  if (source === undefined) return;
+  const values = [
+    ...receiverSources(source, [undefined]).filter(isExpression),
+    ...getterAnswers(source),
+  ];
+  pending.push(...values);
+  found.push(...values);
+}
+
+/** A source-known Object.values getter contributes the value it returns. */
+function getterAnswers(input: Expression): readonly Expression[] {
+  let value = unwrapped(input);
+  const seen = new Set<Expression>();
+  while (isIdentifier(value) && !seen.has(value)) {
+    seen.add(value);
+    const binding = frameBindingOf(value);
+    if (
+      binding?.keys.length !== 0 ||
+      !isVariableDeclaration(binding.binding) ||
+      binding.binding.initializer === undefined
+    )
+      return [];
+    value = unwrapped(binding.binding.initializer);
+  }
+  return isObjectLiteralExpression(value)
+    ? value.properties
+        .filter(isGetAccessorDeclaration)
+        .flatMap((getter) => callableAnswers(getter, true))
+    : [];
+}
