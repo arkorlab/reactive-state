@@ -607,6 +607,27 @@ describe('records a native call builds or copies, read by what they are made of'
   });
 });
 
+describe('query parameter types that do not prove string records', () => {
+  it.each([
+    {
+      what: 'a shadowed Record declaration',
+      declared: 'type Record<K, V> = { search: Error }; type QueryParams = Record<string, string>;',
+    },
+    {
+      what: 'a cyclic alias',
+      declared: 'type QueryParams = Other; type Other = QueryParams;',
+    },
+    {
+      what: 'a generic alias',
+      declared: 'type QueryParams<Value = Error> = Record<string, Value>;',
+    },
+  ])('keeps $what opaque', ({ declared }) => {
+    const body = `${declared} function query(input: QueryParams) { return new URLSearchParams({ ...input }); } return query;`;
+
+    expect(convertsSuppliedError(body)).toBe(true);
+  });
+});
+
 function convertsSuppliedError(body: string): boolean {
   using api = openTypeScript();
   const source = `function frames(error: Error, key: string, flag: boolean, options: Record<string, string> | undefined) { ${body} }`;

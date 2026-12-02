@@ -13,11 +13,13 @@ import {
   isShorthandPropertyAssignment,
   isSpreadAssignment,
   isSpreadElement,
+  isTypeAliasDeclaration,
   isTypeReferenceNode,
   isUnionTypeNode,
   SyntaxKind,
   type Node,
   type TypeNode,
+  type TypeReferenceNode,
 } from 'typescript/ast';
 
 import { returnedBy } from './answers.ts';
@@ -172,8 +174,9 @@ function recordValueWords(
 function stringRecord(value: Expression): boolean {
   const selection = frameTypeOf(value);
   if (selection === undefined || selection.keys.length > 0) return false;
-  let { type } = selection;
-  while (isParenthesizedTypeNode(type)) type = type.type;
+  const written = unparenthesizedType(selection.type);
+  if (!isTypeReferenceNode(written)) return false;
+  const type = unparenthesizedType(localRecordAlias(written) ?? written);
   if (!isTypeReferenceNode(type)) return false;
   const name = type.typeName;
   const builtin = isIdentifier(name)
@@ -185,14 +188,31 @@ function stringRecord(value: Expression): boolean {
   );
 }
 
+/** A local nongeneric alias can directly name the same native record type. */
+function localRecordAlias(reference: TypeReferenceNode): TypeNode | undefined {
+  if (reference.typeArguments !== undefined || !isIdentifier(reference.typeName)) return undefined;
+  const alias = localTypeBinding(reference.typeName);
+  return alias !== undefined &&
+    alias !== null &&
+    isTypeAliasDeclaration(alias) &&
+    alias.typeParameters === undefined
+    ? alias.type
+    : undefined;
+}
+
 /** A written union covers all strings when one of its members is the string keyword. */
 function hasStringKey(written: TypeNode): boolean {
-  let type = written;
-  while (isParenthesizedTypeNode(type)) type = type.type;
+  const type = unparenthesizedType(written);
   return (
     type.kind === SyntaxKind.StringKeyword ||
     (isUnionTypeNode(type) && type.types.some((member) => member.kind === SyntaxKind.StringKeyword))
   );
+}
+
+function unparenthesizedType(written: TypeNode): TypeNode {
+  let type = written;
+  while (isParenthesizedTypeNode(type)) type = type.type;
+  return type;
 }
 
 /** Whether a spread's source is a native form, or a name that holds one, which `formWords` reads. */
