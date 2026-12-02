@@ -134,7 +134,8 @@ function assignedBodyOwner(node: Node): Expression | undefined {
 
 /** A body assigned to a name or member is retained. A nested pattern only reads from it. */
 function holdsBody(member: ObjectLiteralElementLike): boolean {
-  if (isShorthandPropertyAssignment(member)) return member.name.text === 'body';
+  if (isShorthandPropertyAssignment(member))
+    return isIdentifier(member.name) && member.name.text === 'body';
   if (!isPropertyAssignment(member) || memberName(member.name) !== 'body') return false;
   let target = unwrapped(member.initializer);
   if (isBinaryExpression(target) && target.operatorToken.kind === SyntaxKind.EqualsToken)

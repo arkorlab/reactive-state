@@ -14,10 +14,10 @@ describe('source modules first initialized during a request', () => {
       'unused.ts': 'export const label = "unused";',
     };
     const files = new Map(
-      Object.entries(sources).map(([name, text]) => [
-        name,
-        leases.use(parseModule(api, name, text)).sourceFile,
-      ]),
+      Object.entries(sources).map(([name, text]) => {
+        const parsed = leases.use(parseModule(api, name, text));
+        return [name, parsed.sourceFile];
+      }),
     );
     const initialized = requestInitializedFiles([...files.keys()], {
       parse: (name) => {

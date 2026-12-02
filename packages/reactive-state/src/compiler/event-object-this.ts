@@ -117,9 +117,9 @@ function getterInputs(
   const [name, ...rest] = keys;
   const key = memberName(property.name);
   if (name !== undefined && key !== undefined && name !== key) return [];
-  return answersOf(property).flatMap((answer) =>
-    rest.length === 0
+  return answersOf(property).flatMap((answer) => {
+    return rest.length === 0
       ? [answer]
-      : receiverSources(answer, rest).filter((each) => isExpression(each)),
-  );
+      : receiverSources(answer, rest).filter((each) => isExpression(each));
+  });
 }
