@@ -198,6 +198,14 @@ describe('inputs of calls with untraced answers', () => {
       wanted: 'original',
     },
     { operation: '[items[0] = original] = [123]', wanted: '123', excluded: 'original' },
+    { operation: '[[items[0]] = [original]] = [[123]]', wanted: '123', excluded: 'original' },
+    { operation: '[[items[0]] = [original]] = []', wanted: 'original' },
+    {
+      operation:
+        '({ source: { label: items[0] } = { label: original } } = { source: { label: 123 } })',
+      wanted: '123',
+      excluded: 'original',
+    },
     { operation: 'for ([items[0] = original] of [[]]) {}', wanted: 'original' },
     { operation: '[, ...items[0]] = [separate, original]', wanted: 'original' },
     { operation: '[items[0]] = source', wanted: 'source' },
@@ -761,4 +769,45 @@ describe('a tagged answer with possible callable sources', () => {
       expect(untracedAnswer(fn, answersOf(fn))).toBe(unknown);
     },
   );
+});
+
+describe('payloads inserted by a collection spread', () => {
+  it.each([
+    { insert: 'items.push(...[published]);', kept: ['published'] },
+    {
+      insert: 'items.unshift(...[[nested], ...[published]]);',
+      kept: ['[nested]', 'published'],
+      absent: ['nested'],
+    },
+    {
+      insert: 'const entries = flag ? [published] : []; items.push(...entries);',
+      kept: ['entries', 'published'],
+    },
+    {
+      insert: 'items.push(...entries, published);',
+      kept: ['entries', 'published'],
+    },
+    {
+      insert: 'items.splice(...[startIndex, deleteCount], ...entries, ...[published]);',
+      kept: ['entries', 'published'],
+      absent: ['deleteCount', 'startIndex'],
+    },
+    {
+      insert: 'items.fill(...[published, startIndex]);',
+      kept: ['published'],
+      absent: ['startIndex'],
+    },
+  ])('retains only possible inserted values for $insert', ({ insert, kept, absent = [] }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'collections.ts', `const items = [0]; ${insert} show(items);`);
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+
+    const values = untracedArguments(last.expression, false).values.map(({ value }) =>
+      value.getText(),
+    );
+
+    expect(values).toStrictEqual(expect.arrayContaining(kept));
+    expect(values.filter((value) => absent.includes(value))).toStrictEqual([]);
+  });
 });

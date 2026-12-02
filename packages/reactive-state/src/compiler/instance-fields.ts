@@ -46,13 +46,14 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { patternMemberWrites } from './framed-pattern-members.ts';
 import { patternSourceValues } from './framed-selected-sources.ts';
-import { constantOrigin } from './framed-sources.ts';
+import { constantInitializer } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
 import { metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { mutatorCallInputs } from './write-collection-mutators.ts';
 import { writtenInputs } from './write-constructor-inputs.ts';
 import { memberName } from './write-member-names.ts';
+import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
 
 /**
  * The instance fields a source class's own code fills as a `new` of it runs, before any method
@@ -81,6 +82,8 @@ export interface InstanceField {
   readonly value: Expression;
   /** The constructor whose code fills it, of whose formals its value may be. */
   readonly owner?: ConstructorLike;
+  /** The parameter or binding initializer that must run for this write. */
+  readonly fromDefault?: Expression;
 }
 
 /** The source constructors a class may extend, with a view for readers following class bases. */
@@ -244,7 +247,12 @@ function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[
   if (ctor?.body === undefined || !isConstructorDeclaration(ctor)) return fields;
   if (freshReplacement(ctor.body)) return undefined;
   // The class initializes its own fields before the constructor's writes to the instance.
-  return [...fields, ...parameterFields(ctor), ...writtenFields(ctor.body, ctor)];
+  return [
+    ...fields,
+    ...parameterDefaultFields(ctor),
+    ...parameterFields(ctor),
+    ...writtenFields(ctor.body, ctor),
+  ];
 }
 
 /**
@@ -257,8 +265,24 @@ export function instanceFields(declared: Constructible): readonly InstanceField[
   let fields: readonly InstanceField[] | undefined;
   if (isClassLike(declared)) fields = declaredFields(declared);
   else if (declared.body !== undefined && !freshReplacement(declared.body))
-    fields = writtenFields(declared.body, declared);
+    fields = [...parameterDefaultFields(declared), ...writtenFields(declared.body, declared)];
   FIELDS.set(declared, fields ?? null);
+  return fields;
+}
+
+/** Defaults execute before the body, but a call can supply its own values for their binding sites. */
+function parameterDefaultFields(ctor: ConstructorLike): readonly InstanceField[] {
+  if (
+    ctor.parameters.every(
+      (parameter) => parameter.initializer === undefined && isIdentifier(parameter.name),
+    )
+  )
+    return [];
+  const defaults = metadataDefaults(ctor, new Map(), { unknownFrom: 0 });
+  const fields: InstanceField[] = [];
+  for (const fromDefault of defaults) {
+    for (const field of writtenFields(fromDefault, ctor)) fields.push({ ...field, fromDefault });
+  }
   return fields;
 }
 
@@ -296,33 +320,38 @@ function writtenFields(root: Node, owner?: ConstructorLike): readonly InstanceFi
     if (isForOfStatement(node))
       for (const field of patternFields(node)) fields.push({ ...context, ...field });
     if (isCallExpression(node))
-      for (const field of calledFieldWrites(node)) fields.push({ ...context, ...field });
+      for (const field of calledFieldWrites(node, owner)) fields.push({ ...context, ...field });
   });
   return fields;
 }
 
 /** A collection mutator can store each of its payloads under an unknown member path. */
-function calledFieldWrites(call: CallExpression): readonly InstanceField[] {
+function calledFieldWrites(
+  call: CallExpression,
+  owner?: ConstructorLike,
+): readonly InstanceField[] {
   const copies = copiedFieldValues(call);
   if (copies.length > 0) return copies.map((value) => ({ keys: [], value }));
   const mutation = mutatorCallInputs(call);
   if (mutation === undefined) return [];
-  const receiver = thisFields(mutation.receiver);
+  const receiver = receiverPath(mutation.receiver);
   if (
-    receiver === undefined &&
-    (mutation.copiesMembers === true || !readsOwnReceiver(mutation.receiver))
+    receiver === undefined ||
+    (receiver.length === 0 &&
+      (mutation.copiesMembers === true || quietInstanceMutator(call, owner, mutation.directMethod)))
   )
     return [];
-  const keys = [...(receiver ?? []), undefined];
+  const keys = [...receiver, undefined];
   return mutation.values.map((value) => ({ keys, value }));
 }
 
 /** A pattern selects each written field, with the source retained whole where the path is opaque. */
 function assignedFields(node: BinaryExpression): readonly InstanceField[] {
+  if (assignmentPatternDefault(node)) return [];
   const left = unwrapped(node.left);
   if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left)) return patternFields(node);
   const keys = thisFields(left);
-  return keys === undefined || assignmentPatternDefault(node) ? [] : [{ keys, value: node.right }];
+  return keys === undefined ? [] : [{ keys, value: node.right }];
 }
 
 /** The instance members an assignment pattern or loop head writes, in target order. */
@@ -359,7 +388,7 @@ function assignSources(call: CallExpression): readonly Expression[] {
   const [target] = call.arguments;
   if (
     target === undefined ||
-    !readsOwnReceiver(target) ||
+    receiverPath(target)?.length !== 0 ||
     globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.assign'
   )
     return [];
@@ -368,22 +397,32 @@ function assignSources(call: CallExpression): readonly Expression[] {
 
 /** The member path `expression` writes of `this`, where it is one: `['box']` of `this.box`. */
 export function thisFields(expression: Expression): readonly (string | undefined)[] | undefined {
-  let value = unwrapped(expression);
-  const keys: (string | undefined)[] = [];
-  while (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-    keys.unshift(frameMemberName(value));
-    value = unwrapped(value.expression);
-  }
-  return keys.length > 0 && readsOwnReceiver(value) ? keys : undefined;
+  const value = unwrapped(expression);
+  return isPropertyAccessExpression(value) || isElementAccessExpression(value)
+    ? receiverPath(value)
+    : undefined;
 }
 
-/** A whole immutable alias must name the same lexical receiver as its use. */
-function readsOwnReceiver(expression: Expression): boolean {
-  const value = unwrapped(expression);
-  if (value.kind === SyntaxKind.ThisKeyword) return true;
-  if (!isIdentifier(value)) return false;
-  const origin = constantOrigin(value);
-  return origin?.kind === SyntaxKind.ThisKeyword && receiverScope(origin) === receiverScope(value);
+/** Follow members and immutable aliases back to the same lexical receiver, including `this` itself. */
+function receiverPath(expression: Expression): readonly (string | undefined)[] | undefined {
+  const keys: (string | undefined)[] = [];
+  const seen = new Set<Expression>();
+  let value = unwrapped(expression);
+  while (value.kind !== SyntaxKind.ThisKeyword) {
+    if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+      keys.push(frameMemberName(value));
+      value = unwrapped(value.expression);
+      continue;
+    }
+    if (!isIdentifier(value)) return undefined;
+    const initializer = constantInitializer(value);
+    if (initializer === undefined || seen.has(initializer)) return undefined;
+    seen.add(initializer);
+    value = unwrapped(initializer);
+  }
+  return seen.size === 0 || receiverScope(value) === receiverScope(expression)
+    ? keys.toReversed()
+    : undefined;
 }
 
 /** A computed name and a class's base expression use their definition's enclosing receiver. */

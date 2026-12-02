@@ -1,14 +1,11 @@
 import {
-  type ArrayLiteralExpression,
   type CallExpression,
   type Expression,
   type Identifier,
-  isArrayLiteralExpression,
   isArrowFunction,
   isCallExpression,
   isGetAccessorDeclaration,
   isIdentifier,
-  isOmittedExpression,
   isParameterDeclaration,
   isSpreadElement,
   type Node,
@@ -19,13 +16,12 @@ import { isAnswering, parametersOf } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { functionNodes } from './cross-functions.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
-import { constantInitializer } from './framed-sources.ts';
 import { definedArgument, type MetadataSource } from './input-bindings.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
-import { branchArms } from './write-branch-arms.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
 import { declaringOf } from './write-declarations.ts';
 import { formalArguments } from './write-return-arguments.ts';
+import { spreadElements } from './write-spread-elements.ts';
 import type { UntracedValue } from './write-untraced-arguments.ts';
 
 export interface CollectionHelper {
@@ -48,7 +44,6 @@ interface HelperArguments {
   defaultBindings?: MetadataSource['bindings'];
 }
 const HELPER_ARGUMENTS = new WeakMap<CallExpression, HelperArguments>();
-const SPREAD_ELEMENTS = new WeakMap<Expression, readonly Expression[]>();
 
 export function collectionHelpers(call: CallExpression): readonly CollectionHelper[] {
   const found = HELPERS.get(call);
@@ -121,40 +116,6 @@ export function helperFrame(
   };
   HELPER_FRAMES.add(frame);
   return frame;
-}
-
-/** Written elements of an opaque spread carrier supplement the carrier itself. */
-function spreadElements(expression: Expression): readonly Expression[] {
-  const known = SPREAD_ELEMENTS.get(expression);
-  if (known !== undefined) return known;
-  const elements: Expression[] = [];
-  const seen = new Set<Expression>();
-  const pending = [expression];
-  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    const value = unwrapped(each);
-    if (seen.has(value)) continue;
-    seen.add(value);
-    const arms = branchArms(value);
-    if (arms !== undefined) pending.push(...arms);
-    else if (isIdentifier(value)) {
-      const initializer = constantInitializer(value);
-      if (initializer !== undefined) pending.push(initializer);
-    } else if (isArrayLiteralExpression(value)) collectSpreadElements(value, elements, pending);
-  }
-  SPREAD_ELEMENTS.set(expression, elements);
-  return elements;
-}
-
-/** Collect the elements a written spread array supplies, without opening a nested array value. */
-function collectSpreadElements(
-  array: ArrayLiteralExpression,
-  elements: Expression[],
-  pending: Expression[],
-): void {
-  for (const element of array.elements) {
-    if (isSpreadElement(element)) pending.push(element.expression);
-    else if (!isOmittedExpression(element)) elements.push(element);
-  }
 }
 
 /** Preserve the uncertain slot's original carriers and any values written past its known prefix. */

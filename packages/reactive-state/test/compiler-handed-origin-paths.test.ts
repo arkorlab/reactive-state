@@ -40,6 +40,38 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { constructor() { const prefix = [original]; [, ...this.items] = [...prefix, {}]; } } return new Box().items;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { const prefix = [{}, original]; [, ...this.items] = [...prefix, {}]; } } return new Box().items;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { const prefix = [{ item: {} }]; prefix[0].item = original; [, ...this.items] = [...prefix, {}]; } } return new Box().items;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor(value = (this.item = original)) {} } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor(value = (this.item = original)) {} } return new Box(123).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor({ item = (this.item = original) } = {}) {} } return new Box({}).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor({ item = (this.item = original) } = {}) {} } return new Box({ item: 123 }).item;',
+      expected: false,
+    },
+    {
+      body: 'function Box(value = (this.item = original)) {} return new Box().item;',
+      expected: true,
+    },
+    {
       body: 'class Box { constructor() { const self = this; class Nested { [(self.item = original, "label")]() {} } } } return new Box().item;',
       expected: true,
     },
@@ -180,6 +212,30 @@ describe('origins retained through multiple call contexts', () => {
       expected: false,
     },
     {
+      body: 'class Box { constructor([head, ...items] = [original, {}]) { this.items = items; } } return new Box().items;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor([head, ...items] = [{}, original]) { this.items = items; } } return new Box().items;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor({ values: [head, ...items] } = { values: [original, {}] }) { this.items = items; } } return new Box().items;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor([first, second, ...items] = [{}, original]) { this.items = items; } } return new Box().items;',
+      expected: false,
+    },
+    {
+      body: 'const more = loadOptions(); class Box { constructor([head, ...items] = [...more, original]) { this.items = items; } } return new Box().items;',
+      expected: true,
+    },
+    {
+      body: 'const source = [{}, {}]; source[1] = original; class Box { constructor([head, ...items] = source) { this.items = items; } } return new Box().items;',
+      expected: true,
+    },
+    {
       body: 'class Box { constructor([first, ...[item]] = [{}, original]) { this.item = item; } } return new Box().item;',
       expected: true,
     },
@@ -316,6 +372,38 @@ describe('origins retained through multiple call contexts', () => {
       expected: false,
     },
     {
+      body: 'class Box { item = {}; constructor() { this.set(original); } set(value) { return value; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { items = []; constructor() { const items = this.items; items.push(original); } } return new Box().items;',
+      expected: true,
+    },
+    {
+      body: 'const items = this.items; class Box { items = []; constructor() { items.push(original); } } return new Box().items;',
+      expected: false,
+    },
+    {
+      body: 'class Box { item = {}; constructor() { this.set(original); } set(value) { return value; } read() { return this.item; } } const item = new Box().item; return item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { item = {}; constructor() { this.set(original); } set(value) { this.item = value; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { item = {}; constructor() { this.set(original); } set(value) { return value; } } class Derived extends Box { set(value) { this.item = value; } } return new Derived().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { item = {}; constructor() { this.set(original); } set(value) { return value; } } Box.prototype.set = function (value) { this.item = value; }; return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Items extends Array { constructor() { super(); Array.prototype.push.call(this, original); } push(value) { return 0; } } return new Items()[0];',
+      expected: true,
+    },
+    {
       body: 'class Items extends Array { constructor() { super(); this.push(original); } } return new Items()[0];',
       expected: true,
     },
@@ -409,6 +497,74 @@ describe('origins retained through multiple call contexts', () => {
     },
     {
       body: 'function relay(value) { value = original; return value; } return relay({});',
+      expected: true,
+    },
+    {
+      body: 'function relay(value = original) { return value; } return relay();',
+      expected: true,
+    },
+    {
+      body: 'function relay(value = original) { return value; } return flag ? relay() : relay({});',
+      expected: true,
+    },
+    {
+      body: 'function relay(value = original) { return value; } return relay({});',
+      expected: false,
+    },
+    {
+      body: 'function relay({ item = original }) { return item; } return relay({});',
+      expected: true,
+    },
+    {
+      body: 'function relay({ item = original }) { return item; } return relay({ item: {} });',
+      expected: false,
+    },
+    {
+      body: 'function relay(value = { item: original }) { return value; } return relay();',
+      expected: false,
+    },
+    {
+      body: 'function relay(value = { item: original }) { return value; } return relay().item;',
+      expected: true,
+    },
+    {
+      body: 'function relay({ item } = { item: {}, unused: original }) { return item; } return relay();',
+      expected: false,
+    },
+    {
+      body: 'function relay(value = original, again) { return again ? relay() : value; } return relay({}, true);',
+      expected: true,
+    },
+    {
+      body: 'function relay(value) { [...value] = original; return value; } return relay([]);',
+      expected: false,
+    },
+    {
+      body: 'function relay(value) { [...value] = original; return value; } return relay([])[0];',
+      expected: true,
+    },
+    {
+      body: 'function relay(value) { ({ fixed, ...value } = original); return value; } return relay({});',
+      expected: false,
+    },
+    {
+      body: 'function relay(value) { ({ fixed, ...value } = original); return value.item; } return relay({});',
+      expected: true,
+    },
+    {
+      body: 'function relay(value) { [...[value]] = original; return value; } return relay([]);',
+      expected: true,
+    },
+    {
+      body: 'function relay(value) { ({ items: [...value] } = original); return value; } return relay([]);',
+      expected: false,
+    },
+    {
+      body: 'let value; [...value] = original; return value;',
+      expected: false,
+    },
+    {
+      body: 'let value; [...value] = original; return value[0];',
       expected: true,
     },
     {

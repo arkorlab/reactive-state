@@ -16,12 +16,9 @@ import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arguments.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import {
-  argumentValues,
-  nativeArgumentAt,
-  nativeSpliceArguments,
-} from './native-call-arguments.ts';
+import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
 import { assignArguments } from './write-assign-members.ts';
+import { spreadElements } from './write-spread-elements.ts';
 
 const COLLECTION_MUTATORS: ReadonlySet<string> = new Set([
   'add',
@@ -51,6 +48,7 @@ interface CollectionCall {
   readonly values: readonly Expression[];
   readonly returnsReceiver: boolean;
   readonly copiesMembers?: true;
+  readonly directMethod?: string;
 }
 
 interface BorrowedArguments {
@@ -59,6 +57,50 @@ interface BorrowedArguments {
 }
 
 const BORROWED_INPUTS = new WeakMap<CallExpression, CollectionCall | null>();
+
+/** An unread spread keeps its carrier and any elements written in the array it may spread. */
+function spreadValues(value: Expression): readonly Expression[] {
+  return [value, ...spreadElements(value)];
+}
+
+function insertedArguments(given: readonly Expression[]): readonly Expression[] {
+  return given.flatMap((value) =>
+    isSpreadElement(value) ? spreadValues(value.expression) : [value],
+  );
+}
+
+function insertedAt(
+  call: CallExpression,
+  given: readonly Expression[],
+  slot: number,
+): readonly Expression[] {
+  return nativeArgumentAt(call, given, slot).flatMap((value) =>
+    isSpreadElement(value.parent) ? spreadValues(value) : [value],
+  );
+}
+
+/** The first two proved runtime positions of native splice are controls, even through a spread. */
+function spliceInsertions(
+  call: CallExpression,
+  given: readonly Expression[],
+): readonly Expression[] {
+  let controls = 2;
+  for (const [index, argument] of given.entries()) {
+    if (controls === 0) return insertedArguments(given.slice(index));
+    if (!isSpreadElement(argument)) {
+      controls -= 1;
+      continue;
+    }
+    const prefix = framedArgumentPrefix(call, [argument], Infinity);
+    if (prefix.unknown || prefix.alternatives !== undefined)
+      return insertedArguments(given.slice(index));
+    if (prefix.values.length > controls) {
+      return [...prefix.values.slice(controls), ...insertedArguments(given.slice(index + 1))];
+    }
+    controls -= prefix.values.length;
+  }
+  return [];
+}
 
 /** A proven native array method retains only its possible insertion arguments. */
 function collectionMethodInputs(
@@ -71,10 +113,10 @@ function collectionMethodInputs(
     framedWrittenArray(receiver, true) !== undefined
   ) {
     return method === 'fill'
-      ? nativeArgumentAt(call, call.arguments, 0)
-      : argumentValues(nativeSpliceArguments(call.arguments));
+      ? insertedAt(call, call.arguments, 0)
+      : spliceInsertions(call, call.arguments);
   }
-  return argumentValues(call.arguments);
+  return insertedArguments(call.arguments);
 }
 
 /** A borrowed native mutator stores the method's inputs on its explicit receiver. */
@@ -88,17 +130,21 @@ function borrowedWrite(
   const returnsReceiver = map || framedNativeConstructor(target, BORROWED_SINGLE_VALUE);
   const { args, applied } = input;
   if (args === undefined) {
-    return { receiver, values: applied === undefined ? [] : [applied], returnsReceiver };
+    return {
+      receiver,
+      values: applied === undefined ? [] : spreadValues(applied),
+      returnsReceiver,
+    };
   }
   const slots = map ? [0, 1] : [0];
   if (returnsReceiver) {
-    const values = slots.flatMap((slot) => nativeArgumentAt(call, args, slot));
+    const values = slots.flatMap((slot) => insertedAt(call, args, slot));
     return { receiver, values, returnsReceiver };
   }
-  const inserted = framedNativeConstructor(target, BORROWED_SPLICE)
-    ? nativeSpliceArguments(args)
-    : args;
-  return { receiver, values: argumentValues(inserted), returnsReceiver };
+  const values = framedNativeConstructor(target, BORROWED_SPLICE)
+    ? spliceInsertions(call, args)
+    : insertedArguments(args);
+  return { receiver, values, returnsReceiver };
 }
 
 /** Resolve native call/apply arguments, keeping an unresolved applied list whole. */
@@ -158,6 +204,7 @@ export function mutatorCallInputs(call: CallExpression): CollectionCall | undefi
   return {
     receiver: callee.expression,
     values: collectionMethodInputs(call, callee.expression, method),
+    directMethod: method,
     returnsReceiver: method === 'set' || method === 'add' || method === 'fill',
   };
 }

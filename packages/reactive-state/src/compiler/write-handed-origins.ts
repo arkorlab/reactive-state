@@ -22,7 +22,6 @@ import {
   isShorthandPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
-  isSpreadElement,
   isTaggedTemplateExpression,
   isVariableDeclaration,
   isYieldExpression,
@@ -35,12 +34,10 @@ import {
   type VariableDeclaration,
 } from 'typescript/ast';
 
-import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
-import { metadataArguments } from './input-bindings.ts';
-import { metadataDefaults } from './input-defaults.ts';
+import { framedQuietData } from './framed-native-evaluation.ts';
 import {
   basesOf,
   type Constructible,
@@ -53,12 +50,13 @@ import {
 } from './instance-fields.ts';
 import { answersOf } from './kept-code.ts';
 import {
+  applicableParameterDefaults,
+  callParameterDefaults,
   constructionInputs,
   constructorDefaultOrigins,
   type ConstructorInputs,
   writtenInputs,
 } from './write-constructor-inputs.ts';
-import { assignedTo } from './write-declarations.ts';
 import {
   type Callees,
   type Invocation,
@@ -69,6 +67,12 @@ import {
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { membersGiven } from './write-members.ts';
+import {
+  assignedOrigins,
+  elementSource,
+  handedSources,
+  type Source,
+} from './write-origin-values.ts';
 import { callsSelf, freshRecursiveAnswers } from './write-recursive-answers.ts';
 
 /**
@@ -76,12 +80,6 @@ import { callsSelf, freshRecursiveAnswers } from './write-recursive-answers.ts';
  * read back through every value the name may take: its initializer, what code assigns it, what a
  * pattern or a loop takes it from, a branch of a condition, what a call answers.
  */
-
-/** A value what is written may be — or, `deep`, may hold at a member. */
-interface Source {
-  readonly node: Expression;
-  readonly deep: boolean;
-}
 
 /**
  * What the values a trace reads reach: a formal, `this` or what code the trace does not read hands
@@ -124,7 +122,7 @@ interface ScopedSources {
 /** Active and complete answers of one read mode in a proof. */
 interface AnswerReads {
   readonly active: Set<Node>;
-  readonly complete: Map<Node, Reached>;
+  readonly complete: Map<Node, Map<string, Reached>>;
 }
 
 /** Each proof reuses complete answers while keeping whole and member reads independent. */
@@ -139,6 +137,7 @@ interface Proof {
 interface Trace {
   readonly proof: Proof;
   readonly answer: Node | undefined;
+  readonly answerDefaults: ReadonlySet<Expression>;
   readonly instances: Map<Constructible, ConstructedInstance | null>;
   readonly defaultReads: Map<Expression, DefaultRead>;
   readonly possibleDefaults: Set<Expression>;
@@ -166,10 +165,16 @@ export function formalBehind(root: Expression, deep: boolean, callees: Callees):
 }
 
 /** What the values `start` and their constructed fields reach in one answer's scope. */
-function traced(start: readonly Source[], answer: Node | undefined, proof: Proof): Reached {
+function traced(
+  start: readonly Source[],
+  answer: Node | undefined,
+  proof: Proof,
+  defaults: readonly Expression[] = [],
+): Reached {
   const trace: Trace = {
     proof,
     answer,
+    answerDefaults: new Set(defaults),
     instances: new Map(),
     defaultReads: new Map(),
     possibleDefaults: new Set(),
@@ -206,11 +211,6 @@ function tracedValues({ owner, sources }: ScopedSources, trace: Trace): Reached 
 /** The step on to `sources`. */
 function onTo(sources: readonly Source[]): Step {
   return { sources, reached: 'none' };
-}
-
-/** What `each`, a value a call is handed or an array holds, holds: what it spreads, of a spread. */
-function elementSource(each: Expression, deep = true): Source {
-  return { node: isSpreadElement(each) ? each.expression : each, deep };
 }
 
 /** What `at`, a value a function answers or what a constructed field holds, is or holds next. */
@@ -262,18 +262,35 @@ function namedStep(at: Identifier, deep: boolean, field: Node | undefined, trace
   const declaration = frameDeclarationOf(at);
   // `arguments` holds what a call hands the function.
   if (declaration === undefined) return at.text === 'arguments' ? FORMAL : NONE;
-  if (isParameterDeclaration(declaration)) {
-    const reached = scopedStep(declaration.parent, field, trace.answer).reached;
-    if (reached === 'formal') return FORMAL;
-    const constructorField = declaration.parent === field;
-    if (constructorField) readParameterDefaults(declaration, at, trace);
-    const part = deep || constructorField || !isIdentifier(declaration.name);
-    const sources = assignedTo(declaration, at).map(({ value, keys }) =>
-      elementSource(value, part || keys.length > 0),
-    );
-    return withMemberSources(at, deep, sources, reached);
-  }
+  if (isParameterDeclaration(declaration))
+    return parameterStep(declaration, at, { deep, field }, trace);
   return isVariableDeclaration(declaration) ? variableStep(declaration, at, deep) : NONE;
+}
+
+function parameterStep(
+  parameter: ParameterDeclaration,
+  at: Identifier,
+  { deep, field }: { readonly deep: boolean; readonly field: Node | undefined },
+  trace: Trace,
+): Step {
+  const reached = scopedStep(parameter.parent, field, trace.answer).reached;
+  if (reached === 'formal') return FORMAL;
+  const constructorField = parameter.parent === field;
+  const part = deep || constructorField || !isIdentifier(parameter.name);
+  const sources = assignedOrigins(parameter, at, deep).map(({ value, keys }) =>
+    elementSource(value, part || keys.length > 0),
+  );
+  const defaults =
+    constructorField || trace.answerDefaults.size > 0
+      ? constructorDefaultOrigins(parameter, at.text)
+      : [];
+  for (const origin of defaults) {
+    if (constructorField)
+      registerDefaultRead(origin.initializer, origin.value, parameter.parent, trace);
+    else if ((deep || !origin.rest) && trace.answerDefaults.has(origin.initializer))
+      sources.push(elementSource(origin.value, deep || origin.deep));
+  }
+  return withMemberSources(at, deep, sources, reached);
 }
 
 interface DefaultRead {
@@ -281,22 +298,18 @@ interface DefaultRead {
   readonly values: Set<Expression>;
 }
 
-/** Follow a constructor default only if it can run and a retained field reads its parameter. */
-function readParameterDefaults(
-  parameter: ParameterDeclaration,
-  at: Identifier,
+/** A conditional field value may be discovered before or after its default is selected. */
+function registerDefaultRead(
+  initializer: Expression,
+  value: Expression,
+  owner: Node,
   trace: Trace,
 ): void {
-  for (const { initializer, value } of constructorDefaultOrigins(parameter, at.text)) {
-    const read = trace.defaultReads.get(initializer) ?? {
-      owner: parameter.parent,
-      values: new Set<Expression>(),
-    };
-    if (read.values.has(value)) continue;
-    read.values.add(value);
-    trace.defaultReads.set(initializer, read);
-    if (trace.possibleDefaults.has(initializer)) queueDefaults([value], read.owner, trace);
-  }
+  const read = trace.defaultReads.get(initializer) ?? { owner, values: new Set<Expression>() };
+  if (read.values.has(value)) return;
+  read.values.add(value);
+  trace.defaultReads.set(initializer, read);
+  if (trace.possibleDefaults.has(initializer)) queueDefaults([value], read.owner, trace);
 }
 
 function queueDefaults(values: Iterable<Expression>, owner: Node, trace: Trace): void {
@@ -318,7 +331,7 @@ function variableStep(declaration: VariableDeclaration, at: Identifier, deep: bo
   const part = deep || !isIdentifier(declaration.name);
   const { initializer } = declaration;
   const sources: Source[] = initializer === undefined ? [] : [{ node: initializer, deep: part }];
-  for (const given of assignedTo(declaration, at))
+  for (const given of assignedOrigins(declaration, at, deep))
     sources.push({ node: given.value, deep: part || given.keys.length > 0 });
   return withMemberSources(at, deep, sources);
 }
@@ -368,6 +381,7 @@ function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Tr
       ...resolved,
       unread: resolved.unread || construction !== undefined,
       handed: handedSources(call, construction, reflected),
+      construction,
     },
     deep,
     trace,
@@ -377,14 +391,23 @@ function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Tr
 /** A written answer and unread callees may each contribute an origin at the same call. */
 function callAnswerStep(
   call: Node,
-  { functions, unread, handed }: Resolved & { readonly handed: readonly Source[] },
+  {
+    functions,
+    unread,
+    handed,
+    construction,
+  }: Resolved & {
+    readonly handed: readonly Source[];
+    readonly construction?: Invocation | undefined;
+  },
   deep: boolean,
   trace: Trace,
 ): Step {
   let hands = unread;
   for (const fn of functions) {
     const self = fn === trace.answer && isCallExpression(call) && callsSelf(call, fn);
-    const reached = answered(fn, deep, trace, self);
+    const defaults = callParameterDefaults(fn, call, construction);
+    const reached = answered(fn, deep, trace, { self, defaults });
     if (reached === 'formal') return FORMAL;
     hands ||= reached === 'own';
   }
@@ -419,17 +442,7 @@ function noteConstructorDefaults(
   inputs: ConstructorInputs,
   trace: Trace,
 ): void {
-  if (
-    !ctor.parameters.some(
-      (parameter) => parameter.initializer !== undefined || !isIdentifier(parameter.name),
-    )
-  )
-    return;
-  const bindings = metadataArguments(ctor, inputs.given, new Map());
-  const defaults = metadataDefaults(ctor, bindings, {
-    unknownFrom: inputs.unknownFrom,
-    provesMembers: accessorLiteralArgument,
-  });
+  const defaults = applicableParameterDefaults(ctor, () => inputs);
   for (const value of defaults) {
     if (trace.possibleDefaults.has(value)) continue;
     trace.possibleDefaults.add(value);
@@ -499,7 +512,7 @@ function readInstance(
     trace.instances.set(made, null);
     return null;
   }
-  addFieldSources(made, fields, scopes);
+  addFieldSources(made, fields, scopes, trace);
   const ctor = constructorOf(made);
   const bases = basesOf(made);
   const supplied =
@@ -516,27 +529,17 @@ function addFieldSources(
   made: Constructible,
   fields: readonly InstanceField[],
   scopes: Map<Node, Source[]>,
+  trace: Trace,
 ): void {
-  for (const { owner = made, value } of fields) {
+  for (const { owner = made, value, fromDefault } of fields) {
+    if (fromDefault !== undefined) {
+      registerDefaultRead(fromDefault, value, owner, trace);
+      continue;
+    }
     const sources = scopes.get(owner) ?? [];
     sources.push(elementSource(value));
     scopes.set(owner, sources);
   }
-}
-
-/** What a call hands what it runs: the callee's receiver and its arguments, each with what it holds. */
-function handedSources(
-  call: CallExpression | NewExpression | TaggedTemplateExpression,
-  invocation?: Invocation,
-  keepWritten = false,
-): readonly Source[] {
-  const tagged = isTaggedTemplateExpression(call);
-  const callee = unwrapped(tagged ? call.tag : call.expression);
-  const member = isPropertyAccessExpression(callee) || isElementAccessExpression(callee);
-  const receiver = member ? [callee.expression] : [];
-  const given = invocation?.actuals.map(({ value }) => value) ?? [];
-  if (!tagged && (keepWritten || invocation === undefined)) given.push(...(call.arguments ?? []));
-  return [...receiver, ...given].map((each) => elementSource(each));
 }
 
 /**
@@ -548,24 +551,37 @@ function nativeHands(call: CallExpression | NewExpression, path: string, deep: b
 }
 
 /** What `fn`'s answers — `deep`, what they hold — reach. */
-function answered(fn: Node, deep: boolean, trace: Trace, self = false): Reached {
+function answered(
+  fn: Node,
+  deep: boolean,
+  trace: Trace,
+  {
+    self = false,
+    defaults = [],
+  }: { readonly self?: boolean; readonly defaults?: readonly Expression[] } = {},
+): Reached {
   const { proof } = trace;
   const { active, complete } = deep ? proof.deep : proof.shallow;
   if (active.has(fn)) {
     if (self && freshRecursiveAnswers(fn, deep)) return 'none';
     // Keep possible forwarding without another frame, but don't record it as a complete proof.
     proof.recursiveFallbacks += 1;
-    return 'own';
+    return defaults.some((value) => !framedQuietData(value)) ? 'formal' : 'own';
   }
-  const cached = complete.get(fn);
+  const summaries = complete.get(fn) ?? new Map<string, Reached>();
+  const selected = defaults.map((value) => value.pos).join(',');
+  const cached = summaries.get(selected);
   if (cached !== undefined) return cached;
   const { recursiveFallbacks } = proof;
   active.add(fn);
   try {
     const answers = answersOf(fn).map((node) => ({ node, deep }));
-    const result = traced(answers, fn, proof);
+    const result = traced(answers, fn, proof, defaults);
     // A fallback anywhere below this answer may make its result depend on the active callers.
-    if (recursiveFallbacks === proof.recursiveFallbacks) complete.set(fn, result);
+    if (recursiveFallbacks === proof.recursiveFallbacks) {
+      summaries.set(selected, result);
+      complete.set(fn, summaries);
+    }
     return result;
   } finally {
     active.delete(fn);

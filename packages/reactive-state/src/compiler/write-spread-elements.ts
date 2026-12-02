@@ -1,0 +1,48 @@
+import {
+  type ArrayLiteralExpression,
+  type Expression,
+  isArrayLiteralExpression,
+  isIdentifier,
+  isOmittedExpression,
+  isSpreadElement,
+} from 'typescript/ast';
+
+import { unwrapped } from './bounded.ts';
+import { constantInitializer } from './framed-sources.ts';
+import { branchArms } from './write-branch-arms.ts';
+
+const SPREAD_ELEMENTS = new WeakMap<Expression, readonly Expression[]>();
+
+/** Written elements of an opaque spread carrier supplement the carrier itself. */
+export function spreadElements(expression: Expression): readonly Expression[] {
+  const known = SPREAD_ELEMENTS.get(expression);
+  if (known !== undefined) return known;
+  const elements: Expression[] = [];
+  const seen = new Set<Expression>();
+  const pending = [expression];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    const value = unwrapped(each);
+    if (seen.has(value)) continue;
+    seen.add(value);
+    const arms = branchArms(value);
+    if (arms !== undefined) pending.push(...arms);
+    else if (isIdentifier(value)) {
+      const initializer = constantInitializer(value);
+      if (initializer !== undefined) pending.push(initializer);
+    } else if (isArrayLiteralExpression(value)) collectSpreadElements(value, elements, pending);
+  }
+  SPREAD_ELEMENTS.set(expression, elements);
+  return elements;
+}
+
+/** Collect the elements a written spread array supplies, without opening a nested array value. */
+function collectSpreadElements(
+  array: ArrayLiteralExpression,
+  elements: Expression[],
+  pending: Expression[],
+): void {
+  for (const element of array.elements) {
+    if (isSpreadElement(element)) pending.push(element.expression);
+    else if (!isOmittedExpression(element)) elements.push(element);
+  }
+}

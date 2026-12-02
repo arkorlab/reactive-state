@@ -41,6 +41,49 @@ function followed(): Followed {
 }
 
 describe('class definition and helper defaults', () => {
+  it.each([
+    { setup: 'function tag() { install(); } tag``;', expected: ['install'], complete: true },
+    {
+      setup: 'const tag = () => install(); const alias = tag; alias`text`;',
+      expected: ['install'],
+    },
+    { setup: 'const box = { tag() { install(); } }; box.tag``;', expected: ['install'] },
+    {
+      setup: 'function tag(strings = skipped(), item = install()) {} tag``;',
+      expected: ['install'],
+    },
+    { setup: `function tag(strings, item = skipped()) {} tag\`\${1}\`;`, expected: [] },
+    {
+      setup: 'function* tag(strings, item = install()) { skipped(); } tag``;',
+      expected: ['install'],
+    },
+    { setup: 'async function tag() { install(); } tag``;', expected: ['install'], complete: false },
+    {
+      setup: 'function tag() { install(); } const other = () => {}; (flag ? tag : other)``;',
+      expected: ['install'],
+      complete: false,
+    },
+    { setup: 'function tag() { skipped(); } if (false) tag``;', expected: [] },
+    { setup: 'function tag() { skipped(); } const reference = tag;', expected: [] },
+    { setup: `const tag = () => {}; tag\`\${install()}\`;`, expected: ['install'] },
+  ])('collects calls executed by a template tag in $setup', ({ setup, expected, complete }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'tag-execution.ts',
+      `${setup} dispatch(); late\`\`; function late() { skipped(); }`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+    const calls = Array.from(reached, ([call, execution]) => {
+      const name = call.expression.getText();
+      return { name, complete: execution.complete };
+    }).filter(({ name }) => name === 'install' || name === 'skipped');
+
+    expect(calls.map(({ name }) => name)).toStrictEqual(expected);
+    expect(calls.every((call) => complete === undefined || call.complete === complete)).toBe(true);
+  });
+
   it('visits keys before static work and keeps blocks and fields in execution order', () => {
     using api = openTypeScript();
     using parsed = parseModule(

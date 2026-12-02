@@ -31,6 +31,34 @@ describe('a class’s known member keys', () => {
 });
 
 describe('a constructor’s assigned fields', () => {
+  it('records possible receiver writes in constructor defaults before the body', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'class.ts',
+      `class Shape {
+        initial = 'field';
+        constructor(first = (this.label = saved), { value = (this.proof = nested) } = {}) {
+          this.last = 'body';
+        }
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(
+      instanceFields(node)?.map(({ keys, value, fromDefault }) => {
+        const initializer = fromDefault?.getText();
+        return [keys[0], value.getText(), initializer];
+      }),
+    ).toStrictEqual([
+      ['initial', "'field'", undefined],
+      ['label', 'saved', '(this.label = saved)'],
+      ['proof', 'nested', '(this.proof = nested)'],
+      ['last', "'body'", undefined],
+    ]);
+  });
+
   it.each([
     {
       statement: '[this.label, this.title] = [original, title]',
@@ -51,6 +79,14 @@ describe('a constructor’s assigned fields', () => {
     {
       statement: '[this.label = fallback] = [123]',
       fields: [['label', '123']],
+    },
+    {
+      statement: '[[this.label] = [fallback]] = [[123]]',
+      fields: [['label', '123']],
+    },
+    {
+      statement: '[[this.label] = [fallback]] = []',
+      fields: [['label', 'fallback']],
     },
     {
       statement: '({ [name]: this.label } = payload)',
@@ -602,6 +638,23 @@ describe('factory selection through a fallback', () => {
 
 describe('values stored by collection mutators on instance fields', () => {
   it.each([
+    {
+      statement: 'const items = this.items; items.push(original)',
+      fields: [[['items', undefined], 'original']],
+    },
+    {
+      statement:
+        'const holder = this; const group = holder.group; const items = group.items; Array.prototype.push.call(items, original)',
+      fields: [[['group', 'items', undefined], 'original']],
+    },
+    {
+      statement: 'const group = this.group; group.items[0] = original',
+      fields: [[['group', 'items', '0'], 'original']],
+    },
+    {
+      statement: 'let items = this.items; items = []; items.push(original)',
+      fields: [],
+    },
     {
       statement: 'this.items.push(original)',
       fields: [[['items', undefined], 'original']],

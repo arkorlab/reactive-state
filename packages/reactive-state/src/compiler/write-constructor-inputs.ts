@@ -1,24 +1,34 @@
 import {
   type CallExpression,
   type Expression,
+  isArrayBindingPattern,
   isArrayLiteralExpression,
+  isBindingElement,
   isCallExpression,
   isComputedPropertyName,
+  isIdentifier,
+  isNewExpression,
   isObjectLiteralExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isSpreadElement,
   type NewExpression,
+  type Node,
   type ObjectLiteralExpression,
   type ParameterDeclaration,
 } from 'typescript/ast';
 
+import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { framedAppliedPrefix, framedArgumentPrefix } from './framed-keys.ts';
+import { metadataArguments } from './input-bindings.ts';
+import { metadataDefaults } from './input-defaults.ts';
 import { isUnreadRest, literalMember } from './middleware-rest-copies.ts';
+import { bindingIdentifiers } from './scope.ts';
+import { restOf } from './write-assignments.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { type Given, memberName } from './write-declarations.ts';
-import { type Invocation, sameNode } from './write-handed-formals.ts';
+import { type Invocation, isCallable, sameNode } from './write-handed-formals.ts';
 
 /** A large spread keeps defaults beyond its proved prefix possible. */
 const DEFAULT_PREFIX = 16;
@@ -89,9 +99,37 @@ function prefixInputs(
   };
 }
 
+/** Use call-site positions for a source signature, keeping tag conventions unchanged. */
+export function callParameterDefaults(
+  fn: Node,
+  call: Node,
+  construction?: Invocation,
+): readonly Expression[] {
+  if (!isCallable(fn) || (!isCallExpression(call) && !isNewExpression(call))) return [];
+  return applicableParameterDefaults(fn, () =>
+    construction === undefined ? writtenInputs(call) : constructionInputs(call, construction),
+  );
+}
+
+/** Only defaults applicable to the supplied positions can contribute an origin. */
+export function applicableParameterDefaults(
+  source: { readonly parameters: readonly ParameterDeclaration[] },
+  inputs: () => ConstructorInputs,
+): readonly Expression[] {
+  if (source.parameters.every((each) => each.initializer === undefined && isIdentifier(each.name)))
+    return [];
+  const { given, unknownFrom } = inputs();
+  return metadataDefaults(source, metadataArguments(source, given, new Map()), {
+    unknownFrom,
+    provesMembers: accessorLiteralArgument,
+  });
+}
+
 interface DefaultOrigin {
   readonly initializer: Expression;
   readonly value: Expression;
+  readonly deep: boolean;
+  readonly rest: boolean;
 }
 
 const DEFAULT_ORIGINS = new WeakMap<ParameterDeclaration, Map<string, readonly DefaultOrigin[]>>();
@@ -110,13 +148,37 @@ export function constructorDefaultOrigins(
     parameter.initializer === undefined
       ? defaults
       : [...defaults, { value: parameter.initializer, keys }];
-  const origins = candidates.map((given) => {
+  const bound = bindingIdentifiers(parameter.name).find((each) => each.text === name);
+  const rest = bound !== undefined && restOf(bound, parameter.name);
+  const offset = arrayRestOffset(bound?.parent);
+  const origins = candidates.flatMap((given) => {
     const value = defaultMember(given);
-    return { initializer: given.value, value };
+    const deep = given.keys.length > 0 && sameNode(value, given.value);
+    const values = deep ? [value] : arrayRestValues(value, offset);
+    return values.map((item) => ({ initializer: given.value, value: item, deep, rest }));
   });
   byName.set(name, origins);
   DEFAULT_ORIGINS.set(parameter, byName);
   return origins;
+}
+
+/** A named array rest consumes the slots before its binding, even when a slot is omitted. */
+function arrayRestOffset(element: Node | undefined): number | undefined {
+  if (element === undefined || !isBindingElement(element) || element.dotDotDotToken === undefined)
+    return undefined;
+  const pattern = element.parent;
+  if (!isArrayBindingPattern(pattern)) return undefined;
+  const offset = pattern.elements.indexOf(element);
+  return offset === -1 ? undefined : offset;
+}
+
+/** Only a written array without unknown spread positions can exclude its consumed entries. */
+function arrayRestValues(value: Expression, offset: number | undefined): readonly Expression[] {
+  if (offset === undefined) return [value];
+  const array = unwrapped(value);
+  return isArrayLiteralExpression(array) && array.elements.every((each) => !isSpreadElement(each))
+    ? array.elements.slice(offset)
+    : [value];
 }
 
 /** Follow literal data only; an unresolved path keeps the entire possible default. */

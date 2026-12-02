@@ -595,9 +595,12 @@ function boundAppliedActuals(
   made: CallExpression,
   given: readonly Expression[],
 ): readonly Actual[] {
-  const bound = boundActuals(made, []);
-  const offset = bound.find((actual) => actual.spread)?.index ?? bound.length;
-  return [...bound, ...listed(given, offset)];
+  const { given: bound, reserved } = borrowedActuals(made);
+  const offset = Math.max(
+    0,
+    bound.filter((argument) => !isSpreadElement(argument)).length - reserved,
+  );
+  return [...positional(bound, -reserved), ...listed(given, offset)];
 }
 
 /** Whether `written` — what a function may write of its formals — reaches what `actual` hands. */

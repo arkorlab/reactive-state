@@ -21,12 +21,14 @@ import {
   isSetAccessorDeclaration,
   isSourceFile,
   isSpreadAssignment,
+  isTaggedTemplateExpression,
   isThrowStatement,
   isVariableDeclaration,
   type NewExpression,
   type Node,
   type SourceFile,
   type SpreadAssignment,
+  type TaggedTemplateExpression,
   type VariableDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
@@ -46,7 +48,7 @@ import { functionNodes } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { definedExpressions } from './held-class-methods.ts';
-import { metadataInitializer } from './input-callees.ts';
+import { metadataCallee, metadataInitializer } from './input-callees.ts';
 import { isTypeOnly } from './scope.ts';
 import { possibleBindingGetters, possibleOwnReadGetter } from './throw-getters.ts';
 import { writtenOf } from './throw-shapes.ts';
@@ -71,6 +73,7 @@ type ClassDefinition = ClassDeclaration | ClassExpression;
 type GetterRead = PropertyAccessExpression | ElementAccessExpression;
 type ExecutionAnchor =
   | CallExpression
+  | TaggedTemplateExpression
   | NewExpression
   | ClassDefinition
   | GetterRead
@@ -129,15 +132,26 @@ function reachCalls(
     }
     if (call.end > reading.limit && !isVariableDeclaration(call)) continue;
     if (reachGetterInvocation(call, reading, pending)) continue;
-    const at = { order: [reading.phase, reading.anchor ?? call.end], complete: reading.complete };
-    if (isCallExpression(call)) {
-      recordExecution(found, call, at);
-      reachEnumerationGetters(call, reading, pending);
-    }
-    reachConstructions(call, reading, pending);
-    if (!isCallExpression(call)) continue;
-    reachHelpers(call, reading, source, pending);
+    if (!isTaggedTemplateExpression(call)) reachCall(call, reading, found, pending);
+    if (!isNewExpression(call)) reachHelpers(call, reading, source, pending);
   }
+}
+
+/** Ordinary calls and constructions can enter constructors. Calls can also trigger enumeration. */
+function reachCall(
+  call: CallExpression | NewExpression,
+  reading: Reading,
+  found: Map<CallExpression, AccessorExecution>,
+  pending: Reading[],
+): void {
+  if (isCallExpression(call)) {
+    recordExecution(found, call, {
+      order: [reading.phase, reading.anchor ?? call.end],
+      complete: reading.complete,
+    });
+    reachEnumerationGetters(call, reading, pending);
+  }
+  reachConstructions(call, reading, pending);
 }
 
 /** Reached property reads and own-property copies add their getter bodies separately from calls. */
@@ -229,7 +243,7 @@ function reachSpreadGetters(spread: SpreadAssignment, reading: Reading, pending:
 
 /** Source-helper defaults remain possible separately from its original body completion. */
 function reachHelpers(
-  call: CallExpression,
+  call: CallExpression | TaggedTemplateExpression,
   reading: Reading,
   source: SourceFile,
   pending: Reading[],
@@ -298,7 +312,13 @@ interface HelperFunction {
 }
 
 /** Source wrapper targets add candidates beside the original callable, never replacing its body. */
-function helperFunctions(call: CallExpression): readonly HelperFunction[] {
+function helperFunctions(
+  call: CallExpression | TaggedTemplateExpression,
+): readonly HelperFunction[] {
+  if (isTaggedTemplateExpression(call)) {
+    const direct = metadataCallee(call.tag);
+    return functionNodes(call.tag).map((fn) => ({ fn, wrapped: fn !== direct }));
+  }
   return [
     ...functionNodes(call.expression).map((fn) => ({ fn, wrapped: false })),
     ...wrappedSources(call).flatMap((source) =>
@@ -379,6 +399,7 @@ function callsOf(owner: Node): readonly ExecutionAnchor[] {
     }
     if (
       isCallExpression(node) ||
+      isTaggedTemplateExpression(node) ||
       isNewExpression(node) ||
       isPropertyAccessExpression(node) ||
       isElementAccessExpression(node) ||

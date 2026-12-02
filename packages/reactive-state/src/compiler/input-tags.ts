@@ -24,6 +24,15 @@ export function metadataTag(
   if (fn === undefined || !isAnswering(fn)) {
     return undefined;
   }
+  return { bindings: metadataTagBindings(tag, fn, outer), fn };
+}
+
+/** Bind the native strings array and substitutions for one possible source tag. */
+export function metadataTagBindings(
+  tag: TaggedTemplateExpression,
+  fn: Answering,
+  outer: MetadataSource['bindings'],
+): MetadataSource['bindings'] {
   const substitutions = isTemplateExpression(tag.template)
     ? tag.template.templateSpans.map((span) => span.expression)
     : [];
@@ -51,5 +60,5 @@ export function metadataTag(
     }
   }
   recordParameterArrays(bindings, arrays);
-  return { bindings, fn };
+  return bindings;
 }

@@ -196,10 +196,10 @@ function collectionWriteInputs(node: Node): readonly CollectionWrite[] {
   }
   if (isForOfStatement(node)) return patternWriteInputs(node);
   if (!isBinaryExpression(node) || !MEMBER_WRITE_OPERATORS.has(node.operatorToken.kind)) return [];
+  if (assignmentPatternDefault(node)) return [];
   const left = unwrapped(node.left);
   if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left))
     return patternWriteInputs(node);
-  if (assignmentPatternDefault(node)) return [];
   return isPropertyAccessExpression(left) || isElementAccessExpression(left)
     ? [{ receiver: left.expression, values: [node.right] }]
     : [];

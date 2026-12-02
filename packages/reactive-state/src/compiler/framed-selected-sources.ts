@@ -495,9 +495,8 @@ function placeSpread(
   placing: Placing,
   position: number | undefined,
 ): number | undefined {
-  const names: Identifier[] = [];
-  const inner = placing.reading.preserveSpreads ? unwrapped(copied) : valueOf(copied, names);
-  if (isArrayLiteralExpression(inner) && unchanged(names)) return place(inner, placing, position);
+  const inner = writtenList(copied);
+  if (inner !== undefined) return place(inner, placing, position);
   readAny(copied, placing);
   return undefined;
 }
