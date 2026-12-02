@@ -37,6 +37,36 @@ of the server's own values.
 What the first kind of report above means, then: a way to write a field the session may not write,
 a value the field refuses, or through an update the component did not register for that state.
 
+## Operation preparation
+
+`prepareOperation` requires an application `session` source that authenticates the request and
+checks that the sign-in is active before asserting a session. Keep this check consistent with
+session keys ended at the authority. The hook runs on the application's server for an unexpired
+assertion and receives arguments from the request. Validate operation and resource permissions
+before reading protected context. Use preparation for read-only context and perform state changes
+in the authorized server operation. The authority validates the session and the operation when
+the call reaches it.
+
+Read `prepared()` in the operation's own async context. Prefer promise-based queries and read the
+value from the operation before or after awaiting the query. For callbacks and event listeners
+dispatched by a third-party library, read the value before registering them and pass it explicitly.
+A raw PostgreSQL pool may dispatch a callback in the context that opened its connection.
+`query` and `connect` callbacks on the PostgreSQL client returned by
+`followDrizzle(schema).client(pool)` run in their caller's context.
+Event listeners on a `pg.Query` object follow the library's event dispatch.
+
+## Remote prefetch caching
+
+`prefetchCache: 'remote'` (`--prefetch-cache remote`) can reuse a root's render across requests
+for the same asserted session. A cache hit can serve the previous render after the reader's
+access changes. Browser stream notifications only reach a running page.
+
+Before enabling remote caching for access-controlled roots, wire every access change to
+`expireKeptRootsOfUser(user)` from `@arkorlab/reactive-state/next`. Call it when a trusted Server
+Action or route handler changes access, with the affected user's ID as the session source asserts
+it. Cover changes made by another user or a background service too. Use private caching when your
+application cannot expire those renders at once on every path that changes access.
+
 ## Supported versions
 
 Nothing is published yet. Before `1.0`, fixes go into the latest release only.

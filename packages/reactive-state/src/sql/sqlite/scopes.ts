@@ -27,6 +27,8 @@ export interface Occurrence {
   readonly alias: string;
   readonly table: string | undefined;
   readonly scope: Scope;
+  /** Whether the statement identifies the table's schema as `main`. */
+  readonly main: boolean;
 }
 
 /** A `SELECT`: the scope around it, its sources, and what its conditions say. */
@@ -89,7 +91,7 @@ const CLAUSES = new Set(['from', 'group', 'having', 'limit', 'order', 'where']);
 /** The words that make a term of a condition no term of its `AND`. */
 const LOOSENING = new Set(['between', 'case', 'or']);
 /** SQLite's functions read as tables of a text of JSON, which reads nothing of the database. */
-const JSON_TABLES = new Set(['json_each', 'json_tree', 'jsonb_each', 'jsonb_tree']);
+export const JSON_TABLES = new Set(['json_each', 'json_tree', 'jsonb_each', 'jsonb_tree']);
 /** SQLite's words of a join's kind, up to three of which stand before `JOIN`, of any order. */
 const JOIN_WORDS = new Set(['cross', 'full', 'inner', 'left', 'natural', 'outer', 'right']);
 /** Whether a run of those words is a left join, of the runs this reads. */
@@ -207,20 +209,24 @@ function aliasOf(tokens: readonly Token[], own: string | undefined): string | un
   return alias.kind === 'name' || alias.kind === 'word' ? alias.text : undefined;
 }
 
+type ReadMode = 'keys' | 'main' | 'catalog';
+
 /** Reads the scopes of one statement. */
 class Reader {
   /** Each parameter's place among the statement's. */
   readonly #places: ReadonlyMap<Token, number>;
+  readonly #mode: ReadMode;
   readonly scopes: Scope[] = [];
   readonly occurrences: Occurrence[] = [];
   readonly functions: string[] = [];
 
-  constructor(places: ReadonlyMap<Token, number>) {
+  constructor(places: ReadonlyMap<Token, number>, mode: ReadMode) {
     this.#places = places;
+    this.#mode = mode;
   }
 
-  #occurrence(scope: Scope, alias: string, table: string | undefined): void {
-    const occurrence = { alias, scope, table };
+  #occurrence(scope: Scope, alias: string, table: string | undefined, main = false): void {
+    const occurrence = { alias, main, scope, table };
     this.occurrences.push(occurrence);
     scope.occurrences.push(occurrence);
   }
@@ -264,19 +270,32 @@ class Reader {
     return true;
   }
 
+  /** The relation name, when this reader accepts its spelling. */
+  #tableName(token: Token | undefined, main: boolean): string | undefined {
+    if ((main || this.#mode === 'catalog') && token?.kind === 'word') return token.text;
+    return token?.kind === 'name' ? token.text : undefined;
+  }
+
   /** The source `tokens`: a table, a derived table or a function, with its alias. */
   #source(tokens: readonly Token[], scope: Scope): boolean {
-    const [first] = tokens;
-    if (first?.kind === 'name') {
-      const alias = aliasOf(tokens.slice(1), first.text);
+    const [first, dot, qualified] = tokens;
+    const main = isChar(dot, '.');
+    if (main) {
+      const inMain =
+        isWord(first, 'main') || (first?.kind === 'name' && folded(first.text) === 'main');
+      if (!inMain || this.#mode === 'keys') return false;
+    }
+    if (!main && first?.kind === 'word' && JSON_TABLES.has(first.text) && isChar(dot, '(')) {
+      return this.#tableFunction(first.text, tokens, scope);
+    }
+    const table = this.#tableName(main ? qualified : first, main);
+    if (table !== undefined) {
+      const alias = aliasOf(tokens.slice(main ? QUALIFIED.tokens : 1), table);
       if (alias === undefined) return false;
-      this.#occurrence(scope, alias, first.text);
+      this.#occurrence(scope, alias, table, main);
       return true;
     }
     if (isChar(first, '(')) return isWord(tokens[1], 'select') && this.#derived(tokens, scope);
-    if (first?.kind === 'word' && JSON_TABLES.has(first.text) && isChar(tokens[1], '(')) {
-      return this.#tableFunction(first.text, tokens, scope);
-    }
     return false;
   }
 
@@ -405,12 +424,15 @@ class Reader {
   }
 }
 
-/** What `sql` reads, scope by scope; `undefined` where it is not read plainly. */
-export function statementRead(sql: string): StatementRead | undefined {
-  const tokens = plainTokensOf(sql);
-  if (tokens === undefined) return undefined;
+/** Catalog checks accept unquoted sources. The text fallback accepts quoted or bare main names. */
+export function statementRead(sql: string, mode: ReadMode = 'keys'): StatementRead | undefined {
+  const plain = plainTokensOf(sql);
+  if (plain === undefined) return undefined;
+  // The text fallback may prove a read with a single statement terminator.
+  const tokens = mode === 'main' && isChar(plain.at(-1), ';') ? plain.slice(0, -1) : plain;
+  if (mode === 'main' && tokens.some((token) => isChar(token, ';'))) return undefined;
   if (tokens.some((token) => token.kind === 'word' && REFUSED.has(token.text))) return undefined;
-  const reader = new Reader(placesOf(tokens));
+  const reader = new Reader(placesOf(tokens), mode);
   if (reader.select(tokens, undefined) === undefined) return undefined;
   const { functions, occurrences, scopes } = reader;
   return { functions, occurrences, scopes };

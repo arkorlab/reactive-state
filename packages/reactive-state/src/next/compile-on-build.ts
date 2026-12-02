@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
 import { GENERATED, isGeneratedFile, proxyOf } from '../compiler/app-route.ts';
-import { givenHost } from '../compiler/host.ts';
+import { givenHost, type HostInput, hostDigest } from '../compiler/host.ts';
 import { compileApp } from '../compiler/index.ts';
 import {
   isModuleResolutions,
@@ -31,8 +31,10 @@ import {
 } from '../compiler/module-resolutions.ts';
 import { pagesDirOf } from '../compiler/pages-routes.ts';
 import { byCodeUnits } from '../compiler/splice.ts';
+import { writeAuthorityModule } from './authority-module.ts';
 import { inputRoots, isWithin } from './input-roots.ts';
-import { writeCompiled, writeWhole } from './write-compiled.ts';
+import { writeCompiled } from './write-compiled.ts';
+import { writeWhole } from './write-whole.ts';
 
 /**
  * The compile a build runs before Next.js reads the application (`./adapter.ts`), and a platform's
@@ -62,7 +64,7 @@ import { writeCompiled, writeWhole } from './write-compiled.ts';
  *   after it.
  */
 
-export interface ProjectOptions {
+export interface ProjectOptions extends HostInput {
   /** The application's root: where its `package.json` and `next.config` are. */
   readonly projectDir: string;
   /** Where its components are, from the root: `src` unless said. */
@@ -73,12 +75,6 @@ export interface ProjectOptions {
   readonly app?: string;
   /** The module and the export its database is: the compile's `@/db#db` unless said. */
   readonly database?: string;
-  /** The module and the export its own sessions are read by (`--session`), where it has one. */
-  readonly session?: string;
-  /** The private cache its roots render inside for a link's prefetch (`--prefetch`), where said. */
-  readonly prefetch?: string;
-  /** `false` where it shares nothing (`--no-share`). */
-  readonly share?: boolean;
 }
 
 /** Where an application's compile reads and writes, each directory by its absolute path. */
@@ -404,7 +400,9 @@ function inputDigest(layout: ProjectLayout, options: ProjectOptions): string {
     JSON.stringify({
       app: path.relative(layout.projectDir, layout.appDir),
       database: options.database,
-      host: [options.session ?? null, options.prefetch ?? null, options.share ?? null],
+      host: hostDigest(options, layout.outDir),
+      // Where said alone: a project that says nothing of it digests as it did before.
+      ...(options.prefetchCache !== undefined && { prefetchCache: options.prefetchCache }),
       out: path.relative(layout.projectDir, layout.outDir),
       proxy: proxy === undefined ? null : path.basename(proxy),
       src: path.relative(layout.projectDir, layout.srcDir),
@@ -731,9 +729,17 @@ function compileLocked(layout: ProjectLayout, options: ProjectOptions, inputs: s
  * wrote, and writes what it compiles; refuses with each refusal where it refuses anything, and
  * writes nothing then, nor takes anything away. Where it compiles nothing, it still takes away the
  * route an earlier compile wrote where the application's pages no longer are, whatever the digest
- * says (`removeStaleRoutes`).
+ * says (`removeStaleRoutes`). Where a host says it imports the authority's object from a module of
+ * its own choosing (`REACTIVE_AUTHORITY_MODULE`) that the compile does not write the object into,
+ * it writes one there that re-exports it (`writeAuthorityModule`), whether it compiled or not.
  */
 export async function compileProject(options: ProjectOptions): Promise<ProjectCompile> {
+  const compiled = await compileOutputs(options);
+  return writeAuthorityModule(compiled) ? { ...compiled, changed: true } : compiled;
+}
+
+/** The compile of `compileProject`, of the compile's own output and route. */
+async function compileOutputs(options: ProjectOptions): Promise<ProjectCompile> {
   const layout = layoutOf(options);
   if (!existsSync(layout.srcDir)) {
     throw new Error(

@@ -3,8 +3,14 @@ import { DurableObject } from 'cloudflare:workers';
 import { type DatabaseHost, hostOf } from '../authority/database-host.ts';
 import { diagnosticsEveryOf } from '../authority/diagnostics.ts';
 import { AuthorityEngine } from '../authority/engine.ts';
+import {
+  type AuthorityErrorEvent,
+  type FaultOptions,
+  type OnError,
+  type Report,
+  reporterOf,
+} from '../authority/error-hook.ts';
 import { AuthorityError, describeThrown } from '../authority/errors.ts';
-import type { ExternalStores } from '../authority/external.ts';
 import type { Application, AuthorityEngineOptions, Stats } from '../authority/model.ts';
 import { registryOf } from '../authority/programs.ts';
 import { fieldOperationOf, operationCallOf, rootOf, viewRequestOf } from '../authority/requests.ts';
@@ -66,7 +72,13 @@ import { EventStreams } from './stream.ts';
  */
 export type AuthorityApplication = Application;
 
-export interface AuthorityObjectOptions {
+export interface AuthorityObjectOptions extends Omit<FaultOptions, 'onError'> {
+  /**
+   * The application's hook for the authority's errors (`OnError`), given the object's environment
+   * as a third argument: a reporter's key and host are there. A hook of two parameters is as
+   * before.
+   */
+  readonly onError?: ObjectOnError | undefined;
   /**
    * How long after a commit the change log goes out; the commits within it go in one request. A
    * second unless given.
@@ -79,29 +91,59 @@ export interface AuthorityObjectOptions {
    * all.
    */
   readonly pages?: readonly PublicPage[];
-  /**
-   * The stores the application's external tables are read through, by the names the tables
-   * declare (`table(fields, { external })`), made of the object's environment as it starts: a D1
-   * database it is bound to (`d1Store`), a service of the application's own.
-   */
-  readonly stores?: ((env: StoreEnv) => ExternalStores) | undefined;
   /** How often each store's change log is read while a stream follows: a second unless given. */
   readonly externalPollMs?: number | undefined;
 }
 
-/** The object's environment, as its stores are made of it: its bindings, whatever they are. */
+/** The object's environment, as its hook is told of it: its bindings, whatever they are. */
 type StoreEnv = AuthorityEnv & Readonly<Record<string, unknown>>;
+
+/** `OnError` of an object: it is also told the object's environment. */
+type ObjectOnError = (
+  error: unknown,
+  event: AuthorityErrorEvent,
+  env: StoreEnv,
+) => void | Promise<void>;
 
 /** What the object counts: the engine's figures, and the event streams open now. */
 export interface AuthorityStats extends Stats {
   readonly streams: number;
 }
 
-interface AuthoritySetup extends AuthorityApplication {
+interface AuthoritySetup extends AuthorityApplication, Omit<FaultOptions, 'onError'> {
+  readonly onError?: ObjectOnError | undefined;
   readonly deliveryDelayMs?: number | undefined;
   readonly pages: readonly PublicPage[];
-  readonly stores?: ((env: StoreEnv) => ExternalStores) | undefined;
   readonly externalPollMs?: number | undefined;
+}
+
+/**
+ * `onError`, whose answer the object is kept for: a promise (or any thenable) passed to
+ * `waitUntil` prevents the object's eviction until it settles, or for up to 15 minutes, whichever
+ * comes first, which a promise that waits on no I/O (a timer) is not kept by otherwise. Its
+ * rejection is kept from the runtime: the engine logs it.
+ */
+export function waitingFor(
+  ctx: DurableObjectState,
+  onError: ObjectOnError,
+  env: StoreEnv,
+): OnError {
+  return (error, event) => {
+    // Normalized once: a thenable that is no promise would run its `then` for each who awaits it.
+    // eslint-disable-next-line promise/no-promise-in-callback -- the hook is the caller's callback
+    const kept = Promise.resolve(onError(error, event, env));
+    ctx.waitUntil(settled(kept));
+    return kept;
+  };
+}
+
+/** `work`, whatever it comes to. */
+async function settled(work: void | PromiseLike<void>): Promise<void> {
+  try {
+    await work;
+  } catch {
+    // Logged by the engine.
+  }
 }
 
 /** How often a shared view's stream with nothing to say says so. */
@@ -151,15 +193,33 @@ function siteFetchOf(env: AuthorityEnv): SiteFetch | undefined {
 }
 
 /** A call's answer as a `Result`: the authority's refusals included, and nothing else caught. */
-async function answer<T>(body: () => Promise<T>): Promise<Result<T>> {
+export async function answer<T>(body: () => Promise<T>): Promise<Result<T>> {
   try {
     return { ok: true, value: await body() };
   } catch (error) {
     if (error instanceof AuthorityError) {
       return { code: error.code, message: error.message, ok: false, status: error.status };
     }
-    throw error;
+    throw delivered(error);
   }
+}
+
+/**
+ * What a fault is delivered as: a copy of its name, message and stack, made before anything
+ * awaits. The application's `onError` is told of the error itself, on a later turn, and may change
+ * it; nothing the call awaits after (the delivery's arming) can then change what it answers.
+ */
+function delivered(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  // Of the same class (`instanceof`), with the fields it had when it was met, copied once.
+  const copy: Error = new Error(error.message);
+  Object.setPrototypeOf(copy, Reflect.getPrototypeOf(error));
+  // Every own property, as the error had it: `cause`, an aggregate's `errors`, the application's.
+  return Object.defineProperties(copy, {
+    ...Object.getOwnPropertyDescriptors(error),
+    name: { configurable: true, value: error.name, writable: true },
+    stack: { configurable: true, value: error.stack, writable: true },
+  });
 }
 
 export class AuthorityObject extends DurableObject<AuthorityEnv> implements AuthorityClient {
@@ -168,8 +228,10 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   readonly #delivery: SiteDelivery;
   /** The object's one alarm, which its database's log is pruned at too. */
   readonly #alarm: ObjectAlarm;
-  /** What the application's database brings, of one of `reactiveDb`'s: its stores and its log. */
+  /** What the application's database brings, of one of `reactiveDb`'s: its log. */
   readonly #host: DatabaseHost | undefined;
+  /** How the object tells the application's `onError` of what its own work of the log meets. */
+  readonly #report: Report;
   /** The object's storage, and the build it runs: what notes the log it made (`LOG_MADE`). */
   readonly #storage: DurableObjectStorage;
   readonly #buildId: string | undefined;
@@ -189,6 +251,9 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   constructor(ctx: DurableObjectState, env: AuthorityEnv, setup: AuthoritySetup) {
     super(ctx, env);
     this.#host = hostOf(setup.database);
+    const onError =
+      setup.onError === undefined ? undefined : waitingFor(ctx, setup.onError, env as StoreEnv);
+    this.#report = reporterOf(onError);
     this.#storage = ctx.storage;
     this.#buildId = setup.buildId;
     this.#keep = (work) => {
@@ -238,14 +303,11 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
       programs: setup.programs,
       routes: setup.routes,
       ...(setup.sessions !== undefined && { sessions: setup.sessions }),
+      ...(onError !== undefined && { onError }),
       ...(sharing !== undefined && { shareViews: sharing }),
       diagnosticsEveryMs: diagnosticsEveryOf(env.REACTIVE_DIAGNOSTICS),
       externalPollMs: setup.externalPollMs,
       sql,
-      stores:
-        host === undefined
-          ? setup.stores?.(env as StoreEnv)
-          : { ...host.stores(), ...setup.stores?.(env as StoreEnv) },
     };
     this.#engine = new AuthorityEngine(options);
     this.#engine.site(site);
@@ -344,7 +406,8 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
 
   /**
    * Prunes the change log of the database the object opened, at most every `PRUNE_EVERY_MS`: a
-   * failure is said, and the next prune is the next one due.
+   * failure is told to the application's `onError`, or logged where it has none, and the next prune
+   * is the next one due.
    */
   async #pruned(): Promise<void> {
     const host = this.#host;
@@ -354,8 +417,11 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     try {
       await host.prune();
     } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error(`Pruning the change log failed: ${describeThrown(error)}`);
+      this.#report(
+        error,
+        { kind: 'log' },
+        `Pruning the change log failed: ${describeThrown(error)}`,
+      );
     }
   }
 
@@ -444,7 +510,8 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
 
   /**
    * One server operation, as it crossed the RPC: the fields an operation names alone
-   * (`operationCallOf`), its arguments each a form's entries or JSON.
+   * (`operationCallOf`), its arguments each a form's entries or JSON, and the application's
+   * preparation of it (`prepared`) as JSON, which the object keeps nowhere.
    */
   async operate(session: SessionId, call: OperationCall): Promise<Result<OperationReceipt>> {
     return this.#committing(async () => this.#engine.operate(session, operationCallOf(call)));
@@ -567,20 +634,20 @@ export function authorityObject(
     registryOf({ buildId, operations, programs }),
   );
   const pages = pagesOf(options.pages ?? [], database);
-  const { deliveryDelayMs, externalPollMs, stores } = options;
+  const { deliveryDelayMs, externalPollMs, onError } = options;
   const setup = {
     buildId,
     database,
     deliveryDelayMs,
     externalPollMs,
     middleware,
+    onError,
     operations,
     pages,
     programs,
     routes,
     sessions,
     shareViews,
-    stores,
   };
   return class extends AuthorityObject {
     constructor(ctx: DurableObjectState, env: AuthorityEnv) {

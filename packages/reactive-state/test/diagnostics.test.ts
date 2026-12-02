@@ -1,15 +1,15 @@
 import { eq } from 'drizzle-orm';
 import { pgTable, text } from 'drizzle-orm/pg-core';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Dependencies } from '../src/authority/dependencies.ts';
 import { Diagnostics, diagnosticsEveryOf } from '../src/authority/diagnostics.ts';
-import type { ExternalStore } from '../src/authority/external.ts';
 import { Engine } from '../src/authority/index.ts';
 import { type ComponentProgram, PROTOCOL_VERSION } from '../src/program.ts';
 import { tableReads } from '../src/server/context.ts';
-import { database, table, text as textField } from '../src/server/schema.ts';
 import { engineOf, openedWith } from './support/drizzle.ts';
+import { logStore } from './support/follow-store.ts';
+import { itemsReadThrough } from './support/followed-items.ts';
 
 const tasks = pgTable('tasks', { id: text().primaryKey(), title: text() });
 const schema = { tasks };
@@ -88,16 +88,10 @@ describe('what the authority counts of what it follows', { timeout: 20_000 }, ()
   });
 
   it('counts the reads of a render every visitor shares', async () => {
-    const items = table({ name: textField() }, { external: 'remote' });
-    const store: ExternalStore = {
-      changes: () => Promise.resolve({ changes: [], epoch: 'e', floor: 0, head: 0 }),
-      count: () => Promise.resolve(0),
-      find: () => Promise.resolve([]),
-      get: () => Promise.resolve(null),
-    };
+    const store = logStore(() => Promise.resolve({ changes: [], epoch: 'e', floor: 0, head: 0 }));
     const engine = new Engine({
       buildId: 'b',
-      database: database({ items }),
+      database: itemsReadThrough(store),
       programs: [SHARED],
       routes: [
         {
@@ -111,7 +105,6 @@ describe('what the authority counts of what it follows', { timeout: 20_000 }, ()
           shared: true,
         },
       ],
-      stores: { remote: store },
     });
     onTestFinished(async () => {
       await engine.close();
@@ -299,25 +292,33 @@ describe('the report of what the authority counts', () => {
     expect(reads).toStrictEqual({ tasks: { keyed: 0, whole: 1 } });
   });
 
-  it('writes no report in a render, of a read by rows its next statement reads whole', async () => {
-    const info = vi.spyOn(console, 'info').mockImplementation(() => {
-      // Asserted below, kept out of the output.
+  describe('a render', () => {
+    let render: Awaited<ReturnType<typeof engineOf>>['render'];
+    let info: ReturnType<typeof reporting>['info'];
+
+    // Database startup and capture installation have their own setup lifecycle.
+    beforeEach(async () => {
+      info = vi.spyOn(console, 'info').mockImplementation(() => {
+        // Asserted below, kept out of the output.
+      });
+      const setup = await openedWith(schema, DDL);
+      ({ render } = await engineOf(
+        setup,
+        async (_props, $) => {
+          await setup.orm.select().from(tasks).where(eq(tasks.id, 't1'));
+          await setup.orm.select().from(tasks);
+          return $.h('p', null, 'read');
+        },
+        {},
+        { diagnosticsEveryMs: 60_000 },
+      ));
     });
-    const setup = await openedWith(schema, DDL);
-    const { render } = await engineOf(
-      setup,
-      async (_props, $) => {
-        await setup.orm.select().from(tasks).where(eq(tasks.id, 't1'));
-        await setup.orm.select().from(tasks);
-        return $.h('p', null, 'read');
-      },
-      {},
-      { diagnosticsEveryMs: 60_000 },
-    );
 
-    await render();
+    it('writes no report in a render, of a read by rows its next statement reads whole', async () => {
+      await render();
 
-    expect(info).toHaveBeenCalledTimes(1);
-    expect(info.mock.lastCall?.[0]).toContain('"keyed":1,"whole":1');
+      expect(info).toHaveBeenCalledTimes(1);
+      expect(info.mock.lastCall?.[0]).toContain('"keyed":1,"whole":1');
+    });
   });
 });
