@@ -1,10 +1,11 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { NextConfig } from 'next';
 
+import { isGeneratedFile } from '../compiler/app-route.ts';
 import { type CacheLifeConfig, cacheLifeProfiles } from '../compiler/cache-life.ts';
 import { prefetchOf } from '../compiler/emit-host.ts';
 import { ReactiveCompileError } from '../compiler/errors.ts';
@@ -304,7 +305,7 @@ function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): 
   if (
     loader.share === 'off' ||
     buildsUseCache(nextConfig) ||
-    !existsSync(cached) ||
+    !isGeneratedFile(cached) ||
     throughOwnAdapter(nextConfig, loader.root)
   )
     return;
