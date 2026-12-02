@@ -260,7 +260,7 @@ export function framedNativeConstructor(node: Expression, names: ReadonlySet<str
   return false;
 }
 
-/** Only a whole const declaration proves a stable primitive or constructor alias. */
+/** A plain const statement keeps the original value. Binding patterns select parts or copies. */
 export function constantInitializer(name: Identifier): Expression | undefined {
   const declared = frameDeclarationOf(name);
   if (declared === undefined || !isVariableDeclaration(declared) || !isIdentifier(declared.name))

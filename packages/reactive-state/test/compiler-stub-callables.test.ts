@@ -132,6 +132,12 @@ const REFUSALS = [
     reason: 'written receiver',
     source: 'export const choose:{(this:{id:string},value:string):string}=undefined as never;',
   },
+  {
+    id: 'operation-requiring-an-object-receiver',
+    reason: 'written receiver',
+    source:
+      'export async function save(this: { id: string }, label: string) { return this.id + label; }',
+  },
 ];
 
 const SOURCE = `
@@ -301,6 +307,42 @@ describe('written operation overloads and generic calls', () => {
     const module = namedModule(parsed.sourceFile, 'actions/callables.ts');
 
     expect(() => operationCallables(module)).toThrow(reason);
+  });
+
+  it.each([
+    {
+      form: 'declaration',
+      source: 'export async function save(this: void, label: string) { return label; }',
+    },
+    {
+      form: 'generic callable',
+      source:
+        'export const save: { <T extends string>(this: (void), label: T): T } = label => label;',
+    },
+  ])('transports only positional arguments for a receiver-free $form', async ({ source }) => {
+    using parsed = parseModule(api, 'actions/save.ts', source);
+    const module = namedModule(parsed.sourceFile, 'actions/save.ts');
+    const stub = emitStub(
+      {
+        id: 'actions/save',
+        fileName: 'actions/save.ts',
+        specifierFrom: () => "'./source'",
+        exports: operationExports(module),
+        callables: operationCallables(module),
+      },
+      'actions/save.ts',
+      'b_BUILD',
+    );
+    const calls = `
+      const { save } = operations;
+      const label: string = await save('draft');
+      void label;
+      // @ts-expect-error the erased receiver is not a transport argument
+      await save(undefined, 'draft');
+    `;
+
+    expect(stub).toContain('operate("actions/save", "save", args, "b_BUILD")');
+    await expect(checked(source, stub, calls)).resolves.toBeUndefined();
   });
 
   it('keeps each overload and generic correlation while synchronous results become promises', async () => {

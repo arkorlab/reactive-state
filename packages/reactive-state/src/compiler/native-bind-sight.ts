@@ -31,6 +31,7 @@ import { keptConstant } from './decode-reads.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedKeyNames } from './framed-keys.ts';
 import { chainWritten, written } from './member-writes.ts';
+import { hasSeparateRuntimeExport } from './native-prototype-globals.ts';
 import { readsBinding } from './scope.ts';
 import { isScript } from './typescript.ts';
 import { declaringOf } from './write-declarations.ts';
@@ -122,8 +123,8 @@ export function prepareNativeBind(
 ): void {
   const sources: SourceFile[] = [];
   for (const file of files) if (isScript(file)) sources.push(parse(file));
-  const closed = sources.every((source) => !opens(source));
-  for (const source of sources) SIGHT.set(source, closed && SIGHT.get(source) !== false);
+  const closed = sources.every((source) => SIGHT.get(source) !== false && !opens(source));
+  for (const source of sources) SIGHT.set(source, closed);
 }
 
 /** Whether the module of `node` stands in a program read whole that keeps `bind` native. */
@@ -270,7 +271,7 @@ function copied(member: Node): boolean {
  */
 function aliasCopied(declaration: VariableDeclaration): boolean {
   const { name } = declaration;
-  if (!isIdentifier(name)) return false;
+  if (!isIdentifier(name) || hasSeparateRuntimeExport(declaration)) return false;
   let escaped = false;
   const visit = (node: Node): void => {
     if (escaped || isErased(node)) return;

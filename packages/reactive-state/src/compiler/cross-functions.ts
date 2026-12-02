@@ -53,13 +53,17 @@ import {
   type Imported,
   type Keys,
   memberName,
+  readsGlobal,
 } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
 
 /** Operators whose source value may be either operand. */
 const EITHER: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandEqualsToken,
   SyntaxKind.AmpersandAmpersandToken,
+  SyntaxKind.BarBarEqualsToken,
   SyntaxKind.BarBarToken,
+  SyntaxKind.QuestionQuestionEqualsToken,
   SyntaxKind.QuestionQuestionToken,
 ]);
 
@@ -120,14 +124,13 @@ function valuesOf(value: Node, selection: Selection): readonly Selected[] {
     : selectedMembers(value, selection);
 }
 
-/** A comma selects only its right value; logical operators retain either possible source value. */
+/** Comma and plain assignment select their right value. Logical operators may answer either value. */
 function binaryValues(value: BinaryExpression, selection: Selection): readonly Selected[] {
-  if (value.operatorToken.kind === SyntaxKind.CommaToken) {
+  const { kind } = value.operatorToken;
+  if (kind === SyntaxKind.CommaToken || kind === SyntaxKind.EqualsToken) {
     return [selected(value.right, selection)];
   }
-  return EITHER.has(value.operatorToken.kind)
-    ? [value.left, value.right].map((each) => selected(each, selection))
-    : [];
+  return EITHER.has(kind) ? [value.left, value.right].map((each) => selected(each, selection)) : [];
 }
 
 type ClassSourceMember =
@@ -400,18 +403,9 @@ function calleeOf(node: Node): Node | undefined {
   return isTaggedTemplateExpression(answer) ? answer.tag : undefined;
 }
 
-/**
- * Whether a name is the platform's: one of its globals that the code declares nowhere, or declares as
- * a stand-in of its own (`const Promise = { … }`, a class), which the readers follow by its source.
- * A parameter, or a variable that holds what a call answers, is the application's.
- */
+/** A platform name has its original global binding in the code that reads it. */
 function platformName(name: Identifier): boolean {
-  if (!BUILT_INS.has(name.text) && !PLATFORM_ALIKE.has(name.text)) return false;
-  const variable = declaringOf(name)?.variable;
-  return (
-    variable === undefined ||
-    (variable.initializer !== undefined && calleeOf(unwrapped(variable.initializer)) === undefined)
-  );
+  return (BUILT_INS.has(name.text) || PLATFORM_ALIKE.has(name.text)) && readsGlobal(name);
 }
 
 /** What a callee is read off or called of next, from the end of its chain toward where it starts. */
