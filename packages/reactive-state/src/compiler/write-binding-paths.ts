@@ -33,8 +33,13 @@ interface Taken {
 /**
  * Where `name`, of the pattern `binding`, comes from: the key of each pattern it is taken apart in,
  * down to it — a member's name, an element's place, none of a rest — and each default along them.
+ * An exact reader can keep an unknown key when the pattern further destructures a rest value.
  */
-export function takenApart(binding: BindingName, name: string): Taken {
+export function takenApart(
+  binding: BindingName,
+  name: string,
+  rest: 'omit' | 'unknown' = 'omit',
+): Taken {
   const keys: (string | undefined)[] = [];
   const defaults: { readonly value: Expression; readonly depth: number }[] = [];
   let pattern: BindingName = binding;
@@ -53,6 +58,8 @@ export function takenApart(binding: BindingName, name: string): Taken {
     }
     if (element.dotDotDotToken === undefined) {
       keys.push(isObjectBindingPattern(pattern) ? bindingMemberName(element) : String(place));
+    } else if (rest === 'unknown' && !isIdentifier(element.name)) {
+      keys.push(undefined);
     }
     if (element.initializer !== undefined) {
       defaults.push({ depth: keys.length, value: element.initializer });

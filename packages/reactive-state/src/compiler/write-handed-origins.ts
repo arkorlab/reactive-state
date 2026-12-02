@@ -12,7 +12,6 @@ import {
   isElementAccessExpression,
   isForInStatement,
   isForOfStatement,
-  isFunctionDeclaration,
   isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
@@ -20,11 +19,11 @@ import {
   isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
-  isReturnStatement,
   isShorthandPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
   isSpreadElement,
+  isTaggedTemplateExpression,
   isVariableDeclaration,
   isYieldExpression,
   type NewExpression,
@@ -32,6 +31,7 @@ import {
   type ObjectLiteralExpression,
   type ParameterDeclaration,
   SyntaxKind,
+  type TaggedTemplateExpression,
   type VariableDeclaration,
 } from 'typescript/ast';
 
@@ -39,11 +39,6 @@ import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
-import {
-  framedQuietData,
-  framedQuietInputs,
-  framedQuietPrimitive,
-} from './framed-native-evaluation.ts';
 import { metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import {
@@ -63,11 +58,18 @@ import {
   type ConstructorInputs,
   writtenInputs,
 } from './write-constructor-inputs.ts';
-import { assignedTo, declaringOf } from './write-declarations.ts';
-import { type Callees, type Invocation, invocationsOf } from './write-handed-formals.ts';
+import { assignedTo } from './write-declarations.ts';
+import {
+  type Callees,
+  type Invocation,
+  invocationsOf,
+  type Resolved,
+  taggedInvocation,
+} from './write-handed-formals.ts';
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { membersGiven } from './write-members.ts';
+import { callsSelf, freshRecursiveAnswers } from './write-recursive-answers.ts';
 
 /**
  * Whether what a write through a name lands in may be what a formal holds (`write-handed-climb.ts`),
@@ -112,13 +114,6 @@ const EITHER: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.QuestionQuestionEqualsToken,
   SyntaxKind.QuestionQuestionToken,
 ]);
-
-/** The same source function can return a fresh shell whose members still carry an input. */
-const FRESH_RECURSION = {
-  shallow: new WeakMap<Node, boolean>(),
-  deep: new WeakMap<Node, boolean>(),
-};
-const NO_NATIVE: ReadonlySet<string> = new Set();
 
 /** Sources read together, in the receiver and parameter scope of a field's initializer if any. */
 interface ScopedSources {
@@ -226,6 +221,7 @@ function stepOf(at: Expression, deep: boolean, field: Node | undefined, trace: T
   if (isPropertyAccessExpression(at) || isElementAccessExpression(at))
     return onTo([{ node: at.expression, deep: true }]);
   if (isCallExpression(at) || isNewExpression(at)) return callStep(at, deep, trace);
+  if (isTaggedTemplateExpression(at)) return tagStep(at, deep, trace);
   return composedStep(at, deep, trace);
 }
 
@@ -352,17 +348,46 @@ function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Tr
   if (path !== undefined) return nativeHands(call, path, deep) ? onTo(handedSources(call)) : NONE;
   const construction = deep && isNewExpression(call) ? invocationsOf(call, callees)[0] : undefined;
   if (construction !== undefined) addConstructedFields(call, construction, trace);
-  const handed = onTo(handedSources(call, construction));
-  const { functions, unread } = construction?.resolved ?? callees.functionsOf(call.expression, []);
-  if (unread && construction === undefined) return handed;
-  let hands = construction !== undefined;
+  const resolved = construction?.resolved ?? callees.functionsOf(call.expression, []);
+  return callAnswerStep(
+    call,
+    {
+      ...resolved,
+      unread: resolved.unread || construction !== undefined,
+      handed: handedSources(call, construction),
+    },
+    deep,
+    trace,
+  );
+}
+
+/** A written answer and unread callees may each contribute an origin at the same call. */
+function callAnswerStep(
+  call: Node,
+  { functions, unread, handed }: Resolved & { readonly handed: readonly Source[] },
+  deep: boolean,
+  trace: Trace,
+): Step {
+  let hands = unread;
   for (const fn of functions) {
     const self = fn === trace.answer && isCallExpression(call) && callsSelf(call, fn);
     const reached = answered(fn, deep, trace, self);
     if (reached === 'formal') return FORMAL;
     hands ||= reached === 'own';
   }
-  return hands ? handed : NONE;
+  return hands ? onTo(handed) : NONE;
+}
+
+/** A tag receives the template strings, its substitutions and a member tag's receiver. */
+function tagStep(tag: TaggedTemplateExpression, deep: boolean, trace: Trace): Step {
+  const { callees } = trace.proof;
+  const path = callees.nativePathOf(tag.tag);
+  if (path !== undefined && (path === 'String.raw' || freshNative(path))) return NONE;
+  const invocation = taggedInvocation(tag, callees);
+  const handed = handedSources(tag, invocation);
+  return path === undefined
+    ? callAnswerStep(tag, { ...invocation.resolved, handed }, deep, trace)
+    : onTo(handed);
 }
 
 /** A `super` site supplies its written arguments within the derived constructor's scope. */
@@ -488,13 +513,15 @@ function addFieldSources(
 
 /** What a call hands what it runs: the callee's receiver and its arguments, each with what it holds. */
 function handedSources(
-  call: CallExpression | NewExpression,
-  construction?: Invocation,
+  call: CallExpression | NewExpression | TaggedTemplateExpression,
+  invocation?: Invocation,
 ): readonly Source[] {
-  const callee = unwrapped(call.expression);
+  const tagged = isTaggedTemplateExpression(call);
+  const callee = unwrapped(tagged ? call.tag : call.expression);
   const member = isPropertyAccessExpression(callee) || isElementAccessExpression(callee);
   const receiver = member ? [callee.expression] : [];
-  const given = construction?.actuals.map(({ value }) => value) ?? call.arguments ?? [];
+  const given =
+    invocation?.actuals.map(({ value }) => value) ?? (tagged ? [] : (call.arguments ?? []));
   return [...receiver, ...given].map((each) => elementSource(each));
 }
 
@@ -504,77 +531,6 @@ function handedSources(
  */
 function nativeHands(call: CallExpression | NewExpression, path: string, deep: boolean): boolean {
   return isNewExpression(call) ? deep || path === 'Proxy' : !freshNative(path);
-}
-
-/** A direct lexical call of the same function, with no receiver or optional access. */
-function callsSelf(call: CallExpression, fn: Node): boolean {
-  const callee = unwrapped(call.expression);
-  return (
-    call.questionDotToken === undefined && isIdentifier(callee) && declaringOf(callee)?.own === fn
-  );
-}
-
-/** Only an unchanged source function with a single return and no setup can prove fresh recursion. */
-function fixedRecursiveAnswer(fn: Node): Expression | undefined {
-  if (!isFunctionDeclaration(fn) || fn.name === undefined || fn.asteriskToken !== undefined)
-    return undefined;
-  if (fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true) return undefined;
-  if (
-    fn.parameters.some(({ name, initializer }) => !isIdentifier(name) || initializer !== undefined)
-  )
-    return undefined;
-  const statements = fn.body?.statements;
-  const first = statements?.[0];
-  return first !== undefined &&
-    statements?.length === 1 &&
-    isReturnStatement(first) &&
-    assignedTo(fn).length === 0
-    ? first.expression
-    : undefined;
-}
-
-/** A condition or argument with no application evaluation on the way to the recursive return. */
-function quietRecursiveOperand(expression: Expression): boolean {
-  const at = unwrapped(expression);
-  return isIdentifier(at) || framedQuietData(at);
-}
-
-/** Each possible terminal answer is fresh or primitive, even when recurrence forwards more inputs. */
-function freshAnswerArms(fn: Node, start: Expression, deep: boolean): boolean {
-  const pending = [start];
-  let terminal = false;
-  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    const at = unwrapped(each);
-    if (isConditionalExpression(at)) {
-      if (!quietRecursiveOperand(at.condition)) return false;
-      pending.push(at.whenTrue, at.whenFalse);
-    } else if (isCallExpression(at)) {
-      if (!callsSelf(at, fn) || !at.arguments.every((argument) => quietRecursiveOperand(argument)))
-        return false;
-    } else {
-      if (!freshTerminal(at, deep)) return false;
-      terminal = true;
-    }
-  }
-  return terminal;
-}
-
-/** A shallow literal shell may hold inputs, but a deep proof needs closed literal data. */
-function freshTerminal(value: Expression, deep: boolean): boolean {
-  if (isObjectLiteralExpression(value) || isArrayLiteralExpression(value))
-    return deep ? framedQuietData(value) : framedQuietInputs([value], NO_NATIVE);
-  return framedQuietPrimitive(value);
-}
-
-/** Read the fixed recursive result once in each mode, including a failed proof. */
-function freshRecursiveAnswers(fn: Node, deep: boolean): boolean {
-  const cache = deep ? FRESH_RECURSION.deep : FRESH_RECURSION.shallow;
-  const cached = cache.get(fn);
-  if (cached !== undefined) return cached;
-  const answer = fixedRecursiveAnswer(fn);
-  const fresh = answer !== undefined && freshAnswerArms(fn, answer, deep);
-  cache.set(fn, fresh);
-  return fresh;
 }
 
 /** What `fn`'s answers — `deep`, what they hold — reach. */

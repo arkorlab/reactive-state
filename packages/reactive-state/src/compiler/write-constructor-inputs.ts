@@ -76,7 +76,7 @@ export function constructorDefaultOrigins(
   const byName = DEFAULT_ORIGINS.get(parameter) ?? new Map<string, readonly DefaultOrigin[]>();
   const cached = byName.get(name);
   if (cached !== undefined) return cached;
-  const { defaults, keys } = takenApart(parameter.name, name);
+  const { defaults, keys } = takenApart(parameter.name, name, 'unknown');
   const candidates =
     parameter.initializer === undefined
       ? defaults

@@ -20,7 +20,7 @@ import { unwrapped } from './bounded.ts';
 import { functionNodes } from './cross-functions.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { constantInitializer } from './framed-sources.ts';
-import { definedArgument } from './input-bindings.ts';
+import { definedArgument, type MetadataSource } from './input-bindings.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { branchArms } from './write-branch-arms.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
@@ -39,12 +39,13 @@ export interface CollectionHelper {
 const HELPERS = new WeakMap<CallExpression, readonly CollectionHelper[]>();
 const HELPER_FRAMES = new WeakSet<CallFrame>();
 const PARAMETER_SLOTS = new WeakMap<ParameterDeclaration, number>();
-const NO_BINDINGS: ReadonlyMap<ParameterDeclaration, Expression | undefined> = new Map();
 
 interface HelperArguments {
   readonly fixed: readonly Expression[];
   readonly unknown: boolean;
   readonly possible: Map<number, readonly Expression[]>;
+  /** The default proof cache shares this weakly keyed call record’s lifetime. */
+  defaultBindings?: MetadataSource['bindings'];
 }
 const HELPER_ARGUMENTS = new WeakMap<CallExpression, HelperArguments>();
 const SPREAD_ELEMENTS = new WeakMap<Expression, readonly Expression[]>();
@@ -210,7 +211,9 @@ function helperFormalValues(
   const supplied = actual === undefined ? possibleArguments(call, info, slot) : [actual];
   const values = supplied.map((value) => ({ value, frames: frame.outer }));
   const { initializer } = formal;
-  if (initializer !== undefined && !definedArgument(actual, NO_BINDINGS))
+  if (initializer === undefined) return values;
+  info.defaultBindings ??= new Map();
+  if (!definedArgument(actual, info.defaultBindings))
     values.push({ value: initializer, frames: frame });
   return values;
 }

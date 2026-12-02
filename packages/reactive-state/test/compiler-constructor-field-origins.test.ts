@@ -31,6 +31,50 @@ describe('a class’s known member keys', () => {
 });
 
 describe('a constructor’s assigned fields', () => {
+  it.each([
+    {
+      statement: '[this.label, this.title] = [original, title]',
+      fields: [
+        ['label', 'original'],
+        ['title', 'title'],
+      ],
+    },
+    {
+      statement:
+        '({ outer: [this.label], other: ignored } = { outer: [original], other: separate })',
+      fields: [['label', 'original']],
+    },
+    {
+      statement: '[this.label = fallback] = []',
+      fields: [['label', 'fallback']],
+    },
+    {
+      statement: '[this.label = fallback] = [123]',
+      fields: [['label', '123']],
+    },
+    {
+      statement: '({ [name]: this.label } = payload)',
+      fields: [['label', 'payload']],
+    },
+    {
+      statement: '({ listed: ignored, ...this.label } = payload)',
+      fields: [['label', 'payload']],
+    },
+    {
+      statement: 'this.label = original',
+      fields: [['label', 'original']],
+    },
+  ])('keeps fields from $statement', ({ statement, fields }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'class.ts', `class Shape { constructor() { ${statement}; } }`);
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(
+      instanceFields(node)?.map(({ keys, value }) => [keys[0], value.getText()]),
+    ).toStrictEqual(fields);
+  });
+
   it('records fields before parameter properties and constructor writes', () => {
     using api = openTypeScript();
     using parsed = parseModule(

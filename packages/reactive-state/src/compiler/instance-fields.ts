@@ -1,5 +1,6 @@
 import {
   type ArrowFunction,
+  type BinaryExpression,
   type Block,
   type CallExpression,
   type ClassLikeDeclaration,
@@ -8,6 +9,7 @@ import {
   type FunctionDeclaration,
   type FunctionExpression,
   isArrowFunction,
+  isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
   isClassDeclaration,
@@ -33,10 +35,12 @@ import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
+import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { unselectedBranch } from './framed-branches.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
+import { patternMemberWrites } from './framed-pattern-members.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
 import { memberName } from './write-member-names.ts';
@@ -262,14 +266,28 @@ function writtenFields(root: Node, owner?: ConstructorLike): readonly InstanceFi
   const fields: InstanceField[] = [];
   const context = owner === undefined ? {} : { owner };
   ownNodes(root, (node) => {
-    if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind)) {
-      const keys = thisFields(node.left);
-      if (keys !== undefined) fields.push({ ...context, keys, value: node.right });
-    }
+    if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind))
+      for (const field of assignedFields(node)) fields.push({ ...context, ...field });
     if (isCallExpression(node))
       for (const value of copiedFieldValues(node)) fields.push({ ...context, keys: [], value });
   });
   return fields;
+}
+
+/** A pattern selects each written field, with the source retained whole where the path is opaque. */
+function assignedFields(node: BinaryExpression): readonly InstanceField[] {
+  const left = unwrapped(node.left);
+  if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left)) {
+    return patternMemberWrites(node)
+      .toSorted((first, second) => first.member.pos - second.member.pos)
+      .flatMap(({ member, values }) => {
+        const keys = thisFields(member);
+        if (keys === undefined) return [];
+        return [...new Set(values.map(({ value }) => value))].map((value) => ({ keys, value }));
+      });
+  }
+  const keys = thisFields(left);
+  return keys === undefined || assignmentPatternDefault(node) ? [] : [{ keys, value: node.right }];
 }
 
 /** The expressions supplying sources to `Object.assign(this, …)`, including spread inputs. */

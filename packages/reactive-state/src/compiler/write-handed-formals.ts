@@ -470,7 +470,7 @@ function substitution(value: Expression, index: number): Actual {
 }
 
 /** What a tag runs: given the strings first, then each substitution in turn. */
-function taggedInvocation(node: TaggedTemplateExpression, callees: Callees): Invocation {
+export function taggedInvocation(node: TaggedTemplateExpression, callees: Callees): Invocation {
   const spans = isTemplateExpression(node.template) ? node.template.templateSpans : [];
   const actuals = spans.map((span, at) => substitution(span.expression, at + 1));
   return { callee: node.tag, resolved: callees.functionsOf(node.tag, []), actuals };

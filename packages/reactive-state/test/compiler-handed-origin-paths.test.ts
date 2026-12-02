@@ -36,6 +36,18 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { constructor() { [this.item] = [original]; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { ({ label: this.item, unused: ignored } = { label: {}, unused: original }); } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { [this.item = original] = [{}]; } } return new Box().item;',
+      expected: false,
+    },
+    {
       body: 'class Box { constructor(value = {}) { value.label = original; this.value = value; } } return new Box().value;',
       expected: true,
     },
@@ -94,6 +106,30 @@ describe('origins retained through multiple call contexts', () => {
     {
       body: 'class Box { constructor([item] = [{}, original]) { this.item = item; } } return new Box().item;',
       expected: false,
+    },
+    {
+      body: 'class Box { constructor([first, ...[item]] = [{}, original]) { this.item = item; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor({ items: [first, second, ...[item]] = [{}, {}, original] } = {}) { this.item = item; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor([first, ...[item]] = [{}, {}]) { this.item = item; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor({ rows: [first, ...items] } = { rows: [{}, {}], unused: original }) { this.items = items; } } return new Box().items;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor([first, ...[{ item } = { item: {}, unused: original }]] = [{}]) { this.item = item; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor([first, ...[item]] = [{}, ...[original]]) { this.item = item; } } return new Box().item;',
+      expected: true,
     },
     {
       body: 'class Box { constructor({ first, second } = { first: original, second: {} }) { this.first = first; this.second = second; } } return new Box().first;',
@@ -543,5 +579,44 @@ describe('callable alternatives of object entries', () => {
     expect(methods.get('run')).toHaveLength(available);
     expect(unknownMethod(methods, 'run')).toBe(unread);
     expect(unknownMethod(methods, 'other')).toBe(false);
+  });
+});
+
+describe('origins returned by a template tag', () => {
+  it.each([
+    {
+      body: `function identity(_strings, value) { return value; } return identity\`\${original}\`;`,
+      expected: true,
+    },
+    { body: 'function captured() { return original; } return captured`draft`;', expected: true },
+    { body: `function local() { return {}; } return local\`\${original}\`;`, expected: false },
+    { body: `return fallback\`\${original}\`;`, expected: true },
+    { body: 'return original.read`draft`;', expected: true },
+    { body: `return String.raw\`\${original}\`;`, expected: false },
+    {
+      body: `function holder(_strings, value) { return { item: value }; } return holder\`\${original}\`.item;`,
+      expected: true,
+    },
+  ])('traces $body', ({ body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'tag.ts',
+      `export function outer(original, fallback) { ${body} }`,
+    );
+    const [outer] = parsed.sourceFile.statements;
+    assert(outer !== undefined && isFunctionDeclaration(outer));
+    const [answer] = answersOf(outer);
+    assert(answer !== undefined);
+    const callees: Callees = {
+      ...CALLEES,
+      functionsOf(callee, keys) {
+        const functions = functionNodes(callee, keys);
+        return { functions, unread: functions.length === 0 };
+      },
+      nativePathOf: (callee) => (callee.getText() === 'String.raw' ? 'String.raw' : undefined),
+    };
+
+    expect(formalBehind(answer, false, callees)).toBe(expected);
   });
 });
