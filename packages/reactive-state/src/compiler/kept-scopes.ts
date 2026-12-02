@@ -96,8 +96,8 @@ export function isFunctionCode(node: Node): boolean {
   );
 }
 
-/** Whether `child` belongs to deferred code rather than the field's class-definition expressions. */
-export function isCodeAt(node: Node, child: Node): boolean {
+/** Whether this function or field can hold the binding used in `child`. */
+function holdsBindingAt(node: Node, child: Node): boolean {
   return (
     isFunctionCode(node) &&
     (!isPropertyDeclaration(node) || (Object.is(node.initializer, child) && !startupField(node)))
@@ -209,7 +209,7 @@ function nameOf(fn: Node): Identifier | undefined {
 function holderOf(name: Identifier): Node {
   let child: Node = name;
   let at: Node = name.parent;
-  while (!isSourceFile(at) && !(isCodeAt(at, child) && declares(at, name))) {
+  while (!isSourceFile(at) && !(holdsBindingAt(at, child) && declares(at, name))) {
     child = at;
     at = at.parent;
   }
