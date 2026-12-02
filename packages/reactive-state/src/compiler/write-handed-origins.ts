@@ -37,7 +37,7 @@ import { ownsThis } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { answersOf } from './kept-code.ts';
 import { assignedTo } from './write-declarations.ts';
-import type { Callees } from './write-handed-formals.ts';
+import { type Callees, invocationsOf } from './write-handed-formals.ts';
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { membersGiven } from './write-members.ts';
@@ -208,18 +208,19 @@ function operandSources(at: BinaryExpression, deep: boolean): readonly Source[] 
  * What a call answers may be: what the functions it runs answer, and what it hands them — the
  * callee's receiver and its arguments — where they answer a formal or `this` of their own, or may
  * be code the compile does not read, or one of the language's whose answer is not new. What a
- * construction makes is new, but a `Proxy`, and holds what it is handed. A module's namespace
- * holds none.
+ * construction makes can hold what it is handed. A constructor's answer can replace the new
+ * instance and supply a member of its own. A module's namespace holds none.
  */
 function callStep(call: CallExpression | NewExpression, deep: boolean, callees: Callees): Step {
   if (call.expression.kind === SyntaxKind.ImportKeyword) return NONE;
   const handed = onTo(handedSources(call));
   const path = callees.nativePathOf(call.expression);
   if (path !== undefined) return nativeHands(call, path, deep) ? handed : NONE;
-  if (deep && isNewExpression(call)) return handed;
-  const { functions, unread } = callees.functionsOf(call.expression, []);
-  if (unread) return handed;
-  let hands = false;
+  const construction = deep && isNewExpression(call);
+  const made = construction ? invocationsOf(call, callees)[0]?.resolved : undefined;
+  const { functions, unread } = made ?? callees.functionsOf(call.expression, []);
+  if (unread && !construction) return handed;
+  let hands = construction;
   for (const fn of functions) {
     const reached = answered(fn, deep, callees);
     if (reached === 'formal') return FORMAL;

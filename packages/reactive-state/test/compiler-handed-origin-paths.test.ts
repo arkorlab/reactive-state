@@ -1,5 +1,8 @@
 import {
+  type Expression,
+  isClassDeclaration,
   isFunctionDeclaration,
+  isIdentifier,
   isObjectLiteralExpression,
   isVariableStatement,
 } from 'typescript/ast';
@@ -10,13 +13,19 @@ import { objectMethods } from '../src/compiler/held-object-methods.ts';
 import { answersOf } from '../src/compiler/kept-code.ts';
 import { unknownMethod } from '../src/compiler/method-uncertainty.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { declaringOf } from '../src/compiler/write-declarations.ts';
 import type { Callees } from '../src/compiler/write-handed-formals.ts';
 import { formalBehind } from '../src/compiler/write-handed-origins.ts';
 
+function classesOf(callee: Expression) {
+  const declaration = isIdentifier(callee) ? declaringOf(callee)?.own : undefined;
+  return declaration !== undefined && isClassDeclaration(declaration) ? [declaration] : [];
+}
+
 const CALLEES: Callees = {
   functionsOf: (callee, keys) => ({ functions: functionNodes(callee, keys), unread: false }),
-  classesOf: () => [],
-  classesAlone: () => false,
+  classesOf,
+  classesAlone: (callee) => classesOf(callee).length > 0,
   replacedOn: () => false,
   nativeShadowed: () => false,
   givenOn: vi.fn<Callees['givenOn']>(),
@@ -26,6 +35,22 @@ const CALLEES: Callees = {
 
 describe('origins retained through multiple call contexts', () => {
   it.each([
+    {
+      body: 'function Box() { return original; } return new Box().label;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { return { label: original }; } } return new Box().label;',
+      expected: true,
+    },
+    {
+      body: 'function Box(value) { this.label = value; } return new Box(original).label;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { return { label: { text: "local" } }; } } return new Box().label;',
+      expected: false,
+    },
     {
       body: 'function Box() { return original; } const box = new Box(); return flag ? box : box.label;',
       expected: true,

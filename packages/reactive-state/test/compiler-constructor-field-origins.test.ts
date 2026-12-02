@@ -10,7 +10,7 @@ import {
 import { assert, describe, expect, it } from 'vitest';
 
 import { memberEntries } from '../src/compiler/class-member-entries.ts';
-import { factoryAnswerSources } from '../src/compiler/factory-answer-sources.ts';
+import { factoryAnswerSources, factorySelections } from '../src/compiler/factory-answer-sources.ts';
 import { constructorOf, copiedOntoThis, instanceFields } from '../src/compiler/instance-fields.ts';
 import { looseThis } from '../src/compiler/instance-this-reads.ts';
 import { answersOf } from '../src/compiler/kept-code.ts';
@@ -97,6 +97,28 @@ describe('a constructor’s assigned fields', () => {
       "{ title: 'card' }",
       "'expression'",
       "'after'",
+    ]);
+  });
+
+  it.each([
+    {
+      statement: "this.label = (() => { this.label = 'draft'; return 'published'; })();",
+      outer: "(() => { this.label = 'draft'; return 'published'; })()",
+    },
+    {
+      statement: "Object.assign(this, (this.label = 'draft', { label: 'published' }));",
+      outer: "(this.label = 'draft', { label: 'published' })",
+    },
+    { statement: "this[(this.label = 'draft', 'label')] = 'published';", outer: "'published'" },
+  ])('keeps an outer write after its operands in $statement', ({ statement, outer }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'fields.js', `class Card { constructor() { ${statement} } }`);
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual([
+      "'draft'",
+      outer,
     ]);
   });
 
@@ -257,5 +279,40 @@ describe('a forwarded factory argument awaited after a selected member', () => {
     );
 
     expect([...awaits]).toStrictEqual([false]);
+  });
+});
+
+describe('factory selection through a fallback', () => {
+  it.each([
+    { value: 'cached(useCache) || requested()', keys: [], awaitedAt: [] },
+    {
+      value: 'await (cached(useCache) ?? requested()).title',
+      keys: ['title'],
+      awaitedAt: [1],
+    },
+  ])('keeps both source calls in $value', ({ value, keys, awaitedAt }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'factory.ts',
+      [
+        'function cached(useCache: boolean) { return useCache ? { title: Promise.resolve("draft") } : undefined; }',
+        'function requested() { return { title: Promise.resolve("published") }; }',
+        `async function read(useCache: boolean) { return ${value}; }`,
+      ].join('\n'),
+    );
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(read !== undefined && isFunctionDeclaration(read));
+    const [answer] = answersOf(read);
+    assert(answer !== undefined);
+
+    expect(
+      factorySelections(answer)
+        .map(({ of, keys: path, awaitedAt: offsets }) => ({ call: of.getText(), path, offsets }))
+        .toSorted((left, right) => left.call.localeCompare(right.call)),
+    ).toStrictEqual([
+      { call: 'cached(useCache)', path: keys, offsets: awaitedAt },
+      { call: 'requested()', path: keys, offsets: awaitedAt },
+    ]);
   });
 });

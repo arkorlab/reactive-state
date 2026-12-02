@@ -8,6 +8,7 @@ import {
   type PropertyDeclaration,
   type SetAccessorDeclaration,
   type Node,
+  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   isArrayLiteralExpression,
   isArrowFunction,
@@ -92,7 +93,7 @@ function selected(value: Node, selection: Selection, prefix: Keys = [], consumed
 }
 
 /** Possible lexical source values of a function alias; ordinary call results remain opaque. */
-function valuesOf(value: Node, selection: Selection): readonly Selected[] {
+function valuesOf(value: Node, selection: Selection, complete: boolean): readonly Selected[] {
   if (isIdentifier(value)) {
     const declared = declaringOf(value);
     if (declared?.own !== undefined) {
@@ -122,7 +123,7 @@ function valuesOf(value: Node, selection: Selection): readonly Selected[] {
     return selectedClassMembers(value, selection);
   return isTypeAssertion(value)
     ? [selected(value.expression, selection)]
-    : selectedMembers(value, selection);
+    : selectedMembers(value, selection, complete);
 }
 
 /** Comma and plain assignment select their right value. Logical operators may answer either value. */
@@ -244,25 +245,44 @@ function selectedClassMembers(
   return [...statics, ...prototype];
 }
 
+/** A definite own property leaves only its definition and possible later overwrites. */
+function writtenOwnEntries(
+  value: ObjectLiteralExpression,
+  key: string,
+): readonly ObjectLiteralElementLike[] {
+  const last = value.properties.findLastIndex((member) => {
+    return (
+      !isSpreadAssignment(member) && !isPrototypeEntry(member) && memberName(member.name) === key
+    );
+  });
+  return last > 0 ? value.properties.slice(last) : value.properties;
+}
+
 /** Literal own entries keep copied sources' prototypes outside that one member selection. */
 function ownObjectMembers(
   value: ObjectLiteralExpression,
   selection: Selection,
+  complete: boolean,
 ): readonly Selected[] {
   const [key] = selection.keys;
-  return value.properties.flatMap((member): readonly Selected[] => {
+  const properties =
+    complete && key !== undefined ? writtenOwnEntries(value, key) : value.properties;
+  return properties.flatMap((member): readonly Selected[] => {
     if (isSpreadAssignment(member)) {
       const copied = [...new Set([...(selection.copied ?? []), 0])].toSorted(
         (left, right) => left - right,
       );
       return [selected(member.expression, { ...selection, copied })];
     }
-    if (isPrototypeEntry(member) && selection.copied?.includes(0) === true) return [];
+    if (isPrototypeEntry(member) && (complete || selection.copied?.includes(0) === true)) return [];
     const named = memberName(member.name);
     if (key !== undefined && named !== undefined && named !== key) return [];
     if (isPropertyAssignment(member)) return [selected(member.initializer, selection, [], 1)];
     if (isShorthandPropertyAssignment(member)) return [selected(member.name, selection, [], 1)];
-    return isMethodDeclaration(member) ? [selected(member, selection, [], 1)] : [];
+    const accessor = isGetAccessorDeclaration(member) || isSetAccessorDeclaration(member);
+    return isMethodDeclaration(member) || (complete && accessor)
+      ? [selected(member, selection, [], 1)]
+      : [];
   });
 }
 
@@ -290,11 +310,15 @@ const LENDERS = {
 } as const;
 
 /** Literal members selected by a destructuring pattern or a source method alias. */
-function selectedMembers(value: Node, selection: Selection): readonly Selected[] {
+function selectedMembers(
+  value: Node,
+  selection: Selection,
+  complete: boolean,
+): readonly Selected[] {
   if (!selection.allMembers && selection.keys.length === 0) return [];
   const [key] = selection.keys;
   if (isObjectLiteralExpression(value)) {
-    const own = ownObjectMembers(value, selection);
+    const own = ownObjectMembers(value, selection, complete);
     const shadowed = ownsObjectKey(value, key);
     const prototype = prototypeInitializer(value);
     const lent =
@@ -522,7 +546,7 @@ function collectedSources(initial: Selected, mode: SourceMode): FunctionSources 
     pending.push(...given);
     const fn = wholeCallable(at, keys);
     if (fn === undefined) {
-      const next = valuesOf(at, selection);
+      const next = valuesOf(at, selection, complete);
       opaque ||= unresolvedSource(at, mode, next.length + given.length + imported.length);
       pending.push(...next);
     } else {

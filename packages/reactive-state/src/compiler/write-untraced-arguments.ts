@@ -20,6 +20,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { containedFunctionSources } from './cross-functions.ts';
+import { framedWrittenArray } from './framed-array-factories.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { handedValues } from './generator-yields.ts';
@@ -142,6 +143,17 @@ function indexAlias(
   }
 }
 
+/** Only the first positional argument of a native array fill becomes an element. */
+function collectionMethodInputs(
+  call: CallExpression,
+  receiver: Expression,
+  method: string,
+): readonly Expression[] {
+  if (method === 'fill' && framedWrittenArray(receiver, true) !== undefined)
+    return nativeArgumentAt(call, call.arguments, 0);
+  return call.arguments.map((each) => (isSpreadElement(each) ? each.expression : each));
+}
+
 /** The receiver and the arguments of a mutating collection call. */
 function mutatorCallInputs(call: CallExpression): CollectionWrite | undefined {
   const callee = unwrapped(call.expression);
@@ -151,7 +163,7 @@ function mutatorCallInputs(call: CallExpression): CollectionWrite | undefined {
     return undefined;
   return {
     receiver: callee.expression,
-    values: call.arguments.map((each) => (isSpreadElement(each) ? each.expression : each)),
+    values: collectionMethodInputs(call, callee.expression, method),
   };
 }
 
@@ -236,14 +248,7 @@ function chainedCollectionInputs(call: CallExpression): readonly Expression[] {
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return [];
   const method = frameMemberName(callee);
   if (method !== 'set' && method !== 'add' && method !== 'fill') return [];
-  const [first] = call.arguments;
-  if (method === 'fill' && first !== undefined && isSpreadElement(first))
-    return [callee.expression, ...nativeArgumentAt(call, call.arguments, 0)];
-  const given = method === 'fill' ? call.arguments.slice(0, 1) : call.arguments;
-  return [
-    callee.expression,
-    ...given.map((each) => (isSpreadElement(each) ? each.expression : each)),
-  ];
+  return [callee.expression, ...collectionMethodInputs(call, callee.expression, method)];
 }
 
 /**

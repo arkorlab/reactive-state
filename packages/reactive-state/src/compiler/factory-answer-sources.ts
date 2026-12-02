@@ -43,6 +43,11 @@ interface Selection {
   readonly awaitedAt: readonly number[];
 }
 
+/** An expression and its left operand can start at the same source position. */
+function sourceSpan(node: Node): readonly [string, number, number, number] {
+  return [node.getSourceFile().fileName, node.pos, node.end, node.kind];
+}
+
 /** Previously indexed files retain unresolved factory information for other reader roots. */
 export function unresolvedFactoryIn(source: Node): boolean {
   return unresolvedFiles.has(source);
@@ -82,7 +87,7 @@ export function factorySelections(value: Expression): readonly Selection[] {
       ...selection.awaitedAt,
       ...item.awaitedAt.map((offset) => offset + selection.keys.length),
     ];
-    const key = `${selection.of.getSourceFile().fileName}:${String(selection.of.pos)}:${JSON.stringify(keys)}:${JSON.stringify(awaitedAt)}`;
+    const key = JSON.stringify([sourceSpan(selection.of), keys, awaitedAt]);
     if (seen.has(key)) continue;
     seen.add(key);
     if (isCallExpression(selection.of)) {
@@ -216,8 +221,12 @@ function forwardedInputs(input: Input, parents: readonly Frame[]): readonly Inpu
     const unique = new Map<string, Input>();
     for (const group of [values, projected]) {
       for (const candidate of group) {
-        const at = candidate.value;
-        const key = `${at.getSourceFile().fileName}:${String(at.pos)}:${String(at.end)}:${JSON.stringify(candidate.keys)}:${String(candidate.awaited)}:${JSON.stringify(candidate.awaitedAt)}`;
+        const key = JSON.stringify([
+          sourceSpan(candidate.value),
+          candidate.keys,
+          candidate.awaited,
+          candidate.awaitedAt,
+        ]);
         unique.set(key, candidate);
       }
     }
@@ -289,8 +298,14 @@ export function factoryAnswerSources(first: Query, answers: Answers): readonly N
   while (pending.length > 0 && seen.size < LIMIT.calls) {
     const query = pending.pop();
     if (query === undefined) break;
-    const frames = query.parents?.map(({ call }) => [call.getSourceFile().fileName, call.pos]);
-    const ask = `${query.call.getSourceFile().fileName}:${String(query.call.pos)}:${query.answer.getSourceFile().fileName}:${String(query.answer.pos)}:${JSON.stringify(query.keys)}:${JSON.stringify(frames)}:${String(query.awaited)}:${JSON.stringify(query.awaitedAt)}`;
+    const ask = JSON.stringify([
+      sourceSpan(query.call),
+      sourceSpan(query.answer),
+      query.keys,
+      query.parents?.map(({ call }) => sourceSpan(call)),
+      query.awaited,
+      query.awaitedAt,
+    ]);
     if (seen.has(ask)) continue;
     seen.add(ask);
     collectInputs(query, answers, pending, found);

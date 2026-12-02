@@ -22,6 +22,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
+import { argumentArrayReached } from './framed-array-exposure.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
@@ -166,9 +167,12 @@ function ownIterator(
 
 /**
  * Whole constant aliases, past quiet commas (`framedQuietOperand`), retain a fresh native array
- * identity without guessing arbitrary objects.
+ * identity. A native method lookup also requires that no alias could have exposed the array.
  */
-export function framedWrittenArray(node: Expression): ArrayLiteralExpression | undefined {
+export function framedWrittenArray(
+  node: Expression,
+  unexposed = false,
+): ArrayLiteralExpression | undefined {
   let value = framedQuietOperand(node);
   const seen = new Set<FrameBinding>();
   while (isIdentifier(value)) {
@@ -186,7 +190,9 @@ export function framedWrittenArray(node: Expression): ArrayLiteralExpression | u
     seen.add(binding);
     value = framedQuietOperand(binding.initializer);
   }
-  return isArrayLiteralExpression(value) ? value : undefined;
+  if (!isArrayLiteralExpression(value) || (unexposed && argumentArrayReached(node, seen)))
+    return undefined;
+  return value;
 }
 
 /** Property selection may follow the factory, but unrelated application evaluation loses the proof. */

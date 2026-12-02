@@ -4,6 +4,7 @@ import {
   isFunctionDeclaration,
   isIdentifier,
   isPropertyAccessExpression,
+  isVariableStatement,
 } from 'typescript/ast';
 import { assert, describe, expect, it, vi } from 'vitest';
 
@@ -29,21 +30,33 @@ describe('formals of followed calls', () => {
     ['some(predicates.selected)', false],
     ['some(defaulted)', false],
     ['some(predicates.known)', true],
+    ['some(options.match)', true],
+    ['some(computed.match)', true],
+    ['some(laterSpread.match)', false],
+    ['some(laterComputed.match)', false],
+    ['some(accessor.match)', false],
   ])('distinguishes reads and writes in a returned %s', (method, readonly) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'items.ts',
       [
-        'function select(items: string[], showDrafts: boolean, fallback: (label: string) => boolean, defaulted = () => false) {',
+        'type Match = (label: string) => boolean;',
+        'function select(items: string[], showDrafts: boolean, fallback: Match, defaulted = () => false, defaults: { match?: Match } = {}, key = "note") {',
         '  const predicates = { selected: showDrafts ? (label: string) => label === "draft" : fallback, known: () => false };',
+        '  const options = { ...defaults, match: () => false };',
+        '  const computed = { ...defaults, ["match"]: () => false };',
+        '  const laterSpread = { match: () => false, ...defaults };',
+        '  const laterComputed = { ...defaults, match: () => false, [key]: fallback };',
+        '  const accessor = { ...defaults, get match() { return fallback; } };',
         `  return items.${method};`,
         '}',
         'function makeMatch() { return (label: string) => label === "published"; }',
         'select(["draft"], false, () => false);',
       ].join('\n'),
     );
-    const [fn, , invocation] = parsed.sourceFile.statements;
+    const fn = parsed.sourceFile.statements[1];
+    const invocation = parsed.sourceFile.statements.at(-1);
     assert(fn !== undefined && isFunctionDeclaration(fn));
     assert(invocation !== undefined && isExpressionStatement(invocation));
     assert(isCallExpression(invocation.expression));
@@ -113,6 +126,38 @@ describe('formals of followed calls', () => {
 
     expect(formalBehind(value, false, callees)).toBe(true);
   });
+
+  it('indexes whole const aliases once across repeated formal proofs', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      `function count(items: readonly string[]) {
+        const visible = items;
+        const drafts = visible;
+        const labelled = drafts;
+        const listing = labelled;
+        return listing.length;
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const declarations =
+      fn.body?.statements.flatMap((statement) =>
+        isVariableStatement(statement) ? [statement.declarationList] : [],
+      ) ?? [];
+    const formal = declarations[0]?.declarations[0]?.initializer;
+    const [answer] = answersOf(fn);
+    assert(formal !== undefined && isIdentifier(formal) && answer !== undefined);
+    const checks = declarations.map((declaration) => vi.spyOn(declaration, 'getText'));
+
+    expect(unmutatedFormal(formal, answer)).toBe(true);
+
+    const inspected = checks.map((check) => check.mock.calls.length);
+
+    expect(unmutatedFormal(formal, answer)).toBe(true);
+    expect(checks.map((check) => check.mock.calls.length)).toStrictEqual(inspected);
+  });
 });
 
 describe('inputs of calls with untraced answers', () => {
@@ -169,6 +214,42 @@ describe('inputs of calls with untraced answers', () => {
       expect(text).not.toContain('startIndex');
     },
   );
+
+  it.each([
+    {
+      source: 'show({ fill(_slot, value) { return value; } }.fill(...[0, published]));',
+      input: '[0, published]',
+      kept: true,
+    },
+    {
+      source: 'show({ fill(_slot, value) { return value; } }.fill(0, published));',
+      input: 'published',
+      kept: true,
+    },
+    { source: 'show(choices.fill(...items, published));', input: 'published', kept: true },
+    {
+      source: 'const labels = [0]; labels.fill = choose; show(labels.fill(0, published));',
+      input: 'published',
+      kept: true,
+    },
+    {
+      source: 'const source = [0]; const labels = source; show(labels.fill(0, startIndex));',
+      input: 'startIndex',
+      kept: false,
+    },
+  ])('tracks possible fill inputs in $source', ({ source, input, kept }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'labels.ts', source);
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(
+      statement !== undefined &&
+        isExpressionStatement(statement) &&
+        isCallExpression(statement.expression),
+    );
+    const values = untracedArguments(statement.expression, false).values;
+
+    expect(values.some(({ value }) => value.getText() === input)).toBe(kept);
+  });
 
   it('reuses derived mutation inputs for another read of the same declaration', () => {
     using api = openTypeScript();
@@ -325,6 +406,57 @@ describe('an answer reassigned after destructuring', () => {
       }`,
     );
     const fn = parsed.sourceFile.statements.at(-1);
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+
+    expect(untracedAnswer(fn, answersOf(fn))).toBe(unknown);
+  });
+});
+
+describe('a selected answer taken apart by a pattern', () => {
+  it.each([
+    {
+      what: 'an object field',
+      body: 'const { result } = { result: read(label) }; return result;',
+      unknown: true,
+    },
+    {
+      what: 'an array entry',
+      body: 'const [result] = [read(label)]; return result;',
+      unknown: true,
+    },
+    {
+      what: 'a nested default',
+      body: 'const { box: { result } = { result: read(label) } } = {}; return result;',
+      unknown: true,
+    },
+    {
+      what: 'a patterned assignment',
+      body: 'let result = "draft"; ({ result } = { result: read(label) }); return result;',
+      unknown: true,
+    },
+    {
+      what: 'an unrelated field',
+      body: 'const { result } = { result: "draft", other: read(label) }; return result;',
+      unknown: false,
+    },
+    {
+      what: 'a written native receiver',
+      body: 'const { items } = { items: [label] }; return items.at(0);',
+      unknown: false,
+    },
+    {
+      what: 'a native default on an unread receiver',
+      body: 'const { items = [label] } = source(); return items.at(0);',
+      unknown: true,
+    },
+  ])('checks the selected origin through $what', ({ body, unknown }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      `function render(read: (value: string) => string, label: string, source: () => { items?: string[] }) { ${body} }`,
+    );
+    const fn = parsed.sourceFile.statements[0];
     assert(fn !== undefined && isFunctionDeclaration(fn));
 
     expect(untracedAnswer(fn, answersOf(fn))).toBe(unknown);

@@ -133,25 +133,40 @@ export function directlyIn(node: Node, ctor: ConstructorLike): boolean {
   return true;
 }
 
-/** The constructor body's nodes, including called arrows and nested class definition expressions. */
+interface Visit {
+  readonly node: Node;
+  readonly after: boolean;
+}
+
+/** Calls and writes run after their operands, including any synchronous arrow body on the way. */
 function ownNodes(body: Block, visit: (node: Node) => void): void {
-  const pending: Node[] = [body];
+  const pending: Visit[] = [{ node: body, after: false }];
   const children: Node[] = [];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isClassDeclaration(node) || isClassExpression(node)) {
-      for (const expression of definedExpressions(node).toReversed()) pending.push(expression);
+  for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
+    const { node } = step;
+    if (step.after) {
+      visit(node);
       continue;
     }
-    if (ownsThis(node) || isArrowFunction(node)) continue;
-    visit(node);
-    const invoked = eagerBody(node);
-    if (invoked !== undefined && isArrowFunction(invoked.parent)) pending.push(invoked);
-    node.forEachChild((child) => {
-      children.push(child);
-    });
+    if (isBinaryExpression(node) || isCallExpression(node)) pending.push({ node, after: true });
+    ownChildren(node, children);
     for (let child = children.pop(); child !== undefined; child = children.pop())
-      pending.push(child);
+      pending.push({ node: child, after: false });
   }
+}
+
+/** On the enclosing receiver, only a nested class's definition expressions execute here. */
+function ownChildren(node: Node, children: Node[]): void {
+  if (isClassDeclaration(node) || isClassExpression(node)) {
+    for (const expression of definedExpressions(node)) children.push(expression);
+    return;
+  }
+  if (ownsThis(node) || isArrowFunction(node)) return;
+  node.forEachChild((child) => {
+    children.push(child);
+  });
+  const invoked = eagerBody(node);
+  if (invoked !== undefined && isArrowFunction(invoked.parent)) children.push(invoked);
 }
 
 /** Each class's or function's fields, as `instanceFields` reads them once: `null` where none are followed. */

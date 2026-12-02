@@ -25,9 +25,11 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { functionSources } from './cross-functions.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
+import { isUnreadRest, literalMember } from './middleware-rest-copies.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
 import { branchArms } from './write-branch-arms.ts';
-import { assignedTo, declaringOf } from './write-declarations.ts';
+import { assignedTo, declaringOf, type Given, initializedBy } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
 import { type LeafValues, tracedCall } from './write-traced-native-calls.ts';
 import { unmutatedFormal } from './write-unmutated-formals.ts';
@@ -95,13 +97,40 @@ function readsOwnBinding(node: Node, fn: Node): boolean {
   return false;
 }
 
-/** The values a local variable of `fn` that `name` reads is given; none of another name. */
-function localValues(name: Identifier, fn: Node): readonly Expression[] | undefined {
+/** A written selection reads only fixed members of literals and unexposed aliases. */
+function givenValue({ value, keys, rest }: Given): Expression | undefined {
+  if (rest === true) return undefined;
+  let selected = value;
+  for (const key of keys) {
+    if (key === undefined) return undefined;
+    const source = framedQuietSource(selected);
+    if (source === undefined) return undefined;
+    const member = literalMember(source, key, undefined, 0);
+    if (member === undefined || isUnreadRest(member)) return undefined;
+    selected = member;
+  }
+  return selected;
+}
+
+/** Local selections retain unread answers as possible sources, with no proof of their receiver. */
+function localValues(
+  name: Identifier,
+  fn: Node,
+  receiver = false,
+): readonly Expression[] | undefined {
   const variable = declaringOf(name)?.variable;
   if (variable === undefined || !isVariableDeclaration(variable) || !within(variable, fn))
     return undefined;
-  const initial = variable.initializer === undefined ? [] : [variable.initializer];
-  return [...initial, ...assignedTo(variable, name).map((each) => each.value)];
+  const sources = [initializedBy(variable, name.text), assignedTo(variable, name)];
+  const values: Expression[] = [];
+  for (const givens of sources) {
+    for (const given of givens) {
+      const selected = givenValue(given);
+      if (selected === undefined && receiver) return undefined;
+      values.push(selected ?? given.value);
+    }
+  }
+  return values;
 }
 
 /** Spread element expressions inside `at`, when `at` spreads at least one iterable. */
@@ -155,7 +184,7 @@ function valueStep(at: Expression, walk: ValueWalk): readonly Expression[] | und
   const arms = branchArms(at);
   if (arms !== undefined) return arms;
   if (!isIdentifier(at) || membersGiven(at).length > 0) return undefined;
-  const local = localValues(at, walk.fn);
+  const local = localValues(at, walk.fn, true);
   if (local !== undefined) return local.length === 0 ? undefined : local;
   const variable = declaringOf(at)?.variable;
   if (variable === undefined || walk.formals === undefined || !isParameterDeclaration(variable))

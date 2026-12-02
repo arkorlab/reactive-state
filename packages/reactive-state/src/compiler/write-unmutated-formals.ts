@@ -40,7 +40,7 @@ import { globalPathOf, useOf } from './code-globals.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { readsBinding } from './scope.ts';
-import { assignedTo, declaringOf } from './write-declarations.ts';
+import { assignedTo, declaringOf, type Variable } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
 import { type LeafValues, tracedNativeReceiver } from './write-traced-native-calls.ts';
 
@@ -228,7 +228,7 @@ function unmutatedCallbackParameter(
   )
     return false;
   const context = { leaf: fn, owner: fn, active, arbitrary: true } as const;
-  return allFormalUsesReadonly(formalBindingsIn(param, fn), context);
+  return allFormalUsesReadonly(formalBindingsIn(param), context);
 }
 
 /**
@@ -462,8 +462,8 @@ function readonlyFormalUse(
   return arrayIsArrayArgument(parent, at);
 }
 
-/** Whether `declaration` is an unmutated `const` alias initialized directly from `bindings`. */
-function constAliasOf(declaration: VariableDeclaration, bindings: ReadonlySet<Node>): boolean {
+/** The source binding of an unmutated `const` alias with a whole initializer. */
+function constAliasSource(declaration: VariableDeclaration): Variable | undefined {
   if (
     !isIdentifier(declaration.name) ||
     declaration.initializer === undefined ||
@@ -472,35 +472,53 @@ function constAliasOf(declaration: VariableDeclaration, bindings: ReadonlySet<No
     assignedTo(declaration).length > 0 ||
     membersGiven(declaration.name).length > 0
   )
-    return false;
+    return undefined;
   const source = unwrapped(declaration.initializer);
-  if (!isIdentifier(source) || !readsBinding(source)) return false;
-  const target = declaringOf(source)?.variable;
-  return target !== undefined && bindings.has(target);
+  return isIdentifier(source) && readsBinding(source) ? declaringOf(source)?.variable : undefined;
 }
 
-/** All whole `const` aliases of `formal` within `owner`, together with `formal` itself. */
-function formalBindingsIn(formal: ParameterDeclaration, owner: Node): ReadonlySet<Node> {
-  const bindings = new Set<Node>([formal]);
-  const declarations: VariableDeclaration[] = [];
+type FormalAliasIndex = ReadonlyMap<Variable, readonly VariableDeclaration[]>;
+const ALIASES_BY_OWNER = new WeakMap<Node, FormalAliasIndex>();
+const BINDINGS_BY_FORMAL = new WeakMap<ParameterDeclaration, ReadonlySet<Node>>();
+
+/** A callable's const alias links indexed by their source bindings. */
+function formalAliasesIn(owner: Node): FormalAliasIndex {
+  const known = ALIASES_BY_OWNER.get(owner);
+  if (known !== undefined) return known;
+  const aliases = new Map<Variable, VariableDeclaration[]>();
   const pending: Node[] = [owner];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (isTypeNode(each)) continue;
-    if (isVariableDeclaration(each)) declarations.push(each);
+    if (isVariableDeclaration(each)) {
+      const source = constAliasSource(each);
+      if (source !== undefined) {
+        const linked = aliases.get(source);
+        if (linked === undefined) aliases.set(source, [each]);
+        else linked.push(each);
+      }
+    }
     each.forEachChild((child) => {
       pending.push(child);
     });
   }
-  let added = true;
-  while (added) {
-    added = false;
-    for (const declaration of declarations) {
-      if (!bindings.has(declaration) && constAliasOf(declaration, bindings)) {
-        bindings.add(declaration);
-        added = true;
-      }
-    }
+  ALIASES_BY_OWNER.set(owner, aliases);
+  return aliases;
+}
+
+/** A formal and every whole const alias reachable through its callable's indexed links. */
+function formalBindingsIn(formal: ParameterDeclaration): ReadonlySet<Node> {
+  const known = BINDINGS_BY_FORMAL.get(formal);
+  if (known !== undefined) return known;
+  const aliases = formalAliasesIn(formal.parent);
+  const bindings = new Set<Variable>();
+  const pending: Variable[] = [formal];
+  for (let binding = pending.pop(); binding !== undefined; binding = pending.pop()) {
+    if (bindings.has(binding)) continue;
+    bindings.add(binding);
+    const linked = aliases.get(binding) ?? [];
+    for (const alias of linked) pending.push(alias);
   }
+  BINDINGS_BY_FORMAL.set(formal, bindings);
   return bindings;
 }
 
@@ -551,7 +569,7 @@ export function unmutatedFormal(name: Identifier, leaf: Node, actual?: Expressio
     return false;
   const owner = variable.parent;
   if (readsOwnArguments(owner)) return false;
-  const bindings = formalBindingsIn(variable, owner);
+  const bindings = formalBindingsIn(variable);
   const nativeLeaves = actual === undefined ? undefined : actualLeaves(actual, bindings);
   return allFormalUsesReadonly(bindings, { leaf, owner, nativeLeaves });
 }
