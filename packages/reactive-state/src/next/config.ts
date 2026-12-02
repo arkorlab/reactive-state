@@ -1,10 +1,11 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { NextConfig } from 'next';
 
+import { GENERATED } from '../compiler/app-route.ts';
 import { type CacheLifeConfig, cacheLifeProfiles } from '../compiler/cache-life.ts';
 import { prefetchOf } from '../compiler/emit-host.ts';
 import { ReactiveCompileError } from '../compiler/errors.ts';
@@ -294,29 +295,49 @@ function buildsUseCache(nextConfig: NextConfig): boolean {
   return cacheComponents === true || experimental?.['useCache'] === true;
 }
 
-/**
- * Refuses a build without cache directives when prefetch generates cached roots or the output
- * already holds the shared-child cache. The package's adapter may enable Cache Components itself.
- */
-function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): void {
-  const cached = path.resolve(loader.root, loader.out, `${SHARED_CHILD}.tsx`);
-  const prefetch = loader.prefetch !== undefined;
-  if (
-    buildsUseCache(nextConfig) ||
-    (!prefetch && !existsSync(cached)) ||
-    throughOwnAdapter(nextConfig, loader.root)
-  ) {
-    return;
+const CACHED_ROOT = /^ {2}'use cache(?:: (?:private|remote))?';$/mu;
+
+function missingOutput(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT';
+}
+
+/** Standalone builds use the root files on disk. The manifest does not record cache directives. */
+function cachedRoot(out: string): string | undefined {
+  let entries;
+  try {
+    entries = readdirSync(out, { recursive: true, withFileTypes: true });
+  } catch (error) {
+    if (missingOutput(error)) return undefined;
+    throw error;
   }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.root.tsx')) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    try {
+      const text = readFileSync(file, 'utf8');
+      if (text.startsWith(GENERATED) && CACHED_ROOT.test(text)) return file;
+    } catch (error) {
+      if (!missingOutput(error)) throw error;
+    }
+  }
+  return undefined;
+}
+
+/** A standalone build needs cache directive support when its existing outputs use it. */
+function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): void {
+  if (buildsUseCache(nextConfig) || throughOwnAdapter(nextConfig, loader.root)) return;
+  const out = path.resolve(loader.root, loader.out);
+  const child = path.join(out, `${SHARED_CHILD}.tsx`);
+  const hasChild = existsSync(child);
+  const cached = hasChild ? child : cachedRoot(out);
+  if (cached === undefined) return;
   const said =
     nextConfig.cacheComponents === false
       ? 'sets `cacheComponents: false`'
       : 'leaves `cacheComponents` unset';
-  const needed = prefetch
-    ? 'the `prefetch` option can generate a cached root'
-    : `the compiler generated a cached shared child (${cached})`;
+  const kind = hasChild ? 'shared child' : 'root';
   throw new Error(
-    `The config withReactiveState is given ${said}, and ${needed}. Say \`cacheComponents: true\` in it, or build through @arkorlab/reactive-state's adapter, which turns it on where the config leaves it unset.`,
+    `The config withReactiveState is given ${said}, and the compiler generated a cached ${kind} (${cached}). Say \`cacheComponents: true\` in it, or build through @arkorlab/reactive-state's adapter, which turns it on where the config leaves it unset.`,
   );
 }
 

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Frame, Result } from '../src/program.ts';
 import { LiveRoot } from '../src/react/index.tsx';
 import { page as pageRuntime, resetPage } from '../src/runtime/page.ts';
+import { BUILD_MISMATCH } from '../src/status.ts';
 import { FakeEventSource, forgetSources, frameAt, opened } from './support/page.ts';
 
 /**
@@ -86,6 +87,59 @@ describe('a root whose own refusal went', () => {
 
     expect(store.session).toBe(bob);
     expect(store.getStatus()).toMatchObject({ pending: 1, revoked: false });
+    expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it('refreshes once for refused older roots and keeps the current session’s edit and cached root', async () => {
+    const bob = 'session:bob';
+    const older = frameAt(1, FIELDS, { rootKey: 'root:earlier-layout' });
+    const current = frameAt(2, FIELDS, { rootKey: 'root:bob' });
+    const { rerender } = render(
+      <>
+        {root(FIRST)}
+        {root(older)}
+      </>,
+    );
+
+    expect(following()).toStrictEqual([FIRST.subscription, older.subscription]);
+
+    rerender(
+      <>
+        {root(FIRST)}
+        {root(older)}
+        {root(current, bob)}
+      </>,
+    );
+    const runtime = pageRuntime();
+    const kept = {
+      children: 'another page',
+      frame: frameAt(2, {}, { rootKey: 'root:kept:bob' }),
+      session: bob,
+    };
+    runtime.keep('kept', kept);
+    const { store } = runtime;
+
+    act(() => {
+      store.set({
+        binding: 'binding:title',
+        field: 'todos:t1:title',
+        send: never,
+        session: bob,
+        updaterId: 'set',
+        value: 'draft',
+      });
+      opened[0]?.emit('revoked', { code: 'NOT_IN_TEAM', error: 'Alice left the team.' });
+      opened[1]?.emit('revoked', { code: 'NOT_IN_TEAM', error: 'Alice left another team.' });
+      opened[0]?.emit('revoked', { code: BUILD_MISMATCH, error: 'Late event.' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(store.session).toBe(bob);
+    expect(store.getStatus()).toMatchObject({ error: null, pending: 1, revoked: false });
+    expect(runtime.kept(kept.frame.rootKey)).toBe(kept);
+    expect(following()).toStrictEqual([current.subscription]);
     expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
   });
 

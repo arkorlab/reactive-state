@@ -1,10 +1,13 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { NextConfig } from 'next';
 import { describe, expect, it } from 'vitest';
 
+import { compileApp, writeOutputs } from '../src/compiler/index.ts';
+import { SHARED_CHILD } from '../src/compiler/shared-child.ts';
 import { LOADER, REACTIVE_SOURCES, withReactiveState } from '../src/next/config.ts';
 
 /**
@@ -87,19 +90,87 @@ describe('withReactiveState', () => {
     expect(rule).toMatchObject({ loaders: [{ options: { root: process.cwd() } }] });
   });
 
-  it('requires cache support for prefetch-generated output even before compilation', () => {
-    expect(() => withReactiveState({}, { prefetch: 'minutes', root: ROOT })).toThrow(
-      'cacheComponents: true',
-    );
+  it('accepts a prefetch configuration before any cache output exists', () => {
     expect(
-      withReactiveState({ cacheComponents: true }, { prefetch: 'minutes', root: ROOT }),
-    ).toMatchObject({ cacheComponents: true });
+      withReactiveState({ cacheComponents: false }, { prefetch: 'minutes', root: ROOT }),
+    ).toMatchObject({ cacheComponents: false });
   });
 
-  it('accepts the standalone cache directive flag Next still supports', () => {
-    const legacy = { cacheComponents: false, experimental: { useCache: true } };
+  it('accepts a precompiled shared-only route and rejects a cached root with a stale manifest', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'reactive-state-cache-config-'));
+    try {
+      const srcDir = path.join(root, 'src');
+      const appDir = path.join(srcDir, 'app');
+      const outDir = path.join(root, '.reactive');
+      const entry = path.join(outDir, 'components/status.root.tsx');
+      const page = path.join(appDir, 'status', '[name]');
+      const component = path.join(srcDir, 'components');
+      mkdirSync(page, { recursive: true });
+      mkdirSync(component);
+      writeFileSync(
+        path.join(page, 'page.tsx'),
+        [
+          "import Status from '@/components/status.reactive';",
+          'export default async function Page({ params }: { params: Promise<{ name: string }> }) {',
+          '  const { name } = await params;',
+          '  return <Status name={name} />;',
+          '}',
+        ].join('\n'),
+      );
+      writeFileSync(
+        path.join(component, 'status.reactive.tsx'),
+        'export default function Status({ name }: { readonly name: string }) { return <p>{name} is ready</p>; }\n',
+      );
+      writeFileSync(
+        path.join(root, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: { jsx: 'react-jsx', paths: { '@/*': ['./src/*'] } } }),
+      );
+      const options = { appDir, outDir, prefetch: 'minutes', srcDir };
+      const config = { cacheComponents: false };
+      const shared = compileApp(options);
 
-    expect(withReactiveState(legacy, { prefetch: 'minutes', root: ROOT })).toMatchObject(legacy);
+      expect(shared.refusals).toStrictEqual([]);
+      expect(shared.manifest?.routes).toMatchObject([{ route: '/status/[name]', shared: true }]);
+      expect(shared.outputs.get(entry)).not.toContain('use cache');
+
+      writeOutputs(shared.outputs, outDir);
+
+      expect(withReactiveState(config, { prefetch: 'minutes', root })).toMatchObject(config);
+
+      const privateRoot = compileApp({ ...options, share: false });
+
+      expect(privateRoot.refusals).toStrictEqual([]);
+      expect(privateRoot.outputs.get(entry)).toContain("'use cache: private'");
+
+      writeOutputs(privateRoot.outputs, outDir);
+      writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(shared.manifest));
+
+      expect(() => withReactiveState(config, { root })).toThrow(
+        `the compiler generated a cached root (${entry})`,
+      );
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('checks a cached shared child even without a configured prefetch', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'reactive-state-cache-config-'));
+    try {
+      const out = path.join(root, '.reactive');
+      mkdirSync(out);
+      writeFileSync(
+        path.join(out, `${SHARED_CHILD}.tsx`),
+        "export default async function SharedChild() { 'use cache'; return null; }\n",
+      );
+      const legacy = { cacheComponents: false, experimental: { useCache: true } };
+
+      expect(() => withReactiveState({ cacheComponents: false }, { root })).toThrow(
+        'generated a cached shared child',
+      );
+      expect(withReactiveState(legacy, { root })).toMatchObject(legacy);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 
   it('refuses a config of page extensions other than Next.js’s own, which the compile reads an app directory by, and takes them in any order', () => {

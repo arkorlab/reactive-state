@@ -478,7 +478,9 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
         runtime.revoked(message, code, root, { session });
         if (isApplicationCode(code)) {
           setRefusedAt(latest.current);
-        } else if (code !== BUILD_MISMATCH && session !== runtime.store.session) {
+        }
+        // An older root still needs the page's deduplicated route refresh.
+        if (code !== BUILD_MISMATCH && session !== runtime.store.session) {
           runtime.refresh(seen, session);
         }
       },
