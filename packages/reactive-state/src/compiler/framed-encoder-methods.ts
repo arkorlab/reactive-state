@@ -65,6 +65,8 @@ export function framedOwnOutputMethod(
 ): boolean {
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
+  const key = frameMemberName(member);
+  if (key === undefined) return false;
   const source = sourceOf(member.expression);
   const statement = closedReadStatement(call);
   if (source === undefined || statement === undefined || !isBlock(statement.parent)) return false;
@@ -79,7 +81,7 @@ export function framedOwnOutputMethod(
   const target = unwrapped(assignment.left);
   return (
     (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
-    frameMemberName(target) === frameMemberName(member) &&
+    frameMemberName(target) === key &&
     sourceOf(target.expression) === source &&
     sourceArrayFunction(assignment.right) &&
     unexposedEncoder(source, assignment, call, sourceOf)
