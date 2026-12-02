@@ -1,5 +1,6 @@
 import {
   type ClassDeclaration,
+  type Expression,
   type FunctionDeclaration,
   isBinaryExpression,
   isClassDeclaration,
@@ -19,7 +20,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { selectedValue } from './middleware-selections.ts';
-import { assignedTo, declaringOf, type Given } from './write-declarations.ts';
+import { assignedTo, declaringOf, type Given, initializedBy } from './write-declarations.ts';
 
 /**
  * Every value a class value may be, through lexical aliases, conditions and the replacements of a
@@ -81,10 +82,10 @@ function isBinding(node: Node): node is Binding {
  * selects of a value the code writes, `[Parent] = [class { … }]`, through constants too; a
  * selection the code does not show, `({ Parent } = mod)`, stays unread.
  */
-function assignedValues(binding: Binding): Candidates {
+function givenValues(givens: readonly Given[]): Candidates {
   const values: Node[] = [];
   let unresolved = false;
-  for (const given of assignedTo(binding)) {
+  for (const given of givens) {
     const selected = selectionOf(given);
     if (selected === undefined) unresolved = true;
     else values.push(selected);
@@ -92,8 +93,24 @@ function assignedValues(binding: Binding): Candidates {
   return { values, unresolved };
 }
 
+/** A binding pattern selects the queried name, including its default and later assignments. */
+function patternValues(value: Node): Candidates | undefined {
+  if (!isIdentifier(value)) return undefined;
+  const declared = declaringOf(value)?.variable;
+  if (declared === undefined || isIdentifier(declared.name)) return undefined;
+  const initial = initializedBy(declared, value.text);
+  const [source] = initial;
+  const assigned = assignedTo(declared, value);
+  if (source !== undefined && source.value === declared.initializer) {
+    const chosen = selectionOf(source);
+    if (chosen !== undefined && isClassExpression(unwrapped(chosen)))
+      return givenValues([source, ...assigned]);
+  }
+  return givenValues([...initial, ...assigned]);
+}
+
 /** The value an assignment gives, or what its pattern selects of it; none the code does not show. */
-function selectionOf({ value, keys }: Given): Node | undefined {
+function selectionOf({ value, keys }: Given): Expression | undefined {
   if (keys.length === 0) return value;
   const named = keys.flatMap((key) => (key === undefined ? [] : [key]));
   return named.length === keys.length ? selectedValue(value, named) : undefined;
@@ -114,14 +131,17 @@ export function candidatesOf(value: Node): Candidates {
     const at = isExpression(each) ? unwrapped(each) : each;
     if (seen.has(at)) continue;
     seen.add(at);
-    const assigned = isBinding(at) ? assignedValues(at) : { values: [], unresolved: false };
-    unresolved ||= assigned.unresolved;
+    const pattern = patternValues(at);
+    const assigned = isBinding(at)
+      ? givenValues(assignedTo(at))
+      : { values: [], unresolved: false };
+    unresolved ||= assigned.unresolved || pattern?.unresolved === true;
     if (isClassDeclaration(at) || isClassExpression(at) || isFunctionDeclaration(at)) {
       values.push(at);
       pending.push(...assigned.values);
       continue;
     }
-    const next = [...localValues(at), ...assigned.values];
+    const next = pattern?.values ?? [...localValues(at), ...assigned.values];
     if (next.length === 0) values.push(at);
     else pending.push(...next);
   }

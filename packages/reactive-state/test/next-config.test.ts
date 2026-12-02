@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { NextConfig } from 'next';
 import { assert, describe, expect, it } from 'vitest';
 
+import { GENERATED } from '../src/compiler/app-route.ts';
 import { compileApp, writeOutputs } from '../src/compiler/index.ts';
 import { SHARED_CHILD } from '../src/compiler/shared-child.ts';
 import {
@@ -187,14 +188,36 @@ describe('withReactiveState', () => {
       mkdirSync(out);
       writeFileSync(
         path.join(out, `${SHARED_CHILD}.tsx`),
-        "export default async function SharedChild() { 'use cache'; return null; }\n",
+        `${GENERATED}\nexport default async function SharedChild() { 'use cache'; return null; }\n`,
       );
       const legacy = { cacheComponents: false, experimental: { useCache: true } };
 
       expect(() => withReactiveState({ cacheComponents: false }, { root })).toThrow(
         'generated a cached shared child',
       );
+      expect(withReactiveState({ cacheComponents: false }, { root, share: false })).toMatchObject({
+        cacheComponents: false,
+      });
       expect(withReactiveState(legacy, { root })).toMatchObject(legacy);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('loads a custom output directory with a handwritten shared-child module', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'reactive-state-cache-config-'));
+    try {
+      const out = path.join('src', 'generated');
+      const directory = path.join(root, out);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(
+        path.join(directory, `${SHARED_CHILD}.tsx`),
+        'export default function SharedChild() { return null; }\n',
+      );
+
+      expect(withReactiveState({ cacheComponents: false }, { root, out })).toMatchObject({
+        cacheComponents: false,
+      });
     } finally {
       rmSync(root, { force: true, recursive: true });
     }

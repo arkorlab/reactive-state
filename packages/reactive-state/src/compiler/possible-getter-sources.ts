@@ -46,12 +46,7 @@ function copiedOwnDataKey(
   if (!isObjectLiteralExpression(value)) return false;
   let found = false;
   for (const property of value.properties) {
-    if (
-      isSpreadAssignment(property) ||
-      isGetAccessorDeclaration(property) ||
-      isSetAccessorDeclaration(property)
-    )
-      return false;
+    if (isSpreadAssignment(property) || isGetAccessorDeclaration(property)) return false;
     if (!isPrototypeEntry(property) && ownKey(property.name, resolve) === key) found = true;
   }
   return found;

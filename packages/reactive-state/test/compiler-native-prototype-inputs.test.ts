@@ -7,7 +7,7 @@ import {
 import { assert, describe, expect, it } from 'vitest';
 
 import { readsThis } from '../src/compiler/native-prototype-defines.ts';
-import { heldWhole } from '../src/compiler/native-prototype-globals.ts';
+import { globalPath, heldWhole } from '../src/compiler/native-prototype-globals.ts';
 import { symbolKey } from '../src/compiler/native-prototype-write-calls.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { promiseSetInputs } from '../src/compiler/write-promise-set-inputs.ts';
@@ -17,6 +17,7 @@ describe('a key which a native reader receives', () => {
     { source: 'Symbol.iterator;', symbol: true },
     { source: 'Symbol.for("example");', symbol: true },
     { source: 'const S = Symbol; S.iterator;', symbol: true },
+    { source: 'const S = Symbol; export type { S }; S.iterator;', symbol: true },
     { source: 'Symbol.length;', symbol: false },
     { source: 'Symbol.missing;', symbol: false },
     { source: 'const key = Symbol.iterator; key;', symbol: true },
@@ -46,6 +47,31 @@ describe('reads of a getter’s own receiver', () => {
     assert(fn !== undefined && isFunctionDeclaration(fn));
 
     expect(readsThis(fn)).toBe(reads);
+  });
+});
+
+describe('paths selected from a global holder', () => {
+  it.each([
+    { code: 'const { Object: O } = globalThis; O.keys;', path: ['Object', 'keys'] },
+    { code: 'const { process } = globalThis; process.cwd;', path: ['process', 'cwd'] },
+    { code: 'const whole = globalThis; whole.Object.keys;', path: ['Object', 'keys'] },
+    { code: '(process.cwd as unknown)!;', path: ['process', 'cwd'] },
+    { code: 'const a = globalThis; const b = a; b.Array.isArray;', path: ['Array', 'isArray'] },
+    { code: 'const a = globalThis; const { Object: O } = a; O.keys;', path: ['Object', 'keys'] },
+    { code: 'const a = globalThis; const proc = a.process; proc.cwd;', path: ['process', 'cwd'] },
+    { code: 'const root = {}; const a = root; a.Array.isArray;', path: undefined },
+    { code: 'let a = globalThis; const b = a; a = other; b.Array;', path: undefined },
+    { code: 'const a = b; const b = a; a.Array;', path: undefined },
+    { code: 'const { Object: O = fallback } = globalThis; O.keys;', path: undefined },
+    { code: 'const { ...rest } = globalThis; rest.keys;', path: undefined },
+    { code: 'let { Object: O } = globalThis; O = fallback; O.keys;', path: undefined },
+  ])('reads the selected path in $code', ({ code, path }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'holder.ts', code);
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last));
+
+    expect(globalPath(last.expression)).toStrictEqual(path);
   });
 });
 

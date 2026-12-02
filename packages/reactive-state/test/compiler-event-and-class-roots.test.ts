@@ -1,0 +1,136 @@
+import {
+  type Node,
+  isCallExpression,
+  isClassDeclaration,
+  isFunctionDeclaration,
+  isIdentifier,
+  isNewExpression,
+  isPropertyAccessExpression,
+} from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
+
+import { accessorClassRoots } from '../src/compiler/array-accessor-classes.ts';
+import { accessorHelperDefaults } from '../src/compiler/array-accessor-defaults.ts';
+import {
+  seenBoundUse,
+  seenContainerUse,
+  seenStored,
+  type Followed,
+} from '../src/compiler/event-resolver-holders.ts';
+import {
+  eventSubclassConstructor,
+  quietEventSubclassRead,
+} from '../src/compiler/event-subclass-clock.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+
+/** Look up a written fixture expression in its original source tree. */
+function lastNode(root: Node, text: string): Node {
+  let found: Node | undefined;
+  const visit = (node: Node): void => {
+    if (node.getText() === text) found = node;
+    node.forEachChild(visit);
+  };
+  visit(root);
+  assert(found !== undefined);
+  return found;
+}
+
+function followed(): Followed {
+  return { aliases: new Set(), bounds: new Set(), containers: new Set(), leaves: false };
+}
+
+describe('class definition and helper defaults', () => {
+  it('visits keys before static work and keeps blocks and fields in execution order', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'classes.ts',
+      'class Box extends Base { static a = first(); static { middle(); } static [key()] = last(); }',
+    );
+    const box = parsed.sourceFile.statements[0];
+    assert(box !== undefined && isClassDeclaration(box));
+
+    expect(accessorClassRoots(box, Infinity).map(({ owner }) => owner.getText())).toStrictEqual([
+      'Base',
+      '[key()]',
+      'first()',
+      '{ middle(); }',
+      'last()',
+    ]);
+  });
+
+  it.each(['+1', '-1'])('skips a default when the caller supplies %s', (argument) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'default.ts',
+      `function read(x = install()) {} read(${argument});`,
+    );
+    const fn = parsed.sourceFile.statements[0];
+    const call = lastNode(parsed.sourceFile, `read(${argument})`);
+    assert(fn !== undefined && isFunctionDeclaration(fn) && isCallExpression(call));
+
+    expect(accessorHelperDefaults(call, fn, false)).toStrictEqual([]);
+  });
+});
+
+describe('event clocks and executor-owned holders', () => {
+  it.each([
+    { base: 'Event', key: 'timeStamp', quiet: true },
+    { base: 'Event', key: 'other', quiet: false },
+    { base: 'CustomEvent', key: 'timeStamp', quiet: true },
+  ])('uses the timestamp proof for $base.$key', ({ base, key, quiet }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'clock.ts',
+      `{ class Local extends ${base} { get timeStamp() { return 1; } } new Local().${key}; }`,
+    );
+    const made = lastNode(parsed.sourceFile, 'new Local()');
+    assert(isNewExpression(made));
+
+    expect(eventSubclassConstructor(made.expression)).toBe(true);
+    expect(quietEventSubclassRead(made)).toBe(quiet);
+  });
+
+  it.each(['!bound;', 'if (bound) {}', 'for (; bound;) {}'])(
+    'recognizes a tested binding in %s',
+    (use) => {
+      using api = openTypeScript();
+      using parsed = parseModule(api, 'holder.ts', `const bound = hold(); ${use}`);
+      const name = lastNode(parsed.sourceFile, 'bound');
+      assert(isIdentifier(name));
+
+      expect(seenBoundUse(name, followed())).toBe(true);
+    },
+  );
+
+  it('recognizes a tested container member', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'member.ts', 'const box = {}; typeof box.value;');
+    const member = lastNode(parsed.sourceFile, 'box.value');
+    assert(isPropertyAccessExpression(member) && isIdentifier(member.expression));
+
+    expect(
+      seenContainerUse(
+        member.expression,
+        { executor: parsed.sourceFile, frames: () => [], resolvers: new Set() },
+        followed(),
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    { body: 'const box = {}; box.put = resolve;', held: true },
+    { body: 'later(() => { const box = {}; box.put = resolve; });', held: false },
+  ])('follows only executor-owned containers in $body', ({ body, held }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'scope.ts', `function run(resolve) { ${body} }`);
+    const fn = parsed.sourceFile.statements[0];
+    const name = lastNode(parsed.sourceFile, 'resolve');
+    assert(fn !== undefined && isFunctionDeclaration(fn) && isIdentifier(name));
+    const uses = { executor: fn, frames: () => [], resolvers: new Set<Node>() };
+
+    expect(seenStored(name, name.parent, uses, followed())).toBe(held);
+  });
+});

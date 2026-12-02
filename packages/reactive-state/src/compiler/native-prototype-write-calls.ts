@@ -1,22 +1,14 @@
 import {
-  type BindingElement,
   type CallExpression,
   type Expression,
   type Identifier,
   type Node,
-  type SourceFile,
-  type Statement,
   type VariableDeclaration,
   SyntaxKind,
-  isArrayLiteralExpression,
   isCallExpression,
   isElementAccessExpression,
-  isExportAssignment,
-  isExportDeclaration,
   isExpression,
   isIdentifier,
-  isNamedExports,
-  isObjectBindingPattern,
   isOmittedExpression,
   isPropertyAccessExpression,
   isSourceFile,
@@ -27,10 +19,11 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { KEY_READERS, globalPathOf, patternKey, useOf } from './code-globals.ts';
+import { GLOBAL_OBJECTS, KEY_READERS, globalPathOf, patternKey, useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedKeyNames } from './framed-keys.ts';
+import { framedAppliedArguments, framedKeyNames } from './framed-keys.ts';
 import { isWellKnownSymbolPath } from './framed-mutator-keys.ts';
+import { INHERITED, boundElementKey, exportedNames } from './native-prototype-globals.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 
@@ -39,25 +32,14 @@ import { assignedTo, declaringOf } from './write-declarations.ts';
  * legacy accessor reader may reach a prototype (`native-prototype-writes.ts`).
  */
 
-/** The objects whose members are the globals. */
-export const GLOBAL_OBJECTS: ReadonlySet<string> = new Set([
-  'global',
-  'globalThis',
-  'self',
-  'window',
-]);
+export { GLOBAL_OBJECTS } from './code-globals.ts';
+export { INHERITED, unassignedPatternElement } from './native-prototype-globals.ts';
 
 /** The members of a function that call or bind it with what they are given, `Function.call(…)`. */
 export const CALLERS: ReadonlySet<string> = new Set(['apply', 'bind', 'call']);
 
 /** The built-in path of `Reflect.apply`. */
 const REFLECT_APPLY = 'Reflect.apply';
-
-/** The natives that answer what a value inherits. */
-export const INHERITED: ReadonlySet<string> = new Set([
-  'Object.getPrototypeOf',
-  'Reflect.getPrototypeOf',
-]);
 
 /** Legacy accessor readers, which reach `__proto__`'s getter or setter only by that key. */
 const LOOKUPS: ReadonlySet<string> = new Set(['__lookupGetter__', '__lookupSetter__']);
@@ -84,9 +66,6 @@ const UNSAFE_STATIC_METHODS: ReadonlySet<string> = new Set([
   '__defineSetter__',
   'valueOf',
 ]);
-
-/** Local names re-exported at top level by `export { … }` or `export default …`. */
-const EXPORTED_NAMES = new WeakMap<SourceFile, ReadonlySet<string>>();
 
 /**
  * The names a read of a global goes by, each key read as the compile reads one (`frameMemberName`)
@@ -154,32 +133,6 @@ function heldGlobalStep(
   return key === undefined ? undefined : { initializer, key };
 }
 
-/** Fixed object-pattern key for an unassigned identifier binding `read` inside `variable`. */
-function boundElementKey(variable: VariableDeclaration, read: Identifier): string | undefined {
-  if (!isObjectBindingPattern(variable.name)) return undefined;
-  for (const element of variable.name.elements) {
-    if (element.name === undefined || !isIdentifier(element.name)) continue;
-    if (element.name.text !== read.text) continue;
-    if (!unassignedPatternElement(variable, element) || element.name === read) return undefined;
-    return patternKey(element);
-  }
-  return undefined;
-}
-
-/** Whether `element` binds an identifier without rest, default, or reassignment in `variable`. */
-export function unassignedPatternElement(
-  variable: VariableDeclaration,
-  element: BindingElement,
-): boolean {
-  return (
-    element.dotDotDotToken === undefined &&
-    element.initializer === undefined &&
-    element.name !== undefined &&
-    isIdentifier(element.name) &&
-    assignedTo(variable, element.name).length === 0
-  );
-}
-
 /**
  * Whether `variable` binds a single identifier once and keeps it inside its own module: never
  * reassigned, not declared with `export`, and not re-exported from the module's top level.
@@ -199,34 +152,6 @@ export function variableExported(variable: VariableDeclaration): boolean {
   if (!isSourceFile(statement.parent)) return false;
   const exported = exportedNames(variable.getSourceFile());
   return bindingIdentifiers(variable.name).some((bound) => exported.has(bound.text));
-}
-
-/** Local binding names exported by `export { … }` or `export default …` in `source`. */
-function exportedNames(source: SourceFile): ReadonlySet<string> {
-  const known = EXPORTED_NAMES.get(source);
-  if (known !== undefined) return known;
-  const names = new Set<string>();
-  for (const statement of source.statements) addStatementExports(statement, names);
-  EXPORTED_NAMES.set(source, names);
-  return names;
-}
-
-/** Records local names re-exported by one module-level export declaration or assignment. */
-function addStatementExports(statement: Statement, names: Set<string>): void {
-  if (
-    isExportDeclaration(statement) &&
-    statement.moduleSpecifier === undefined &&
-    statement.exportClause !== undefined &&
-    isNamedExports(statement.exportClause)
-  ) {
-    for (const element of statement.exportClause.elements) {
-      if (!element.isTypeOnly) names.add((element.propertyName ?? element.name).text);
-    }
-    return;
-  }
-  if (!isExportAssignment(statement)) return;
-  const target = unwrapped(statement.expression);
-  if (isIdentifier(target)) names.add(target.text);
 }
 
 /** Whether `key` answers a symbol: `Symbol(…)`, `Symbol.for(…)`, a well-known one, a constant's. */
@@ -313,7 +238,7 @@ function readerKeyArgument(call: CallExpression): {
   if (direct === REFLECT_APPLY) {
     const fn = argumentAt(call, 0);
     const active = fn !== undefined && KEY_READERS.has(globalPath(fn)?.join('.') ?? '');
-    return { active, key: active ? secondTupleElement(argumentAt(call, 2)) : undefined };
+    return { active, key: active ? secondTupleElement(call, 2) : undefined };
   }
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee))
     return { active: false, key: undefined };
@@ -321,7 +246,7 @@ function readerKeyArgument(call: CallExpression): {
   if (!KEY_READERS.has(target)) return { active: false, key: undefined };
   const method = frameMemberName(callee);
   if (method === 'call' || method === 'bind') return { active: true, key: argumentAt(call, 2) };
-  if (method === 'apply') return { active: true, key: secondTupleElement(argumentAt(call, 1)) };
+  if (method === 'apply') return { active: true, key: secondTupleElement(call, 1) };
   return { active: false, key: undefined };
 }
 
@@ -367,11 +292,13 @@ export function argumentAt(call: CallExpression, index: number): Expression | un
   return item !== undefined && prefix.every((each) => !isSpreadElement(each)) ? item : undefined;
 }
 
-/** Second element (index `1`) of a fixed array literal when neither slot `0` nor `1` is spread. */
-function secondTupleElement(list: Expression | undefined): Expression | undefined {
-  const value = list === undefined ? undefined : heldConstant(list);
-  if (value === undefined || !isArrayLiteralExpression(value)) return undefined;
-  const prefix = value.elements.slice(0, 2);
+/** The second entry of an unchanged apply tuple whose first two slots have no spread. */
+function secondTupleElement(call: CallExpression, index: number): Expression | undefined {
+  const list = argumentAt(call, index);
+  if (list === undefined) return undefined;
+  const values = framedAppliedArguments(call, list);
+  if (values === undefined) return undefined;
+  const prefix = values.slice(0, 2);
   const item = prefix[1];
   return item !== undefined &&
     !isOmittedExpression(item) &&

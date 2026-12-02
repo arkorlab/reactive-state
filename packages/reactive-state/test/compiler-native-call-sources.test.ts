@@ -28,10 +28,14 @@ describe('written sources of native call arguments', () => {
       [
         "const getter = Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp')!.get!;",
         'const bound = getter.bind(original).bind(ignored);',
+        'const alias = bound;',
+        'const rebound = alias.bind(ignored);',
         'bound();',
+        'alias();',
+        'rebound();',
         'bound.call(ignored);',
-        'bound.apply(ignored, []);',
-        'Reflect.apply(bound, ignored, []);',
+        'alias.apply(ignored, []);',
+        'Reflect.apply(alias, ignored, []);',
         'bound.call();',
         'bound.apply();',
       ].join('\n'),
@@ -42,6 +46,25 @@ describe('written sources of native call arguments', () => {
     expect(
       invoked.map((each) => eventGetterReceivers(each.expression).map((node) => node.getText())),
     ).toStrictEqual(Array.from({ length: invoked.length }, () => ['original']));
+  });
+
+  it('leaves aliases through a mutable bound wrapper unresolved', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'events.ts',
+      [
+        "const getter = Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp')!.get!;",
+        'let bound = getter.bind(original);',
+        'bound = replacement;',
+        'const alias = bound;',
+        'alias();',
+      ].join('\n'),
+    );
+    const invoked = parsed.sourceFile.statements.at(-1);
+    assert(invoked !== undefined && isExpressionStatement(invoked));
+
+    expect(eventGetterReceivers(invoked.expression)).toStrictEqual([]);
   });
 
   it('keeps a possible timestamp descriptor under an unread key', () => {
@@ -85,6 +108,27 @@ describe('written sources of native call arguments', () => {
     );
 
     expect(ownCallerBefore(fn, called.expression)).toBe(expected);
+  });
+
+  it('keeps a caller in a nested function unresolved when invoked before the assignment', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'callbacks.ts',
+      [
+        'run();',
+        'function selected() {}',
+        'selected.call = () => "ready";',
+        'function run() { selected.call(undefined); }',
+      ].join('\n'),
+    );
+    const [, fn, , run] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    assert(run !== undefined && isFunctionDeclaration(run));
+    const call = run.body?.statements[0];
+    assert(call !== undefined && isExpressionStatement(call) && isCallExpression(call.expression));
+
+    expect(ownCallerBefore(fn, call.expression)).toBe(false);
   });
 
   it('keeps a bound native destination from a written tuple', () => {
