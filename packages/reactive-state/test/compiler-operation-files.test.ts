@@ -291,6 +291,7 @@ describe('a module of server operations registered by its file’s name', () => 
     await writeFile(stub, file(GENERATED, OPERATION_STUB_PROLOGUE));
 
     using modules = new Modules(api, app.src, app.out);
+
     expect([
       modules.resolve(specifier, importer),
       modules.resolve(specifier, importer),

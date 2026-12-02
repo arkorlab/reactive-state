@@ -6,7 +6,7 @@ import {
   isReturnStatement,
   isVariableStatement,
 } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import { decodeReadOf, prototypeDecode } from '../src/compiler/decode-reads.ts';
 import { framedOwnRegExpMethod } from '../src/compiler/framed-regexp-methods.ts';
@@ -35,16 +35,11 @@ describe('native receiver identity', () => {
       ].join('\n'),
     );
     const [fn] = parsed.sourceFile.statements;
-    const returned =
-      fn !== undefined && isFunctionDeclaration(fn) ? fn.body?.statements.at(-1) : undefined;
-    if (
-      returned === undefined ||
-      !isReturnStatement(returned) ||
-      returned.expression === undefined ||
-      !isCallExpression(returned.expression)
-    ) {
-      throw new Error('Expected a call of the pattern method.');
-    }
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const returned = fn.body?.statements.at(-1);
+    assert(returned !== undefined && isReturnStatement(returned));
+    assert(returned.expression !== undefined && isCallExpression(returned.expression));
+
     expect(framedOwnRegExpMethod(returned.expression)).toBe(fresh);
   });
 
@@ -56,12 +51,9 @@ describe('native receiver identity', () => {
       'const { [Symbol.iterator]: iterator, [key]: method } = decoder;',
     );
     const [statement] = parsed.sourceFile.statements;
-    const binding =
-      statement !== undefined && isVariableStatement(statement)
-        ? statement.declarationList.declarations[0]?.name
-        : undefined;
-    if (binding === undefined || !isObjectBindingPattern(binding))
-      throw new Error('Expected a written object binding pattern.');
+    assert(statement !== undefined && isVariableStatement(statement));
+    const binding = statement.declarationList.declarations[0]?.name;
+    assert(binding !== undefined && isObjectBindingPattern(binding));
 
     expect(binding.elements.map((each) => decodeReadOf(each)?.getText())).toStrictEqual([
       undefined,

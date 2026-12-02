@@ -155,8 +155,10 @@ describe('compiled delivered route case collisions', () => {
     const compiled = compile(app);
 
     expect(compiled.refusals).toStrictEqual([]);
+
     await mkdir(app.out, { recursive: true });
     await writeFile(path.join(app.out, 'manifest.json'), output(compiled, app, 'manifest.json'));
+
     await expect(adapterReason(app.root, true)).resolves.toBe('');
     await expect(adapterReason(app.root, false)).resolves.toContain(
       'case-insensitive delivery rewrite',

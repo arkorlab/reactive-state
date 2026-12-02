@@ -11,8 +11,11 @@ describe('authority call deadlines', () => {
     const call = new Call('The fixture call', MARGIN_MS);
     try {
       vi.advanceTimersByTime(MARGIN_MS - 1);
+
       expect(call.fault).toBeUndefined();
+
       vi.advanceTimersByTime(1);
+
       expect(call.fault?.error).toBeInstanceOf(Error);
     } finally {
       call.close();
@@ -26,8 +29,11 @@ describe('authority call deadlines', () => {
     const call = new Call('The fixture call', duration, true, performance.now() + duration);
     try {
       vi.advanceTimersByTime(TIMER_MAXIMUM_MS);
+
       expect(call.fault).toBeUndefined();
+
       vi.advanceTimersByTime(MARGIN_MS);
+
       expect(call.fault?.error).toBeInstanceOf(Error);
     } finally {
       call.close();
