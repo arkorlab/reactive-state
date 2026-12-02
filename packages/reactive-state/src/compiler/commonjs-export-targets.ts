@@ -6,6 +6,8 @@ import {
   type FunctionDeclaration,
   type FunctionExpression,
   isBinaryExpression,
+  isDecorator,
+  isParameterDeclaration,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -39,6 +41,7 @@ import { literalKey } from './exported-values.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
+import { immediateBody } from './immediate-body.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { type Keys, readsGlobal, visibleDeclarationAt } from './write-declarations.ts';
@@ -133,20 +136,25 @@ function assignedExports(
   given: readonly Expression[],
   path: Keys,
 ): readonly CommonJSExport[] {
-  const sources = given[0]?.kind === SyntaxKind.SpreadElement ? given : given.slice(1);
-  const pending = [...sources];
+  const pending = given.toReversed();
   const seen = new Set<Expression>();
   const found: CommonJSExport[] = [];
+  let needsTarget = true;
   for (let argument = pending.pop(); argument !== undefined; argument = pending.pop()) {
-    if (seen.has(argument)) continue;
-    seen.add(argument);
-    if (!isSpreadElement(argument)) {
+    if (isSpreadElement(argument)) {
+      if (seen.has(argument)) continue;
+      seen.add(argument);
+      const values = framedAppliedArguments(call, argument.expression);
+      if (values !== undefined) {
+        pending.push(...values.toReversed());
+        continue;
+      }
+      found.push({ value: argument.expression, path, whole: true });
+    } else if (!needsTarget && !seen.has(argument)) {
+      seen.add(argument);
       found.push({ value: argument, path });
-      continue;
     }
-    const values = framedAppliedArguments(call, argument.expression);
-    if (values === undefined) found.push({ value: argument.expression, path, whole: true });
-    else pending.push(...values);
+    needsTarget = false;
   }
   return [...found, { value: call, path }];
 }
@@ -250,10 +258,24 @@ function eagerName(node: Node): Node | undefined {
   return undefined;
 }
 
+/** Decorator expressions run at definition, including those on legacy method parameters. */
+function eagerDecorators(node: Node, visit: (node: Node) => void): void {
+  node.forEachChild((child) => {
+    if (isDecorator(child)) visit(child.expression);
+    if (isParameterDeclaration(child) && child.modifiers !== undefined) {
+      for (const modifier of child.modifiers) {
+        if (isDecorator(modifier)) visit(modifier.expression);
+      }
+    }
+  });
+}
+
 /** Class definition evaluates heritage, computed keys, static fields and blocks, but no methods. */
 function eagerClassParts(node: ClassLikeDeclaration, visit: (node: Node) => void): void {
+  eagerDecorators(node, visit);
   eagerBases(node, visit);
   for (const member of node.members) {
+    eagerDecorators(member, visit);
     if (isClassStaticBlockDeclaration(member)) {
       visit(member.body);
       continue;
@@ -272,11 +294,10 @@ function eagerClassParts(node: ClassLikeDeclaration, visit: (node: Node) => void
 
 /** An unresolved argument position may be omitted or undefined; written defined values skip defaults. */
 function mayUseDefault(call: CallExpression, index: number): boolean {
-  const argument = call.arguments[index];
+  const prefix = framedArgumentPrefix(call, call.arguments, index + 1);
+  const argument = prefix.values[index];
   return (
-    argument === undefined ||
-    call.arguments.slice(0, index + 1).some((given) => isSpreadElement(given)) ||
-    !DEFINED_ARGUMENTS.has(unwrapped(argument).kind)
+    prefix.unknown || argument === undefined || !DEFINED_ARGUMENTS.has(unwrapped(argument).kind)
   );
 }
 
@@ -309,8 +330,10 @@ function eagerCallParts(call: CallExpression, visit: (node: Node) => void): void
     if (parameter.initializer !== undefined && mayUseDefault(call, index))
       visit(parameter.initializer);
   }
-  if (fn.body !== undefined && (isArrowFunction(fn) || fn.asteriskToken === undefined))
-    visit(fn.body);
+  if (fn.body === undefined || (!isArrowFunction(fn) && fn.asteriskToken !== undefined)) return;
+  // An uncertain branch may run before an await. Retain its possible publications.
+  const eager = immediateBody(fn.body) ?? [fn.body];
+  for (const root of eager) visit(root);
 }
 
 /** Identifier namespaces execute their bodies; ambient declarations and external modules do not. */

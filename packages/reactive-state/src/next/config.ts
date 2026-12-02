@@ -287,21 +287,16 @@ function throughOwnAdapter(nextConfig: NextConfig, root: string): boolean {
  * the top level, and `experimental.useCache`, the directive alone.
  */
 function buildsUseCache(nextConfig: NextConfig): boolean {
-  // Read as they are, for what they make of the build: their deprecation is the application's.
   const experimental = nextConfig.experimental as Readonly<Record<string, unknown>> | undefined;
-  return (
-    nextConfig.cacheComponents === true ||
-    experimental?.['cacheComponents'] === true ||
-    experimental?.['useCache'] === true
-  );
+  // Next 16 moves the legacy Cache Components option to the top level, then enables the cache
+  // directives from the resulting option or an explicit `experimental.useCache`.
+  const cacheComponents = experimental?.['cacheComponents'] ?? nextConfig.cacheComponents;
+  return cacheComponents === true || experimental?.['useCache'] === true;
 }
 
 /**
- * Refuses `nextConfig` where it leaves Cache Components off — unset, or `false` — and Next.js would
- * build the compile's cached component of the shared children (`'use cache'`), which every root's
- * entry imports, without it: where the compile has written that component into `loader.out`, and
- * no build goes through this package's adapter (`throughOwnAdapter`). Nothing here turns it on: that
- * changes how every page of the application renders, which is the application's to say.
+ * The generated shared-child module is a common dependency of root entries. A standalone root
+ * entry may never be imported, so Next.js checks its directives when it compiles that entry.
  */
 function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): void {
   const cached = path.resolve(loader.root, loader.out, `${SHARED_CHILD}.tsx`);
@@ -309,15 +304,14 @@ function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): 
     buildsUseCache(nextConfig) ||
     !existsSync(cached) ||
     throughOwnAdapter(nextConfig, loader.root)
-  ) {
+  )
     return;
-  }
   const said =
     nextConfig.cacheComponents === false
       ? 'sets `cacheComponents: false`'
       : 'leaves `cacheComponents` unset';
   throw new Error(
-    `The config withReactiveState is given ${said}, and @arkorlab/reactive-state renders a shared child through a cached component (\`'use cache'\`, ${cached}) that every root's entry imports, which Next.js builds with Cache Components on alone. Say \`cacheComponents: true\` in it, or build through @arkorlab/reactive-state's adapter, which turns it on where the config leaves it unset.`,
+    `The config withReactiveState is given ${said}, and the compiler generated a cached shared child (${cached}). Say \`cacheComponents: true\` in it, or build through @arkorlab/reactive-state's adapter, which turns it on where the config leaves it unset.`,
   );
 }
 
@@ -340,8 +334,8 @@ export function withReactiveState(
     );
   }
   const loader = loaderOptions(options);
-  requireCacheComponents(nextConfig, loader);
   requirePrefetchLife(loader.prefetch, nextConfig, 'withReactiveState');
+  requireCacheComponents(nextConfig, loader);
   return {
     ...nextConfig,
     transpilePackages: withPackage(nextConfig.transpilePackages),
