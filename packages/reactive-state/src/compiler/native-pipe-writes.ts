@@ -65,7 +65,7 @@ export function nativePipeWrites(node: Node, forwarded?: PipeArguments): readonl
   if (!isCallExpression(node)) return [];
   const invoked =
     forwarded === undefined
-      ? (directPipeCall(node) ?? borrowedPipeCall(node) ?? invokedPipeCall(node))
+      ? (directPipeCall(node) ?? invokedPipeCall(node) ?? borrowedPipeCall(node))
       : boundPipeCall(node, forwarded);
   if (invoked === undefined) return [];
   if (invoked.given === undefined) return invoked.applied === undefined ? [] : [invoked.applied];

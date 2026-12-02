@@ -1,0 +1,87 @@
+import { type SourceFile, isCallExpression, isExpressionStatement } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
+
+import { nativePipeWrites } from '../src/compiler/native-pipe-writes.ts';
+import { generatorReaderReceivers } from '../src/compiler/native-reader-generator-receivers.ts';
+import { sourceCallableHolder } from '../src/compiler/native-source-callable.ts';
+import { regexpConstructionCallables } from '../src/compiler/render-regexp-construction-callables.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+
+/** A fixture's selection is written as its last statement. */
+function lastValue(file: SourceFile) {
+  const statement = file.statements.at(-1);
+  assert(statement !== undefined && isExpressionStatement(statement));
+  return statement.expression;
+}
+
+describe('a native pipe with a positional invocation wrapper', () => {
+  it('expands a local tuple factory before selecting the writable member', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'pipe.ts',
+      `function args() { return [{ writable }]; } Reflect.apply(ReadableStream.prototype.pipeThrough, stream, args());`,
+    );
+
+    expect(
+      nativePipeWrites(lastValue(parsed.sourceFile)).map((value) => value.getText()),
+    ).toStrictEqual(['writable']);
+  });
+});
+
+describe('the first bound receiver of a source generator', () => {
+  it.each([
+    { body: 'yield first; yield second;', call: 'bind(...values())', expected: ['first'] },
+    { body: 'yield first; yield second;', call: 'bind(...values(1))', expected: ['first'] },
+    { body: 'const saved = first; yield saved;', call: 'bind(...values())', expected: ['saved'] },
+    { body: 'yield; yield second;', call: 'bind(...values())', expected: [] },
+    { body: 'yield* options; yield second;', call: 'bind(...values())', expected: [] },
+    { body: 'yield (yield first);', call: 'bind(...values())', expected: [] },
+    { body: 'if (condition) yield first; yield second;', call: 'bind(...values())', expected: [] },
+    { body: 'yield arguments[0];', call: 'bind(...values(1))', expected: [] },
+    { body: 'yield first;', call: 'bind(other, ...values())', expected: [] },
+  ])('reads $call for $body', ({ body, call, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'generator.ts', `function* values() { ${body} } fn.${call};`);
+    const invocation = lastValue(parsed.sourceFile);
+    assert(isCallExpression(invocation));
+
+    expect(generatorReaderReceivers(invocation).map((value) => value.getText())).toStrictEqual(
+      expected,
+    );
+  });
+});
+
+describe('a source-written callable holder', () => {
+  it.each([
+    { source: 'const fn = () => 1; fn;', keys: [], callable: true },
+    { source: 'const holder = { fn: () => 1 }; holder;', keys: ['fn'], callable: true },
+    { source: 'const Fn = class {}; Fn;', keys: [], callable: true },
+    { source: 'const holder = { fn() {} }; holder;', keys: ['fn'], callable: true },
+    { source: 'const holder = { label: 1 }; holder;', keys: ['label'], callable: false },
+  ])('classifies $source', ({ source, keys, callable }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'callable.ts', source);
+
+    expect(sourceCallableHolder(lastValue(parsed.sourceFile), keys)).toBe(callable);
+  });
+});
+
+describe('source construction callables', () => {
+  it.each([
+    { source: 'function Make() {} Make;', complete: true, count: 1 },
+    { source: 'declare function Make(): void; Make;', complete: true, count: 0 },
+    {
+      source: 'let Make = function () {}; [Make] = values; Make;',
+      complete: false,
+      count: undefined,
+    },
+  ])('retains only proved implementation sources for $source', ({ source, complete, count }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'construction.ts', source);
+    const found = regexpConstructionCallables(lastValue(parsed.sourceFile));
+
+    expect(found !== undefined).toBe(complete);
+    expect(found?.length).toBe(count);
+  });
+});

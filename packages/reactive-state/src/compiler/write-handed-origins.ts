@@ -86,8 +86,8 @@ const EITHER: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.QuestionQuestionToken,
 ]);
 
-/** The functions whose answers a trace is reading: one met again within them adds nothing new. */
-const ANSWERING = new Set<Node>();
+/** Active answer searches keep whole values and member values independent. */
+const ANSWERING = { shallow: new Set<Node>(), deep: new Set<Node>() };
 
 /**
  * Whether what a write through `root` lands in — `root`'s value, or with `deep` what it holds at a
@@ -245,13 +245,14 @@ function nativeHands(call: CallExpression | NewExpression, path: string, deep: b
 
 /** What `fn`'s answers — `deep`, what they hold — reach. */
 function answered(fn: Node, deep: boolean, callees: Callees): Reached {
-  if (ANSWERING.has(fn)) return 'none';
-  ANSWERING.add(fn);
+  const active = deep ? ANSWERING.deep : ANSWERING.shallow;
+  if (active.has(fn)) return 'none';
+  active.add(fn);
   try {
     const answers = answersOf(fn).map((node) => ({ node, deep }));
     return traced(answers, fn, callees);
   } finally {
-    ANSWERING.delete(fn);
+    active.delete(fn);
   }
 }
 

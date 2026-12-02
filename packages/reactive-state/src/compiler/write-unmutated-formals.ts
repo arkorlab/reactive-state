@@ -9,12 +9,10 @@ import {
   isCallExpression,
   isConditionalExpression,
   isDeleteExpression,
-  isDoStatement,
   isElementAccessExpression,
   isExpression,
   isForInStatement,
   isForOfStatement,
-  isForStatement,
   isIdentifier,
   isObjectLiteralExpression,
   isParameterDeclaration,
@@ -31,7 +29,6 @@ import {
   isTypeOfExpression,
   isVariableDeclaration,
   isVariableDeclarationList,
-  isWhileStatement,
   type Node,
   type ParameterDeclaration,
   SyntaxKind,
@@ -263,25 +260,6 @@ function safeReaderCallback(
   );
 }
 
-/** Whether `node` is a loop statement whose body may run more than once. */
-function loopNode(node: Node): boolean {
-  return (
-    isForStatement(node) ||
-    isForInStatement(node) ||
-    isForOfStatement(node) ||
-    isWhileStatement(node) ||
-    isDoStatement(node)
-  );
-}
-
-/** Whether `node` executes at most once per call of `owner`, outside loops and nested callables. */
-function singlePassAt(node: Node, owner: Node): boolean {
-  for (let at: Node = node.parent; at !== owner && !isSourceFile(at); at = at.parent) {
-    if (loopNode(at) || isSignatureDeclaration(at)) return false;
-  }
-  return true;
-}
-
 /** Whether `node` sits inside an array or object destructuring assignment or loop target. */
 function patternWriteTarget(node: Node): boolean {
   let { at: current, parent } = useOf(node);
@@ -423,13 +401,6 @@ function readonlyMethodCall(
   if (LEAF_STRING_METHODS.has(method)) return Object.is(call, context.leaf);
   if (COPY_METHODS.has(method)) return readonlyCopyUse(call, context);
   if (ELEMENT_METHODS.has(method)) return returnedElementUse(call, context.owner);
-  if (method === 'pop' || method === 'shift') {
-    return (
-      Object.is(call, context.leaf) &&
-      singlePassAt(member, context.owner) &&
-      returnedElementUse(call, context.owner)
-    );
-  }
   return readonlyCallbackCall(method, call, context);
 }
 

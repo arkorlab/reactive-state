@@ -72,7 +72,6 @@ const SETTLING: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.PostfixUnaryExpression,
   SyntaxKind.PrefixUnaryExpression,
   SyntaxKind.SwitchStatement,
-  SyntaxKind.ThrowStatement,
   SyntaxKind.TypeOfExpression,
   SyntaxKind.VoidExpression,
   SyntaxKind.WhileStatement,

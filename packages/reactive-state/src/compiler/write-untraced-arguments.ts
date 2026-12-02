@@ -69,6 +69,11 @@ const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.QuestionQuestionEqualsToken,
 ]);
 
+const MUTATOR_INPUTS = new WeakMap<
+  ParameterDeclaration | VariableDeclaration,
+  readonly Expression[]
+>();
+
 /** What a source callable handed inside an argument may answer at the call's await boundary. */
 function callableBodyAnswers(fn: Node, awaited: boolean): readonly Expression[] {
   const callable = fn as Node & {
@@ -83,17 +88,25 @@ function callableBodyAnswers(fn: Node, awaited: boolean): readonly Expression[] 
 
 /** Whether `node` reads any runtime identifier declared by `bindings`. */
 function readsAnyBinding(node: Node, bindings: ReadonlySet<Node>): boolean {
-  let found = false;
-  const visit = (each: Node): void => {
-    if (found || isTypeNode(each)) return;
-    if (isIdentifier(each) && readsBinding(each)) {
-      const declared = declaringOf(each)?.variable;
-      found = declared !== undefined && !Object.is(declared.name, each) && bindings.has(declared);
-    }
-    if (!found) each.forEachChild(visit);
-  };
-  visit(node);
-  return found;
+  for (const each of runtimeReads(node)) {
+    const declared = declaringOf(each)?.variable;
+    if (declared !== undefined && declared.name !== each && bindings.has(declared)) return true;
+  }
+  return false;
+}
+
+/** The runtime binding reads in a subtree, in their original syntax order. */
+function* runtimeReads(node: Node): Iterable<Identifier> {
+  const pending = [node];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    if (isTypeNode(each)) continue;
+    if (isIdentifier(each) && readsBinding(each)) yield each;
+    const children: Node[] = [];
+    each.forEachChild((child) => {
+      children.push(child);
+    });
+    pending.push(...children.toReversed());
+  }
 }
 
 /** Whether `declaration` is initialized or assigned from an expression reading `bindings`. */
@@ -161,6 +174,8 @@ function memberWriteInputs(node: Node, bindings: ReadonlySet<Node>): readonly Ex
 function mutatedCollectionInputs(
   variable: ParameterDeclaration | VariableDeclaration,
 ): readonly Expression[] {
+  const known = MUTATOR_INPUTS.get(variable);
+  if (known !== undefined) return known;
   const scope = isParameterDeclaration(variable) ? variable.parent : variable.getSourceFile();
   const bindings = derivedBindingsIn(variable, scope);
   const found: Expression[] = [];
@@ -173,6 +188,7 @@ function mutatedCollectionInputs(
       pending.push(child);
     });
   }
+  MUTATOR_INPUTS.set(variable, found);
   return found;
 }
 
@@ -189,10 +205,11 @@ function collectionInputs(value: Expression): readonly Expression[] {
     const callee = unwrapped(value.expression);
     if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return [];
     const method = frameMemberName(callee);
-    if (method !== 'set' && method !== 'add') return [];
+    if (method !== 'set' && method !== 'add' && method !== 'fill') return [];
+    const given = method === 'fill' ? value.arguments.slice(0, 1) : value.arguments;
     return [
       callee.expression,
-      ...value.arguments.map((each) => (isSpreadElement(each) ? each.expression : each)),
+      ...given.map((each) => (isSpreadElement(each) ? each.expression : each)),
     ];
   }
   if (!isIdentifier(value)) return [];
@@ -222,12 +239,7 @@ function formalActualsOf(name: Identifier, frames: CallFrame): readonly Untraced
 function formalInputs(node: Node, frames: CallFrame | undefined): readonly UntracedValue[] {
   if (frames === undefined) return [];
   const found: UntracedValue[] = [];
-  const visit = (each: Node): void => {
-    if (isTypeNode(each)) return;
-    if (isIdentifier(each) && readsBinding(each)) found.push(...formalActualsOf(each, frames));
-    each.forEachChild(visit);
-  };
-  visit(node);
+  for (const each of runtimeReads(node)) found.push(...formalActualsOf(each, frames));
   return found;
 }
 
@@ -250,7 +262,7 @@ function recordCallableSources(
   state: {
     readonly pending: UntracedValue[];
     readonly imports: UntracedImport[];
-    readonly seenFunctions: Set<Node>;
+    readonly seenFunctions: Map<Node, Set<string>>;
     readonly seenImports: Set<string>;
   },
 ): void {
@@ -262,9 +274,11 @@ function recordCallableSources(
     state.seenImports.add(key);
     state.imports.push({ ...edge, from });
   }
+  const chain = JSON.stringify(framesKey(frames));
   for (const fn of sources.functions) {
-    if (state.seenFunctions.has(fn)) continue;
-    state.seenFunctions.add(fn);
+    const seen = state.seenFunctions.get(fn) ?? new Set<string>();
+    if (seen.has(chain)) continue;
+    state.seenFunctions.set(fn, seen.add(chain));
     state.pending.push(...callableBodyAnswers(fn, awaited).map((value) => ({ value, frames })));
   }
 }
@@ -277,7 +291,7 @@ export function untracedArguments(
 ): UntracedArguments {
   const pending: UntracedValue[] = handedValues(call).map((value) => ({ value, frames }));
   const seenValues = new Set<string>();
-  const seenFunctions = new Set<Node>();
+  const seenFunctions = new Map<Node, Set<string>>();
   const seenImports = new Set<string>();
   const values: UntracedValue[] = [];
   const imports: UntracedImport[] = [];

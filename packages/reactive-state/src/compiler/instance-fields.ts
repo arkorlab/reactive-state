@@ -32,6 +32,7 @@ import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -133,12 +134,15 @@ export function directlyIn(node: Node, ctor: ConstructorLike): boolean {
 /** The nodes of `ctor`'s own code — its body's, none of a function or a class within it — in turn. */
 function ownNodes(body: Block, visit: (node: Node) => void): void {
   const pending: Node[] = [body];
+  const children: Node[] = [];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (node !== body && (ownsThis(node) || isArrowFunction(node))) continue;
     visit(node);
     node.forEachChild((child) => {
-      pending.push(child);
+      children.push(child);
     });
+    for (let child = children.pop(); child !== undefined; child = children.pop())
+      pending.push(child);
   }
 }
 
@@ -211,22 +215,39 @@ function constructorFields(ctor: ConstructorLike, body: Block): readonly Instanc
       if (keys !== undefined) fields.push({ keys, value: node.right, owner: ctor });
     }
     if (isCallExpression(node))
-      for (const source of copiedOntoThis(node))
+      for (const source of copiedFieldValues(node))
         fields.push({ keys: [], value: source, owner: ctor });
   });
   return fields;
 }
 
-/** What `Object.assign(this, …)` copies the members of onto the instance; none of another call. */
+/** The expressions supplying sources to `Object.assign(this, …)`, including spread inputs. */
 export function copiedOntoThis(call: CallExpression): readonly Expression[] {
-  const [target, ...sources] = call.arguments;
+  return assignSources(call).map((source) =>
+    isSpreadElement(source) ? source.expression : source,
+  );
+}
+
+/** An unknown iterable supplies no proved copied members; keep the explicitly written sources. */
+function copiedFieldValues(call: CallExpression): readonly Expression[] {
+  const sources = assignSources(call);
+  if (sources.every((source) => !isSpreadElement(source))) return sources;
+  const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
+  return prefix.unknown || prefix.alternatives !== undefined
+    ? sources.filter((source) => !isSpreadElement(source))
+    : prefix.values.slice(1);
+}
+
+/** The arguments after `this` in a known `Object.assign` call. */
+function assignSources(call: CallExpression): readonly Expression[] {
+  const [target] = call.arguments;
   if (
     target === undefined ||
     unwrapped(target).kind !== SyntaxKind.ThisKeyword ||
     globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.assign'
   )
     return [];
-  return sources.filter((source) => !isSpreadElement(source));
+  return call.arguments.slice(1);
 }
 
 /** The member path `expression` writes of `this`, where it is one: `['box']` of `this.box`. */

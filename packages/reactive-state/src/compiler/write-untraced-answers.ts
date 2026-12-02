@@ -83,14 +83,15 @@ interface ValueWalk {
 
 /** Whether `node` reads a binding `fn` declares (`ownBinding`), anywhere within it. */
 function readsOwnBinding(node: Node, fn: Node): boolean {
-  let found = false;
-  const visit = (each: Node): void => {
-    if (found || isTypeNode(each)) return;
-    if (isIdentifier(each) && readsBinding(each)) found = ownBinding(each, fn);
-    if (!found) each.forEachChild(visit);
-  };
-  visit(node);
-  return found;
+  const pending = [node];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    if (isTypeNode(each)) continue;
+    if (isIdentifier(each) && readsBinding(each) && ownBinding(each, fn)) return true;
+    each.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
 }
 
 /** The values a local variable of `fn` that `name` reads is given; none of another name. */

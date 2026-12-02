@@ -203,7 +203,14 @@ function forwardedInputs(input: Input, parents: readonly Frame[]): readonly Inpu
         },
       ).map(({ value: original, path, consumed = 0 }) => {
         const keys = [...path, ...value.keys.slice(consumed)];
-        return { value: original, keys, awaited: value.awaited, awaitedAt: value.awaitedAt };
+        const offsets =
+          value.awaited === true && value.awaitedAt?.includes(0) !== true
+            ? [0, ...(value.awaitedAt ?? [])]
+            : value.awaitedAt;
+        const awaitedAt = offsets
+          ?.filter((offset) => offset >= consumed)
+          .map((offset) => offset - consumed + path.length);
+        return { value: original, keys, awaited: awaitedAt?.includes(0) === true, awaitedAt };
       });
     });
     const unique = new Map<string, Input>();

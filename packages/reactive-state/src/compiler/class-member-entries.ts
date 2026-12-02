@@ -13,6 +13,7 @@ import {
   isIdentifier,
   isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
+  isNumericLiteral,
   isPrivateIdentifier,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
@@ -157,7 +158,7 @@ function fieldOwnsThis(arrow: Node, member: PropertyDeclaration): boolean {
   return true;
 }
 
-/** The name of a member the code writes: of a name, a private one, or text; none of another. */
+/** The key of a member whose name the code writes directly or with a literal expression. */
 export function keyOf(name: PropertyName | undefined): string | undefined {
   if (name === undefined) {
     return undefined;
@@ -167,10 +168,12 @@ export function keyOf(name: PropertyName | undefined): string | undefined {
   }
   if (isComputedPropertyName(name)) {
     const value = unwrapped(name.expression);
+    if (isNumericLiteral(value)) return String(Number(value.text));
     return isStringLiteral(value) || isNoSubstitutionTemplateLiteral(value)
       ? value.text
       : undefined;
   }
+  if (isNumericLiteral(name)) return String(Number(name.text));
   return isIdentifier(name) || isStringLiteral(name) ? name.text : undefined;
 }
 
