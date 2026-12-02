@@ -1406,6 +1406,21 @@ const REFUSED: readonly Refused[] = [
     reason: 'its code writes an error it did not make as text',
   },
   {
+    what: 'a pattern from a parameter reads Error words',
+    beside: {
+      'domain/todo-filter.ts': [
+        "import type { TodoFilter } from '@/navigation';",
+        'function frames(error: Error, source: string) { return RegExp(source).test(error as never); }',
+        "export function normalizeFilter(value: string): TodoFilter { return frames(new Error('ordinary'), value) ? 'all' : 'active'; }",
+      ].join('\n'),
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    to: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'its code writes an error it did not make as text',
+  },
+  {
     what: 'cause parameter retains possible Error frames',
     beside: {
       'domain/todo-filter.ts':

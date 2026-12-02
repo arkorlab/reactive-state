@@ -45,7 +45,7 @@ export function framedOwnRegExpMethod(call: CallExpression, selectedResult = fal
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   const method = frameMemberName(member);
-  const source = patternSource(member.expression);
+  const source = freshPatternSource(member.expression);
   const { at, parent } = callUse(call, selectedResult);
   if (
     method === undefined ||
@@ -103,19 +103,22 @@ function patternSource(expression: Expression): Expression | undefined {
     value = unwrapped(binding.initializer);
   }
   return value.kind === SyntaxKind.RegularExpressionLiteral ||
-    (isNewExpression(value) && framedNativeConstructor(value.expression, PATTERN)) ||
-    (isCallExpression(value) && freshPatternCall(value))
+    ((isNewExpression(value) || isCallExpression(value)) &&
+      framedNativeConstructor(value.expression, PATTERN))
     ? value
     : undefined;
 }
 
-/** A native call makes a new pattern when its source cannot be an existing pattern, or its flags are supplied. */
+/** A closed own-method proof needs a fresh pattern because calling RegExp may return its input. */
+function freshPatternSource(expression: Expression): Expression | undefined {
+  const source = patternSource(expression);
+  if (source === undefined || !isCallExpression(source)) return source;
+  return freshPatternCall(source) ? source : undefined;
+}
+
+/** A known primitive source or known flags make a native call construct a new pattern. */
 function freshPatternCall(call: CallExpression): boolean {
-  if (
-    !framedNativeConstructor(call.expression, PATTERN) ||
-    call.arguments.some((value) => isSpreadElement(value))
-  )
-    return false;
+  if (call.arguments.some((value) => isSpreadElement(value))) return false;
   const [source, flags] = call.arguments;
   return (
     source === undefined ||
