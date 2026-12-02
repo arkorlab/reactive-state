@@ -10,10 +10,12 @@ import {
   isBinaryExpression,
   isBindingElement,
   isBlock,
+  isCaseClause,
   isCatchClause,
   isClassDeclaration,
   isClassExpression,
   isClassStaticBlockDeclaration,
+  isDefaultClause,
   isElementAccessExpression,
   isForInStatement,
   isForOfStatement,
@@ -198,15 +200,23 @@ function unchangedFactory(
 
 /** Whether a hoisted `var` write or second function implementation replaces `declared`. */
 function redeclaredFactory(declared: FunctionDeclaration, name: string): boolean {
-  const scope = factoryVarScope(declared);
+  const scope = factoryBindingScope(declared);
+  const ownsVar = scope === factoryVarScope(declared);
   const pending: Node[] = [scope];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (node !== scope && isFunctionDeclaration(node)) {
-      if (node !== declared && node.body !== undefined && node.name?.text === name) return true;
+      if (
+        node !== declared &&
+        node.body !== undefined &&
+        node.name?.text === name &&
+        factoryBindingScope(node) === scope
+      )
+        return true;
       continue;
     }
     if (node !== scope && opensOwnVarScope(node, name)) continue;
-    if (isIdentifier(node) && node.text === name && varInitializedName(node)) return true;
+    if (ownsVar && isIdentifier(node) && node.text === name && varInitializedName(node))
+      return true;
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -267,8 +277,14 @@ function sameVarBinding(target: Node, declared: FunctionDeclaration): boolean {
     isVariableDeclaration(target) &&
     isVariableDeclarationList(target.parent) &&
     varDeclarationList(target.parent) &&
-    factoryVarScope(target) === factoryVarScope(declared)
+    factoryVarScope(target) === factoryBindingScope(declared)
   );
+}
+
+/** A function declaration belongs to its immediate block, shared by the clauses of a switch. */
+function factoryBindingScope(node: FunctionDeclaration): Node {
+  const parent = node.parent;
+  return isCaseClause(parent) || isDefaultClause(parent) ? parent.parent : parent;
 }
 
 /** The function body, static block, namespace or source file that owns `node`'s `var` bindings. */

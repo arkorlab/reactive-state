@@ -299,15 +299,18 @@ function readsReceiver(fn: Node): boolean {
  */
 function handedValues(frame: ReturnCall, receiver: boolean): readonly Expression[] {
   const { call } = frame;
+  const actuals = handedArguments(call);
+  const callee = unwrapped(isTaggedTemplateExpression(call) ? call.tag : call.expression);
+  return receiver && (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
+    ? [...actuals, callee.expression]
+    : actuals;
+}
+
+/** Tags hand over their substitutions and calls hand over their argument or the value spread. */
+function handedArguments(call: ReturnCall['call']): readonly Expression[] {
   if (isTaggedTemplateExpression(call))
     return isTemplateExpression(call.template)
       ? call.template.templateSpans.map((span) => span.expression)
       : [];
-  const actuals = call.arguments.map((value) =>
-    isSpreadElement(value) ? value.expression : value,
-  );
-  const callee = unwrapped(call.expression);
-  return receiver && (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
-    ? [...actuals, callee.expression]
-    : actuals;
+  return call.arguments.map((value) => (isSpreadElement(value) ? value.expression : value));
 }

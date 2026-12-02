@@ -42,9 +42,14 @@ export function regexpHeldSelections(
 }
 
 /** A fixed member follows existing read-time assignment and overwrite proof. */
-function knownHolder(value: Identifier, keys: readonly string[]): readonly RegexpSelection[] {
+function knownHolder(
+  value: Identifier,
+  keys: readonly string[],
+): readonly RegexpSelection[] | undefined {
   const held = framedHeldValues(value, keys, value);
-  return [...(held?.initial === undefined ? [] : [held.initial]), ...(held?.held ?? [])];
+  if (held === undefined) return [];
+  if (held.held.length + Number(held.initial !== undefined) > LIMIT) return undefined;
+  return held.initial === undefined ? held.held : [held.initial, ...held.held];
 }
 
 /** An unread member retains each source-written candidate under the original holder read. */
@@ -134,8 +139,10 @@ function addLiteralCandidates(
     }
   }
   const unread = framedObjectSources(object, [UNREAD_NAME]) ?? [];
-  for (const source of unread)
-    result.push({ value: source.value, keys: [...source.keys, ...rest] });
+  for (const source of unread) {
+    // Spreads already contribute their unknown member above.
+    if (!source.keys.includes(UNREAD_NAME)) result.push(remainingSelection(source, rest));
+  }
 }
 
 /** Literal names and spreads remain original nodes; unread computed names stay possible. */

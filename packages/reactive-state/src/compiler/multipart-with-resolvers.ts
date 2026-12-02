@@ -129,7 +129,7 @@ function selectedContainer(
   const [member, ...rest] = keys;
   if (member === undefined) return [];
   return receiverSources(value, [member])
-    .filter(isExpression)
+    .filter((source) => isExpression(source))
     .map((source) => ({ value: source, keys: rest }));
 }
 

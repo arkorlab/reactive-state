@@ -5,6 +5,7 @@ import {
   type Node,
 } from 'typescript/ast';
 
+import { bindingIdentifiers } from './scope.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { assignedTo, type Given, type Variable } from './write-declarations.ts';
 
@@ -17,9 +18,12 @@ export function declaredValues(
   if (isFunctionDeclaration(declaration)) return assignedTo(declaration);
   const initial: readonly Given[] =
     declaration.initializer === undefined ? [] : [{ keys: [], value: declaration.initializer }];
+  const bound = isIdentifier(declared)
+    ? declared
+    : bindingIdentifiers(declaration.name).find((candidate) => candidate.text === name);
   return [
     ...(isIdentifier(declaration.name) ? initial : givenApart(declaration, name)),
-    ...assignedTo(declaration, isIdentifier(declared) ? declared : undefined),
+    ...assignedTo(declaration, bound),
   ];
 }
 
