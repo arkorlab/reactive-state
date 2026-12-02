@@ -1,0 +1,286 @@
+import {
+  type CallExpression,
+  type Expression,
+  type Identifier,
+  type Node,
+  isCallExpression,
+  isConstructorDeclaration,
+  isGetAccessorDeclaration,
+  isMethodDeclaration,
+  isPropertyDeclaration,
+  isSetAccessorDeclaration,
+  isSpreadElement,
+  isElementAccessExpression,
+  isExpression,
+  isIdentifier,
+  isNewExpression,
+  isPropertyAccessExpression,
+  SyntaxKind,
+} from 'typescript/ast';
+
+import { bodyFactory } from './body-makers.ts';
+import { bodyOwner } from './body-owners.ts';
+import { boundCallOf } from './bound-calls.ts';
+import { unwrapped } from './bounded.ts';
+import { borrowedTextCall } from './framed-array-borrowing.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { framedPossibleSubclassChain, framedSubclassChain } from './framed-constructors.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
+import { unchangedNativeBind } from './framed-native-bind.ts';
+import { framedQuietInputs } from './framed-native-evaluation.ts';
+import { framedNativeConstructor } from './framed-sources.ts';
+import { nativeCallableSource } from './native-out-writes.ts';
+import { explicitNativeReaderOwner } from './native-reader-explicit-subclass.ts';
+import { generatorReaderReceivers } from './native-reader-generator-receivers.ts';
+import { receiverSources } from './receiver-sources.ts';
+import { memberName } from './write-member-names.ts';
+import { nativePairArguments } from './write-prototype-arguments.ts';
+
+/** Native readers selected from a source-written body's stream retain possible consumption writes. */
+
+const READER_CHANGES: ReadonlySet<string> = new Set(['cancel', 'read']);
+const BODIES: ReadonlySet<string> = new Set(['Request', 'Response']);
+const CONSTRUCTS: ReadonlySet<string> = new Set(['Reflect.construct']);
+const REFLECTS: ReadonlySet<string> = new Set(['Reflect']);
+const BODY_CLONES: ReadonlySet<string> = new Set([
+  'Request.prototype.clone',
+  'Response.prototype.clone',
+]);
+
+/** A reader factory keeps its original body owner independently of the request-time import path. */
+export function nativeReaderFactory(callee: Expression, method: string): boolean {
+  if (!READER_CHANGES.has(method)) return false;
+  const source = nativeCallableSource(callee).source;
+  if (
+    (!isPropertyAccessExpression(source) && !isElementAccessExpression(source)) ||
+    frameMemberName(source) !== 'getReader'
+  )
+    return false;
+  const owner = bodyOwner(source.expression);
+  return owner !== undefined && nativeBodyOwner(owner);
+}
+
+/** Borrowed native reader factories preserve their explicitly supplied body stream. */
+export function nativeBorrowedReader(source: Expression, method: string): boolean {
+  if (!READER_CHANGES.has(method) || !isCallExpression(source)) return false;
+  const borrowed = borrowedTextCall(source);
+  const receivers =
+    borrowed?.path.join('.') === 'ReadableStream.prototype.getReader'
+      ? [borrowed.receiver]
+      : boundReaderReceivers(source);
+  return receivers.some((receiver) => {
+    const owner = bodyOwner(receiver);
+    return owner !== undefined && nativeBodyOwner(owner);
+  });
+}
+
+/** Invoked bindings retain possible native factory receivers through source aliases and rebindings. */
+function boundReaderReceivers(call: CallExpression): readonly Expression[] {
+  const target = wrappedBoundTarget(call) ?? call.expression;
+  const pending: { readonly value: Expression; readonly binding?: CallExpression }[] = [
+    { value: target },
+  ];
+  const seen = new Map<Expression, Set<CallExpression | undefined>>();
+  const receivers: Expression[] = [];
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    const value = unwrapped(current.value);
+    const bindings = seen.get(value) ?? new Set<CallExpression | undefined>();
+    if (bindings.has(current.binding)) continue;
+    bindings.add(current.binding);
+    seen.set(value, bindings);
+    if (
+      current.binding !== undefined &&
+      nativeCallableSource(value).path?.join('.') === 'ReadableStream.prototype.getReader'
+    ) {
+      const prefix = framedArgumentPrefix(current.binding, current.binding.arguments, 1);
+      receivers.push(...prefix.values, ...(prefix.alternatives ?? []));
+      if (prefix.unknown && prefix.values.length === 0)
+        receivers.push(...generatorReaderReceivers(current.binding));
+    }
+    const bound = boundCallOf({ expression: value });
+    if (bound !== undefined) pending.push({ value: bound.source, binding: bound.binding });
+    for (const selected of selectedBodySources(value)) {
+      pending.push({
+        value: selected,
+        ...(current.binding !== undefined && { binding: current.binding }),
+      });
+    }
+  }
+  return receivers;
+}
+
+/** Direct cancellation of a selected native body stream disturbs its original body owner. */
+export function nativeBodyStreamReceiver(receiver: Expression, method: string): boolean {
+  if (method !== 'cancel') return false;
+  const owner = bodyOwner(nativeCallableSource(receiver).source);
+  return owner !== undefined && nativeBodyOwner(owner);
+}
+
+/** Whole constants and selected own receiver values keep the native body's original lexical source. */
+export function nativeBodyOwner(expression: Expression): boolean {
+  const pending = [expression];
+  const seen = new Set<Expression>();
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const value = nativeCallableSource(next).source;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (nativeBodyCreation(value)) return true;
+    if (isCallExpression(value)) {
+      pending.push(...cloneReceivers(value));
+      continue;
+    }
+    if (isNewExpression(value)) continue;
+    pending.push(...selectedBodySources(value));
+  }
+  return false;
+}
+
+/** Selected original receiver sources exclude the expression already visited. */
+function selectedBodySources(value: Expression): readonly Expression[] {
+  const path = selectedBodyPath(value);
+  return receiverSources(path.root, path.keys).filter(
+    (selected): selected is Expression => isExpression(selected) && selected !== value,
+  );
+}
+
+/** Original receivers of a direct or borrowed body clone remain possible native owners. */
+function cloneReceivers(value: CallExpression): readonly Expression[] {
+  const values: Expression[] = [];
+  const borrowed = borrowedTextCall(value);
+  if (borrowed !== undefined && BODY_CLONES.has(borrowed.path.join('.')))
+    values.push(borrowed.receiver);
+  const bound = boundCallOf({ expression: wrappedBoundTarget(value) ?? value.expression });
+  const receiver = bound?.binding.arguments[0];
+  if (
+    bound !== undefined &&
+    receiver !== undefined &&
+    !isSpreadElement(receiver) &&
+    BODY_CLONES.has(nativeCallableSource(bound.source).path?.join('.') ?? '')
+  )
+    values.push(receiver);
+  const callee = unwrapped(value.expression);
+  if (
+    (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) &&
+    frameMemberName(callee) === 'clone'
+  )
+    values.push(callee.expression);
+  return values;
+}
+
+/** A call or apply wrapper retains the already bound callable as its original target. */
+function wrappedBoundTarget(value: CallExpression): Expression | undefined {
+  const callee = unwrapped(value.expression);
+  if (nativeCallableSource(callee).path?.join('.') === 'Reflect.apply') return value.arguments[0];
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
+  const key = frameMemberName(callee);
+  return key === 'call' || key === 'apply' ? callee.expression : undefined;
+}
+
+/** A native construction and factory keep their separate original source-path membership checks. */
+function nativeBodyCreation(value: Expression): boolean {
+  if (isNewExpression(value))
+    return nativeBodyTarget(value.expression, value.arguments ?? [], value);
+  return (
+    isCallExpression(value) &&
+    (bodyFactory(value, (source) => nativeCallableSource(source).path?.join('.')) ||
+      reflectedBodyCreation(value))
+  );
+}
+
+/** Fixed native reflected construction retains its original possible body-owner target. */
+function reflectedBodyCreation(call: CallExpression): boolean {
+  const argumentsOf = nativePairArguments(call, CONSTRUCTS);
+  const target = argumentsOf?.[0];
+  const list = argumentsOf?.[1];
+  return target !== undefined && list !== undefined && nativeBodyTarget(target, [list], call);
+}
+
+/** A default local derived constructor retains its original native body owner and observations. */
+function nativeBodyTarget(
+  target: Expression,
+  inputs: readonly Expression[],
+  creation: Expression,
+): boolean {
+  if (BODIES.has(nativeCallableSource(target).path?.join('.') ?? '')) return true;
+  if (boundBodyTarget(target, inputs, creation)) return true;
+  const chain = framedSubclassChain(target, BODIES);
+  return (
+    chain?.classes.every((declared) =>
+      declared.members.every((member) => ordinaryBodyMember(member)),
+    ) === true || explicitNativeReaderOwner(framedPossibleSubclassChain(target, BODIES), creation)
+  );
+}
+
+/** One unchanged native bound constructor keeps its Request or Response body identity. */
+function boundBodyTarget(
+  target: Expression,
+  inputs: readonly Expression[],
+  creation: Expression,
+): boolean {
+  if (!quietBoundCreation(creation) || !framedQuietInputs(inputs, BODIES)) return false;
+  let source = nativeCallableSource(target).source;
+  const seen = new Set<Expression>();
+  const bindings: { source: Expression; binding: CallExpression }[] = [];
+  while (isCallExpression(source) && !seen.has(source)) {
+    seen.add(source);
+    const bound = boundCallOf({ expression: source });
+    if (bound === undefined || !framedQuietInputs(bound.binding.arguments, BODIES)) return false;
+    bindings.push(bound);
+    if (framedNativeConstructor(bound.source, BODIES)) {
+      const selected = new Set(bindings.map((each) => unwrapped(each.source)));
+      const quietRead = (name: Identifier) => selected.has(name);
+      return bindings.every((each) => {
+        return (
+          unchangedNativeBind(each.source, each.binding, BODIES, quietRead) &&
+          unchangedNativeBind(each.source, creation, BODIES, quietRead)
+        );
+      });
+    }
+    source = nativeCallableSource(bound.source).source;
+  }
+  return false;
+}
+
+/** A reflected bound construction adds no custom newTarget or unexamined evaluated arguments. */
+function quietBoundCreation(creation: Expression): boolean {
+  if (!isCallExpression(creation)) return true;
+  const target = creation.arguments[0];
+  return (
+    framedNativeConstructor(creation.expression, CONSTRUCTS) &&
+    creation.arguments.length === 2 &&
+    target !== undefined &&
+    isIdentifier(unwrapped(target)) &&
+    creation.arguments.every((argument) => !isSpreadElement(argument)) &&
+    unchangedNativeBind(creation.expression, creation, REFLECTS)
+  );
+}
+
+/** A derived instance cannot replace the selected body or the observed bodyUsed accessor. */
+function ordinaryBodyMember(member: Node): boolean {
+  if (isConstructorDeclaration(member)) return false;
+  if (
+    !isPropertyDeclaration(member) &&
+    !isMethodDeclaration(member) &&
+    !isGetAccessorDeclaration(member) &&
+    !isSetAccessorDeclaration(member)
+  )
+    return true;
+  if (member.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true)
+    return true;
+  const key = memberName(member.name);
+  return key !== undefined && key !== 'body' && key !== 'bodyUsed';
+}
+
+/** Fixed members retain their own keys; an unresolved key keeps the source selector conservative. */
+function selectedBodyPath(expression: Expression): {
+  readonly root: Expression;
+  readonly keys: readonly (string | undefined)[];
+} {
+  const keys: (string | undefined)[] = [];
+  let root = unwrapped(expression);
+  while (isPropertyAccessExpression(root) || isElementAccessExpression(root)) {
+    keys.unshift(frameMemberName(root));
+    root = unwrapped(root.expression);
+  }
+  return { root, keys };
+}
