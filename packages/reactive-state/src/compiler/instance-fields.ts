@@ -212,10 +212,8 @@ function completeVisit(
   if (following === undefined || !isCallExpression(node)) return;
   const calls = following(node, helper !== undefined).toReversed();
   for (const next of calls) {
-    pending.push({ node: next.body, after: false, helper: next });
-    const defaults = next.defaults.toReversed();
-    for (const initializer of defaults)
-      pending.push({ node: initializer, after: false, helper: next });
+    const roots = [...next.defaults, ...next.roots].toReversed();
+    for (const root of roots) pending.push({ node: root, after: false, helper: next });
   }
 }
 

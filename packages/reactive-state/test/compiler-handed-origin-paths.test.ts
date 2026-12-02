@@ -40,6 +40,26 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { constructor() { this.run(); } async run() { this.item = original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { this.run(); } async run() { await 0; this.item = original; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { this.run(); } async run() { if (flag) await 0; this.item = original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { this.run(); } *run() { this.item = original; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { this.run(); } *run(value = (this.item = original)) {} } return new Box().item;',
+      expected: true,
+    },
+    {
       body: 'class Box { constructor() { this.initialize(); } initialize() { this.item = original; } } return new Box().item;',
       expected: true,
     },

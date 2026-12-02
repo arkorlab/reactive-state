@@ -31,6 +31,33 @@ describe('a class’s known member keys', () => {
 });
 
 describe('a constructor’s assigned fields', () => {
+  it('keeps the synchronous writes in an async constructor helper', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'class.ts',
+      `class Shape {
+        constructor() {
+          this.initialize();
+          this.label = 'body';
+        }
+        async initialize() {
+          this.before = original;
+          await (this.operand = evaluated, 0);
+          this.after = later;
+        }
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual([
+      'original',
+      'evaluated',
+      "'body'",
+    ]);
+  });
+
   it('follows the selected own helper between the constructor’s assignments', () => {
     using api = openTypeScript();
     using parsed = parseModule(

@@ -25,6 +25,7 @@ import { unwrapped } from './bounded.ts';
 import { memberEntries } from './class-member-entries.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
+import { immediateBody } from './immediate-body.ts';
 import { metadataArguments, metadataParameters } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
@@ -35,7 +36,7 @@ type Helper = ArrowFunction | FunctionDeclaration | FunctionExpression | MethodD
 
 export interface InstanceHelper {
   readonly fn: Helper;
-  readonly body: Node;
+  readonly roots: readonly Node[];
   readonly inputs: ConstructorInputs;
   readonly defaults: readonly Expression[];
   readonly nested: boolean;
@@ -43,7 +44,7 @@ export interface InstanceHelper {
 
 type OwnReceiver = (value: Expression) => boolean;
 
-/** A written receiver method can run synchronously, including a class-owned callable field. */
+/** A written receiver method or class-owned callable field has an available body. */
 function usableHelper(fn: Node): fn is Helper {
   if (
     !isMethodDeclaration(fn) &&
@@ -52,11 +53,21 @@ function usableHelper(fn: Node): fn is Helper {
     !isFunctionDeclaration(fn)
   )
     return false;
-  return (
-    fn.body !== undefined &&
-    (isArrowFunction(fn) || fn.asteriskToken === undefined) &&
-    fn.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword) !== true
-  );
+  return fn.body !== undefined;
+}
+
+const ASYNC_ROOTS = new WeakMap<Node, readonly Node[]>();
+
+/** Async helpers contribute their synchronous prefix. Generator bodies start at iteration. */
+function helperRoots(fn: Helper, body: Node): readonly Node[] {
+  if (!isArrowFunction(fn) && fn.asteriskToken !== undefined) return [];
+  const asynchronous = fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true;
+  if (!asynchronous) return [body];
+  const known = ASYNC_ROOTS.get(body);
+  if (known !== undefined) return known;
+  const roots = immediateBody(body, 'possible');
+  ASYNC_ROOTS.set(body, roots);
+  return roots;
 }
 
 const METHODS = new WeakMap<ClassLikeDeclaration, ReadonlyMap<string, Node | readonly Node[]>>();
@@ -107,7 +118,7 @@ function helperAt(
     unknownFrom: inputs.unknownFrom,
     provesMembers: accessorLiteralArgument,
   });
-  return [{ fn, body: fn.body, inputs, defaults, nested }];
+  return [{ fn, roots: helperRoots(fn, fn.body), inputs, defaults, nested }];
 }
 
 /** The original value assigned by a helper, with a direct unchanged formal projected at the call. */
