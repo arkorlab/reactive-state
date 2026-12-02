@@ -628,6 +628,17 @@ describe('query parameter types that do not prove string records', () => {
   });
 });
 
+describe('unresolved query parameter member types', () => {
+  it.each([
+    { type: '{ [name: string]: Record<string, string> }', what: 'an index signature' },
+    { type: '{ query: Record<string, string> | Error }', what: 'a union with an Error' },
+  ])('keeps $what opaque', ({ type }) => {
+    const body = `function query(options: ${type}) { return new URLSearchParams({ ...options.query }); } return query;`;
+
+    expect(convertsSuppliedError(body)).toBe(true);
+  });
+});
+
 function convertsSuppliedError(body: string): boolean {
   using api = openTypeScript();
   const source = `function frames(error: Error, key: string, flag: boolean, options: Record<string, string> | undefined) { ${body} }`;

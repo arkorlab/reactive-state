@@ -108,6 +108,14 @@ describe('collections read across split middleware parts', () => {
       'const decision = { allowed: false }; await changeDecision(decision);',
       'String(decision.allowed)',
     ],
+    [
+      'const decision = { allowed: false }; const labels = params.projectId.split("-"); const change = (value: { allowed: boolean }, ...parts: string[]) => { value.allowed = parts.length > 0; return value.allowed; }; await requirePublishedProject(change(decision, ...labels) ? params.projectId : params.projectId);',
+      'String(decision.allowed)',
+    ],
+    [
+      'const decision = { allowed: false }; const labels = params.projectId.split("-"); const change = (...parts: (string | { allowed: boolean })[]) => { const last = parts.at(-1); if (typeof last === "object") last.allowed = true; return true; }; await requirePublishedProject(change(...labels, decision) ? params.projectId : params.projectId);',
+      'String(decision.allowed)',
+    ],
   ])('refuses a cross-part mutable collection: %s', async (before, header) => {
     const compiled = await compile(before, header);
 
@@ -182,6 +190,10 @@ describe('collections read across split middleware parts', () => {
     ],
     [
       'const decision = { allowed: false }; const read = (value: { allowed: boolean }) => value.allowed; await requirePublishedProject(read(decision) ? params.projectId : params.projectId);',
+      'String(decision.allowed)',
+    ],
+    [
+      'const decision = { allowed: false }; const labels = params.projectId.split("-"); const read = (value: { allowed: boolean }, ...parts: string[]) => value.allowed && parts.length > 0; await requirePublishedProject(read(decision, ...labels) ? params.projectId : params.projectId);',
       'String(decision.allowed)',
     ],
     [

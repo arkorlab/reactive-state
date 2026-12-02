@@ -6692,6 +6692,12 @@ describe('native parameter text inputs', () => {
       what: 'an aliased string record spread',
     },
     {
+      input: 'options: { query: Record<string, string> }',
+      expression: 'new URLSearchParams({ ...options.query, page: "1" }).toString()',
+      given: '{ query: { search: value } }',
+      what: 'a string record spread from a named member',
+    },
+    {
       input: 'input: Record<string | number, string>',
       expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
       given: '{ search: value, 0: "first" }',

@@ -40,6 +40,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { framedConsumedArguments } from './framed-text-arguments.ts';
 import { localTypeBinding } from './local-type-aliases.ts';
 import { qualifiedBuiltinName } from './local-type-builtins.ts';
+import { namedMemberTypes } from './local-type-members.ts';
 import { localArrayIterationKeys } from './local-type-reading.ts';
 
 /** Native query parameters and headers convert each written entry key and value, or record value. */
@@ -173,8 +174,15 @@ function recordValueWords(
 
 function stringRecord(value: Expression): boolean {
   const selection = frameTypeOf(value);
-  if (selection === undefined || selection.keys.length > 0) return false;
-  const written = unparenthesizedType(selection.type);
+  if (selection === undefined) return false;
+  let memberType = selection.type;
+  for (const key of selection.keys) {
+    const members = namedMemberTypes(memberType, key);
+    const member = members?.length === 1 ? members[0] : undefined;
+    if (member === undefined) return false;
+    memberType = member;
+  }
+  const written = unparenthesizedType(memberType);
   if (!isTypeReferenceNode(written)) return false;
   const type = unparenthesizedType(localRecordAlias(written) ?? written);
   if (!isTypeReferenceNode(type)) return false;

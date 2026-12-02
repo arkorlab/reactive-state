@@ -10,9 +10,7 @@ import {
   isCallExpression,
   isClassExpression,
   isSetAccessorDeclaration,
-  isSpreadElement,
   isTaggedTemplateExpression,
-  isTemplateExpression,
   type TaggedTemplateExpression,
   type CallExpression,
   isNewExpression,
@@ -31,7 +29,6 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { mayMakeCollection } from './collection-values.ts';
 import { memberPath } from './exported-values.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { declarationOf, initializerOf } from './framed.ts';
 import { targetsOf } from './kept-code.ts';
@@ -42,6 +39,7 @@ import { middlewareCopiedCollections } from './middleware-enumerations.ts';
 import { middlewareLiteralCollection } from './middleware-literal-containers.ts';
 import { copiedBelow, restElementOf, restSourceSelection } from './middleware-rest-copies.ts';
 import {
+  middlewareArgumentsMayWrite,
   middlewareCollectionArgument,
   middlewareHeldArgument,
   middlewareSelectedMutation,
@@ -349,16 +347,11 @@ function unsafeCall(
   )
     return true;
   const fn = isNewExpression(call) ? undefined : sourceFunction(expression);
-  const retains = (argument: Expression): boolean =>
-    collectionArgument(argument, declared, collection);
-  const writes = (index: number): boolean => writtenParameter(fn, index, visiting);
-  if (isTaggedTemplateExpression(call))
-    return tagSubstitutions(call).some((argument, index) => retains(argument) && writes(index + 1));
-  const given = call.arguments ?? [];
-  const prefix = framedArgumentPrefix(call, given, Infinity);
-  if (!prefix.unknown && (prefix.alternatives?.length ?? 0) === 0)
-    return prefix.values.some((argument, index) => retains(argument) && writes(index));
-  return possibleArguments(call).some((argument) => retains(argument));
+  return middlewareArgumentsMayWrite(
+    call,
+    (argument) => collectionArgument(argument, declared, collection),
+    (index) => writtenParameter(fn, index, visiting),
+  );
 }
 
 /** A source parameter is read-only only where its bound names retain the existing local proof. */
@@ -374,22 +367,6 @@ function writtenParameter(
       unsafeCollection(name, undefined, fn ?? ownerOf(name), visiting),
     )
   );
-}
-
-/** Unknown callable positions retain spread containers and their existing written tuple candidates. */
-function possibleArguments(call: CallExpression | NewExpression): readonly Expression[] {
-  return (call.arguments ?? []).flatMap((argument) => {
-    if (!isSpreadElement(argument)) return [argument];
-    const prefix = framedArgumentPrefix(call, [argument], Infinity);
-    return [argument.expression, ...prefix.values, ...(prefix.alternatives ?? [])];
-  });
-}
-
-/** A tag's substitutions start after its native strings argument, without fabricating that array. */
-function tagSubstitutions(tag: TaggedTemplateExpression): readonly Expression[] {
-  return isTemplateExpression(tag.template)
-    ? tag.template.templateSpans.map((span) => span.expression)
-    : [];
 }
 
 /**
