@@ -316,7 +316,7 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
   if (alternatives !== undefined)
     return alternatives.map((at) => ({ value: selectedValue(at) ?? unwrapped(at), itself }));
   const rest = unreadArguments && isIdentifier(value) ? restHolder(value) : undefined;
-  if (rest === undefined) return literalHeldBy(value, unreadArguments);
+  if (rest === undefined) return literalHeldBy(value, unreadArguments, itself);
   if (
     isUnreadRest(rest.value) ||
     (isArrayLiteralExpression(rest.value) && !fixedRestArray(rest.value, rest.element))
@@ -324,7 +324,7 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
     return [UNREAD_REST];
   return isObjectLiteralExpression(rest.value)
     ? objectRestHeld(rest.value, rest.element)
-    : literalHeldBy(rest.value, unreadArguments, rest.element);
+    : literalHeldBy(rest.value, unreadArguments, false, rest.element);
 }
 
 /** Inline spreads retain their written members only where the object-rest pattern copies them. */
@@ -360,7 +360,7 @@ function objectRestEntries(
   const members: Expression[] = [];
   for (const property of literal.properties) {
     if (isSpreadAssignment(property)) pending.push(property.expression);
-    else {
+    else if (!isPrototypeEntry(property)) {
       const data = writtenPropertyValue(property, key);
       if (data !== undefined && copiedBelow(data, literal, rest)) members.push(data);
     }
@@ -418,7 +418,6 @@ function writtenPropertyValue(
   key?: string,
 ): Expression | undefined {
   if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) return undefined;
-  if (key !== undefined && isPrototypeEntry(property)) return undefined;
   const written = key === undefined ? undefined : memberName(property.name);
   if (written !== undefined && written !== key) return undefined;
   if (isPropertyAssignment(property)) return property.initializer;
@@ -429,9 +428,10 @@ function writtenPropertyValue(
 function literalHeldBy(
   value: Expression,
   unreadArguments: boolean,
+  retainsReceiver: boolean,
   rest?: BindingElement,
 ): readonly Held[] {
-  return literalEntries(value).flatMap(({ at, itself }) => {
+  return literalEntries(value, retainsReceiver).flatMap(({ at, itself }) => {
     if (
       rest !== undefined &&
       (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)) &&
@@ -449,7 +449,7 @@ interface LiteralEntry {
 }
 
 /** Source entries keep their own expression; a spread keeps only that expression's members. */
-function literalEntries(value: Expression): readonly LiteralEntry[] {
+function literalEntries(value: Expression, retainsReceiver: boolean): readonly LiteralEntry[] {
   if (isArrayLiteralExpression(value))
     return value.elements.map((element) => {
       return isSpreadElement(element)
@@ -459,6 +459,7 @@ function literalEntries(value: Expression): readonly LiteralEntry[] {
   if (!isObjectLiteralExpression(value)) return [];
   return value.properties.flatMap<LiteralEntry>((property) => {
     if (isSpreadAssignment(property)) return [{ at: property.expression, itself: false }];
+    if (!retainsReceiver && isPrototypeEntry(property)) return [];
     const data = writtenPropertyValue(property);
     return data === undefined ? [] : [{ at: data, itself: true }];
   });

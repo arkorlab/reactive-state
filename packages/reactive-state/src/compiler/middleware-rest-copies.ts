@@ -237,13 +237,13 @@ export function literalMember(
   return isArrayLiteralExpression(value) ? restArrayMember(value, name, rest) : undefined;
 }
 
-type RestKeyPosition = 'ordinary' | 'copied' | 'ambiguous';
+type RestKeyPosition = 'ordinary' | 'prefix' | 'copied' | 'ambiguous';
 
 /** A combined path can encounter an earlier rest boundary before its final one. */
 function restKeyPosition(rest: RestMemberRead | undefined, remaining: number): RestKeyPosition {
   if (rest === undefined) return 'ordinary';
   if (remaining < rest.remaining) return 'copied';
-  return rest.element === undefined ? 'ambiguous' : 'ordinary';
+  return rest.element === undefined ? 'ambiguous' : 'prefix';
 }
 
 function literalObjectMember(
@@ -252,16 +252,24 @@ function literalObjectMember(
   position: RestKeyPosition,
 ): LiteralMemberSelection {
   let unresolved: typeof UNREAD_REST | undefined;
+  let prototype: Expression | undefined;
   for (const property of value.properties.toReversed()) {
-    if (position !== 'ordinary' && isPrototypeEntry(property)) {
+    if (isPrototypeEntry(property)) {
       if (position === 'ambiguous' && name === '__proto__') unresolved = UNREAD_REST;
+      if (
+        position === 'prefix' &&
+        name === '__proto__' &&
+        isIdentifier(property.name) &&
+        isObjectLiteralExpression(unwrapped(property.initializer))
+      )
+        prototype = property.initializer;
       continue;
     }
     const entry = literalProperty(property);
-    if (entry === undefined) break;
+    if (entry === undefined) return unresolved;
     if (entry.name === name) return entry.value;
   }
-  return unresolved;
+  return unresolved ?? prototype;
 }
 
 /** One explicitly named own data property. */
@@ -269,8 +277,6 @@ function literalProperty(
   property: ObjectLiteralElementLike,
 ): { readonly name: string; readonly value: Expression } | undefined {
   if (isPropertyAssignment(property)) {
-    // Ordinary reads retain the existing handling of explicitly written prototype initializers.
-    if (isPrototypeEntry(property) && !isIdentifier(property.name)) return undefined;
     const name = memberName(property.name);
     return name === undefined ? undefined : { name, value: property.initializer };
   }
