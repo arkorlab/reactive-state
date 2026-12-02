@@ -156,12 +156,19 @@ function loopGivings(node: Node): readonly Giving[] {
   });
 }
 
-/** Whether a name of a pattern is a rest, or lies within one: `...local`, `...[local]`. */
+/** Whether a name itself receives a fresh rest shell before any member selection. */
 export function restOf(target: Identifier, head: Node): boolean {
   for (let at: Node = target; at !== head; at = at.parent) {
     const { parent } = at;
     if (isSpreadElement(parent) || isSpreadAssignment(parent)) return true;
     if (isBindingElement(parent) && parent.dotDotDotToken !== undefined) return true;
+    if (
+      isArrayBindingPattern(parent) ||
+      isArrayLiteralExpression(parent) ||
+      isObjectBindingPattern(parent) ||
+      isObjectLiteralExpression(parent)
+    )
+      return false;
   }
   return false;
 }
@@ -190,6 +197,19 @@ export function assignmentsIn(scope: Node): ReadonlyMap<string, readonly Giving[
 function placeOf(array: ArrayLiteralExpression | ArrayBindingPattern, element: Node): string {
   const elements: readonly Node[] = array.elements;
   return String(elements.indexOf(element));
+}
+
+/** A selected member of a fresh rest array does not keep its exact source position. */
+function arrayStep(
+  array: ArrayLiteralExpression | ArrayBindingPattern,
+  child: Node,
+  below: (string | undefined)[],
+): void {
+  if (isSpreadElement(child) || (isBindingElement(child) && child.dotDotDotToken !== undefined)) {
+    if (below.length > 0) below[below.length - 1] = undefined;
+    return;
+  }
+  below.push(placeOf(array, child));
 }
 
 /** A declaration binding selects its own key and retains every written default below it. */
@@ -230,12 +250,8 @@ export function takenInto(
       below.push(memberName(at.name));
     } else if (isBindingElement(at)) {
       bindingStep(at, below, given);
-    } else if (
-      (isArrayLiteralExpression(at) || isArrayBindingPattern(at)) &&
-      !isSpreadElement(child) &&
-      (!isBindingElement(child) || child.dotDotDotToken === undefined)
-    ) {
-      below.push(placeOf(at, child));
+    } else if (isArrayLiteralExpression(at) || isArrayBindingPattern(at)) {
+      arrayStep(at, child, below);
     }
     child = at;
   }

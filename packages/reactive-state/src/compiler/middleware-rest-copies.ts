@@ -58,7 +58,7 @@ function takenBeside(
   if (isArrayLiteralExpression(collection)) {
     const elements: readonly Node[] = collection.elements;
     const index = elements.indexOf(member);
-    const shifted = elements.slice(0, index).some((each) => isSpreadElement(each));
+    const shifted = elements.slice(0, index + 1).some((each) => isSpreadElement(each));
     return isArrayBindingPattern(pattern) && !shifted && index < pattern.elements.indexOf(rest);
   }
   const key =

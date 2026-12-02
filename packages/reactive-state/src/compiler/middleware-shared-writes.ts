@@ -36,13 +36,18 @@ import { readsOf } from './local-module-reads.ts';
 import { memberChain } from './local-write-paths.ts';
 import { writesOf } from './local-writes.ts';
 import { middlewareArrayComparison } from './middleware-array-elements.ts';
-import { middlewareCallbackHandoff } from './middleware-callback-handoffs.ts';
+import {
+  callbackParameterRetained,
+  callbackReadsArguments,
+  middlewareCallbackHandoff,
+} from './middleware-callback-handoffs.ts';
 import { middlewareCopiedCollections } from './middleware-enumerations.ts';
 import {
   middlewareLiteralCollection,
   middlewareLiteralContents,
 } from './middleware-literal-containers.ts';
 import { selectedValue } from './middleware-selected-values.ts';
+import { replacerThis, serializationReceiverWrites } from './middleware-serialization-writes.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
 import { writtenBy } from './written.ts';
 
@@ -328,9 +333,8 @@ function callbackMutation(
   if (value === undefined || fn?.body === undefined || replacedReplacer(value) || replacerThis(fn))
     return true;
   return parametersOf(fn).some((parameter, index) => {
-    const rest = parameter.dotDotDotToken !== undefined;
-    const handed = rest ? given.slots.some((slot) => slot >= index) : given.slots.includes(index);
-    if (!handed || (!rest && given.primitiveItems && index !== given.arraySlot)) return false;
+    if (!callbackParameterRetained(given, fn, index, parameter.dotDotDotToken !== undefined))
+      return false;
     return bindingIdentifiers(parameter.name).some((name) =>
       unsafeCollection(name, undefined, fn, visiting),
     );
@@ -357,7 +361,11 @@ function serializationMutation(
   const given = framedArgumentPrefix(call);
   const value = given.values[0];
   if (value === undefined || !collectionArgument(value, declared)) return false;
-  return given.unknown || !readonlyReplacer(given.values[1], visiting);
+  return (
+    given.unknown ||
+    serializationReceiverWrites(selectedValue(value)?.value ?? value, sourceFunction) ||
+    !readonlyReplacer(given.values[1], visiting)
+  );
 }
 
 /** A literal noncallback is ignored or lists properties; a local callback must keep its inputs. */
@@ -376,7 +384,7 @@ function readonlyReplacer(
   )
     return true;
   const fn = sourceFunction(expression);
-  if (fn?.body === undefined || replacerThis(fn)) return false;
+  if (fn?.body === undefined || replacerThis(fn) || callbackReadsArguments(fn)) return false;
   if (replacedReplacer(value)) return false;
   return parametersOf(fn).every((parameter) => {
     return bindingIdentifiers(parameter.name).every(
@@ -399,18 +407,6 @@ function replacedReplacer(value: Expression): boolean {
       )
     )
       return true;
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
-  }
-  return false;
-}
-
-/** A native replacer's supplied receiver remains opaque rather than inventing a readonly proof. */
-function replacerThis(fn: Answering): boolean {
-  const pending: Node[] = [fn];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (node.kind === SyntaxKind.ThisKeyword) return true;
     node.forEachChild((child) => {
       pending.push(child);
     });

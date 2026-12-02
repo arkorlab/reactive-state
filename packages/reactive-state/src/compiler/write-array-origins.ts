@@ -4,6 +4,7 @@ import {
   isArrayLiteralExpression,
   isElementAccessExpression,
   isIdentifier,
+  isOmittedExpression,
   isPropertyAccessExpression,
   isSpreadElement,
   isVariableDeclaration,
@@ -82,9 +83,12 @@ export function arrayOrigins(
     fixedElements(array)
   ) {
     const value = array.elements[Number(key)];
-    return value === undefined ? [] : [{ path: rest, value, consumed: 1 }];
+    return value === undefined || isOmittedExpression(value)
+      ? []
+      : [{ path: rest, value, consumed: 1 }];
   }
   return array.elements.flatMap((element): readonly ArrayOrigin[] => {
+    if (isOmittedExpression(element)) return [];
     if (!isSpreadElement(element)) return [{ path: rest, value: element, consumed: 1 }];
     const whole: ArrayOrigin = { path: [], value: element.expression, consumed: 0 };
     return key !== undefined && /^(?:0|[1-9]\d*)$/u.test(key) && rest.length > 0

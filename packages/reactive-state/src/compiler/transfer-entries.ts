@@ -142,7 +142,8 @@ function metAt(
 } {
   const selected = selectedRead(read, path);
   if (selected === undefined) return { given: [], aliases: [], escapes: false };
-  const container = containingLiteral(selected.value, selected.remaining);
+  const container =
+    'escaped' in selected ? undefined : containingLiteral(selected.value, selected.remaining);
   if (container === undefined) return { given: [], aliases: [], escapes: true };
   const { value: at, remaining } = container;
   const { parent } = at;
@@ -178,10 +179,14 @@ function joinedCall(
     return parent;
   if (!wholeList || (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)))
     return undefined;
-  const call = parent.parent;
-  return parent.expression === at && isCallExpression(call) && call.expression === parent
-    ? call
-    : undefined;
+  return parent.expression === at ? callOfMember(parent) : undefined;
+}
+
+/** A direct method call gives its member access's receiver to the callee. */
+function callOfMember(member: Expression): CallExpression | undefined {
+  const callee = wrappedRead(member);
+  const call = callee.parent;
+  return isCallExpression(call) && call.expression === callee ? call : undefined;
 }
 
 /** Native cloning and message sends read a transfer option's list without appending to it. */
@@ -200,11 +205,14 @@ function nativeTransferOptions(
   );
 }
 
-/** A containing binding supplies the list only through its matching original member path. */
+/** Follow the original member path and retain calls that may use the containing receiver. */
 function selectedRead(
   read: Identifier,
   path: readonly string[],
-): { readonly value: Expression; readonly remaining: readonly string[] } | undefined {
+):
+  | undefined
+  | { readonly escaped: true }
+  | { readonly value: Expression; readonly remaining: readonly string[] } {
   let at = wrappedRead(read);
   for (let index = 0; index < path.length; index += 1) {
     const { parent } = at;
@@ -214,7 +222,8 @@ function selectedRead(
     )
       return { value: at, remaining: path.slice(index) };
     const key = isPropertyAccessExpression(parent) ? parent.name.text : literalName(parent);
-    if (key !== undefined && key !== path[index]) return undefined;
+    if (key !== undefined && key !== path[index])
+      return callOfMember(parent) === undefined ? undefined : { escaped: true };
     at = wrappedRead(parent);
   }
   return { value: at, remaining: [] };

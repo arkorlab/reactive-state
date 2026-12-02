@@ -6,15 +6,19 @@ import {
   type GetAccessorDeclaration,
   isClassDeclaration,
   isClassExpression,
+  isComputedPropertyName,
   isConstructorDeclaration,
+  isDecorator,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
+  isHeritageClause,
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
+  isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
@@ -69,18 +73,37 @@ function superHome(node: Expression): SuperHome | undefined {
 
 /** Original class instance homes are shared by lexical super and this, with caller kinds gated separately. */
 export function eventInstanceHome(node: Expression): SuperHome | undefined {
-  for (let at: Node = node.parent; at.kind !== SyntaxKind.SourceFile; at = at.parent) {
-    if (isFunctionDeclaration(at) || isFunctionExpression(at)) return undefined;
-    if (isClassDeclaration(at) || isClassExpression(at)) return undefined;
-    if (at.kind === SyntaxKind.ClassStaticBlockDeclaration) return undefined;
-    if (!homeMember(at)) continue;
+  let child: Node = node;
+  while (child.parent.kind !== SyntaxKind.SourceFile) {
+    const parent = child.parent;
+    const at = isParameterDeclaration(parent) && isDecorator(child) ? parent.parent : parent;
+    if (closesInstanceHome(at, child)) return undefined;
+    if (!homeMember(at)) {
+      child = at;
+      continue;
+    }
     const owner = at.parent;
+    if (isComputedPropertyName(child) || isDecorator(child)) {
+      child = owner;
+      continue;
+    }
     if (!isClassDeclaration(owner) && !isClassExpression(owner)) return undefined;
     return at.modifiers?.some((each) => each.kind === SyntaxKind.StaticKeyword) === true
       ? undefined
       : { owner, member: at };
   }
   return undefined;
+}
+
+/** A class heritage clause or decorator runs in the enclosing receiver binding. */
+function closesInstanceHome(node: Node, child: Node): boolean {
+  if (isClassDeclaration(node) || isClassExpression(node))
+    return !isHeritageClause(child) && !isDecorator(child);
+  return (
+    node.kind === SyntaxKind.ClassStaticBlockDeclaration ||
+    isFunctionDeclaration(node) ||
+    isFunctionExpression(node)
+  );
 }
 
 /** Only original class entries establish a lexical instance home. */

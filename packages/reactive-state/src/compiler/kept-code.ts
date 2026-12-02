@@ -19,6 +19,7 @@ import {
   isNonNullExpression,
   isObjectLiteralExpression,
   isParenthesizedExpression,
+  isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
@@ -63,7 +64,7 @@ export function isCodeAt(node: Node, child: Node): boolean {
   );
 }
 
-/** Parentheses, type assertions and `!` preserve the runtime expression they wrap. */
+/** Parentheses, `as`, `satisfies` and `!` preserve the runtime expression they wrap. */
 export function isTypeWrapper(node: Node): node is Node & { readonly expression: Expression } {
   return (
     isParenthesizedExpression(node) ||
@@ -93,10 +94,12 @@ export function isInstanceField(node: Node): node is PropertyDeclaration {
 /** Whether `node` runs each time a function the module declares is called, not once as it loads. */
 export function runsPerCall(node: Node): boolean {
   let child = node;
+  let parameterDecorator = false;
   for (let at = node.parent; !isSourceFile(at); at = at.parent) {
-    if (isCodeAt(at, child) && !isCalledInPlace(at)) {
+    if (!parameterDecorator && isCodeAt(at, child) && !isCalledInPlace(at)) {
       return true;
     }
+    parameterDecorator = isParameterDeclaration(at) && isDecorator(child);
     child = at;
   }
   return false;

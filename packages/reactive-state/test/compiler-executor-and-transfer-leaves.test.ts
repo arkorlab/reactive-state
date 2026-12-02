@@ -36,6 +36,18 @@ describe('executable regions of a promise executor', () => {
       calls: ["decorate(resolve('method'))", "resolve('method')"],
     },
     { source: 'const holder = { callback: () => resolve(label) };', calls: [] },
+    {
+      source: "const holder = { [resolve('key')]() { resolve('body'); } };",
+      calls: ["resolve('key')"],
+    },
+    {
+      source: "const holder = { get [resolve('key')]() { resolve('body'); return 0; } };",
+      calls: ["resolve('key')"],
+    },
+    {
+      source: "const holder = { set [resolve('key')](value) { resolve(value); } };",
+      calls: ["resolve('key')"],
+    },
     { source: 'const callbacks = [() => resolve(label)];', calls: [] },
     {
       source: 'const callbacks = [() => resolve(label)]; callbacks[0]();',
@@ -106,6 +118,21 @@ describe('a transfer list kept by a wrapper', () => {
     },
     {
       source: 'const options = { transfer: list }; later(options.other, candidate);',
+      retained: false,
+    },
+    {
+      source:
+        'const options = { transfer: list, add(item) { this.transfer.push(item); } }; options.add(candidate);',
+      retained: true,
+    },
+    {
+      source:
+        'const options = { transfer: list, add() { this.transfer.push(candidate); } }; options.add();',
+      retained: true,
+    },
+    {
+      source:
+        'const options = { transfer: list, metadata: { add(item) { this.label = item; } } }; options.metadata.add(candidate);',
       retained: false,
     },
   ])('accounts for values handed past the wrapper in $source', ({ source, retained }) => {

@@ -13,9 +13,10 @@ import {
 import { assert, describe, expect, it } from 'vitest';
 
 import { runsPerCall } from '../src/compiler/kept-code.ts';
+import { runsPerCall as keptRunsPerCall } from '../src/compiler/kept.ts';
 import { numericKey } from '../src/compiler/native-prototype-numeric-keys.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
-import { fixedElements } from '../src/compiler/write-array-origins.ts';
+import { arrayOrigins, fixedElements } from '../src/compiler/write-array-origins.ts';
 import { declaringOf, initializedBy } from '../src/compiler/write-declarations.ts';
 import { memberPatternTargets } from '../src/compiler/write-member-patterns.ts';
 import { staticName, staticOwner } from '../src/compiler/write-statics.ts';
@@ -50,10 +51,12 @@ describe('write origins of lexical bindings', () => {
   });
 
   it.each([
-    { head: '[...tail]', rest: true },
-    { head: '{ ...tail }', rest: true },
-    { head: '[tail]', rest: undefined },
-  ])('describes the value declared by a loop head of $head', ({ head, rest }) => {
+    { head: '[...tail]', keys: [undefined], rest: true },
+    { head: '{ ...tail }', keys: [undefined], rest: true },
+    { head: '[tail]', keys: [undefined, '0'], rest: undefined },
+    { head: '[head, ...tail]', keys: [undefined], rest: true },
+    { head: '[head, ...[tail]]', keys: [undefined, undefined], rest: undefined },
+  ])('describes the value declared by a loop head of $head', ({ head, keys, rest }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'binding.ts', `for (const ${head} of rows) {}`);
     const binding = nodesOf(parsed.sourceFile).find((node) => isVariableDeclaration(node));
@@ -61,6 +64,7 @@ describe('write origins of lexical bindings', () => {
     const initialized = initializedBy(binding, 'tail');
 
     expect(initialized).toHaveLength(1);
+    expect(initialized[0]?.keys).toStrictEqual(keys);
     expect(initialized[0]?.rest).toBe(rest);
   });
 });
@@ -76,6 +80,19 @@ describe('a file with several named literal arrays', () => {
     const arrays = nodesOf(parsed.sourceFile).filter((node) => isArrayLiteralExpression(node));
 
     expect(arrays.map((array) => fixedElements(array))).toStrictEqual([true, false]);
+  });
+
+  it('skips holes while retaining the positions of present entries', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'array.ts', 'const rows = [, entry]; rows[1].label;');
+    const array = nodesOf(parsed.sourceFile).find((node) => isArrayLiteralExpression(node));
+    assert(array !== undefined && isArrayLiteralExpression(array));
+
+    expect(arrayOrigins(array, ['0'])).toStrictEqual([]);
+    expect(arrayOrigins(array, ['1']).map(({ value }) => value.getText())).toStrictEqual(['entry']);
+    expect(arrayOrigins(array, ['unknown']).map(({ value }) => value.getText())).toStrictEqual([
+      'entry',
+    ]);
   });
 });
 
@@ -101,6 +118,13 @@ describe('sources written by a member pattern', () => {
         ['label', [[['1'], 'provided']]],
       ],
     },
+    {
+      source: '[head, ...[tail]] = provided;',
+      targets: [
+        ['head', [[['0'], 'provided']]],
+        ['tail', [[[undefined], 'provided']]],
+      ],
+    },
   ])('records selected sources in assignment order for $source', ({ source, targets }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'assignment.ts', source);
@@ -121,6 +145,8 @@ describe('when a class member runs', () => {
   it.each([
     { code: '[key()]() {}', deferred: false },
     { code: '@decorate() method() {}', deferred: false },
+    { code: 'method(@decorate(value()) param) {}', deferred: false },
+    { code: 'method(param = value()) {}', deferred: true },
     { code: 'method() { consume(); }', deferred: true },
   ])('classifies $code', ({ code, deferred }) => {
     using api = openTypeScript();
@@ -129,6 +155,7 @@ describe('when a class member runs', () => {
     assert(call !== undefined);
 
     expect(runsPerCall(call)).toBe(deferred);
+    expect(keptRunsPerCall(call)).toBe(deferred);
   });
 
   it('only names members that shadow a base static member', () => {

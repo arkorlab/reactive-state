@@ -51,7 +51,7 @@ import {
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
-import { forEachDecorator } from './statement-call-scopes.ts';
+import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 
 /**
  * What a native Promise executor's settlement walk (`event-promise-executors.ts`) reads past its
@@ -398,8 +398,7 @@ function visitClassDefinition(node: ClassLikeDeclaration, pending: Node[]): void
 function visitExecutorNode(node: Node, state: WalkState): void {
   if (state.followed.has(node) || isTypeOnly(node)) return;
   if (isDeferred(node) && !mayRun(node, state.followed)) {
-    if ((isClassDeclaration(node) || isClassExpression(node)) && !state.deferred.has(node))
-      visitClassDefinition(node, state.pending);
+    if (!state.deferred.has(node)) visitDeferredDefinition(node, state.pending);
     state.deferred.add(node);
     return;
   }
@@ -413,6 +412,17 @@ function visitExecutorNode(node: Node, state: WalkState): void {
   node.forEachChild((child) => {
     state.pending.push(child);
   });
+}
+
+/** Computed names and decorators run before a deferred member's body is called. */
+function visitDeferredDefinition(node: Node, pending: Node[]): void {
+  if (isClassDeclaration(node) || isClassExpression(node)) {
+    visitClassDefinition(node, pending);
+  } else if (isDeferredMember(node)) {
+    forEachHeaderNode(node, (header) => {
+      pending.push(header);
+    });
+  }
 }
 
 /** Any deferred callable, class or generator call that newly reached live code runs, queued. */

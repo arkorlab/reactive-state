@@ -35,6 +35,7 @@ import { unwrapped } from './bounded.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { isIterator } from './iterators.ts';
 import { keptAliasOf } from './kept-aliases.ts';
+import { runsPerCall } from './kept-code.ts';
 import {
   declares,
   extendWatchedDeclarations,
@@ -51,6 +52,7 @@ import {
 import { readsBinding } from './scope.ts';
 
 export { rootOf, targetsOf } from './kept-scopes.ts';
+export { runsPerCall } from './kept-code.ts';
 
 /**
  * What a shared module holds once, as it loads, which a function of its may write between calls
@@ -74,18 +76,6 @@ interface Handing {
   readonly graph: HolderGraph;
   readonly handed: Set<Node>;
   readonly watchState: WatchState;
-}
-
-/** Whether `node` runs each time a function the module declares is called, not once as it loads. */
-export function runsPerCall(node: Node): boolean {
-  let child = node;
-  for (let at = node.parent; !isSourceFile(at); at = at.parent) {
-    if (isCodeAt(at, child) && !isCalledInPlace(at)) {
-      return true;
-    }
-    child = at;
-  }
-  return false;
 }
 
 /**
