@@ -1,4 +1,5 @@
 import {
+  type ArrowFunction,
   type Block,
   type CallExpression,
   type ClassLikeDeclaration,
@@ -27,14 +28,16 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { eagerBody } from './answers.ts';
+import { eagerBody, omitsAt } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { unselectedBranch } from './framed-branches.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -163,11 +166,30 @@ function ownChildren(node: Node, children: Node[]): void {
     return;
   }
   if (ownsThis(node) || isArrowFunction(node)) return;
+  const excluded = unselectedBranch(node);
   node.forEachChild((child) => {
-    children.push(child);
+    if (child !== excluded) children.push(child);
   });
   const invoked = eagerBody(node);
-  if (invoked !== undefined && isArrowFunction(invoked.parent)) children.push(invoked);
+  if (invoked !== undefined && isArrowFunction(invoked.parent) && isCallExpression(node)) {
+    arrowDefaults(node, invoked.parent, children);
+    children.push(invoked);
+  }
+}
+
+/** A directly called arrow evaluates defaults whose parameters may be omitted or undefined. */
+function arrowDefaults(call: CallExpression, arrow: ArrowFunction, children: Node[]): void {
+  if (arrow.parameters.every((parameter) => parameter.initializer === undefined)) return;
+  const prefix = framedArgumentPrefix(call, call.arguments, arrow.parameters.length);
+  // An exposed spread may retain an original value at an unproved argument position.
+  const spread = prefix.unknown ? call.arguments.findIndex((each) => isSpreadElement(each)) : -1;
+  for (const [index, parameter] of arrow.parameters.entries()) {
+    const fallback = parameter.initializer;
+    if (fallback === undefined) continue;
+    const argument = spread !== -1 && index >= spread ? undefined : prefix.values[index];
+    if (argument === undefined || omitsAt([constantOrigin(argument) ?? argument], 0))
+      children.push(fallback);
+  }
 }
 
 /** Each class's or function's fields, as `instanceFields` reads them once: `null` where none are followed. */

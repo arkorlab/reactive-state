@@ -12,6 +12,7 @@ import {
   isElementAccessExpression,
   isForInStatement,
   isForOfStatement,
+  isFunctionDeclaration,
   isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
@@ -19,6 +20,7 @@ import {
   isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
+  isReturnStatement,
   isShorthandPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
@@ -35,9 +37,15 @@ import {
 import { unwrapped } from './bounded.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
+import {
+  framedQuietData,
+  framedQuietInputs,
+  framedQuietPrimitive,
+} from './framed-native-evaluation.ts';
+import { basesOf, type Constructible, instanceFields, isConstructible } from './instance-fields.ts';
 import { answersOf } from './kept-code.ts';
-import { assignedTo } from './write-declarations.ts';
-import { type Callees, invocationsOf } from './write-handed-formals.ts';
+import { assignedTo, declaringOf } from './write-declarations.ts';
+import { type Callees, type Invocation, invocationsOf } from './write-handed-formals.ts';
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { membersGiven } from './write-members.ts';
@@ -89,6 +97,25 @@ const EITHER: ReadonlySet<SyntaxKind> = new Set([
 /** Active answer searches keep whole values and member values independent. */
 const ANSWERING = { shallow: new Set<Node>(), deep: new Set<Node>() };
 
+/** The same source function can return a fresh shell whose members still carry an input. */
+const FRESH_RECURSION = {
+  shallow: new WeakMap<Node, boolean>(),
+  deep: new WeakMap<Node, boolean>(),
+};
+const NO_NATIVE: ReadonlySet<string> = new Set();
+
+/** Constructor fields are read once per proof, in their own receiver and parameter scope. */
+interface FieldSources {
+  readonly owner: Node;
+  readonly sources: readonly Source[];
+}
+
+interface Trace {
+  readonly callees: Callees;
+  readonly instances: Set<Constructible>;
+  readonly fields: FieldSources[];
+}
+
 /**
  * Whether what a write through `root` lands in — `root`'s value, or with `deep` what it holds at a
  * member — may be what a formal holds or a part of it, or `this`: through a name, every value it
@@ -100,11 +127,17 @@ const ANSWERING = { shallow: new Set<Node>(), deep: new Set<Node>() };
  * `deep`, what an object or an array the code makes holds too.
  */
 export function formalBehind(root: Expression, deep: boolean, callees: Callees): boolean {
-  return traced([{ node: root, deep }], undefined, callees) !== 'none';
+  const trace: Trace = { callees, instances: new Set(), fields: [] };
+  if (traced([{ node: root, deep }], undefined, trace) !== 'none') return true;
+  // A captured field origin reaches the root regardless of which constructor call exposed it.
+  for (let field = trace.fields.pop(); field !== undefined; field = trace.fields.pop()) {
+    if (traced(field.sources, field.owner, trace) === 'formal') return true;
+  }
+  return false;
 }
 
 /** What the values `start` may be reach, those `own` answers where it is a function's. */
-function traced(start: readonly Source[], own: Node | undefined, callees: Callees): Reached {
+function traced(start: readonly Source[], own: Node | undefined, trace: Trace): Reached {
   let reached: Reached = 'none';
   const shallow = new Set<Node>();
   const deep = new Set<Node>();
@@ -114,7 +147,7 @@ function traced(start: readonly Source[], own: Node | undefined, callees: Callee
     const seen = each.deep ? deep : shallow;
     if (seen.has(at)) continue;
     seen.add(at);
-    const step = stepOf(at, each.deep, own, callees);
+    const step = stepOf(at, each.deep, own, trace);
     if (step.reached === 'formal') return step.reached;
     if (step.reached === 'own') reached = step.reached;
     pending.push(...step.sources);
@@ -133,18 +166,18 @@ function elementSource(each: Expression): Source {
 }
 
 /** What `at`, a value of a function `own` answers or of none, is or holds next. */
-function stepOf(at: Expression, deep: boolean, own: Node | undefined, callees: Callees): Step {
+function stepOf(at: Expression, deep: boolean, own: Node | undefined, trace: Trace): Step {
   if (isIdentifier(at)) return namedStep(at, deep, own);
   if (at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword)
     return own !== undefined && thisOwner(at) === own ? OWN : FORMAL;
   if (isPropertyAccessExpression(at) || isElementAccessExpression(at))
     return onTo([{ node: at.expression, deep: true }]);
-  if (isCallExpression(at) || isNewExpression(at)) return callStep(at, deep, callees);
-  return composedStep(at, deep, callees);
+  if (isCallExpression(at) || isNewExpression(at)) return callStep(at, deep, own, trace);
+  return composedStep(at, deep, trace);
 }
 
 /** What `at`, a condition, an operation, an `await`, a `yield` or another expression, is or holds next. */
-function composedStep(at: Expression, deep: boolean, callees: Callees): Step {
+function composedStep(at: Expression, deep: boolean, trace: Trace): Step {
   if (isConditionalExpression(at))
     return onTo([
       { node: at.whenTrue, deep },
@@ -154,7 +187,7 @@ function composedStep(at: Expression, deep: boolean, callees: Callees): Step {
   if (isAwaitExpression(at)) return onTo([{ node: at.expression, deep }]);
   // What a generator is sent is what code that runs it hands it.
   if (isYieldExpression(at)) return FORMAL;
-  return deep ? heldStep(at, callees) : NONE;
+  return deep ? heldStep(at, trace) : NONE;
 }
 
 /** The function whose `this` `at` reads: the one around it, but an arrow, or a class. */
@@ -209,33 +242,67 @@ function operandSources(at: BinaryExpression, deep: boolean): readonly Source[] 
  * What a call answers may be: what the functions it runs answer, and what it hands them — the
  * callee's receiver and its arguments — where they answer a formal or `this` of their own, or may
  * be code the compile does not read, or one of the language's whose answer is not new. What a
- * construction makes can hold what it is handed. A constructor's answer can replace the new
- * instance and supply a member of its own. A module's namespace holds none.
+ * construction makes can hold what it is handed or what its source code installs in fields.
+ * A constructor's answer can replace the new instance. A module's namespace holds none.
  */
-function callStep(call: CallExpression | NewExpression, deep: boolean, callees: Callees): Step {
+function callStep(
+  call: CallExpression | NewExpression,
+  deep: boolean,
+  own: Node | undefined,
+  trace: Trace,
+): Step {
   if (call.expression.kind === SyntaxKind.ImportKeyword) return NONE;
-  const handed = onTo(handedSources(call));
+  const { callees } = trace;
   const path = callees.nativePathOf(call.expression);
-  if (path !== undefined) return nativeHands(call, path, deep) ? handed : NONE;
-  const construction = deep && isNewExpression(call);
-  const made = construction ? invocationsOf(call, callees)[0]?.resolved : undefined;
-  const { functions, unread } = made ?? callees.functionsOf(call.expression, []);
-  if (unread && !construction) return handed;
-  let hands = construction;
+  if (path !== undefined) return nativeHands(call, path, deep) ? onTo(handedSources(call)) : NONE;
+  const construction = deep && isNewExpression(call) ? invocationsOf(call, callees)[0] : undefined;
+  if (construction !== undefined) addConstructedFields(construction, trace);
+  const handed = onTo(handedSources(call, construction));
+  const { functions, unread } = construction?.resolved ?? callees.functionsOf(call.expression, []);
+  if (unread && construction === undefined) return handed;
+  let hands = construction !== undefined;
   for (const fn of functions) {
-    const reached = answered(fn, deep, callees);
+    const self = fn === own && isCallExpression(call) && callsSelf(call, fn);
+    const reached = answered(fn, deep, trace, self);
     if (reached === 'formal') return FORMAL;
     hands ||= reached === 'own';
   }
   return hands ? handed : NONE;
 }
 
+/** The source-known fields of an instance and its bases, unless replaced with fresh data. */
+function addConstructedFields(invocation: Invocation, trace: Trace): void {
+  if (invocation.callee === undefined) return;
+  const pending: Constructible[] = [
+    ...trace.callees.classesOf(invocation.callee),
+    ...invocation.resolved.functions.filter((fn) => isConstructible(fn)),
+  ];
+  const scopes = new Map<Node, Source[]>();
+  for (let made = pending.pop(); made !== undefined; made = pending.pop()) {
+    if (trace.instances.has(made)) continue;
+    trace.instances.add(made);
+    const fields = instanceFields(made);
+    if (fields === undefined) continue;
+    for (const { owner = made, value } of fields) {
+      const sources = scopes.get(owner) ?? [];
+      sources.push({ node: value, deep: true });
+      scopes.set(owner, sources);
+    }
+    pending.push(...(basesOf(made)?.classes ?? []));
+  }
+  for (const [owner, sources] of scopes) trace.fields.push({ owner, sources });
+}
+
 /** What a call hands what it runs: the callee's receiver and its arguments, each with what it holds. */
-function handedSources(call: CallExpression | NewExpression): readonly Source[] {
+function handedSources(
+  call: CallExpression | NewExpression,
+  construction?: Invocation,
+): readonly Source[] {
   const callee = unwrapped(call.expression);
   const member = isPropertyAccessExpression(callee) || isElementAccessExpression(callee);
   const receiver = member ? [callee.expression] : [];
-  return [...receiver, ...(call.arguments ?? [])].map((each) => elementSource(each));
+  const given = construction?.actuals.map(({ value }) => value) ?? call.arguments ?? [];
+  return [...receiver, ...given].map((each) => elementSource(each));
 }
 
 /**
@@ -246,35 +313,106 @@ function nativeHands(call: CallExpression | NewExpression, path: string, deep: b
   return isNewExpression(call) ? deep || path === 'Proxy' : !freshNative(path);
 }
 
+/** A direct lexical call of the same function, with no receiver or optional access. */
+function callsSelf(call: CallExpression, fn: Node): boolean {
+  const callee = unwrapped(call.expression);
+  return (
+    call.questionDotToken === undefined && isIdentifier(callee) && declaringOf(callee)?.own === fn
+  );
+}
+
+/** Only an unchanged source function with a single return and no setup can prove fresh recursion. */
+function fixedRecursiveAnswer(fn: Node): Expression | undefined {
+  if (!isFunctionDeclaration(fn) || fn.name === undefined || fn.asteriskToken !== undefined)
+    return undefined;
+  if (fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true) return undefined;
+  if (
+    fn.parameters.some(({ name, initializer }) => !isIdentifier(name) || initializer !== undefined)
+  )
+    return undefined;
+  const statements = fn.body?.statements;
+  const first = statements?.[0];
+  return first !== undefined &&
+    statements?.length === 1 &&
+    isReturnStatement(first) &&
+    assignedTo(fn).length === 0
+    ? first.expression
+    : undefined;
+}
+
+/** A condition or argument with no application evaluation on the way to the recursive return. */
+function quietRecursiveOperand(expression: Expression): boolean {
+  const at = unwrapped(expression);
+  return isIdentifier(at) || framedQuietData(at);
+}
+
+/** Each possible terminal answer is fresh or primitive, even when recurrence forwards more inputs. */
+function freshAnswerArms(fn: Node, start: Expression, deep: boolean): boolean {
+  const pending = [start];
+  let terminal = false;
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    const at = unwrapped(each);
+    if (isConditionalExpression(at)) {
+      if (!quietRecursiveOperand(at.condition)) return false;
+      pending.push(at.whenTrue, at.whenFalse);
+    } else if (isCallExpression(at)) {
+      if (!callsSelf(at, fn) || !at.arguments.every((argument) => quietRecursiveOperand(argument)))
+        return false;
+    } else {
+      if (!freshTerminal(at, deep)) return false;
+      terminal = true;
+    }
+  }
+  return terminal;
+}
+
+/** A shallow literal shell may hold inputs, but a deep proof needs closed literal data. */
+function freshTerminal(value: Expression, deep: boolean): boolean {
+  if (isObjectLiteralExpression(value) || isArrayLiteralExpression(value))
+    return deep ? framedQuietData(value) : framedQuietInputs([value], NO_NATIVE);
+  return framedQuietPrimitive(value);
+}
+
+/** Read the fixed recursive result once in each mode, including a failed proof. */
+function freshRecursiveAnswers(fn: Node, deep: boolean): boolean {
+  const cache = deep ? FRESH_RECURSION.deep : FRESH_RECURSION.shallow;
+  const cached = cache.get(fn);
+  if (cached !== undefined) return cached;
+  const answer = fixedRecursiveAnswer(fn);
+  const fresh = answer !== undefined && freshAnswerArms(fn, answer, deep);
+  cache.set(fn, fresh);
+  return fresh;
+}
+
 /** What `fn`'s answers — `deep`, what they hold — reach. */
-function answered(fn: Node, deep: boolean, callees: Callees): Reached {
+function answered(fn: Node, deep: boolean, trace: Trace, self = false): Reached {
   const active = deep ? ANSWERING.deep : ANSWERING.shallow;
-  // A recursive answer may forward its receiver or arguments without another frame.
-  if (active.has(fn)) return 'own';
+  // Until a fresh terminal answer is proved, keep possible forwarding without another frame.
+  if (active.has(fn)) return self && freshRecursiveAnswers(fn, deep) ? 'none' : 'own';
   active.add(fn);
   try {
     const answers = answersOf(fn).map((node) => ({ node, deep }));
-    return traced(answers, fn, callees);
+    return traced(answers, fn, trace);
   } finally {
     active.delete(fn);
   }
 }
 
 /** What an object or an array the code makes holds: its members' and its elements' values, and what its getters answer. */
-function heldStep(at: Expression, callees: Callees): Step {
+function heldStep(at: Expression, trace: Trace): Step {
   if (isArrayLiteralExpression(at)) return onTo(at.elements.map((each) => elementSource(each)));
-  return isObjectLiteralExpression(at) ? memberStep(at, callees) : NONE;
+  return isObjectLiteralExpression(at) ? memberStep(at, trace) : NONE;
 }
 
 /** The values an object the code makes holds at its members, and what its getters answer. */
-function memberStep(object: ObjectLiteralExpression, callees: Callees): Step {
+function memberStep(object: ObjectLiteralExpression, trace: Trace): Step {
   const sources: Source[] = [];
   for (const member of object.properties) {
     if (isPropertyAssignment(member)) sources.push({ node: member.initializer, deep: true });
     else if (isShorthandPropertyAssignment(member) && isIdentifier(member.name))
       sources.push({ node: member.name, deep: true });
     else if (isSpreadAssignment(member)) sources.push({ node: member.expression, deep: true });
-    else if (isGetAccessorDeclaration(member) && answered(member, true, callees) === 'formal')
+    else if (isGetAccessorDeclaration(member) && answered(member, true, trace) === 'formal')
       return FORMAL;
   }
   return onTo(sources);

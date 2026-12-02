@@ -15,6 +15,7 @@ import {
   isVariableDeclarationList,
   isVariableStatement,
   type Node,
+  NodeFlags,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type PropertyAssignment,
@@ -25,13 +26,13 @@ import {
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
 import { functionNodes } from './cross-functions.ts';
+import { bindingUses } from './framed-local-uses.ts';
 import {
   hasUnknownMethods,
   knownMethodNames,
   uncertainMethods,
   unknownMethod,
 } from './method-uncertainty.ts';
-import { readsBinding } from './scope.ts';
 import { assignedTo, declaringOf, memberName } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
 
@@ -47,50 +48,67 @@ function wholeConstant(node: Node): node is VariableDeclaration {
     isVariableDeclaration(node) &&
     isIdentifier(node.name) &&
     isVariableDeclarationList(node.parent) &&
-    /^const\s/u.test(node.parent.getText()) &&
+    // eslint-disable-next-line no-bitwise -- An await using declaration carries both flags.
+    (node.parent.flags & NodeFlags.Const) !== 0 &&
+    // eslint-disable-next-line no-bitwise -- Await using also carries the const flag.
+    (node.parent.flags & NodeFlags.Using) === 0 &&
     (!isVariableStatement(node.parent.parent) ||
       node.parent.parent.modifiers?.some((each) => each.kind === SyntaxKind.ExportKeyword) !== true)
   );
 }
 
-/** Every lexical use copies this literal's entries or, when allowed, selects it as a prototype. */
-function stableAlias(variable: VariableDeclaration, seen: Set<Node>, prototype: boolean): boolean {
-  const cache = prototype ? PROTOTYPES : STABLE;
-  const cached = cache.get(variable);
-  if (cached !== undefined) return cached;
-  if (seen.has(variable) || !wholeConstant(variable) || !isIdentifier(variable.name)) return false;
-  const following = new Set([...seen, variable]);
-  let stable = assignedTo(variable).length === 0 && membersGiven(variable.name).length === 0;
-  const pending: Node[] = [variable.getSourceFile()];
-  for (let node = pending.pop(); stable && node !== undefined; node = pending.pop()) {
-    if (
-      node !== variable.name &&
-      isIdentifier(node) &&
-      node.text === variable.name.text &&
-      readsBinding(node) &&
-      declaringOf(node)?.variable === variable
-    ) {
-      stable = copiesEntries(node, following, prototype);
-    }
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
+/**
+ * The whole constant aliases that also need proof. Other runtime uses must copy entries or,
+ * for a prototype reader, select the object as a prototype.
+ */
+function copiedAliases(
+  variable: VariableDeclaration,
+  prototype: boolean,
+): readonly VariableDeclaration[] | undefined {
+  if (
+    !wholeConstant(variable) ||
+    !isIdentifier(variable.name) ||
+    assignedTo(variable).length > 0 ||
+    membersGiven(variable.name).length > 0
+  )
+    return undefined;
+  const aliases: VariableDeclaration[] = [];
+  for (const name of bindingUses(variable.getSourceFile(), variable, true)) {
+    const { at, parent } = useOf(name);
+    if (isSpreadAssignment(parent) && parent.expression === at) continue;
+    if (prototype && prototypeEntry(parent) && parent.initializer === at) continue;
+    if (!wholeConstant(parent) || !isExpression(at) || parent.initializer !== at) return undefined;
+    aliases.push(parent);
   }
-  cache.set(variable, stable);
-  return stable;
+  return aliases;
 }
 
-/** A permitted copy, prototype selection, or another whole constant with the same restrictions. */
-function copiesEntries(node: Node, seen: Set<Node>, prototype: boolean): boolean {
-  const { at, parent } = useOf(node);
-  return (
-    (isSpreadAssignment(parent) && parent.expression === at) ||
-    (prototype && prototypeEntry(parent) && parent.initializer === at) ||
-    (wholeConstant(parent) &&
-      isExpression(at) &&
-      parent.initializer === at &&
-      stableAlias(parent, seen, prototype))
-  );
+/** Memoize each proof after its aliases finish. An exposure invalidates its active ancestors. */
+function stableAlias(variable: VariableDeclaration, prototype: boolean): boolean {
+  const cache = prototype ? PROTOTYPES : STABLE;
+  const active = new Set<VariableDeclaration>();
+  const pending = [{ variable, finished: false }];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const binding = next.variable;
+    if (next.finished) {
+      active.delete(binding);
+      cache.set(binding, true);
+      continue;
+    }
+    const known = cache.get(binding);
+    if (known === true) continue;
+    const aliases =
+      known === false || active.has(binding) ? undefined : copiedAliases(binding, prototype);
+    if (aliases === undefined) {
+      cache.set(binding, false);
+      for (const ancestor of active) cache.set(ancestor, false);
+      return false;
+    }
+    active.add(binding);
+    pending.push({ variable: binding, finished: true });
+    for (const alias of aliases) pending.push({ variable: alias, finished: false });
+  }
+  return true;
 }
 
 /** A directly written object or an unexposed constant alias of one; calls remain opaque. */
@@ -103,7 +121,7 @@ function spreadLiteral(value: Expression, prototype = false): ObjectLiteralExpre
       variable === undefined ||
       !isVariableDeclaration(variable) ||
       variable.initializer === undefined ||
-      !stableAlias(variable, new Set(), prototype) ||
+      !stableAlias(variable, prototype) ||
       seen.has(variable)
     )
       return undefined;

@@ -29,7 +29,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { functionNodes } from './cross-functions.ts';
+import { functionSources } from './cross-functions.ts';
 import { hasUnknownMethods, knownMethodNames, uncertainMethods } from './method-uncertainty.ts';
 
 /**
@@ -115,15 +115,22 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
     return;
   }
   entries.getters.delete(key);
-  entries.known.add(key);
   const fn =
     isMethodDeclaration(member) || isPropertyDeclaration(member)
       ? memberFunction(member)
       : undefined;
-  if (fn === undefined) {
+  const opaque = fn?.opaque === true;
+  if (opaque) {
+    entries.opaque = true;
+    entries.known.delete(key);
+  } else {
+    entries.known.add(key);
+  }
+  const value = fn?.value;
+  if (value === undefined && !opaque) {
     entries.methods.delete(key);
   } else {
-    entries.methods.set(key, fn);
+    entries.methods.set(key, value ?? []);
   }
 }
 
@@ -137,21 +144,24 @@ function typeOnlyMember(member: ClassMember): boolean {
   );
 }
 
-/** The function a member of a class is: a method, or a property of an arrow or a function. */
-function memberFunction(
-  member: MethodDeclaration | PropertyDeclaration,
-): Node | readonly Node[] | undefined {
+/** A method or field's available function bodies and any unresolved callable alternatives. */
+function memberFunction(member: MethodDeclaration | PropertyDeclaration): {
+  readonly value: Node | readonly Node[] | undefined;
+  readonly opaque: boolean;
+} {
   if (isMethodDeclaration(member)) {
-    return member;
+    return { value: member, opaque: false };
   }
   const value = member.initializer === undefined ? undefined : unwrapped(member.initializer);
   if (value === undefined || isArrowFunction(value)) {
-    return value;
+    return { value, opaque: false };
   }
-  const functions = functionNodes(value).filter(
-    (fn) => !isArrowFunction(fn) || fieldOwnsThis(fn, member),
-  );
-  return functions.length === 0 ? undefined : functions;
+  const { functions, imports, opaque } = functionSources(value);
+  const available = functions.filter((fn) => !isArrowFunction(fn) || fieldOwnsThis(fn, member));
+  return {
+    value: available.length === 0 ? undefined : available,
+    opaque: opaque || imports.length > 0,
+  };
 }
 
 /** An inline arrow inherits this field's receiver until an ordinary function or class intervenes. */

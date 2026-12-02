@@ -36,6 +36,38 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { item = original; } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { this.item = original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'function Box() { this.item = original; } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { item = original; } class Box extends Parent {} return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { local = {}; item = this.local; } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static source = original; item = {}; } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { item = original; } return new Box();',
+      expected: false,
+    },
+    {
+      body: 'class Box { item = original; constructor() { return { item: {} }; } } return new Box().item;',
+      expected: false,
+    },
+    {
       body: 'const box = { nested: {} }; box.nested.item = original; return box.nested.item;',
       expected: true,
     },
@@ -64,6 +96,14 @@ describe('origins retained through multiple call contexts', () => {
       expected: true,
     },
     {
+      body: 'function Box(value) { this.label = value; } const Bound = Box.bind(null, original); return new Bound().label;',
+      expected: true,
+    },
+    {
+      body: 'function Box(value) { this.label = value; } const Bound = Box.bind(original, {}); return new Bound().label;',
+      expected: false,
+    },
+    {
       body: 'class Box { constructor() { return { label: { text: "local" } }; } } return new Box().label;',
       expected: false,
     },
@@ -78,6 +118,34 @@ describe('origins retained through multiple call contexts', () => {
     {
       body: 'function Box() { return { label: "local" }; } const box = new Box(); return flag ? box : box.label;',
       expected: false,
+    },
+    {
+      body: 'function choose(value, again) { return again ? choose(original, false) : {}; } return choose({}, true);',
+      expected: false,
+    },
+    {
+      body: 'function choose(value, again) { return again ? choose(original, false) : flag ? { item: {} } : { item: [] }; } return choose({}, true).item;',
+      expected: false,
+    },
+    {
+      body: 'function choose(value, again) { return again ? choose(original, false) : { value }; } return choose({}, true);',
+      expected: false,
+    },
+    {
+      body: 'function choose(value, again) { return again ? choose(original, false) : { value }; } return choose({}, true).value;',
+      expected: true,
+    },
+    {
+      body: 'function choose(value, again) { return again ? choose(original, false) : other(); } return choose({}, true);',
+      expected: true,
+    },
+    {
+      body: 'function choose(value, again) { notify(); return again ? choose(original, false) : {}; } return choose({}, true);',
+      expected: true,
+    },
+    {
+      body: 'function choose(value, again) { return again ? other() : {}; } function other() { return choose(original, false); } return choose({}, true);',
+      expected: true,
     },
     {
       body: 'function choose(value, again) { return again ? choose(original, false) : value; } return choose({ label: "local" }, true);',
@@ -100,6 +168,29 @@ describe('origins retained through multiple call contexts', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+
+  it('visits shared field constructors once per origin proof', () => {
+    const depth = 10;
+    const declarations = Array.from({ length: depth }, (_, index) => {
+      if (index === 0) return 'class Layer0 { left = {}; }';
+      const previous = `Layer${index - 1}`;
+      return `class Layer${index} { left = new ${previous}(); right = new ${previous}(); }`;
+    });
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'layers.ts',
+      `export function outer() { ${declarations.join(' ')} return new Layer${depth - 1}().left; }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+    const seenClasses = vi.fn(CALLEES.classesOf);
+
+    expect(formalBehind(answer, false, { ...CALLEES, classesOf: seenClasses })).toBe(false);
+    expect(seenClasses.mock.calls.length).toBeLessThanOrEqual(depth * 2 * 2);
   });
 });
 
@@ -126,5 +217,54 @@ describe('the effective object getter paired with a setter', () => {
 
     expect(methods.get('run')).toStrictEqual([]);
     expect(unknownMethod(methods, 'run')).toBe(unread);
+  });
+});
+
+describe('object methods copied through constant aliases', () => {
+  it('indexes lexical uses once as the alias chain grows', () => {
+    using api = openTypeScript();
+    const traversals = (length: number) => {
+      const aliases = Array.from({ length }, (_, index) => `const a${index + 1} = a${index};`);
+      using parsed = parseModule(
+        api,
+        'aliases.ts',
+        ['const a0 = { run() {} };', ...aliases, `const result = { ...a${length} };`].join('\n'),
+      );
+      const last = parsed.sourceFile.statements.at(-1);
+      assert(last !== undefined && isVariableStatement(last));
+      const result = last.declarationList.declarations[0]?.initializer;
+      assert(result !== undefined && isObjectLiteralExpression(result));
+      const visits = vi.spyOn(parsed.sourceFile, 'forEachChild');
+
+      expect(objectMethods(result).has('run')).toBe(true);
+
+      return visits.mock.calls.length;
+    };
+
+    expect(traversals(32)).toBeLessThanOrEqual(traversals(4) + 1);
+  });
+
+  it.each([
+    { use: 'inspect(sibling);', opaque: true },
+    { use: 'function local(sibling) { inspect(sibling); }', opaque: false },
+  ])('follows lexical alias exposure in $use', ({ use, opaque }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'alias-use.ts',
+      `
+      const source = { run() {} };
+      const sibling = source;
+      const copy = source;
+      ${use}
+      const result = { ...copy };
+    `,
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isVariableStatement(last));
+    const result = last.declarationList.declarations[0]?.initializer;
+    assert(result !== undefined && isObjectLiteralExpression(result));
+
+    expect(unknownMethod(objectMethods(result), 'run')).toBe(opaque);
   });
 });

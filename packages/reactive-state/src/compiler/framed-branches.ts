@@ -10,7 +10,7 @@ import { isAnswering } from './answers.ts';
 import { framedCondition } from './framed-sources.ts';
 
 /** The arm a written constant condition rules out; unknown conditions retain both arms. */
-function unselectedBranch(node: Node): Node | undefined {
+export function unselectedBranch(node: Node): Node | undefined {
   if (isIfStatement(node)) {
     const condition = framedCondition(node.expression);
     if (condition === undefined) return undefined;

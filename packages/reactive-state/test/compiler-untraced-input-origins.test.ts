@@ -70,6 +70,36 @@ describe('formals of followed calls', () => {
   });
 
   it.each([
+    { expression: 'item.length`draft`', readonly: false },
+    { expression: '(item.length<string>)`draft`', readonly: false },
+    { expression: '(item.length<string>)()', readonly: false },
+    { expression: 'item.length !== undefined', readonly: true },
+  ])('classifies a member of a callback parameter in $expression', ({ expression, readonly }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      [
+        'type Label = { length<T>(parts?: TemplateStringsArray): boolean };',
+        `function select(items: Label[]) { return items.some((item) => ${expression}); }`,
+        'select([{ length<T>(parts?: TemplateStringsArray) { return parts !== undefined; } }]);',
+      ].join('\n'),
+    );
+    const fn = parsed.sourceFile.statements[1];
+    const invocation = parsed.sourceFile.statements.at(-1);
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    assert(invocation !== undefined && isExpressionStatement(invocation));
+    assert(isCallExpression(invocation.expression));
+    const [actual] = invocation.expression.arguments;
+    const [call] = answersOf(fn);
+    assert(call !== undefined && isCallExpression(call));
+    const member = call.expression;
+    assert(isPropertyAccessExpression(member) && isIdentifier(member.expression));
+
+    expect(unmutatedFormal(member.expression, call, actual)).toBe(readonly);
+  });
+
+  it.each([
     { actual: 'new Set(["draft"])', readonly: true },
     { actual: '{ hits: 0, has() { this.hits += 1; return true; } }', readonly: false },
     { actual: 'options', readonly: false },
@@ -161,6 +191,42 @@ describe('formals of followed calls', () => {
 });
 
 describe('inputs of calls with untraced answers', () => {
+  it.each([
+    { operation: 'Object.assign(items, { 0: published })', copied: true },
+    { operation: 'Object.assign.call(null, items, { 0: published })', copied: true },
+    { operation: 'Reflect.apply(Object.assign, null, [items, { 0: published }])', copied: true },
+    { operation: 'Object.assign(items, ...otherSources, { 0: published })', copied: true },
+    {
+      operation: 'copy(items, { 0: published })',
+      prefix: 'const copy = Object.assign;',
+      copied: true,
+    },
+    {
+      operation: 'Object.assign(items, { 0: published })',
+      prefix: 'const Object = { assign() {} };',
+      copied: false,
+    },
+  ])(
+    'retains a possible copied source for $operation with $prefix',
+    ({ operation, prefix = '', copied }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'labels.ts',
+        `${prefix} const items = []; ${operation}; show(items);`,
+      );
+      const statement = parsed.sourceFile.statements.at(-1);
+      assert(
+        statement !== undefined &&
+          isExpressionStatement(statement) &&
+          isCallExpression(statement.expression),
+      );
+      const values = untracedArguments(statement.expression, false).values;
+
+      expect(values.some(({ value }) => value.getText() === '{ 0: published }')).toBe(copied);
+    },
+  );
+
   it('keeps the value put in a collection by the directly returned fill call', () => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'labels.ts', 'show(["draft"].fill(published));');
@@ -372,6 +438,24 @@ describe('inputs of calls with untraced answers', () => {
     expect([...new Set(inputs)].toSorted((left, right) => left.localeCompare(right))).toStrictEqual(
       expected,
     );
+  });
+
+  it.each([
+    { code: 'let [alias] = [[]]; alias = items; alias.push(published);', kept: true },
+    { code: 'let { bucket: alias } = slots; alias = items; alias.push(published);', kept: true },
+    { code: 'let [alias, other] = [[], []]; alias = items; other.push(published);', kept: false },
+    {
+      code: 'let [alias] = [[]]; alias = items; { const alias = []; alias.push(published); }',
+      kept: false,
+    },
+  ])('tracks assignments to a single pattern binding in $code', ({ code, kept }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'list.ts', `const items = []; ${code} show(items);`);
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+    const values = untracedArguments(last.expression, false).values;
+
+    expect(values.some(({ value }) => value.getText() === 'published')).toBe(kept);
   });
 
   it('reuses derived mutation inputs for another read of the same declaration', () => {

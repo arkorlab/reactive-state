@@ -11,6 +11,7 @@ import {
   isDeleteExpression,
   isElementAccessExpression,
   isExpression,
+  isExpressionWithTypeArguments,
   isForInStatement,
   isForOfStatement,
   isIdentifier,
@@ -25,7 +26,7 @@ import {
   isSignatureDeclaration,
   isSourceFile,
   isSpreadElement,
-  isTypeNode,
+  isTaggedTemplateExpression,
   isTypeOfExpression,
   isVariableDeclaration,
   isVariableDeclarationList,
@@ -39,7 +40,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { readsBinding } from './scope.ts';
+import { isTypeOnly, readsBinding } from './scope.ts';
 import { assignedTo, declaringOf, type Variable } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
 import { type LeafValues, tracedNativeReceiver } from './write-traced-native-calls.ts';
@@ -192,7 +193,7 @@ function readsOwnArguments(fn: Node): boolean {
   if (isArrowFunction(fn)) return false;
   const pending: Node[] = [fn];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeNode(each) || nestedArgumentsScope(each, fn)) continue;
+    if (isTypeOnly(each) || nestedArgumentsScope(each, fn)) continue;
     if (
       isIdentifier(each) &&
       each.text === 'arguments' &&
@@ -290,22 +291,11 @@ function patternWriteTarget(node: Node): boolean {
 /** Whether `member` is mutated, deleted, or assigned through a pattern by `parent`. */
 function writtenPropertyTarget(member: Node, parent: Node): boolean {
   if (isDeleteExpression(parent)) return true;
-  if (
-    (isForInStatement(parent) || isForOfStatement(parent)) &&
-    Object.is(parent.initializer, member)
-  )
-    return true;
   if (isPrefixUnaryExpression(parent) || isPostfixUnaryExpression(parent)) {
     return (
       parent.operator === SyntaxKind.PlusPlusToken || parent.operator === SyntaxKind.MinusMinusToken
     );
   }
-  if (
-    isBinaryExpression(parent) &&
-    Object.is(parent.left, member) &&
-    ASSIGNMENT_OPERATORS.has(parent.operatorToken.kind)
-  )
-    return true;
   return patternWriteTarget(member);
 }
 
@@ -352,6 +342,15 @@ function returnedElementUse(value: Expression, owner: Node): boolean {
   }
 }
 
+/** A generic instantiation retains the member's receiver when invoked directly. */
+function memberUseOf(member: Expression): ReturnType<typeof useOf> {
+  let use = useOf(member);
+  while (isExpressionWithTypeArguments(use.parent) && use.parent.expression === use.at) {
+    use = useOf(use.parent);
+  }
+  return use;
+}
+
 /** Whether a fresh collection copy or iterator `value` stays unmutated and unexposed in `owner`. */
 function readonlyCopyUse(value: Expression, context: FormalUseContext): boolean {
   let { at, parent } = useOf(value);
@@ -364,10 +363,11 @@ function readonlyCopyUse(value: Expression, context: FormalUseContext): boolean 
     parent.expression !== at
   )
     return returnedElementUse(at, context.owner);
-  const { at: member, parent: memberParent } = useOf(parent);
+  const { at: member, parent: memberParent } = memberUseOf(parent);
   if (isCallExpression(memberParent) && memberParent.expression === member) {
     return readonlyMethodCall(parent, memberParent, context);
   }
+  if (isTaggedTemplateExpression(memberParent) && memberParent.tag === member) return false;
   if (writtenPropertyTarget(member, memberParent)) return false;
   if (isPropertyAccessExpression(parent) && READONLY_PROPERTIES.has(parent.name.text)) {
     return true;
@@ -415,10 +415,11 @@ function readonlyMemberUse(parent: Node, at: Node, context: FormalUseContext): b
     parent.expression !== at
   )
     return false;
-  const { at: member, parent: memberParent } = useOf(parent);
+  const { at: member, parent: memberParent } = memberUseOf(parent);
   if (isCallExpression(memberParent) && memberParent.expression === member) {
     return readonlyMethodCall(parent, memberParent, context);
   }
+  if (isTaggedTemplateExpression(memberParent) && memberParent.tag === member) return false;
   return (
     isPropertyAccessExpression(parent) &&
     READONLY_PROPERTIES.has(parent.name.text) &&
@@ -488,7 +489,7 @@ function formalAliasesIn(owner: Node): FormalAliasIndex {
   const aliases = new Map<Variable, VariableDeclaration[]>();
   const pending: Node[] = [owner];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeNode(each)) continue;
+    if (isTypeOnly(each)) continue;
     if (isVariableDeclaration(each)) {
       const source = constAliasSource(each);
       if (source !== undefined) {
@@ -526,7 +527,7 @@ function formalBindingsIn(formal: ParameterDeclaration): ReadonlySet<Node> {
 function allFormalUsesReadonly(bindings: ReadonlySet<Node>, context: FormalUseContext): boolean {
   const pending: Node[] = [context.owner];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeNode(each)) continue;
+    if (isTypeOnly(each)) continue;
     if (isIdentifier(each) && readsBinding(each)) {
       const target = declaringOf(each)?.variable;
       if (

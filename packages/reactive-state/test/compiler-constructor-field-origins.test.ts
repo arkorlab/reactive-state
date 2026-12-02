@@ -88,6 +88,35 @@ describe('a constructor’s assigned fields', () => {
     expect(fields?.find(({ value }) => value.getText() === 'ready')?.owner).toBeUndefined();
   });
 
+  it('keeps only possible branch writes during instance initialization', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      `const preview = false;
+       declare const visible: boolean;
+       class Card {
+         label = 'published';
+         mode = preview ? (this.label = 'preview') : null;
+         status = (this.label = 'checking', visible)
+           ? (this.label = 'shown')
+           : (this.label = 'hidden');
+         constructor() { if (true) this.label = 'active'; else this.label = 'inactive'; }
+       }`,
+    );
+    const node = parsed.sourceFile.statements.at(-1);
+    assert(node !== undefined && isClassDeclaration(node));
+    const labels = instanceFields(node)?.filter(({ keys }) => keys[0] === 'label');
+
+    expect(labels?.map(({ value }) => value.getText())).toStrictEqual([
+      "'published'",
+      "'checking'",
+      "'shown'",
+      "'hidden'",
+      "'active'",
+    ]);
+  });
+
   it('keeps writes in source order and expands a known spread to copied objects', () => {
     using api = openTypeScript();
     using parsed = parseModule(
@@ -154,6 +183,40 @@ describe('a constructor’s assigned fields', () => {
       "{ title: 'card' }",
       "'expression'",
       "'after'",
+    ]);
+  });
+
+  it('reads possible arrow defaults after arguments and before the body', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      `const present = 'provided';
+       declare const maybe: string | undefined;
+       class Card {
+         label = 'initial';
+         constructor() {
+           ((_first = (this.label = 'first default'), _second = (this.label = 'second default')) => {
+             this.label = 'body';
+           })((this.label = 'argument', undefined));
+           ((_first = (this.label = 'fixed default')) => { this.label = 'fixed body'; })(...[present] as const);
+           ((_first = (this.label = 'maybe default')) => { this.label = 'maybe body'; })(maybe);
+           const unused = (_first = (this.label = 'unused default')) => {};
+         }
+       }`,
+    );
+    const node = parsed.sourceFile.statements.at(-1);
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual([
+      "'initial'",
+      "'argument'",
+      "'first default'",
+      "'second default'",
+      "'body'",
+      "'fixed body'",
+      "'maybe default'",
+      "'maybe body'",
     ]);
   });
 

@@ -79,4 +79,41 @@ describe('evaluating member declarations', () => {
     expect(methods.get('show')).toBe(card.members.at(-1));
     expect(hasUnknownMethods(methods)).toBe(false);
   });
+
+  it.each([
+    { value: 'useDraft ? function () { return "draft"; } : makeRun()', unknown: true, bodies: 1 },
+    { value: 'makeRun()', unknown: true, bodies: 0 },
+    { value: 'useDraft ? function () { return "draft"; } : published', unknown: true, bodies: 1 },
+    {
+      value: 'useDraft ? function () { return "draft"; } : function () { return "published"; }',
+      unknown: false,
+      bodies: 2,
+    },
+    { value: '"draft"', unknown: false, bodies: undefined },
+  ])('keeps the available method bodies and certainty of $value', ({ value, unknown, bodies }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      [
+        'import { published } from "./labels";',
+        'declare const useDraft: boolean;',
+        'function makeRun() { return function () { return "published"; }; }',
+        'class Base { run() { return "base"; } keep() { return "known"; } }',
+        `class Card extends Base { run = ${value}; }`,
+      ].join('\n'),
+    );
+    const base = parsed.sourceFile.statements.at(-2);
+    const card = parsed.sourceFile.statements.at(-1);
+    assert(base !== undefined && isClassDeclaration(base));
+    assert(card !== undefined && isClassDeclaration(card));
+    const methods = new Map<string, Node | readonly Node[]>();
+    memberEntries(base, methods, { statics: false, fields: false });
+    memberEntries(card, methods, { statics: false, fields: true });
+    const entry = methods.get('run');
+
+    expect(unknownMethod(methods, 'run')).toBe(unknown);
+    expect(unknownMethod(methods, 'keep')).toBe(false);
+    expect(Array.isArray(entry) ? entry.length : undefined).toBe(bodies);
+  });
 });
