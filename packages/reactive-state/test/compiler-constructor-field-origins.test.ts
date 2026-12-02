@@ -61,6 +61,66 @@ describe('a constructor’s assigned fields', () => {
       fields: [['label', 'payload']],
     },
     {
+      statement: 'for ([this.label = fallback] of [[]]) { this.end = last; }',
+      fields: [
+        ['label', 'fallback'],
+        ['end', 'last'],
+      ],
+    },
+    {
+      statement: 'for ([this.label = fallback] of [[123]]) { this.end = last; }',
+      fields: [
+        ['label', '123'],
+        ['end', 'last'],
+      ],
+    },
+    {
+      statement: 'for ([this.label = fallback] of [[], [123]]) {}',
+      fields: [
+        ['label', '123'],
+        ['label', 'fallback'],
+      ],
+    },
+    {
+      statement: 'for ([this.label = fallback] of []) {}',
+      fields: [],
+    },
+    {
+      statement: 'for ([this[(this.label = head, "key")]] of []) { this.label = body; }',
+      fields: [],
+    },
+    {
+      statement: '(({ item = (this.label = fallback) }) => { this.end = done; })({})',
+      fields: [
+        ['label', 'fallback'],
+        ['end', 'done'],
+      ],
+    },
+    {
+      statement: '(({ item = (this.label = fallback) }) => { this.end = done; })({ item: 123 })',
+      fields: [['end', 'done']],
+    },
+    {
+      statement: '(([item = (this.label = fallback)] = []) => {})()',
+      fields: [['label', 'fallback']],
+    },
+    {
+      statement: '((...[item = (this.label = fallback)]) => {})(123)',
+      fields: [],
+    },
+    {
+      statement: '(({ item = (this.label = fallback) }) => {})(...unknownArguments)',
+      fields: [['label', 'fallback']],
+    },
+    {
+      statement: '[, ...this.label] = [separate, original]',
+      fields: [['label', 'original']],
+    },
+    {
+      statement: '({ used: ignored, ...this.label } = { used: separate, retained: original })',
+      fields: [['label', 'original']],
+    },
+    {
       statement: 'this.label = original',
       fields: [['label', 'original']],
     },

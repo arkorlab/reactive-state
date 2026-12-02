@@ -2,6 +2,7 @@ import {
   type CallExpression,
   type Expression,
   isArrayLiteralExpression,
+  isCallExpression,
   isComputedPropertyName,
   isObjectLiteralExpression,
   isPropertyAssignment,
@@ -13,7 +14,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedAppliedPrefix, framedArgumentPrefix } from './framed-keys.ts';
 import { isUnreadRest, literalMember } from './middleware-rest-copies.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { type Given, memberName } from './write-declarations.ts';
@@ -29,11 +30,12 @@ export interface ConstructorInputs {
   readonly unknownFrom?: number | undefined;
 }
 
-/** The fixed argument prefix of a direct or bound construction. */
+/** The fixed argument prefix of a direct, bound or reflected construction. */
 export function constructionInputs(
   site: CallExpression | NewExpression,
   invocation: Invocation,
 ): ConstructorInputs {
+  if (isCallExpression(site)) return reflectedInputs(site);
   if (invocation.callee === site.expression) return writtenInputs(site);
   const spread = invocation.actuals.findIndex((actual) => actual.spread);
   const fixed = spread === -1 ? invocation.actuals : invocation.actuals.slice(0, spread);
@@ -48,7 +50,22 @@ export function constructionInputs(
 export function writtenInputs(site: CallExpression | NewExpression): ConstructorInputs {
   const given = site.arguments ?? [];
   if (given.every((argument) => !isSpreadElement(argument))) return { site, given };
-  const prefix = framedArgumentPrefix(site, given, DEFAULT_PREFIX);
+  return prefixInputs(site, framedArgumentPrefix(site, given, DEFAULT_PREFIX));
+}
+
+/** The argument list is consumed after `newTarget` is evaluated. Aliased lists stay unknown. */
+function reflectedInputs(site: CallExpression): ConstructorInputs {
+  const list = site.arguments[1];
+  if (list === undefined || !isArrayLiteralExpression(unwrapped(list)))
+    return { site, given: [], unknownFrom: 0 };
+  return prefixInputs(site, framedAppliedPrefix(site, list, DEFAULT_PREFIX));
+}
+
+/** Keep only proved positions, allowing defaults past a bounded or unknown prefix. */
+function prefixInputs(
+  site: ConstructorInputs['site'],
+  prefix: ReturnType<typeof framedArgumentPrefix>,
+): ConstructorInputs {
   const count = prefix.knownLength ?? prefix.values.length;
   return {
     site,

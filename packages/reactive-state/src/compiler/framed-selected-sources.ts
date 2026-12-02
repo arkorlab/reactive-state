@@ -95,13 +95,14 @@ export function selectedValues(
   value: Expression,
   keys: readonly string[],
   at?: Node,
+  copy?: { readonly without: readonly string[] },
 ): readonly SelectedSource[] {
   return select(value, keys, {
     visited: new Map(),
-    own: false,
+    own: copy !== undefined,
     at,
     following: new Set(),
-    without: [],
+    without: copy?.without ?? [],
   });
 }
 

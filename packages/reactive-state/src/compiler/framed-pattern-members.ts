@@ -24,6 +24,7 @@ import {
   type AssignedFrameSource,
   assignmentPatternTargets,
   iteratedFrameSources,
+  type PatternWork,
 } from './framed-assignment-patterns.ts';
 import { framedKeyNames } from './framed-keys.ts';
 
@@ -59,14 +60,14 @@ export function patternMemberWrites(node: Node): readonly MemberWrite[] {
   const start = patternStart(node);
   if (start === undefined) return [];
   const found: MemberWrite[] = [];
-  const pending = [start];
+  const pending: PatternWork[] = [start];
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
     const target = unwrapped(at.target);
     if (isPropertyAccessExpression(target) || isElementAccessExpression(target)) {
       found.push({ member: target, values: at.sources });
       continue;
     }
-    const routed = assignmentPatternTargets(target, at.sources);
+    const routed = assignmentPatternTargets(target, at.sources, at.missing);
     pending.push(...routed);
     const covered = new Set<Node>(routed.map((each) => each.target));
     for (const unrouted of unroutedChildren(target)) {
@@ -83,8 +84,10 @@ function patternStart(
 ): { readonly target: Expression; readonly sources: readonly AssignedFrameSource[] } | undefined {
   if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken)
     return { target: node.left, sources: [{ value: node.right, keys: [] }] };
-  if (isForOfStatement(node) && isExpression(node.initializer))
-    return { target: node.initializer, sources: iteratedFrameSources(node.expression) };
+  if (isForOfStatement(node) && isExpression(node.initializer)) {
+    const sources = iteratedFrameSources(node.expression);
+    if (sources.length > 0) return { target: node.initializer, sources };
+  }
   return undefined;
 }
 

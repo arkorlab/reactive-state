@@ -17,6 +17,7 @@ import {
   isConstructorDeclaration,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
+  isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
@@ -30,7 +31,8 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { eagerBody, omitsAt } from './answers.ts';
+import { eagerBody } from './answers.ts';
+import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
@@ -40,9 +42,12 @@ import { frameMemberName } from './framed-bindings.ts';
 import { unselectedBranch } from './framed-branches.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { patternMemberWrites } from './framed-pattern-members.ts';
-import { constantOrigin } from './framed-sources.ts';
+import { ANY_FIELD, type MemberSource, patternMemberWrites } from './framed-pattern-members.ts';
+import { selectedValues } from './framed-selected-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
+import { metadataArguments } from './input-bindings.ts';
+import { metadataDefaults } from './input-defaults.ts';
+import { writtenInputs } from './write-constructor-inputs.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
@@ -158,6 +163,18 @@ function ownNodes(root: Node, visit: (node: Node) => void): void {
       visit(node);
       continue;
     }
+    if (isForOfStatement(node)) {
+      const iterable = unwrapped(node.expression);
+      if (!isArrayLiteralExpression(iterable) || iterable.elements.length > 0) {
+        pending.push(
+          { node: node.statement, after: false },
+          { node, after: true },
+          { node: node.initializer, after: false },
+        );
+      }
+      pending.push({ node: node.expression, after: false });
+      continue;
+    }
     if (isBinaryExpression(node) || isCallExpression(node)) pending.push({ node, after: true });
     ownChildren(node, children);
     for (let child = children.pop(); child !== undefined; child = children.pop())
@@ -183,18 +200,21 @@ function ownChildren(node: Node, children: Node[]): void {
   }
 }
 
-/** A directly called arrow evaluates defaults whose parameters may be omitted or undefined. */
+/** A directly called arrow evaluates possible parameter and pattern defaults before its body. */
 function arrowDefaults(call: CallExpression, arrow: ArrowFunction, children: Node[]): void {
-  if (arrow.parameters.every((parameter) => parameter.initializer === undefined)) return;
-  const prefix = framedArgumentPrefix(call, call.arguments, arrow.parameters.length);
-  const knownLength = prefix.knownLength ?? prefix.values.length;
-  for (const [index, parameter] of arrow.parameters.entries()) {
-    const fallback = parameter.initializer;
-    if (fallback === undefined) continue;
-    const argument = index < knownLength ? prefix.values[index] : undefined;
-    if (argument === undefined || omitsAt([constantOrigin(argument) ?? argument], 0))
-      children.push(fallback);
-  }
+  if (
+    arrow.parameters.every(
+      (parameter) => parameter.initializer === undefined && isIdentifier(parameter.name),
+    )
+  )
+    return;
+  const { given, unknownFrom } = writtenInputs(call);
+  const bindings = metadataArguments(arrow, given, new Map());
+  const values = metadataDefaults(arrow, bindings, {
+    unknownFrom,
+    provesMembers: accessorLiteralArgument,
+  });
+  children.push(...values);
 }
 
 /** Each class's or function's fields, as `instanceFields` reads them once: `null` where none are followed. */
@@ -268,6 +288,8 @@ function writtenFields(root: Node, owner?: ConstructorLike): readonly InstanceFi
   ownNodes(root, (node) => {
     if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind))
       for (const field of assignedFields(node)) fields.push({ ...context, ...field });
+    if (isForOfStatement(node))
+      for (const field of patternFields(node)) fields.push({ ...context, ...field });
     if (isCallExpression(node))
       for (const value of copiedFieldValues(node)) fields.push({ ...context, keys: [], value });
   });
@@ -277,17 +299,32 @@ function writtenFields(root: Node, owner?: ConstructorLike): readonly InstanceFi
 /** A pattern selects each written field, with the source retained whole where the path is opaque. */
 function assignedFields(node: BinaryExpression): readonly InstanceField[] {
   const left = unwrapped(node.left);
-  if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left)) {
-    return patternMemberWrites(node)
-      .toSorted((first, second) => first.member.pos - second.member.pos)
-      .flatMap(({ member, values }) => {
-        const keys = thisFields(member);
-        if (keys === undefined) return [];
-        return [...new Set(values.map(({ value }) => value))].map((value) => ({ keys, value }));
-      });
-  }
+  if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left)) return patternFields(node);
   const keys = thisFields(left);
   return keys === undefined || assignmentPatternDefault(node) ? [] : [{ keys, value: node.right }];
+}
+
+/** The instance members an assignment pattern or loop head writes, in target order. */
+function patternFields(node: Node): readonly InstanceField[] {
+  return patternMemberWrites(node)
+    .toSorted((first, second) => first.member.pos - second.member.pos)
+    .flatMap(({ member, values }) => {
+      const keys = thisFields(member);
+      if (keys === undefined) return [];
+      const sources = new Set(values.flatMap((source) => fieldSourceValues(source, node)));
+      return [...sources].map((value) => ({ keys, value }));
+    });
+}
+
+/** A literal rest copy retains only its selected own values or its array suffix. */
+function fieldSourceValues(source: MemberSource, at: Node): readonly Expression[] {
+  const { value, keys, without, list } = source;
+  const literal = unwrapped(value);
+  if (list === true && keys.length === 1 && isArrayLiteralExpression(literal))
+    return selectedValues(literal, keys, at).map((entry) => entry.value);
+  if (without !== undefined && keys.length === 0 && isObjectLiteralExpression(literal))
+    return selectedValues(literal, [ANY_FIELD], at, { without }).map((entry) => entry.value);
+  return [value];
 }
 
 /** The expressions supplying sources to `Object.assign(this, …)`, including spread inputs. */

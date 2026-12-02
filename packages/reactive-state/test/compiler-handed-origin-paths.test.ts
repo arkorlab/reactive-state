@@ -8,6 +8,7 @@ import {
 } from 'typescript/ast';
 import { assert, describe, expect, it, vi } from 'vitest';
 
+import { globalPathOf } from '../src/compiler/code-globals.ts';
 import { functionNodes } from '../src/compiler/cross-functions.ts';
 import { objectMethods } from '../src/compiler/held-object-methods.ts';
 import { answersOf } from '../src/compiler/kept-code.ts';
@@ -29,12 +30,43 @@ const CALLEES: Callees = {
   replacedOn: () => false,
   nativeShadowed: () => false,
   givenOn: vi.fn<Callees['givenOn']>(),
-  nativePathOf: vi.fn<Callees['nativePathOf']>(),
+  nativePathOf: (callee) => {
+    const path = globalPathOf(callee)?.join('.');
+    return path === 'Reflect.construct' ? path : undefined;
+  },
   nativeOpen: () => false,
 };
 
 describe('origins retained through multiple call contexts', () => {
   it.each([
+    {
+      body: 'class Box { constructor() { (({ item = (this.item = original) }) => {})({}); } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { (({ item = (this.item = original) }) => {})({ item: 123 }); } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { for ([this.item = original] of [[]]) {} } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { [, ...this.items] = [original, {}]; } } return new Box().items;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { ({ used: ignored, ...this.items } = { used: original, retained: {} }); } } return new Box().items;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { [, ...this.items] = [{}, original]; } } return new Box().items;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { ({ used: ignored, ...this.items } = { used: {}, retained: original }); } } return new Box().items;',
+      expected: true,
+    },
     {
       body: 'class Box { constructor() { [this.item] = [original]; } } return new Box().item;',
       expected: true,
@@ -313,6 +345,42 @@ describe('origins retained through multiple call contexts', () => {
     },
     {
       body: 'function Box() { return { label: "local" }; } const box = new Box(); return flag ? box : box.label;',
+      expected: false,
+    },
+    {
+      body: 'class Box { item = original; } return Reflect.construct(Box, []).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { item = original; } class Alternate { item = {}; } return Reflect.construct(Box, [], Alternate).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { item = {}; } class Alternate { item = original; } return Reflect.construct(Box, [], Alternate).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor(item = original) { this.item = item; } } return Reflect.construct(Box, []).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor(item = original) { this.item = item; } } return Reflect.construct(Box, [{}]).item;',
+      expected: false,
+    },
+    {
+      body: 'const args = [{}]; const removeArgument = () => { args.length = 0; return Box; }; class Box { constructor(item = original) { this.item = item; } } return Reflect.construct(Box, args, removeArgument()).item;',
+      expected: true,
+    },
+    {
+      body: 'function Box() { return original; } return Reflect.construct(Box, []).item;',
+      expected: true,
+    },
+    {
+      body: 'return Reflect.construct(UnknownConstructor, [original]).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { item = original; } const Reflect = { construct() { return { item: {} }; } }; return Reflect.construct(Box, []).item;',
       expected: false,
     },
     {

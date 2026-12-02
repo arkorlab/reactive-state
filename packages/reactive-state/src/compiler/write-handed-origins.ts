@@ -345,8 +345,11 @@ function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Tr
   if (call.expression.kind === SyntaxKind.ImportKeyword) return NONE;
   const { callees } = trace.proof;
   const path = callees.nativePathOf(call.expression);
-  if (path !== undefined) return nativeHands(call, path, deep) ? onTo(handedSources(call)) : NONE;
-  const construction = deep && isNewExpression(call) ? invocationsOf(call, callees)[0] : undefined;
+  const reflected = path === 'Reflect.construct' && isCallExpression(call);
+  if (path !== undefined && (!deep || !reflected))
+    return nativeHands(call, path, deep) ? onTo(handedSources(call)) : NONE;
+  const construction =
+    deep && (reflected || isNewExpression(call)) ? invocationsOf(call, callees)[0] : undefined;
   if (construction !== undefined) addConstructedFields(call, construction, trace);
   const resolved = construction?.resolved ?? callees.functionsOf(call.expression, []);
   return callAnswerStep(
@@ -354,7 +357,7 @@ function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Tr
     {
       ...resolved,
       unread: resolved.unread || construction !== undefined,
-      handed: handedSources(call, construction),
+      handed: handedSources(call, reflected ? undefined : construction),
     },
     deep,
     trace,
