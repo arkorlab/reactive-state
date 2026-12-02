@@ -1,5 +1,6 @@
 import {
   isCallExpression,
+  isClassDeclaration,
   isClassExpression,
   isExpressionStatement,
   isIdentifier,
@@ -80,7 +81,8 @@ describe('native calls with source-written inputs', () => {
 
   it.each([
     ['static label = "ready";', false],
-    ['static create() { return new Inner(); }', false],
+    ['static create() { new Inner(); }', false],
+    ['static create() { return new Inner(); }', true],
     ['static self = Inner;', true],
   ])('reads the openness of a named class with %s', (member, open) => {
     using api = openTypeScript();
@@ -96,6 +98,35 @@ describe('native calls with source-written inputs', () => {
     const invoke = made.members.find(
       (each) => isMethodDeclaration(each) && isIdentifier(each.name) && each.name.text === 'invoke',
     );
+    assert(invoke !== undefined);
+    const [call] = answersOf(invoke);
+    assert(call !== undefined);
+
+    expect(thisMethods(call, false, 'read', CALLEES).open).toBe(open);
+  });
+
+  it.each([
+    { use: 'const box = new Box(); box.read = () => "local"; box.invoke();', open: true },
+    { use: 'Object.assign(new Box(), { read: () => "local" }).invoke();', open: true },
+    { use: 'const box = new Box(); observe(box); box.invoke();', open: true },
+    { use: 'const box = new Box(); box.invoke();', open: false },
+    { use: 'new Box().invoke();', open: false },
+    {
+      use: 'const box = new Box(); box.read = () => "local"; Box.invoke();',
+      open: false,
+      statics: true,
+    },
+  ])('checks whether a construction can change dispatch in $use', ({ use, open, statics }) => {
+    using api = openTypeScript();
+    const prefix = statics === true ? 'static ' : '';
+    using parsed = parseModule(
+      api,
+      'classes.ts',
+      `class Box { ${prefix}invoke() { return this.read(); } ${prefix}read() { return "initial"; } ${statics === true ? 'read() { return "instance"; }' : ''} } ${use}`,
+    );
+    const [made] = parsed.sourceFile.statements;
+    assert(made !== undefined && isClassDeclaration(made));
+    const invoke = made.members.find((each) => isMethodDeclaration(each));
     assert(invoke !== undefined);
     const [call] = answersOf(invoke);
     assert(call !== undefined);
