@@ -12,7 +12,6 @@ import {
   isNoSubstitutionTemplateLiteral,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
-  isSourceFile,
   isSpreadAssignment,
   isSpreadElement,
   isStringLiteral,
@@ -32,7 +31,7 @@ import { keptConstant } from './decode-reads.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedKeyNames } from './framed-keys.ts';
 import { chainWritten, written } from './member-writes.ts';
-import { exportedNames } from './native-prototype-globals.ts';
+import { hasSeparateRuntimeExport } from './native-prototype-globals.ts';
 import { readsBinding } from './scope.ts';
 import { isScript } from './typescript.ts';
 import { declaringOf } from './write-declarations.ts';
@@ -272,9 +271,7 @@ function copied(member: Node): boolean {
  */
 function aliasCopied(declaration: VariableDeclaration): boolean {
   const { name } = declaration;
-  if (!isIdentifier(name)) return false;
-  const { parent: containingScope } = declaration.parent.parent;
-  if (isSourceFile(containingScope) && exportedNames(containingScope).has(name.text)) return false;
+  if (!isIdentifier(name) || hasSeparateRuntimeExport(declaration)) return false;
   let escaped = false;
   const visit = (node: Node): void => {
     if (escaped || isErased(node)) return;

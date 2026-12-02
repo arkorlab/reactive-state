@@ -45,6 +45,7 @@ import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { possibleKey } from './framed-mutator-keys.ts';
 import { answersOf } from './kept-code.ts';
 import { readsThis } from './native-prototype-defines.ts';
+import { hasSeparateRuntimeExport } from './native-prototype-globals.ts';
 import { lendsAny, readOnlyUse, storedValue } from './native-prototype-lent-uses.ts';
 import { readsBinding } from './scope.ts';
 import { isScript } from './typescript.ts';
@@ -345,7 +346,7 @@ function heldPrototype(name: Identifier, depth: number): string | undefined {
 /** Whether `variable` names its value alone, is never assigned and no export hands it on. */
 function wholeConstant(variable: Node): boolean {
   if (!isVariableDeclaration(variable) || !isIdentifier(variable.name)) return false;
-  if (assignedTo(variable).length > 0) return false;
+  if (assignedTo(variable).length > 0 || hasSeparateRuntimeExport(variable)) return false;
   const statement = variable.parent.parent;
   return (
     !isVariableStatement(statement) ||

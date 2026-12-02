@@ -35,6 +35,16 @@ describe('source origins written into a member', () => {
     },
     { body: 'Reflect.set(holder, ...["label", next]);', key: 'label', expected: [['next', []]] },
     {
+      body: 'let args = [holder, "label", next]; Reflect.set(...args);',
+      key: 'label',
+      expected: [['args', [undefined]]],
+    },
+    {
+      body: 'let args = [{}, "label", next]; Reflect.set(...args);',
+      key: 'label',
+      expected: [],
+    },
+    {
       body: 'Reflect.set(holder, ...entries, next);',
       key: 'label',
       expected: [

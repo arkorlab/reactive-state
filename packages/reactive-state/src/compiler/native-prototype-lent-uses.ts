@@ -18,6 +18,7 @@ import {
   isPostfixUnaryExpression,
   isPrefixUnaryExpression,
   isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isVariableDeclaration,
 } from 'typescript/ast';
 
@@ -252,7 +253,7 @@ interface Stored {
 export function storedValue(member: Node): Stored | undefined {
   let { at, parent } = useOf(member);
   let pattern = false;
-  while (TARGET_HOLDERS.has(parent.kind)) {
+  while (holdsTarget(parent, at)) {
     pattern = true;
     ({ at, parent } = useOf(parent));
   }
@@ -267,6 +268,13 @@ export function storedValue(member: Node): Stored | undefined {
     return initializer === at ? {} : undefined;
   }
   return pattern ? undefined : otherWrite(parent);
+}
+
+/** A pattern property holds its target in its binding position. */
+function holdsTarget(parent: Node, target: Node): boolean {
+  if (isPropertyAssignment(parent)) return parent.initializer === target;
+  if (isShorthandPropertyAssignment(parent)) return parent.name === target;
+  return TARGET_HOLDERS.has(parent.kind);
 }
 
 /** The right side of a default is only one possible value of an assignment-pattern target. */

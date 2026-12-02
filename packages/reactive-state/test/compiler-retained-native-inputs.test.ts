@@ -112,10 +112,42 @@ describe('writes that leave an inherited value unknown', () => {
     expect(rememberPrototypeLending(['lending.ts'], () => parsed.sourceFile)).toBe('lending.ts');
   });
 
+  it.each(['export { held as exposed };', 'export default held;'])(
+    'treats a native prototype made available by %s as unread',
+    (exported) => {
+      using api = openTypeScript();
+      using parsed = parseModule(api, 'lending.ts', `const held = Array.prototype; ${exported}`);
+
+      expect(rememberPrototypeLending(['lending.ts'], () => parsed.sourceFile)).toBe('lending.ts');
+    },
+  );
+
+  it('keeps a local prototype binding when its name is only an export alias', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'lending.ts',
+      'const held = Array.prototype; const label = "sample"; export { label as held };',
+    );
+
+    expect(rememberPrototypeLending(['lending.ts'], () => parsed.sourceFile)).toBeUndefined();
+  });
+
+  it.each([
+    'let label; ({ label = Array.prototype.label } = input);',
+    'let label; ({ [Array.prototype.label]: label } = input);',
+  ])('leaves a pattern read alone in %s', (source) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'lending.ts', source);
+
+    expect(rememberPrototypeLending(['lending.ts'], () => parsed.sourceFile)).toBeUndefined();
+  });
+
   it.each([
     `const initial = Array.prototype; const alias = initial; alias.label = 'sample';`,
     `const values = [Array.prototype.label = 'sample'];`,
     `const entry = { x: Array.prototype.label = 'sample' };`,
+    `const alias = 'local'; export { alias }; for (const alias = Array.prototype; false;) alias.label = 'sample';`,
   ])('keeps the named value of a direct assignment in %s', (source) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'lending.ts', source);

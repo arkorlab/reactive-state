@@ -41,6 +41,11 @@ describe('native bind in the modules in sight', () => {
         'const held = "sample"; export { held }; function local() { const held = globalThis; }',
       closed: true,
     },
+    {
+      source:
+        'const held = "sample"; export { held }; for (const held = globalThis; false;) { void typeof held.Math; }',
+      closed: true,
+    },
   ])('accounts for runtime exports in $source', ({ closed, source }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'module.ts', source);

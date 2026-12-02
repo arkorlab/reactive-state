@@ -34,29 +34,43 @@ interface ReceiverInput extends ExpressionSelection {
   readonly owner: ObjectLiteralExpression;
 }
 
+interface GetterStep extends ReceiverInput {
+  readonly previous?: GetterStep;
+}
+
 /** Written this-member settlements retain the original object member candidates. */
 export function objectThisInputs(
   owner: ObjectLiteralExpression,
   answer: Expression,
 ): readonly Expression[] {
-  const pending: ReceiverInput[] = [{ owner, value: answer, keys: [] }];
+  const pending: GetterStep[] = [{ owner, value: answer, keys: [] }];
   const seen = new Map<Expression, Set<string>>();
   const found: Expression[] = [];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const selected = membersOff(next.value, []);
     if (selected.of.kind !== SyntaxKind.ThisKeyword) continue;
     const keys = [...selected.keys, ...next.keys];
-    if (keys.length === 0 || (next.keys.length > 0 && keys.length > MAX_SELECTION_KEYS)) continue;
-    if (!unseenInput(next.value, keys, seen)) continue;
+    if (keys.length === 0 || growingCycle(next) || !unseenInput(next.value, keys, seen)) continue;
     for (const input of receiverInputs(next.owner, keys)) {
       if (input.keys.length === 0) found.push(input.value);
-      pending.push(input);
+      pending.push({ ...input, previous: next });
     }
   }
   return found;
 }
 
-/** A getter can accumulate a different suffix through each path, including a recursive one. */
+/** Limit a getter that repeatedly adds to its remaining path on the same branch. */
+function growingCycle(step: GetterStep): boolean {
+  let visits = 0;
+  for (let prior = step.previous; prior !== undefined; prior = prior.previous) {
+    if (prior.value !== step.value || prior.keys.length > step.keys.length) continue;
+    visits += 1;
+    if (visits >= MAX_NODE_VISITS || step.keys.length > MAX_SELECTION_KEYS) return true;
+  }
+  return false;
+}
+
+/** Different branches can reach the same getter with different fields still to read. */
 function unseenInput(
   value: Expression,
   keys: ExpressionSelection['keys'],
@@ -64,7 +78,7 @@ function unseenInput(
 ): boolean {
   const path = JSON.stringify(keys);
   const prior = seen.get(value) ?? new Set<string>();
-  if (prior.has(path) || prior.size >= MAX_NODE_VISITS) return false;
+  if (prior.has(path)) return false;
   prior.add(path);
   seen.set(value, prior);
   return true;

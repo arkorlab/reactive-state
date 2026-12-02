@@ -16,6 +16,7 @@ import {
   isNamedExports,
   isParameterDeclaration,
   isPropertyAccessExpression,
+  isSourceFile,
   isVariableDeclaration,
   isVariableDeclarationList,
   isVariableStatement,
@@ -23,6 +24,7 @@ import {
   type SourceFile,
   type Statement,
   SyntaxKind,
+  type VariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -261,13 +263,25 @@ export function heldWhole(parent: Node, at: Node): boolean {
     !isVariableDeclarationList(parent.parent) ||
     !isBlockScoped(parent.parent) ||
     assignedTo(parent).length > 0 ||
-    exportedNames(parent.getSourceFile()).has(parent.name.text)
+    hasSeparateRuntimeExport(parent)
   )
     return false;
   const statement = parent.parent.parent;
   return (
     !isVariableStatement(statement) ||
     statement.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) !== true
+  );
+}
+
+/** A separate value export names a variable statement of the module's own scope. */
+export function hasSeparateRuntimeExport(variable: VariableDeclaration): boolean {
+  const { name } = variable;
+  const statement = variable.parent.parent;
+  return (
+    isIdentifier(name) &&
+    isVariableStatement(statement) &&
+    isSourceFile(statement.parent) &&
+    exportedNames(statement.parent).has(name.text)
   );
 }
 

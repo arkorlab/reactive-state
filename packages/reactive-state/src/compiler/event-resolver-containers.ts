@@ -6,6 +6,7 @@ import {
   isIdentifier,
   isExpression,
   isParameterDeclaration,
+  isSpreadElement,
   isVariableDeclaration,
   isVariableDeclarationList,
 } from 'typescript/ast';
@@ -15,6 +16,7 @@ import { unwrapped } from './bounded.ts';
 import { frameBindingOf, frameDeclarationOf } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { receiverSources } from './receiver-sources.ts';
+import { isArrayIndexKey } from './statement-call-scopes.ts';
 import { membersOff } from './write-await-selections.ts';
 
 const INPUT_LIMIT = 2048;
@@ -24,10 +26,15 @@ interface ContainerInput {
   readonly keys: readonly (string | undefined)[];
 }
 
-/** Possible original arguments of each rest slot at reached source calls. */
-export type RestInputs = Map<ParameterDeclaration, Map<string, Set<Expression>>>;
+interface RestSources {
+  readonly fixed: Map<string, Set<Expression>>;
+  readonly shifted: Map<Expression, number>;
+}
 
-/** Retain the fixed original elements passed to a helper's rest formal. */
+/** Possible original arguments of each rest slot at reached source calls. */
+export type RestInputs = Map<ParameterDeclaration, RestSources>;
+
+/** Retain the fixed and source-written shifted elements passed to a helper's rest formal. */
 export function addRestInputs(
   inputs: RestInputs,
   call: CallExpression,
@@ -44,16 +51,42 @@ export function addRestInputs(
   if (rest === undefined) return;
   const prefix = framedArgumentPrefix(call, args, Infinity);
   if (prefix.alternatives !== undefined) return;
-  const slots = inputs.get(rest) ?? new Map<string, Set<Expression>>();
+  const sources = inputs.get(rest) ?? {
+    fixed: new Map<string, Set<Expression>>(),
+    shifted: new Map<Expression, number>(),
+  };
   for (let each = index; each < prefix.values.length; each += 1) {
     const argument = prefix.values[each];
     if (argument === undefined) continue;
     const key = String(each - index);
-    const values = slots.get(key) ?? new Set<Expression>();
+    const values = sources.fixed.get(key) ?? new Set<Expression>();
     values.add(argument);
-    slots.set(key, values);
+    sources.fixed.set(key, values);
   }
-  inputs.set(rest, slots);
+  addShiftedInputs(sources.shifted, args, prefix, index);
+  inputs.set(rest, sources);
+}
+
+/** Nothing after an unresolved spread can precede a known prefix or another direct argument. */
+function addShiftedInputs(
+  shifted: Map<Expression, number>,
+  args: readonly Expression[],
+  { past, values: fixed }: ReturnType<typeof framedArgumentPrefix>,
+  restIndex: number,
+): void {
+  if (past === undefined) return;
+  const known = new Set(fixed);
+  const directPositions = new Map<Expression, number>();
+  let before = fixed.length;
+  for (const argument of args) {
+    if (isSpreadElement(argument) || known.has(argument)) continue;
+    directPositions.set(argument, directPositions.get(argument) ?? before);
+    before += 1;
+  }
+  for (const argument of past) {
+    const first = Math.max(0, (directPositions.get(argument) ?? fixed.length) - restIndex);
+    shifted.set(argument, Math.min(shifted.get(argument) ?? first, first));
+  }
 }
 
 /** A selected helper container may hold an original known native resolver. */
@@ -136,10 +169,14 @@ function parameterValues(
     const [slot, ...tail] = keys;
     const all = restInputs.get(binding);
     if (all === undefined) return [];
+    if (slot !== undefined && !isArrayIndexKey(slot)) return [];
     const sources =
       slot === undefined
-        ? [...all.values()].flatMap((values) => [...values])
-        : [...(all.get(slot) ?? [])];
+        ? [...all.fixed.values()].flatMap((values) => [...values])
+        : [...(all.fixed.get(slot) ?? [])];
+    for (const [value, first] of all.shifted) {
+      if (slot === undefined || Number(slot) >= first) sources.push(value);
+    }
     return sources.map((value) => ({ value, keys: tail }));
   }
   return [...(inputs.get(binding) ?? [])].map((value) => ({ value, keys }));

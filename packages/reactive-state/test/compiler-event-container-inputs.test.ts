@@ -30,6 +30,36 @@ describe('source-written event container inputs', () => {
       signature: '...args: Array<{ resolve: () => void }>',
       invoked: 'args[1].resolve()',
       supplied: '...more, { resolve }',
+      expected: true,
+    },
+    {
+      signature: 'ignored: unknown, ...args: Array<{ resolve: () => void }>',
+      invoked: 'args[0]?.resolve()',
+      supplied: '...more, { resolve }',
+      expected: true,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[0]?.resolve()',
+      supplied: '{ resolve: unrelated }, ...more, { resolve }',
+      expected: false,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[0]?.resolve()',
+      supplied: '...more, { resolve: unrelated }, { resolve }',
+      expected: false,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[1]?.resolve()',
+      supplied: '...[{ resolve: unrelated }], ...more, { resolve: unrelated }, { resolve }',
+      expected: false,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: "args['01']?.resolve()",
+      supplied: '...more, { resolve }',
       expected: false,
     },
     {
@@ -51,7 +81,7 @@ describe('source-written event container inputs', () => {
       expected: false,
     },
   ])(
-    'selects the original resolver from $supplied',
+    'selects the original resolver in $invoked from $supplied',
     ({ signature, invoked, supplied, expected }) => {
       using api = openTypeScript();
       using parsed = parseModule(
@@ -146,6 +176,18 @@ describe('source-written event container inputs', () => {
       source:
         'const owner = { values: { a: { value: first }, b: { value: second } }, get table() { return this.values; }, get child() { if (flag) return this.table.a; return this.table.b; }, read() { return this.child.value; } };',
       selected: ['first', 'second'],
+    },
+    {
+      kind: 'five independent getter branches',
+      source:
+        'const owner = { values: { a: { value: first }, b: { value: second }, c: { value: third }, d: { value: fourth }, e: { value: fifth } }, get table() { return this.values; }, get child() { if (flagA) return this.table.a; if (flagB) return this.table.b; if (flagC) return this.table.c; if (flagD) return this.table.d; return this.table.e; }, read() { return this.child.value; } };',
+      selected: ['first', 'second', 'third', 'fourth', 'fifth'],
+    },
+    {
+      kind: 'getter that consumes each part of its path',
+      source:
+        'const owner = { target: written, get self() { return this; }, read() { return this.self.self.self.self.self.target; } };',
+      selected: ['written'],
     },
     {
       kind: 'recursive getter path',

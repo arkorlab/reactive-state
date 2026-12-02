@@ -34,7 +34,7 @@ import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { possibleKey } from './framed-mutator-keys.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { originsOf, sharesOrigin } from './native-proto-aliases.ts';
+import { containsOrigin, originsOf, sharesOrigin } from './native-proto-aliases.ts';
 import type { ExpressionSelection } from './native-proto-selections.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -263,8 +263,11 @@ function collectReflectSetWrite(
   if (!matchesKey(query.head, staticKeyArgument(prop))) return;
   const receivers =
     receiver === undefined ? [target, ...framedPossibleArguments(prefix)] : [receiver];
-  if (receivers.every((each) => each === undefined || !sharesOrigin(each, query.origins))) return;
-  results.push(...argumentSelections(call, prefix, value, query.tail));
+  if (
+    receivers.some((each) => each !== undefined && sharesOrigin(each, query.origins)) ||
+    (prefix.unknown && unreadSpreadsOf(call).some((each) => containsOrigin(each, query.origins)))
+  )
+    results.push(...argumentSelections(call, prefix, value, query.tail));
 }
 
 function collectDefinePropertyWrite(
