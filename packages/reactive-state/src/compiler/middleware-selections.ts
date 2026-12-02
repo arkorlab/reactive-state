@@ -12,6 +12,7 @@ import {
   isIdentifier,
   isObjectLiteralExpression,
   isOmittedExpression,
+  isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
@@ -28,7 +29,8 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
-import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
+import { literalArrayElements } from './framed-array-slots.ts';
+import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { initializerOf } from './framed.ts';
 import { middlewareArrayElement } from './middleware-array-elements.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
@@ -81,12 +83,16 @@ export function unchangedRestSelection(
   const bindings = new Set<FrameBinding>();
   const reads = new Set(references);
   for (const reference of references) {
-    const selection = frameBindingOf(reference);
-    if (selection === undefined) return false;
-    bindings.add(selection.binding);
-    for (const declared of bindingIdentifiers(selection.binding.name)) reads.add(declared);
+    const binding = frameDeclarationOf(reference);
+    if (
+      binding === undefined ||
+      (!isParameterDeclaration(binding) && !isVariableDeclaration(binding))
+    )
+      return false;
+    bindings.add(binding);
+    for (const declared of bindingIdentifiers(binding.name)) reads.add(declared);
   }
-  return !argumentArrayExposed(expression, bindings, (read) => reads.has(read), true);
+  return !argumentArrayExposed(expression, bindings, (read) => reads.has(read), 'lexical');
 }
 
 /** A written own data value retains the lexical reads that supply its original collection. */
@@ -258,6 +264,7 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
 /** Inline spreads retain their written members only where the object-rest pattern copies them. */
 function objectRestHeld(value: Expression, rest: BindingElement): readonly Held[] {
   const members: Expression[] = [];
+  const arrayMembers: Held[] = [];
   const pending = [value];
   const seen = new Set<Expression>();
   for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
@@ -268,9 +275,13 @@ function objectRestHeld(value: Expression, rest: BindingElement): readonly Held[
     if (alternatives !== undefined) pending.push(...alternatives);
     else if (isObjectLiteralExpression(literal))
       members.push(...objectRestEntries(literal, rest, pending));
-    else if (isArrayLiteralExpression(literal)) members.push(...objectRestArray(literal, rest));
+    else if (isArrayLiteralExpression(literal))
+      arrayMembers.push(...objectRestArray(literal, rest));
   }
-  return members.map((at) => ({ value: selectedValue(at) ?? at, itself: true }));
+  return [
+    ...members.map((at) => ({ value: selectedValue(at) ?? at, itself: true })),
+    ...arrayMembers,
+  ];
 }
 
 /** Literal object spreads are expanded under the same exclusions as the outer rest. */
@@ -290,18 +301,42 @@ function objectRestEntries(
   return members;
 }
 
-/** A spread array supplies its present, fixed numeric keys to the object rest. */
-function objectRestArray(
-  array: ArrayLiteralExpression,
-  rest: BindingElement,
-): readonly Expression[] {
-  const members: Expression[] = [];
-  for (const [index, element] of array.elements.entries()) {
-    if (isSpreadElement(element)) break;
-    if (!isOmittedExpression(element) && restSourceKey(rest, String(index)) !== undefined)
-      members.push(element);
+/** Closed array spreads supply fixed positions; unknown lengths keep all possible later members. */
+function objectRestArray(array: ArrayLiteralExpression, rest: BindingElement): readonly Held[] {
+  const members: Held[] = [];
+  let position: number | undefined = 0;
+  for (const element of array.elements) {
+    if (!isSpreadElement(element)) {
+      rememberRestArrayMember(members, element, position, rest);
+      if (position !== undefined) position += 1;
+      continue;
+    }
+    const items = literalArrayElements(element.expression);
+    if (items === undefined) {
+      members.push({
+        value: selectedValue(element.expression) ?? element.expression,
+        itself: false,
+      });
+      position = undefined;
+      continue;
+    }
+    for (const item of items) {
+      rememberRestArrayMember(members, item, position, rest);
+      if (position !== undefined) position += 1;
+    }
   }
   return members;
+}
+
+function rememberRestArrayMember(
+  members: Held[],
+  item: Expression | undefined,
+  position: number | undefined,
+  rest: BindingElement,
+): void {
+  if (item === undefined || isOmittedExpression(item)) return;
+  if (position !== undefined && restSourceKey(rest, String(position)) === undefined) return;
+  members.push({ value: selectedValue(item) ?? item, itself: true });
 }
 
 function writtenPropertyValue(property: ObjectLiteralElementLike): Expression | undefined {
@@ -337,11 +372,11 @@ interface LiteralEntry {
 /** Source entries keep their own expression; a spread keeps only that expression's members. */
 function literalEntries(value: Expression): readonly LiteralEntry[] {
   if (isArrayLiteralExpression(value))
-    return value.elements.map((element) =>
-      isSpreadElement(element)
+    return value.elements.map((element) => {
+      return isSpreadElement(element)
         ? { at: element.expression, itself: false }
-        : { at: element, itself: true },
-    );
+        : { at: element, itself: true };
+    });
   if (!isObjectLiteralExpression(value)) return [];
   return value.properties.flatMap<LiteralEntry>((property) => {
     if (isSpreadAssignment(property)) return [{ at: property.expression, itself: false }];

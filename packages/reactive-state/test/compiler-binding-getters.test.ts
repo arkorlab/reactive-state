@@ -59,6 +59,26 @@ describe('source-written object binding getters', () => {
 });
 
 describe('literal binding getters', () => {
+  it('uses the caller’s resolver for an array spread in a nested binding', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      'const rows = [{ get label() { return "sample"; } }]; const [{ label }] = [...rows];',
+    );
+    const [source, target] = parsed.sourceFile.statements;
+    assert(source !== undefined && isVariableStatement(source));
+    assert(target !== undefined && isVariableStatement(target));
+    const rows = source.declarationList.declarations[0]?.initializer;
+    const binding = target.declarationList.declarations[0];
+    assert(binding !== undefined);
+    const getters = possibleBindingGetters(binding, (name) =>
+      name.text === 'rows' ? rows : undefined,
+    );
+
+    expect(getters.map((getter) => getter.name.getText())).toStrictEqual(['label']);
+  });
+
   it.each([
     {
       source: 'const { metadata: { label } } = { metadata: { get label() { return "sample"; } } };',

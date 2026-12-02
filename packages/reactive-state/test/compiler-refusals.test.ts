@@ -498,6 +498,30 @@ const REFUSED: readonly Refused[] = [
   },
 
   {
+    what: 'object rest keeps array members after a spread',
+    beside: {
+      'domain/change-decision.ts':
+        'export function changeDecision(copy: { 1: { allowed: boolean } }) { copy[1].allowed = true; }',
+    },
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nimport {changeDecision} from '@/domain/change-decision';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst labels=['label'];\nconst {category,...rest}={...[...labels,decision],category:'sample'};\nawait requirePublishedProject(params.projectId);\nchangeDecision(rest);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
+    what: 'shifted array tail snapshot after a guard write',
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst [first,...rest]=['sample',decision];\nconst selected=(rest[0]!.allowed=params.projectId.length>0);\nconst allowed=rest[0]!.allowed;\nawait requirePublishedProject(selected ? params.projectId : '');\nconst response=await next();\nresponse.headers.set('X-Decision',String(allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
     what: 'literal container replacement shared mutation',
     file: 'app/boards/[projectId]/middleware.ts',
     from: 'LITERAL_CONTAINER_MIDDLEWARE',

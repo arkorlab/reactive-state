@@ -24,6 +24,7 @@ import {
 import { answersLater, returnedBy } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { nullPrototype } from './exported-prototypes.ts';
 import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedEntriesCall, framedEntryValues } from './framed-entry-values.ts';
@@ -210,12 +211,15 @@ export function framedAssignedMembers(
 
 /** The possible prototypes installed by enumerable own entries from the sources of Object.assign. */
 export function framedCopiedPrototypes(
+  target: ObjectLiteralExpression,
   sources: readonly Expression[],
 ): readonly AssignedFrameSource[] {
+  if (sources.length === 0 || nullPrototype(target) || ownEntries(target, '__proto__').own)
+    return [];
   return sources.flatMap((source) => {
     const object = unwrapped(source);
     if (isPrimitiveNonObjectLeaf(object)) return [];
-    if (!isObjectLiteralExpression(object)) return [{ value: object, keys: ['__proto__'] }];
+    if (!isObjectLiteralExpression(object)) return [{ value: source, keys: ['__proto__'] }];
     return ownEntries(object, '__proto__').values.filter(
       ({ value, keys }) => keys.length > 0 || !isPrimitiveNonObjectLeaf(unwrapped(value)),
     );

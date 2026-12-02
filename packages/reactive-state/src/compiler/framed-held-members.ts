@@ -321,7 +321,7 @@ function prototypesAt(initializer: Expression, keys: readonly string[]): readonl
     if (isObjectLiteralExpression(literal))
       return [
         ...framedLiteralPrototypes(literal).map((value) => ({ value, keys: [] })),
-        ...framedCopiedPrototypes(assigned?.sources ?? []),
+        ...framedCopiedPrototypes(literal, assigned?.sources ?? []),
       ];
     if (!isCallExpression(object) || globalPathOf(object.expression)?.join('.') !== 'Object.create')
       return [];
@@ -470,7 +470,7 @@ function accessorMayTake(value: Expression, key: string, sources?: readonly Expr
   if (own) return false;
   return (
     framedLiteralPrototypes(value).length > 0 ||
-    (sources !== undefined && framedCopiedPrototypes(sources).length > 0)
+    (sources !== undefined && framedCopiedPrototypes(value, sources).length > 0)
   );
 }
 

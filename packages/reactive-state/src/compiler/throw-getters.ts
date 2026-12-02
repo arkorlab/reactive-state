@@ -35,6 +35,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { arrayBindingElements, type ArrayBindingElements } from './binding-array-elements.ts';
 import { isPrototypeEntry, prototypeInitializer } from './exported-prototypes.ts';
 import { literalKey } from './exported-values.ts';
 import type { Resolve } from './numbers.ts';
@@ -104,7 +105,9 @@ export function possibleBindingGetters(
     const visitedSources = visited.get(pattern) ?? new Set<Expression>();
     if (visitedSources.has(source)) continue;
     visited.set(pattern, visitedSources.add(source));
-    const array = isObjectBindingPattern(pattern) ? undefined : arrayBindingElements(source);
+    const array = isObjectBindingPattern(pattern)
+      ? undefined
+      : arrayBindingElements(source, resolve, pattern.elements.length);
     const selected = { pattern, source, array };
     for (const [index, element] of bindingReadElements(pattern, before).entries()) {
       if (!isBindingElement(element)) continue;
@@ -140,10 +143,7 @@ function nestedBindings(
   }
   const nested = !isIdentifier(element.name) && !inside(element.initializer, before);
   if (isObjectBindingPattern(pattern)) {
-    const name = element.propertyName ?? (isIdentifier(element.name) ? element.name : undefined);
-    const key = name === undefined ? undefined : ownKey(name, resolve);
-    // Reading the field can run its getter even when the binding ends here.
-    const value = objectBindingValue(source, key, resolve, getters);
+    const value = readBindingField(element, source, getters, resolve);
     return nested ? withBindingDefault([value], element.initializer, element.name, resolve) : [];
   }
   return nested
@@ -154,6 +154,24 @@ function nestedBindings(
         resolve,
       )
     : [];
+}
+
+/** The first binding field runs its getter even when no nested pattern follows. */
+function readBindingField(
+  element: BindingElement,
+  source: Expression,
+  getters: Set<GetAccessorDeclaration>,
+  resolve: Resolve | undefined,
+): Expression | undefined {
+  const name =
+    element.propertyName ??
+    (element.name !== undefined && isIdentifier(element.name) ? element.name : undefined);
+  return objectBindingValue(
+    source,
+    name === undefined ? undefined : ownKey(name, resolve),
+    resolve,
+    getters,
+  );
 }
 
 /** A nested pattern can read its default only after a value that may be undefined. */
@@ -217,29 +235,6 @@ function literalDataValue(property: ObjectLiteralElementLike): Expression | unde
   return isShorthandPropertyAssignment(property) && isIdentifier(property.name)
     ? property.name
     : undefined;
-}
-
-interface ArrayBindingElements {
-  readonly elements: readonly Expression[];
-  readonly spreadAt: number | undefined;
-}
-
-/** Expand inline spreads and keep where a spread of unknown length can first shift later items. */
-function arrayBindingElements(source: Expression): ArrayBindingElements | undefined {
-  if (!isArrayLiteralExpression(source)) return undefined;
-  const pending = source.elements.toReversed();
-  const elements: Expression[] = [];
-  let spreadAt: number | undefined;
-  for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
-    if (isSpreadElement(element)) {
-      const spread = writtenOf(element.expression, undefined);
-      if (isArrayLiteralExpression(spread)) pending.push(...spread.elements.toReversed());
-      else spreadAt ??= elements.length;
-    } else {
-      elements.push(element);
-    }
-  }
-  return { elements, spreadAt };
 }
 
 /** An unknown spread may be empty, moving no item past its earliest possible position. */

@@ -7117,7 +7117,17 @@ describe('middleware rest copies', () => {
     expect(compile(app).refusals).toStrictEqual([]);
   });
 
-  it('excludes a spread member selected beside the object rest', async () => {
+  it.each([
+    {
+      spread: 'an object spread',
+      binding: 'const { decision: ignored, ...rest } = { ...{ decision }, category: "sample" };',
+    },
+    {
+      spread: 'an array spread with fixed indices',
+      binding:
+        'const { 1: ignored, ...rest } = { ...[...["label"], decision], category: "sample" };',
+    },
+  ])('excludes a key in $spread selected beside the rest', async ({ binding }) => {
     const app = await application({
       'domain/change-category.ts':
         'export function changeCategory(copy: { category: string }) { copy.category = "next"; }',
@@ -7127,11 +7137,33 @@ describe('middleware rest copies', () => {
         "import { requirePublishedProject } from '@/publication';",
         'export default (async ({ params }, next) => {',
         '  const decision = { allowed: false };',
-        '  const { decision: ignored, ...rest } = { ...{ decision }, category: "sample" };',
+        `  ${binding}`,
         '  await requirePublishedProject(params.projectId);',
         '  changeCategory(rest);',
         '  const response = await next();',
         "  response.headers.set('X-Decision', String(decision.allowed));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it('keeps a primitive snapshot of a shifted array tail before a write', async () => {
+    const app = await application({
+      'app/boards/[projectId]/middleware.ts': file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const decision = { allowed: false };',
+        '  const [first, ...rest] = ["sample", decision] as const;',
+        '  const allowed = rest[0].allowed;',
+        '  await requirePublishedProject(params.projectId);',
+        '  rest[0].allowed = true;',
+        '  const response = await next();',
+        "  response.headers.set('X-Decision', String(allowed));",
         '  return response;',
         '}) satisfies RouteMiddleware<{ projectId: string }>;',
       ),

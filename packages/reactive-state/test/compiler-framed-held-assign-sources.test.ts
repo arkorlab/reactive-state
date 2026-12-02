@@ -10,6 +10,13 @@ import { readSelectsError } from './support/held-member-reads.ts';
  * overwrite.
  */
 const CASES = [
+  ...['{ __proto__: null }', '{ ["__proto__"]: null }'].map((target) => {
+    return {
+      id: `deleting a field keeps the copied key as data on ${target}`,
+      source: `function frames(error: Error) { const box = Object.assign(${target}, { ["__proto__"]: { value: error } }); Object.defineProperty(box, 'value', { value: 0, configurable: true }); delete box.value; return box.value; }`,
+      selects: false,
+    };
+  }),
   ...[true, false].map((remove) => {
     return {
       id: remove ? 'deleted-own-field-reads-copied-prototype' : 'own-field-hides-copied-prototype',
