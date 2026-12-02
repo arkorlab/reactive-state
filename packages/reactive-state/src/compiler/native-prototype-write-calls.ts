@@ -5,7 +5,6 @@ import {
   type Node,
   type VariableDeclaration,
   SyntaxKind,
-  isArrayLiteralExpression,
   isCallExpression,
   isElementAccessExpression,
   isExpression,
@@ -22,7 +21,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { GLOBAL_OBJECTS, KEY_READERS, globalPathOf, patternKey, useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedKeyNames } from './framed-keys.ts';
+import { framedAppliedArguments, framedKeyNames } from './framed-keys.ts';
 import { isWellKnownSymbolPath } from './framed-mutator-keys.ts';
 import { INHERITED, boundElementKey, exportedNames } from './native-prototype-globals.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
@@ -239,7 +238,7 @@ function readerKeyArgument(call: CallExpression): {
   if (direct === REFLECT_APPLY) {
     const fn = argumentAt(call, 0);
     const active = fn !== undefined && KEY_READERS.has(globalPath(fn)?.join('.') ?? '');
-    return { active, key: active ? secondTupleElement(argumentAt(call, 2)) : undefined };
+    return { active, key: active ? secondTupleElement(call, 2) : undefined };
   }
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee))
     return { active: false, key: undefined };
@@ -247,7 +246,7 @@ function readerKeyArgument(call: CallExpression): {
   if (!KEY_READERS.has(target)) return { active: false, key: undefined };
   const method = frameMemberName(callee);
   if (method === 'call' || method === 'bind') return { active: true, key: argumentAt(call, 2) };
-  if (method === 'apply') return { active: true, key: secondTupleElement(argumentAt(call, 1)) };
+  if (method === 'apply') return { active: true, key: secondTupleElement(call, 1) };
   return { active: false, key: undefined };
 }
 
@@ -293,11 +292,13 @@ export function argumentAt(call: CallExpression, index: number): Expression | un
   return item !== undefined && prefix.every((each) => !isSpreadElement(each)) ? item : undefined;
 }
 
-/** Second element (index `1`) of a fixed array literal when neither slot `0` nor `1` is spread. */
-function secondTupleElement(list: Expression | undefined): Expression | undefined {
-  const value = list === undefined ? undefined : heldConstant(list);
-  if (value === undefined || !isArrayLiteralExpression(value)) return undefined;
-  const prefix = value.elements.slice(0, 2);
+/** The second entry of an unchanged apply tuple whose first two slots have no spread. */
+function secondTupleElement(call: CallExpression, index: number): Expression | undefined {
+  const list = argumentAt(call, index);
+  if (list === undefined) return undefined;
+  const values = framedAppliedArguments(call, list);
+  if (values === undefined) return undefined;
+  const prefix = values.slice(0, 2);
   const item = prefix[1];
   return item !== undefined &&
     !isOmittedExpression(item) &&

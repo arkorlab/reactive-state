@@ -137,7 +137,7 @@ function memberChain(
   node: Node,
 ): { readonly root: Node; readonly names: readonly string[] } | undefined {
   const names: string[] = [];
-  let each = node;
+  let each = isExpression(node) ? unwrapped(node) : node;
   while (isPropertyAccessExpression(each) || isElementAccessExpression(each)) {
     const key = frameMemberName(each);
     if (key === undefined) return undefined;
@@ -167,13 +167,18 @@ export function globalPath(node: Node): readonly string[] | undefined {
 
 /** The direct global or native-import holder name of `node`, without following local aliases. */
 export function directHolderName(node: Node): string | undefined {
-  const chain = memberChain(isExpression(node) ? unwrapped(node) : node);
+  const chain = memberChain(node);
   if (chain === undefined || !isIdentifier(chain.root)) return undefined;
   const root = directRoot(chain.root);
   if (root === undefined) return undefined;
-  const path = normalizedPath(root, chain.names).join('.');
-  if (GLOBAL_OBJECTS.has(path)) return 'globalThis';
-  return HOLDERS.has(path) ? path : undefined;
+  return holderName(normalizedPath(root, chain.names));
+}
+
+/** The canonical name of a global object or native holder selected by `path`. */
+function holderName(path: readonly string[]): string | undefined {
+  const name = path.join('.');
+  if (GLOBAL_OBJECTS.has(name)) return 'globalThis';
+  return HOLDERS.has(name) ? name : undefined;
 }
 
 /** The direct global or native loader import `name` reads where it stands. */
@@ -232,24 +237,75 @@ export function globalReference(path: readonly string[]): Reference | undefined 
   return path.length > 2 ? 'prototype' : 'inherited';
 }
 
+/** The initializer's member path and the optional key selected by an object binding. */
+interface HolderStep {
+  readonly read: Identifier;
+  readonly root: Identifier;
+  readonly members: readonly string[];
+  readonly key: string | undefined;
+}
+
+/** Stable alias reads across this syntax tree. A null entry also ends a cycle in progress. */
+const HELD_PATHS = new WeakMap<Identifier, readonly string[] | null>();
+
 /** A stable whole binding or named object-pattern member selected from a known holder. */
 function heldHolderPath(name: Identifier): readonly string[] | undefined {
-  if (!readsBinding(name)) return undefined;
-  const variable = declaringOf(name)?.variable;
+  const steps: HolderStep[] = [];
+  let read = name;
+  for (;;) {
+    const cached = HELD_PATHS.get(read);
+    if (cached !== undefined)
+      return cached === null ? undefined : selectedHolderPath(cached, steps, true);
+    HELD_PATHS.set(read, null);
+    const step = heldStep(read);
+    if (step === undefined) return undefined;
+    steps.push(step);
+    const direct = directRoot(step.root);
+    if (direct !== undefined) return selectedHolderPath(direct, steps, false);
+    read = step.root;
+  }
+}
+
+/** Applies stable aliases from their global root, checking each new member selection. */
+function selectedHolderPath(
+  root: readonly string[],
+  steps: readonly HolderStep[],
+  fromBinding: boolean,
+): readonly string[] | undefined {
+  let path = root;
+  let fromAlias = fromBinding;
+  for (const { read, members, key } of steps.toReversed()) {
+    if (!fromAlias || key !== undefined || members.length > 0) {
+      const holder = holderName(normalizedPath(path, members));
+      if (holder === undefined) return undefined;
+      path = key === undefined ? [holder] : normalizedPath([holder], [key]);
+    }
+    HELD_PATHS.set(read, path);
+    fromAlias = true;
+  }
+  return path;
+}
+
+/** The member selection supplied by the stable block-scoped declaration read at `read`. */
+function heldStep(read: Identifier): HolderStep | undefined {
+  if (!readsBinding(read)) return undefined;
+  const variable = declaringOf(read)?.variable;
   if (
     variable === undefined ||
     !isVariableDeclaration(variable) ||
-    name.parent === variable ||
+    variable.name === read ||
+    variable.initializer === undefined ||
     !isVariableDeclarationList(variable.parent) ||
-    !isBlockScoped(variable.parent) ||
-    variable.initializer === undefined
+    !isBlockScoped(variable.parent)
   )
     return undefined;
-  const holder = directHolderName(variable.initializer);
-  if (holder === undefined) return undefined;
-  if (isIdentifier(variable.name)) return assignedTo(variable).length === 0 ? [holder] : undefined;
-  const key = boundElementKey(variable, name);
-  return key === undefined ? undefined : normalizedPath([holder], [key]);
+  const key = isIdentifier(variable.name) ? undefined : boundElementKey(variable, read);
+  if (isIdentifier(variable.name) ? assignedTo(variable).length > 0 : key === undefined)
+    return undefined;
+  const chain = memberChain(variable.initializer);
+  return chain === undefined || !isIdentifier(chain.root)
+    ? undefined
+    : { read, root: chain.root, members: chain.names, key };
 }
 
 /**

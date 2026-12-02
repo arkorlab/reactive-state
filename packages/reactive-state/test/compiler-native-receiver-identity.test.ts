@@ -8,7 +8,7 @@ import {
 } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
-import { decodeReadOf, prototypeDecode } from '../src/compiler/decode-reads.ts';
+import { decodeReadOf, inertObject, prototypeDecode } from '../src/compiler/decode-reads.ts';
 import { framedOwnRegExpMethod } from '../src/compiler/framed-regexp-methods.ts';
 import { openTypeScript } from '../src/compiler/index.ts';
 import { parseModule } from '../src/compiler/typescript.ts';
@@ -91,5 +91,32 @@ describe('native receiver identity', () => {
     assert(read !== undefined && isExpressionStatement(read));
 
     expect(prototypeDecode(read.expression)).toBe(native);
+  });
+
+  it.each([
+    { use: 'row.refresh();', isolated: false },
+    { use: '(row["refresh"])();', isolated: false },
+    { use: 'row.refresh?.();', isolated: false },
+    { use: 'row.refresh`title`;', isolated: false },
+    { use: 'row.title = "published"; row["title"];', isolated: true },
+    { use: 'const refresh = row.refresh; refresh();', isolated: true },
+  ])('tracks whether $use hands off the record as a receiver', ({ use, isolated }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'record.ts',
+      [
+        'const row = { title: "draft" };',
+        'row.refresh = function () { if (this) this.title = "published"; };',
+        use,
+        'row.decode;',
+      ].join('\n'),
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last));
+    const read = decodeReadOf(last.expression);
+    assert(read !== undefined);
+
+    expect(inertObject(read)).toBe(isolated);
   });
 });

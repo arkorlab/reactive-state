@@ -27,6 +27,7 @@ import {
   isShorthandPropertyAssignment,
   isSpreadElement,
   isStringLiteral,
+  isTaggedTemplateExpression,
   isTemplateExpression,
   isVariableDeclaration,
   isVariableDeclarationList,
@@ -285,12 +286,18 @@ function keptApart(declaration: VariableDeclaration, name: Identifier): boolean 
   return kept;
 }
 
-/** A read for a member, written by no key the compile cannot read, nor `__proto__`. */
+/** A member read that neither hands off its receiver nor writes an unknown key or `__proto__`. */
 function memberRead(read: Identifier): boolean {
   const { at, parent } = useOf(read);
   if (
     (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) ||
     parent.expression !== at
+  )
+    return false;
+  const { at: member, parent: use } = useOf(parent);
+  if (
+    (isCallExpression(use) && use.expression === member) ||
+    (isTaggedTemplateExpression(use) && use.tag === member)
   )
     return false;
   const key = keyOf(parent);
