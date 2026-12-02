@@ -25,6 +25,11 @@ describe('source origins written into a member', () => {
   it.each([
     { body: 'Object.assign(holder, info);', key: 'label', expected: [['info', ['label']]] },
     {
+      body: '[untouched, holder.label] = [first, second];',
+      key: 'label',
+      expected: [['[first, second]', ['1']]],
+    },
+    {
       body: 'for ({ selected: holder.label } of rows) {}',
       key: 'label',
       expected: [['rows', [undefined, 'selected']]],

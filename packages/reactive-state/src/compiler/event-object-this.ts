@@ -98,7 +98,11 @@ function objectGetterStep(
     )
       pending.push(declared.initializer);
     for (const assigned of framedAssignedSources(value)) {
-      if (assigned.keys.length === 0) pending.push(assigned.value);
+      const sources =
+        assigned.keys.length === 0
+          ? [assigned.value]
+          : receiverSources(assigned.value, assigned.keys).filter((each) => isExpression(each));
+      pending.push(...sources);
     }
     return [];
   }

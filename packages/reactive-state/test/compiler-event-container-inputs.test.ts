@@ -78,15 +78,27 @@ describe('source-written event container inputs', () => {
     },
   );
 
-  it('finds an own getter from a spread source assigned before the spread', () => {
+  it.each([
+    {
+      role: 'whole source',
+      assignment: 'source = { get label() { return written; } };',
+      member: 'this.label',
+    },
+    {
+      role: 'destructured source',
+      assignment:
+        'const data = { source: { get label() { return written; } }, other: { get label() { return otherWritten; } } }; ({ source } = data);',
+      member: 'this[key]',
+    },
+  ])('finds an own getter from a reassigned $role', ({ assignment, member }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'events.ts',
       [
         'let source = { label: "ordinary" };',
-        'source = { get label() { return written; } };',
-        'const owner = { ...source, read() { return this.label; } };',
+        assignment,
+        `const owner = { ...source, read(key: 'label') { return ${member}; } };`,
       ].join('\n'),
     );
     const declaration = parsed.sourceFile.statements.at(-1);
@@ -98,6 +110,9 @@ describe('source-written event container inputs', () => {
     const [answer] = answersOf(read);
     assert(answer !== undefined);
 
-    expect(objectThisInputs(owner, answer).map((each) => each.getText())).toContain('written');
+    const inputs = objectThisInputs(owner, answer).map((each) => each.getText());
+
+    expect(inputs).toContain('written');
+    expect(inputs).not.toContain('otherWritten');
   });
 });
