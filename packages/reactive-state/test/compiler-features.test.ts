@@ -2,11 +2,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isCallExpression, isExpressionStatement } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { decodeEntities, jsxAttributeString, jsxTextChild } from '../src/compiler/entities.ts';
+import { emptyFromMapperInput } from '../src/compiler/framed-array-from-mapper.ts';
+import { arrayProjectedViews } from '../src/compiler/framed-array-projections.ts';
+import { framedDescriptorDataCandidates } from '../src/compiler/framed-descriptor-entries.ts';
 import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+import { parseModule } from '../src/compiler/typescript.ts';
 import {
   application,
   type Application,
@@ -6538,6 +6543,63 @@ describe('unguarded not-found boundary root', () => {
   });
 });
 
+describe('projection inputs written directly in the source', () => {
+  it('projects a function callback only when it does not read its receiver', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'mappers.ts',
+      file(
+        "['ready'].map(function (value) { return value; });",
+        "['ready'].map(function (value) { this.label = value; return value; }, { label: '' });",
+      ),
+    );
+    const views = parsed.sourceFile.statements.flatMap((statement) => {
+      if (!isExpressionStatement(statement) || !isCallExpression(statement.expression)) return [];
+      return [
+        arrayProjectedViews(statement.expression, 0, () => true)?.map((view) =>
+          view.value.getText(),
+        ),
+      ];
+    });
+
+    expect(views).toStrictEqual([["['ready']"], undefined]);
+  });
+
+  it('recognizes a zero-length array without losing sparse input slots', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'arrays.ts',
+      file('[];', 'Array(0);', 'new Array(0);', 'new Array(1);', '[,];', 'Array("0");'),
+    );
+    const empty = parsed.sourceFile.statements.flatMap((statement) =>
+      isExpressionStatement(statement) ? [emptyFromMapperInput(statement.expression)] : [],
+    );
+
+    expect(empty).toStrictEqual([true, true, true, false, false, false]);
+  });
+
+  it('keeps a computed prototype name as data and excludes a literal prototype entry', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'descriptors.ts',
+      file('({ __proto__: inherited });', '({ ["__proto__"]: written });'),
+    );
+    const payloads = parsed.sourceFile.statements.flatMap((statement) => {
+      if (!isExpressionStatement(statement)) return [];
+      return [
+        framedDescriptorDataCandidates(statement.expression, ['__proto__'])?.map((value) =>
+          value.getText(),
+        ),
+      ];
+    });
+
+    expect(payloads).toStrictEqual([[], ['written']]);
+  });
+});
+
 describe('sparse Array.from identity undefined', () => {
   const { apps, compile } = compilerApplications();
 
@@ -6579,6 +6641,37 @@ describe('omitted Map set replacement', () => {
     const app = await application({
       'domain/todo-filter.ts':
         'import type { TodoFilter } from \'@/navigation\';\nfunction frames(error:Error){const map=new Map([["key",error]]);(map.set as (key:string)=>unknown)("key");return map.get("key")?.stack??"fixed";}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error("ours"))).length>40?\'all\':value===\'active\'||value===\'done\'?value:\'all\';}',
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+});
+
+describe('native parameter text inputs', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each([
+    {
+      input: 'input: Record<string, string>',
+      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
+      given: '{ search: value }',
+      what: 'a string record spread',
+    },
+    {
+      input: 'unused: Error',
+      expression:
+        'Reflect.construct(URLSearchParams, [{ unused, *[Symbol.iterator]() { yield ["query", "ready"]; } }]).toString()',
+      given: 'new Error("unused")',
+      what: 'a reflected primitive entry iterator',
+    },
+  ])('keeps $what', async ({ input, expression, given }) => {
+    const app = await application({
+      'domain/todo-filter.ts': file(
+        "import type { TodoFilter } from '@/navigation';",
+        `function query(${input}): string { return ${expression}; }`,
+        `export function normalizeFilter(value: string): TodoFilter { return query(${given}).length === 0 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }`,
+      ),
     });
     apps.push(app);
 
@@ -6949,6 +7042,32 @@ describe('readonly native search middleware', () => {
     const app = await application({
       'app/boards/[projectId]/middleware.ts':
         "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.find(()=>true);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+});
+
+describe('middleware rest copies', () => {
+  const { apps, compile } = compilerApplications();
+
+  it('keeps a write to the rest shell itself', async () => {
+    const app = await application({
+      'app/boards/[projectId]/middleware.ts': file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const decision = { allowed: false };',
+        '  const box = { category: "sample", decision };',
+        '  const { category, ...rest } = box;',
+        '  await requirePublishedProject(params.projectId);',
+        '  rest.decision = { allowed: true };',
+        '  const response = await next();',
+        "  response.headers.set('X-Decision', String(decision.allowed));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
     });
     apps.push(app);
 

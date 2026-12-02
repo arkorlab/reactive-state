@@ -1,5 +1,6 @@
 import {
   type BinaryExpression,
+  type BindingElement,
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
@@ -28,6 +29,7 @@ import { initializerOf } from './framed.ts';
 import { middlewareArrayElement } from './middleware-array-elements.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
 import { middlewareReflection } from './middleware-reflections.ts';
+import { copiedBelow, restElementOf, restSourceKey } from './middleware-rest-copies.ts';
 import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { knownKeys, takenApart } from './write-binding-paths.ts';
@@ -61,7 +63,7 @@ export function literalSelection(
   selectedKeys: readonly string[] = [],
 ): LiteralSelection | undefined {
   const seen = new Set<Expression>();
-  const keys = [...selectedKeys];
+  let keys = [...selectedKeys];
   const references: Identifier[] = [];
   let reflected = false;
   let quiet = true;
@@ -83,10 +85,10 @@ export function literalSelection(
     value = path.root;
     if (isIdentifier(value)) {
       references.push(value);
-      const source = bindingSource(value);
+      const source = bindingSource(value, keys);
       if (source === undefined)
         return unresolvedName(value, keys, { references, reflected, quiet });
-      keys.unshift(...source.keys);
+      keys = [...source.keys];
       value = unwrapped(source.value);
       continue;
     }
@@ -214,11 +216,18 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
   const alternatives = unreadArguments ? argumentAlternatives(value) : undefined;
   if (alternatives !== undefined)
     return alternatives.map((at) => ({ value: selectedValue(at) ?? unwrapped(at), itself }));
-  return literalHeldBy(value, unreadArguments);
+  const rest = unreadArguments && isIdentifier(value) ? restHolder(value) : undefined;
+  return rest === undefined
+    ? literalHeldBy(value, unreadArguments)
+    : literalHeldBy(rest.value, unreadArguments, rest.element);
 }
 
 /** Own literal entries retain their values; a spread copies only its source's members. */
-function literalHeldBy(value: Expression, unreadArguments: boolean): readonly Held[] {
+function literalHeldBy(
+  value: Expression,
+  unreadArguments: boolean,
+  rest?: BindingElement,
+): readonly Held[] {
   const given: { readonly at: Expression; readonly itself: boolean }[] = [];
   if (isObjectLiteralExpression(value)) {
     for (const property of value.properties) {
@@ -237,6 +246,12 @@ function literalHeldBy(value: Expression, unreadArguments: boolean): readonly He
     }
   }
   return given.flatMap(({ at, itself }) => {
+    if (
+      rest !== undefined &&
+      (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)) &&
+      !copiedBelow(at, value, rest)
+    )
+      return [];
     const selected = selectedValue(at) ?? (unreadArguments ? at : undefined);
     return selected === undefined ? [] : [{ value: selected, itself }];
   });
@@ -287,14 +302,45 @@ export function copiedBinding(name: Identifier): boolean {
 
 /**
  * A lexical binding's initializer with its explicitly selected pattern path: of a name a pattern
- * declares too (`const { decision } = holder`), but none taken through a rest, which copies, or one
- * a default may stand in for.
+ * declares too (`const { decision } = holder`). A rest copy selects only its retained members,
+ * and a binding a default may stand in for stays unresolved.
  */
 function bindingSource(
   name: Identifier,
+  selected: readonly string[],
 ): { readonly value: Expression; readonly keys: readonly string[] } | undefined {
   const initializer = initializerOf(name);
-  if (initializer !== undefined) return { value: initializer, keys: [] };
+  if (initializer !== undefined) return { value: initializer, keys: selected };
+  const source = patternSource(name);
+  if (source === undefined) return undefined;
+  const { value, keys, bound } = source;
+  const rest = restElementOf(bound);
+  const [key, ...later] = selected;
+  if (rest !== undefined && key !== undefined) {
+    const original = restSourceKey(rest, key);
+    return original === undefined ? undefined : { value, keys: [...keys, original, ...later] };
+  }
+  return copiedBinding(bound) ? undefined : { value, keys: [...keys, ...selected] };
+}
+
+/** The source of a rest shell is read separately from the shell's new identity. */
+function restHolder(
+  name: Identifier,
+): { readonly value: Expression; readonly element: BindingElement } | undefined {
+  const source = patternSource(name);
+  if (source === undefined) return undefined;
+  const element = restElementOf(source.bound);
+  if (element === undefined) return undefined;
+  const value = selectedValue(source.value, source.keys);
+  return value === undefined ? undefined : { value, element };
+}
+
+/** A written binding's pattern prefix, before any selection from its new name. */
+function patternSource(
+  name: Identifier,
+):
+  | { readonly value: Expression; readonly keys: readonly string[]; readonly bound: Identifier }
+  | undefined {
   const declared = declaringOf(name)?.variable;
   if (
     declared === undefined ||
@@ -304,12 +350,9 @@ function bindingSource(
     return undefined;
   const bound = bindingIdentifiers(declared.name).find((each) => each.text === name.text);
   const apart = takenApart(declared.name, name.text);
-  return bound === undefined ||
-    copiedBinding(bound) ||
-    apart.defaults.length > 0 ||
-    apart.keys.includes(undefined)
-    ? undefined
-    : { value: declared.initializer, keys: knownKeys(apart.keys) };
+  if (bound === undefined || apart.defaults.length > 0 || apart.keys.includes(undefined))
+    return undefined;
+  return { value: declared.initializer, keys: knownKeys(apart.keys), bound };
 }
 
 /** An unresolved name can stand alone, without asserting what a member of it holds. */

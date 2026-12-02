@@ -39,7 +39,11 @@ import {
   type MemberDelete,
   type MemberWrite,
 } from './framed-member-writes.ts';
-import { framedLiteralPrototypes, framedObjectSources } from './framed-object-members.ts';
+import {
+  framedCopiesMaySetPrototype,
+  framedLiteralPrototypes,
+  framedObjectSources,
+} from './framed-object-members.ts';
 import { framedProxyValues } from './framed-receivers.ts';
 import { framedReflectedObjectValues } from './framed-reflected-objects.ts';
 import { framedSourceValues } from './framed-sources.ts';
@@ -403,9 +407,8 @@ function overwrites({ holder, path, point, assigned }: DefiniteSearch): readonly
 
 /**
  * Whether a write puts its value in place of the member it names: a definition does; an assignment
- * or `Object.assign` does only where no accessor of the fresh object, or of the prototype
- * `Object.create` gave it, may take the name (a setter leaves its getter), along written literal
- * members that no other write may replace.
+ * or `Object.assign` does only where no accessor of the fresh object or its prototype may take the
+ * name (a setter leaves its getter), along written literal members that no other write may replace.
  */
 function replacesMember(
   initializer: Expression,
@@ -423,7 +426,7 @@ function replacesMember(
   if (filled !== undefined) return replacesAssigned(filled, keys, defined);
   for (const [index, key] of keys.entries()) {
     if (key === undefined || key === '__proto__') return false;
-    if (index === keys.length - 1) return defined || !framedAccessorTakes(value, key);
+    if (index === keys.length - 1) return defined || !accessorMayTake(value, key);
     const member = isObjectLiteralExpression(value) ? plainMember(value, key) : undefined;
     if (member === undefined) return false;
     value = unwrapped(member);
@@ -433,11 +436,11 @@ function replacesMember(
 
 /**
  * Whether a write of one name puts its value in place of what `Object.assign` copied into the
- * literal it fills: the name is not one of a getter or setter of that literal's own (an unread name
- * may be), and a path of more names may run through a source, which the copy replaced.
+ * literal it fills. An accessor of the literal or its prototype may receive the assignment, and
+ * a path of more names may run through a value copied from a source.
  */
 function replacesAssigned(
-  literal: ObjectLiteralExpression,
+  { target, sources }: AssignedLiteral,
   keys: readonly (string | undefined)[],
   defined: boolean,
 ): boolean {
@@ -446,7 +449,15 @@ function replacesAssigned(
     keys.length === 1 &&
     key !== undefined &&
     key !== '__proto__' &&
-    (defined || !framedLiteralAccessor(literal, key))
+    (defined || (!accessorMayTake(target, key) && !framedCopiesMaySetPrototype(sources)))
+  );
+}
+
+/** A prototype supplied by the literal may also receive the assignment. */
+function accessorMayTake(value: Expression, key: string): boolean {
+  return (
+    (isObjectLiteralExpression(value) && framedLiteralPrototypes(value).length > 0) ||
+    framedAccessorTakes(value, key)
   );
 }
 
@@ -488,14 +499,21 @@ function exactPrefix(write: MemberWrite, path: readonly string[]): boolean {
   );
 }
 
-/** The object literal an `Object.assign` call fills and answers: its first argument, written there. */
-function assignedLiteral(node: Expression): ObjectLiteralExpression | undefined {
+interface AssignedLiteral {
+  readonly target: ObjectLiteralExpression;
+  readonly sources: readonly Expression[];
+}
+
+/** The literal an `Object.assign` call fills and the sources whose own fields it copies. */
+function assignedLiteral(node: Expression): AssignedLiteral | undefined {
   const call = unwrapped(node);
   if (!isCallExpression(call) || globalPathOf(call.expression)?.join('.') !== 'Object.assign')
     return undefined;
-  const [first] = call.arguments;
+  const [first, ...sources] = call.arguments;
   const target = first === undefined ? undefined : unwrapped(first);
-  return target !== undefined && isObjectLiteralExpression(target) ? target : undefined;
+  return target !== undefined && isObjectLiteralExpression(target)
+    ? { target, sources }
+    : undefined;
 }
 
 /** A fresh ordinary object or array, written there or answered by a native construction. */

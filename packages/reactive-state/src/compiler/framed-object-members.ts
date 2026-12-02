@@ -207,6 +207,17 @@ export function framedAssignedMembers(
   return [...values, ...inherited];
 }
 
+/** A copied own entry or an unreadable source may put a different prototype on the target. */
+export function framedCopiesMaySetPrototype(sources: readonly Expression[]): boolean {
+  return sources.some((source) => {
+    const object = unwrapped(source);
+    if (!isObjectLiteralExpression(object)) return true;
+    return ownEntries(object, '__proto__').values.some(
+      ({ value, keys }) => keys.length > 0 || unwrapped(value).kind !== SyntaxKind.NullKeyword,
+    );
+  });
+}
+
 /**
  * The empty target inherits `Object.prototype`'s `__proto__` setter, so a source's own `__proto__`
  * entry, copied with `Set`, becomes the target's prototype, which a field is then read from. A later

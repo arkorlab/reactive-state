@@ -1,6 +1,7 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   isCallExpression,
   isElementAccessExpression,
   isIdentifier,
@@ -17,6 +18,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { useOf } from './code-globals.ts';
 import { argumentArrayExposed } from './framed-array-selections.ts';
 import { type FrameBinding, frameBindingOf, frameMemberName } from './framed-bindings.ts';
 import { framedOwnOutputMethod } from './framed-encoder-methods.ts';
@@ -30,11 +32,31 @@ const STREAMS = new Set(['ReadableStream']);
 /** A native read selected from a directly constructed or source-known byte stream's BYOB reader. */
 export function nativeByobRead(source: Expression): boolean {
   const value = unwrapped(source);
+  if (
+    (!isPropertyAccessExpression(value) && !isElementAccessExpression(value)) ||
+    frameMemberName(value) !== 'read'
+  )
+    return false;
+  const aliases = new Set<FrameBinding>();
+  const reader = wholeValue(value.expression, aliases);
   return (
-    (isPropertyAccessExpression(value) || isElementAccessExpression(value)) &&
-    frameMemberName(value) === 'read' &&
-    byobReaderSource(value.expression) !== undefined
+    ownReaderSource(reader) !== undefined &&
+    !argumentArrayExposed(value.expression, aliases, directlyReads, true)
   );
+}
+
+/** A prior call to the native read does not replace its own method. */
+function directlyReads(name: Identifier): boolean {
+  const receiver = useOf(name);
+  const member = receiver.parent;
+  if (
+    (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
+    member.expression !== receiver.at ||
+    frameMemberName(member) !== 'read'
+  )
+    return false;
+  const use = useOf(member);
+  return isCallExpression(use.parent) && use.parent.expression === use.at;
 }
 
 /** A closed own replacement retains the same no-earlier-exposure proof as native encoders. */
@@ -75,8 +97,13 @@ function byobReaderSource(expression: Expression): Expression | undefined {
 /** A definite own literal field, after any possible replacement, has the requested text value. */
 function propertyIs(expression: Expression | undefined, key: string, expected: string): boolean {
   if (expression === undefined) return false;
-  const value = wholeValue(expression);
-  if (!isObjectLiteralExpression(value)) return false;
+  const aliases = new Set<FrameBinding>();
+  const value = wholeValue(expression, aliases);
+  if (
+    !isObjectLiteralExpression(value) ||
+    argumentArrayExposed(expression, aliases, undefined, true)
+  )
+    return false;
   for (const property of value.properties.toReversed()) {
     if (isSpreadAssignment(property)) return false;
     const named = memberName(property.name);

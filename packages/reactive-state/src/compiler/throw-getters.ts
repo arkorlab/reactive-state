@@ -1,10 +1,12 @@
 import {
   type BindingElement,
+  type BindingPattern,
   type Expression,
   type GetAccessorDeclaration,
   isArrayLiteralExpression,
   isAsExpression,
   isBinaryExpression,
+  isBindingElement,
   isComputedPropertyName,
   isDeleteExpression,
   isElementAccessExpression,
@@ -15,22 +17,25 @@ import {
   isNonNullExpression,
   isObjectLiteralExpression,
   isObjectBindingPattern,
+  isOmittedExpression,
   isParenthesizedExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isSatisfiesExpression,
   isSetAccessorDeclaration,
+  isShorthandPropertyAssignment,
   isSpreadAssignment,
   isSpreadElement,
   isTypeAssertion,
   isVariableDeclaration,
   type Node,
+  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type PropertyName,
-  type VariableDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { literalKey } from './exported-values.ts';
 import type { Resolve } from './numbers.ts';
 import { possibleLiteralGetter } from './possible-getter-sources.ts';
@@ -84,51 +89,134 @@ export function possibleBindingGetters(
 ): readonly GetAccessorDeclaration[] {
   if (
     !isVariableDeclaration(node) ||
-    !isObjectBindingPattern(node.name) ||
-    node.initializer === undefined
+    isIdentifier(node.name) ||
+    node.initializer === undefined ||
+    inside(node.initializer, before)
   )
     return [];
-  const source = writtenOf(node.initializer, resolve);
-  if (!isObjectLiteralExpression(source)) return [];
-  const keys = bindingReadElements(node, before).flatMap((element): readonly string[] => {
-    if (element.dotDotDotToken !== undefined)
-      return source.properties.flatMap((property): readonly string[] => {
-        if (!isGetAccessorDeclaration(property)) return [];
-        const key = ownKey(property.name, resolve);
-        return key === undefined ? [] : [key];
-      });
-    const name =
-      element.propertyName ??
-      (element.name !== undefined && isIdentifier(element.name) ? element.name : undefined);
-    const key = name === undefined ? undefined : ownKey(name, resolve);
-    return key === undefined ? [] : [key];
-  });
-  return [...new Set(keys)].flatMap((key) => {
-    const getter = possibleLiteralGetter(source, key, resolve);
+  const getters = new Set<GetAccessorDeclaration>();
+  const pending: BindingRead[] = [{ pattern: node.name, source: node.initializer }];
+  const reading = { before, getters, resolve };
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { pattern } = next;
+    const source = writtenOf(next.source, resolve);
+    const firstSpread = isArrayLiteralExpression(source)
+      ? source.elements.findIndex((element) => isSpreadElement(element))
+      : -1;
+    for (const [index, element] of bindingReadElements(pattern, before).entries()) {
+      if (!isBindingElement(element)) continue;
+      const arrayIndex = firstSpread < 0 || index < firstSpread ? index : undefined;
+      const nested = nestedBinding(element, { pattern, source }, arrayIndex, reading);
+      if (nested !== undefined) pending.push(nested);
+    }
+  }
+  return [...getters];
+}
+
+interface BindingRead {
+  readonly pattern: BindingPattern;
+  readonly source: Expression;
+}
+
+/** Records this element's getter and continues into any nested literal binding. */
+function nestedBinding(
+  element: BindingElement,
+  { pattern, source }: BindingRead,
+  arrayIndex: number | undefined,
+  reading: {
+    readonly before: number;
+    readonly getters: Set<GetAccessorDeclaration>;
+    readonly resolve: Resolve | undefined;
+  },
+): BindingRead | undefined {
+  const { before, getters, resolve } = reading;
+  if (element.name === undefined) return undefined;
+  if (element.dotDotDotToken !== undefined) {
+    if (isObjectBindingPattern(pattern) && isObjectLiteralExpression(source)) {
+      for (const getter of copiedGetters(source, resolve)) getters.add(getter);
+    }
+    return undefined;
+  }
+  const name = element.propertyName ?? (isIdentifier(element.name) ? element.name : undefined);
+  const key = name === undefined ? undefined : ownKey(name, resolve);
+  const value = isObjectBindingPattern(pattern)
+    ? objectBindingValue(source, key, resolve, getters)
+    : arrayBindingValue(source, arrayIndex);
+  return value === undefined || isIdentifier(element.name) || inside(element.initializer, before)
+    ? undefined
+    : { pattern: element.name, source: value };
+}
+
+/** A property Get can invoke a getter; its written data value can supply a nested pattern. */
+function objectBindingValue(
+  source: Expression,
+  key: string | undefined,
+  resolve: Resolve | undefined,
+  getters: Set<GetAccessorDeclaration>,
+): Expression | undefined {
+  if (key === undefined || !isObjectLiteralExpression(source)) return undefined;
+  const getter = possibleLiteralGetter(source, key, resolve);
+  if (getter !== undefined) getters.add(getter);
+  for (const property of source.properties.toReversed()) {
+    if (isSpreadAssignment(property)) return undefined;
+    if (isPrototypeEntry(property)) continue;
+    const name = ownKey(property.name, resolve);
+    if (name === undefined) return undefined;
+    if (name !== key) continue;
+    return literalDataValue(property);
+  }
+  return undefined;
+}
+
+/** A data property or shorthand can be the source of a nested pattern. */
+function literalDataValue(property: ObjectLiteralElementLike): Expression | undefined {
+  if (isPropertyAssignment(property)) return property.initializer;
+  return isShorthandPropertyAssignment(property) && isIdentifier(property.name)
+    ? property.name
+    : undefined;
+}
+
+/** A literal array retains indices until a spread can move its later elements. */
+function arrayBindingValue(source: Expression, index: number | undefined): Expression | undefined {
+  if (index === undefined || !isArrayLiteralExpression(source)) return undefined;
+  const selected = source.elements[index];
+  return selected === undefined || isOmittedExpression(selected) ? undefined : selected;
+}
+
+/** A written rest copy can invoke the original own getters it copies. */
+function copiedGetters(
+  source: ObjectLiteralExpression,
+  resolve: Resolve | undefined,
+): readonly GetAccessorDeclaration[] {
+  return source.properties.flatMap((property) => {
+    if (!isGetAccessorDeclaration(property)) return [];
+    const key = ownKey(property.name, resolve);
+    const getter = key === undefined ? undefined : possibleLiteralGetter(source, key, resolve);
     return getter === undefined ? [] : [getter];
   });
 }
 
 /** Earlier Gets precede a later computed key; the current Get precedes its default or nested name. */
 function bindingReadElements(
-  binding: VariableDeclaration,
+  pattern: BindingPattern,
   before: number,
-): readonly BindingElement[] {
-  const { name } = binding;
-  if (!isObjectBindingPattern(name)) return [];
-  if (binding.end <= before) return name.elements;
-  for (const [index, element] of name.elements.entries()) {
-    if (element.pos > before || element.end <= before) continue;
-    const initial = element.initializer;
-    const defaultRead = initial !== undefined && initial.pos <= before && before < initial.end;
+): readonly BindingPattern['elements'][number][] {
+  if (pattern.end <= before) return pattern.elements;
+  for (const [index, element] of pattern.elements.entries()) {
+    if (!isBindingElement(element) || !inside(element, before)) continue;
+    const defaultRead = inside(element.initializer, before);
     const nestedRead =
       element.name !== undefined &&
       !isIdentifier(element.name) &&
       element.name.pos <= before &&
       before < element.name.end;
-    return name.elements.slice(0, index + (defaultRead || nestedRead ? 1 : 0));
+    return pattern.elements.slice(0, index + (defaultRead || nestedRead ? 1 : 0));
   }
   return [];
+}
+
+function inside(node: Node | undefined, position: number): boolean {
+  return node !== undefined && node.pos <= position && position < node.end;
 }
 
 /** A later setter preserves a getter, while a later data member or method replaces it. */

@@ -7,12 +7,14 @@ import {
   isComputedPropertyName,
   isGetAccessorDeclaration,
   isIdentifier,
-  isNewExpression,
+  isParenthesizedTypeNode,
   isPropertyAssignment,
   isSetAccessorDeclaration,
   isShorthandPropertyAssignment,
   isSpreadAssignment,
   isSpreadElement,
+  isTypeReferenceNode,
+  SyntaxKind,
   type Node,
 } from 'typescript/ast';
 
@@ -32,6 +34,8 @@ import { formInitializer, isForm } from './framed-record-merges.ts';
 import { framedRecordOrigin } from './framed-record-origins.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { framedConsumedArguments } from './framed-text-arguments.ts';
+import { localTypeBinding } from './local-type-aliases.ts';
+import { qualifiedBuiltinName } from './local-type-builtins.ts';
 import { localArrayIterationKeys } from './local-type-reading.ts';
 
 /** Native query parameters and headers convert each written entry key and value, or record value. */
@@ -61,6 +65,12 @@ interface ParameterWords {
   readonly typed: (value: Expression) => boolean;
 }
 
+interface ParameterReading {
+  readonly call: CallExpression | NewExpression;
+  readonly input: Expression | undefined;
+  readonly words: ParameterWords;
+}
+
 /** Only the first argument of a known native constructor contributes parameter words. */
 export function framedSearchParamsText(call: NewExpression, words: ParameterWords): boolean {
   if (!framedNativeConstructor(call.expression, PARAMS)) return false;
@@ -73,28 +83,26 @@ export function framedSearchParamsInputs(
   args: readonly Expression[],
   words: ParameterWords,
 ): boolean {
+  const reading = { call, input: args.length === 1 ? args[0] : undefined, words };
   return framedConsumedArguments(call, args, 1).some((value) => {
     return isSpreadElement(value)
       ? selectedError(
           value.expression,
           0,
           {
-            error: (each) => parameterInput(each, call, words),
+            error: (each) => parameterInput(each, reading),
             typed: () => false,
           },
           call,
         )
-      : parameterInput(value, call, words);
+      : parameterInput(value, reading);
   });
 }
 
 /** A written record contributes its values; an iterable contributes both fields of each entry. */
-function parameterInput(
-  value: Expression,
-  call: CallExpression | NewExpression,
-  words: ParameterWords,
-): boolean {
-  const record = recordWords(value, call, words);
+function parameterInput(value: Expression, reading: ParameterReading): boolean {
+  const { call, words } = reading;
+  const record = recordWords(value, reading);
   if (record !== undefined) return record;
   return selectedError(
     value,
@@ -114,16 +122,11 @@ function parameterInput(
  */
 function recordWords(
   expression: Expression,
-  call: CallExpression | NewExpression,
-  words: ParameterWords,
+  { call, input, words }: ParameterReading,
 ): boolean | undefined {
   const origin = framedRecordOrigin(expression, call, true);
   if (origin === undefined) return formWords(expression, call, words);
-  if (
-    origin.unchanged &&
-    isNewExpression(call) &&
-    framedPrimitiveParameterIterable(expression, origin.record, call)
-  )
+  if (origin.unchanged && framedPrimitiveParameterIterable(expression, origin.record, call, input))
     return false;
   const opaque = new Set<Expression>();
   const fieldsOf = (record: ObjectLiteralExpression) =>
@@ -132,9 +135,7 @@ function recordWords(
   const settled = origin.unchanged
     ? fields
     : framedChangedRecord(expression, fields, call, fieldsOf);
-  return fieldValues(settled).some(
-    (value) => opaque.has(value) || converted(value, [], call, words),
-  );
+  return fieldValues(settled).some((value) => recordValueWords(value, opaque, call, words));
 }
 
 /**
@@ -151,9 +152,32 @@ function formWords(
     recordFields(record, { outer: new Set(), opaque }),
   );
   return form !== undefined &&
-    fieldValues(form).some((value) => opaque.has(value) || converted(value, [], call, words))
+    fieldValues(form).some((value) => recordValueWords(value, opaque, call, words))
     ? true
     : undefined;
+}
+
+/** A spread of a written native string record contributes only string fields. */
+function recordValueWords(
+  value: Expression,
+  opaque: ReadonlySet<Expression>,
+  call: CallExpression | NewExpression,
+  words: ParameterWords,
+): boolean {
+  return (opaque.has(value) && !stringRecord(value)) || converted(value, [], call, words);
+}
+
+function stringRecord(value: Expression): boolean {
+  const selection = frameTypeOf(value);
+  if (selection === undefined || selection.keys.length > 0) return false;
+  let { type } = selection;
+  while (isParenthesizedTypeNode(type)) type = type.type;
+  if (!isTypeReferenceNode(type)) return false;
+  const name = type.typeName;
+  const builtin = isIdentifier(name)
+    ? name.text === 'Record' && localTypeBinding(name) === undefined
+    : qualifiedBuiltinName(name) === 'Record';
+  return builtin && type.typeArguments?.[1]?.kind === SyntaxKind.StringKeyword;
 }
 
 /** Whether a spread's source is a native form, or a name that holds one, which `formWords` reads. */

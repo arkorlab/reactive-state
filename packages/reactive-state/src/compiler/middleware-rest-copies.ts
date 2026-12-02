@@ -30,6 +30,24 @@ export function restElementOf(name: Identifier): BindingElement | undefined {
   return isBindingElement(element) && element.dotDotDotToken !== undefined ? element : undefined;
 }
 
+/** A known member of a rest copy selects the corresponding member of its source. */
+export function restSourceKey(rest: BindingElement, key: string): string | undefined {
+  const pattern = rest.parent;
+  if (isArrayBindingPattern(pattern)) {
+    const index = Number(key);
+    return Number.isSafeInteger(index) && index >= 0 && String(index) === key
+      ? String(index + pattern.elements.indexOf(rest))
+      : undefined;
+  }
+  if (!isObjectBindingPattern(pattern)) return undefined;
+  const excluded = pattern.elements.some((element) => {
+    if (element === rest) return false;
+    const taken = takenKey(element);
+    return taken === undefined || taken === key;
+  });
+  return excluded ? undefined : key;
+}
+
 /**
  * Whether a write into what the code selects as `value` reaches what `rest` copies of `collection`:
  * a value within one of its members, but none the pattern takes beside the rest.

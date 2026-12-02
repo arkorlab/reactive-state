@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { isVariableStatement } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { possibleBindingGetters } from '../src/compiler/throw-getters.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 /** Binding initialization completes before the discarded result yields a JSON string. */
@@ -53,4 +56,30 @@ describe('source-written object binding getters', () => {
       expect(compile(app).refusals).toStrictEqual([]);
     },
   );
+});
+
+describe('literal binding getters', () => {
+  it.each([
+    {
+      source: 'const { metadata: { label } } = { metadata: { get label() { return "sample"; } } };',
+      what: 'nested object bindings',
+    },
+    {
+      source: 'const [{ label }] = [{ get label() { return "sample"; } }];',
+      what: 'an object binding in an array',
+    },
+  ])('includes the selected getter in $what', ({ source }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'labels.ts', source);
+    const statement = parsed.sourceFile.statements[0];
+    const binding =
+      statement !== undefined && isVariableStatement(statement)
+        ? statement.declarationList.declarations[0]
+        : undefined;
+    assert(binding !== undefined, 'Expected a variable declaration.');
+
+    expect(
+      possibleBindingGetters(binding, undefined).map((getter) => getter.name.getText()),
+    ).toStrictEqual(['label']);
+  });
 });
