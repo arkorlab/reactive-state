@@ -1,4 +1,4 @@
-import { type Expression, type Identifier, isSpreadElement, type Node } from 'typescript/ast';
+import { type Expression, type Identifier, type Node } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
 import { metadataDefaults } from './input-defaults.ts';
@@ -58,11 +58,6 @@ export function mutationTrace(
     framedActuals: new Set(),
     defaults: new Set(),
   };
-}
-
-/** A spread itself carries the possible values of an unresolved argument list. */
-export function argumentValues(given: readonly Expression[]): readonly Expression[] {
-  return given.map((each) => (isSpreadElement(each) ? each.expression : each));
 }
 
 export function framedValues(values: readonly Expression[], frames?: CallFrame): UntracedValue[] {

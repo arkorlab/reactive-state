@@ -27,7 +27,7 @@ const CALLEES: Callees = {
   functionsOf: (callee, keys) => ({ functions: functionNodes(callee, keys), unread: false }),
   classesOf,
   classesAlone: (callee) => classesOf(callee).length > 0,
-  replacedOn: () => false,
+  replacedOn: (callee, key) => functionNodes(callee, [key]).length > 0,
   nativeShadowed: () => false,
   givenOn: vi.fn<Callees['givenOn']>(),
   nativePathOf: (callee) => {
@@ -39,6 +39,34 @@ const CALLEES: Callees = {
 
 describe('origins retained through multiple call contexts', () => {
   it.each([
+    {
+      body: 'class Box { constructor() { const self = this; self.item = original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { const self = this; (() => { self.item = original; })(); } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'const receiver = this; class Box { constructor() { receiver.item = original; this.item = {}; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { const source = { nested: { item: {} } }; source.nested.item = original; ({ ...this.data } = { ...source }); } } return new Box().data;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { const source = [{ item: {} }]; source[0].item = original; [, ...this.items] = [false, ...source]; } } return new Box().items;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { const source = { nested: {} }; ({ used: ignored, ...this.data } = { used: original, ...source }); } } return new Box().data;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { ({ used: ignored, ...this.data } = { ...{ used: original, retained: {} } }); } } return new Box().data;',
+      expected: false,
+    },
     {
       body: 'class Box { constructor() { (({ item = (this.item = original) }) => {})({}); } } return new Box().item;',
       expected: true,
@@ -268,6 +296,14 @@ describe('origins retained through multiple call contexts', () => {
       expected: true,
     },
     {
+      body: 'class Box { items = []; constructor() { this.items.push(original); } } return new Box().items[0];',
+      expected: true,
+    },
+    {
+      body: 'class Box { items = []; constructor() { this.items.push(original); } } return new Box();',
+      expected: false,
+    },
+    {
       body: 'class Box { constructor() { this.item = original; } } return new Box().item;',
       expected: true,
     },
@@ -350,6 +386,38 @@ describe('origins retained through multiple call contexts', () => {
     {
       body: 'class Box { item = original; } return Reflect.construct(Box, []).item;',
       expected: true,
+    },
+    {
+      body: 'class Box { item = original; } const Bound = Box.bind(null); return Reflect.construct(Bound, []).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { item = original; } const Bound = Box.bind(null); return new Bound().item;',
+      expected: true,
+    },
+    {
+      body: 'function Box(item) { this.item = item; } const Bound = Box.bind(null, original); return Reflect.construct(Bound, []).item;',
+      expected: true,
+    },
+    {
+      body: 'function Box(first, item = original) { this.item = item; } const Bound = Box.bind(null, {}); return Reflect.construct(Bound, [{}]).item;',
+      expected: false,
+    },
+    {
+      body: 'function Box(first, item = original) { this.item = item; } const Bound = Box.bind(null, {}); const provided = [{}]; provided.length = 0; return Reflect.construct(Bound, provided).item;',
+      expected: true,
+    },
+    {
+      body: 'function Box(item = original) { this.item = item; } const Bound = Box.bind(null, {}); return Reflect.construct(Bound, []).item;',
+      expected: false,
+    },
+    {
+      body: 'function Box(item = {}) { this.item = item; } const Bound = Box.bind(original); return Reflect.construct(Bound, []).item;',
+      expected: false,
+    },
+    {
+      body: 'class Fresh { item = {}; } class Box { item = original; static bind() { return Fresh; } } const Bound = Box.bind(null); return Reflect.construct(Bound, []).item;',
+      expected: false,
     },
     {
       body: 'class Box { item = original; } class Alternate { item = {}; } return Reflect.construct(Box, [], Alternate).item;',

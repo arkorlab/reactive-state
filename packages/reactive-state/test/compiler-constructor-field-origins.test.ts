@@ -121,6 +121,27 @@ describe('a constructor’s assigned fields', () => {
       fields: [['label', 'original']],
     },
     {
+      statement: 'const self = this; self.label = original',
+      fields: [['label', 'original']],
+    },
+    {
+      statement: 'const self = this; const alias = self; [alias.label] = [original]',
+      fields: [['label', 'original']],
+    },
+    {
+      statement: 'const self = this; Object.assign(self, { label: original })',
+      fields: [[undefined, '{ label: original }']],
+    },
+    {
+      statement: 'let self = this; self = draft; self.label = original',
+      fields: [],
+    },
+    {
+      statement:
+        'const self = draft; { const self = this; self.label = original; } self.label = separate',
+      fields: [['label', 'original']],
+    },
+    {
       statement: 'this.label = original',
       fields: [['label', 'original']],
     },
@@ -563,5 +584,58 @@ describe('factory selection through a fallback', () => {
       { call: 'cached(useCache)', path: keys, offsets: awaitedAt },
       { call: 'requested()', path: keys, offsets: awaitedAt },
     ]);
+  });
+});
+
+describe('values stored by collection mutators on instance fields', () => {
+  it.each([
+    {
+      statement: 'this.items.push(original)',
+      fields: [[['items', undefined], 'original']],
+    },
+    {
+      statement: 'this.group["items"].unshift(original, separate)',
+      fields: [
+        [['group', 'items', undefined], 'original'],
+        [['group', 'items', undefined], 'separate'],
+      ],
+    },
+    {
+      statement: 'Array.prototype.splice.call(this.items, start, count, original)',
+      fields: [[['items', undefined], 'original']],
+    },
+    {
+      statement: 'Array.prototype.fill.apply(this.items, [original, start, count])',
+      fields: [[['items', undefined], 'original']],
+    },
+    {
+      statement: 'Map.prototype.set.call(this.labels, key, original, separate)',
+      fields: [
+        [['labels', undefined], 'key'],
+        [['labels', undefined], 'original'],
+      ],
+    },
+    {
+      statement: 'const nearby = []; nearby.push(separate); this.items.includes(separate)',
+      fields: [],
+    },
+  ])('reads paths and insertion values for $statement', ({ statement, fields }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'collections.ts',
+      `class Panel {
+        items = [];
+        labels = new Map();
+        group = { items: [] };
+        constructor(original, separate, start, count, key) { ${statement}; }
+      }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+
+    const inserted = instanceFields(node)?.filter(({ keys }) => keys.length > 1);
+
+    expect(inserted?.map(({ keys, value }) => [keys, value.getText()])).toStrictEqual(fields);
   });
 });

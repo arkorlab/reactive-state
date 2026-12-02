@@ -7,6 +7,11 @@ import {
 
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 
+/** A spread itself carries the possible values of an unresolved argument list. */
+export function argumentValues(given: readonly Expression[]): readonly Expression[] {
+  return given.map((each) => (isSpreadElement(each) ? each.expression : each));
+}
+
 /** Only fixed splice controls are excluded. An earlier spread can shift an argument into an insertion. */
 export function nativeSpliceArguments(given: readonly Expression[]): readonly Expression[] {
   const [start, count] = given;

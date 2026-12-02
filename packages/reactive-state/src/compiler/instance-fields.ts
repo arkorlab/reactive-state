@@ -44,9 +44,11 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { ANY_FIELD, type MemberSource, patternMemberWrites } from './framed-pattern-members.ts';
 import { selectedValues } from './framed-selected-sources.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
 import { metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
+import { mutatorCallInputs } from './write-collection-mutators.ts';
 import { writtenInputs } from './write-constructor-inputs.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -54,8 +56,9 @@ import { memberName } from './write-member-names.ts';
  * The instance fields a source class's own code fills as a `new` of it runs, before any method
  * does: its own initializers and the writes they run; its parameter properties,
  * `constructor(readonly box: Box)`; and what its constructor gives a member of `this`, by `=`,
- * `??=`, `||=` or `&&=`, or copies onto it, `Object.assign(this, …)`. A synchronous arrow called
- * in place shares the enclosing `this`.
+ * `??=`, `||=` or `&&=`, or copies onto it, `Object.assign(this, …)`. This also includes values
+ * a mutator stores in an instance-field collection. A synchronous arrow called in place shares
+ * the enclosing `this`.
  * A function a `new` may make instances of — no arrow, no generator, no async function — fills
  * its instance's fields by its own code alike. Each field says which constructor's code fills it,
  * whose formals its value may read; and a class names the source constructors its `extends` may be,
@@ -291,9 +294,21 @@ function writtenFields(root: Node, owner?: ConstructorLike): readonly InstanceFi
     if (isForOfStatement(node))
       for (const field of patternFields(node)) fields.push({ ...context, ...field });
     if (isCallExpression(node))
-      for (const value of copiedFieldValues(node)) fields.push({ ...context, keys: [], value });
+      for (const field of calledFieldWrites(node)) fields.push({ ...context, ...field });
   });
   return fields;
+}
+
+/** A collection mutator can store each of its payloads under an unknown member path. */
+function calledFieldWrites(call: CallExpression): readonly InstanceField[] {
+  const copies = copiedFieldValues(call);
+  if (copies.length > 0) return copies.map((value) => ({ keys: [], value }));
+  const mutation = mutatorCallInputs(call);
+  if (mutation === undefined) return [];
+  const receiver = thisFields(mutation.receiver);
+  if (receiver === undefined) return [];
+  const keys = [...receiver, undefined];
+  return mutation.values.map((value) => ({ keys, value }));
 }
 
 /** A pattern selects each written field, with the source retained whole where the path is opaque. */
@@ -321,7 +336,7 @@ function fieldSourceValues(source: MemberSource, at: Node): readonly Expression[
   const { value, keys, without, list } = source;
   const literal = unwrapped(value);
   if (list === true && keys.length === 1 && isArrayLiteralExpression(literal))
-    return selectedValues(literal, keys, at).map((entry) => entry.value);
+    return selectedValues(literal, keys, at, {}).map((entry) => entry.value);
   if (without !== undefined && keys.length === 0 && isObjectLiteralExpression(literal))
     return selectedValues(literal, [ANY_FIELD], at, { without }).map((entry) => entry.value);
   return [value];
@@ -349,7 +364,7 @@ function assignSources(call: CallExpression): readonly Expression[] {
   const [target] = call.arguments;
   if (
     target === undefined ||
-    unwrapped(target).kind !== SyntaxKind.ThisKeyword ||
+    !readsOwnReceiver(target) ||
     globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.assign'
   )
     return [];
@@ -364,7 +379,22 @@ export function thisFields(expression: Expression): readonly (string | undefined
     keys.unshift(frameMemberName(value));
     value = unwrapped(value.expression);
   }
-  return value.kind === SyntaxKind.ThisKeyword && keys.length > 0 ? keys : undefined;
+  return keys.length > 0 && readsOwnReceiver(value) ? keys : undefined;
+}
+
+/** A whole immutable alias must name the same lexical receiver as its use. */
+function readsOwnReceiver(expression: Expression): boolean {
+  const value = unwrapped(expression);
+  if (value.kind === SyntaxKind.ThisKeyword) return true;
+  if (!isIdentifier(value)) return false;
+  const origin = constantOrigin(value);
+  return origin?.kind === SyntaxKind.ThisKeyword && receiverScope(origin) === receiverScope(value);
+}
+
+function receiverScope(node: Node): Node {
+  let scope = node.parent;
+  while (!isSourceFile(scope) && !ownsThis(scope)) scope = scope.parent;
+  return scope;
 }
 
 /** The `super(…)` calls of `ctor`'s own code, each of which hands its base constructor arguments. */

@@ -18,7 +18,7 @@ import { framedAppliedPrefix, framedArgumentPrefix } from './framed-keys.ts';
 import { isUnreadRest, literalMember } from './middleware-rest-copies.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { type Given, memberName } from './write-declarations.ts';
-import type { Invocation } from './write-handed-formals.ts';
+import { type Invocation, sameNode } from './write-handed-formals.ts';
 
 /** A large spread keeps defaults beyond its proved prefix possible. */
 const DEFAULT_PREFIX = 16;
@@ -35,15 +35,19 @@ export function constructionInputs(
   site: CallExpression | NewExpression,
   invocation: Invocation,
 ): ConstructorInputs {
-  if (isCallExpression(site)) return reflectedInputs(site);
+  if (isCallExpression(site)) return reflectedInputs(site, invocation.actuals);
   if (invocation.callee === site.expression) return writtenInputs(site);
-  const spread = invocation.actuals.findIndex((actual) => actual.spread);
-  const fixed = spread === -1 ? invocation.actuals : invocation.actuals.slice(0, spread);
-  return {
-    site,
-    given: fixed.map(({ value }) => value),
-    unknownFrom: invocation.actuals[spread]?.index,
-  };
+  return fixedInputs(site, invocation.actuals);
+}
+
+/** Arguments known to land before the first unresolved position. */
+function fixedInputs(
+  site: ConstructorInputs['site'],
+  actuals: Invocation['actuals'],
+): ConstructorInputs {
+  const spread = actuals.findIndex((actual) => actual.spread);
+  const fixed = spread === -1 ? actuals : actuals.slice(0, spread);
+  return { site, given: fixed.map(({ value }) => value), unknownFrom: actuals[spread]?.index };
 }
 
 /** A quiet fixed spread supplies its written positions, even for destructured defaults. */
@@ -54,11 +58,19 @@ export function writtenInputs(site: CallExpression | NewExpression): Constructor
 }
 
 /** The argument list is consumed after `newTarget` is evaluated. Aliased lists stay unknown. */
-function reflectedInputs(site: CallExpression): ConstructorInputs {
+function reflectedInputs(site: CallExpression, actuals: Invocation['actuals']): ConstructorInputs {
   const list = site.arguments[1];
+  const applied = actuals.findIndex(({ node }) => sameNode(node, list));
+  const bound = fixedInputs(site, applied === -1 ? actuals : actuals.slice(0, applied));
+  if (bound.unknownFrom !== undefined) return bound;
   if (list === undefined || !isArrayLiteralExpression(unwrapped(list)))
-    return { site, given: [], unknownFrom: 0 };
-  return prefixInputs(site, framedAppliedPrefix(site, list, DEFAULT_PREFIX));
+    return { ...bound, unknownFrom: bound.given.length };
+  const own = prefixInputs(site, framedAppliedPrefix(site, list, DEFAULT_PREFIX));
+  return {
+    site,
+    given: [...bound.given, ...own.given],
+    unknownFrom: own.unknownFrom === undefined ? undefined : bound.given.length + own.unknownFrom,
+  };
 }
 
 /** Keep only proved positions, allowing defaults past a bounded or unknown prefix. */

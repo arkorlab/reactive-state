@@ -357,7 +357,7 @@ function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Tr
     {
       ...resolved,
       unread: resolved.unread || construction !== undefined,
-      handed: handedSources(call, reflected ? undefined : construction),
+      handed: handedSources(call, construction, reflected),
     },
     deep,
     trace,
@@ -518,13 +518,14 @@ function addFieldSources(
 function handedSources(
   call: CallExpression | NewExpression | TaggedTemplateExpression,
   invocation?: Invocation,
+  keepWritten = false,
 ): readonly Source[] {
   const tagged = isTaggedTemplateExpression(call);
   const callee = unwrapped(tagged ? call.tag : call.expression);
   const member = isPropertyAccessExpression(callee) || isElementAccessExpression(callee);
   const receiver = member ? [callee.expression] : [];
-  const given =
-    invocation?.actuals.map(({ value }) => value) ?? (tagged ? [] : (call.arguments ?? []));
+  const given = invocation?.actuals.map(({ value }) => value) ?? [];
+  if (!tagged && (keepWritten || invocation === undefined)) given.push(...(call.arguments ?? []));
   return [...receiver, ...given].map((each) => elementSource(each));
 }
 
