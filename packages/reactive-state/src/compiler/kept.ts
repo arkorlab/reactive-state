@@ -32,9 +32,10 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { declarationOf, type Declared, initializerOf } from './framed.ts';
+import { declarationOf, type Declared, initializerOf } from './framed-declarations.ts';
 import { isIterator } from './iterators.ts';
 import { keptAliasOf } from './kept-aliases.ts';
+import { isCodeAt, runsPerCall } from './kept-code.ts';
 import {
   declares,
   extendWatchedDeclarations,
@@ -42,7 +43,6 @@ import {
   holderGraphIn,
   isCalledAsLoads,
   isCalledInPlace,
-  isCodeAt,
   isFunctionCode,
   isWithin,
   type WatchState,
@@ -51,6 +51,7 @@ import {
 import { readsBinding } from './scope.ts';
 
 export { rootOf, targetsOf } from './kept-scopes.ts';
+export { runsPerCall } from './kept-code.ts';
 
 /**
  * What a shared module holds once, as it loads, which a function of its may write between calls
@@ -76,18 +77,6 @@ interface Handing {
   readonly watchState: WatchState;
 }
 
-/** Whether `node` runs each time a function the module declares is called, not once as it loads. */
-export function runsPerCall(node: Node): boolean {
-  let child = node;
-  for (let at = node.parent; !isSourceFile(at); at = at.parent) {
-    if (isCodeAt(at, child) && !isCalledInPlace(at)) {
-      return true;
-    }
-    child = at;
-  }
-  return false;
-}
-
 /**
  * Whether `name` names what the module holds once, as it loads: a name its top level declares or
  * imports, one a function it calls in place there declares, or a global's; or one of a function the
@@ -110,8 +99,10 @@ function directlyKept(name: Identifier, writtenBy: WrittenBy): boolean {
   // The function within the one that declares the name that holds where it is written, if any.
   let inner: Node | undefined;
   let child: Node = name;
+  let grandchild: Node | undefined;
   for (let at: Node = name.parent; !isSourceFile(at); at = at.parent) {
-    const code = isCodeAt(at, child);
+    const code = isCodeAt(at, child, grandchild);
+    grandchild = child;
     child = at;
     if (!code) {
       continue;

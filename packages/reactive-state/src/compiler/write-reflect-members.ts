@@ -20,6 +20,7 @@ import { unwrapped } from './bounded.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -115,6 +116,7 @@ export function reflectedSetMembers(call: CallExpression): readonly ReflectedMem
   const [source, selected, value] = given;
   if (target === undefined || source === undefined || selected === undefined || value === undefined)
     return [];
+  if (framedQuietPrimitive(target)) return [];
   const key = literalKey(selected);
   return targetBlocksData(source, key) ? [] : [{ target, key, value }];
 }

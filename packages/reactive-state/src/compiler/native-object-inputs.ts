@@ -13,10 +13,12 @@ import {
 
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
+import { BUILT_INS } from './built-ins.ts';
+import { globalPathOf } from './code-globals.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
-import { framedQuietSource } from './framed-native-evaluation.ts';
+import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { assignedTo } from './write-declarations.ts';
 import { nativeBoundPrefixArguments, nativePrefixArguments } from './write-prototype-arguments.ts';
@@ -83,7 +85,7 @@ function reflectedInput(
     !framedNativeConstructor(target, OBJECTS)
   )
     return undefined;
-  if (actualTarget !== undefined && knownOtherConstructor(actualTarget)) return undefined;
+  if (actualTarget !== undefined && knownOtherNewTarget(actualTarget)) return undefined;
   const input = framedAppliedArguments(call, list);
   return input === undefined ? undefined : fixedFirst(call, input);
 }
@@ -113,10 +115,13 @@ function appliedInput(
   }
 }
 
-/** A written class or function supplies a distinct newTarget; an opaque one may still be Object. */
-function knownOtherConstructor(value: Expression): boolean {
+/** A known non-Object newTarget cannot preserve the input; an opaque one may still be Object. */
+function knownOtherNewTarget(value: Expression): boolean {
   if (framedNativeConstructor(value, OBJECTS)) return false;
   const source = framedQuietSource(value) ?? unwrapped(value);
+  const global = globalPathOf(source)?.join('.') ?? '';
+  if (global === 'Object') return false;
+  if (BUILT_INS.has(global) || framedQuietPrimitive(source)) return true;
   if (isClassExpression(source) || isFunctionExpression(source)) return true;
   if (!isIdentifier(source)) return false;
   const declared = frameDeclarationOf(source);

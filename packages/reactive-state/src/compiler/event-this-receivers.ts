@@ -1,6 +1,5 @@
 import {
   type Expression,
-  isClassDeclaration,
   isClassExpression,
   isGetAccessorDeclaration,
   SyntaxKind,
@@ -32,18 +31,15 @@ export function eventThisReceiver(node: Expression): boolean {
   if (home === undefined) return false;
   const target = isClassExpression(home.owner) ? home.owner : home.owner.name;
   return (
-    target !== undefined && framedSubclassConstructor(target, EVENTS) && !closedThisData(node, home)
+    target !== undefined &&
+    framedSubclassConstructor(target, EVENTS) &&
+    !closedThisData(node, home, target)
   );
 }
 
 /** Only a closed immediate getter with a direct this read can retain a literal data override. */
-function closedThisData(node: Expression, home: Home): boolean {
-  if (
-    !isClassDeclaration(home.owner) ||
-    home.owner.name === undefined ||
-    !isGetAccessorDeclaration(home.member)
-  )
-    return false;
+function closedThisData(node: Expression, home: Home, target: Expression): boolean {
+  if (!isGetAccessorDeclaration(home.member)) return false;
   const answer = framedQuietGetter(home.member);
   if (
     answer === undefined ||
@@ -51,7 +47,7 @@ function closedThisData(node: Expression, home: Home): boolean {
     frameMemberName(node.parent) !== 'timeStamp'
   )
     return false;
-  const chain = framedSubclassChain(home.owner.name, EVENTS);
+  const chain = framedSubclassChain(target, EVENTS);
   if (chain === undefined) return false;
   const creation = immediateGetterCreation(home.owner, home.member);
   if (creation === undefined || !closedEventSubclass(creation, chain)) return false;

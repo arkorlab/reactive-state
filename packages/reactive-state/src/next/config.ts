@@ -295,12 +295,14 @@ function buildsUseCache(nextConfig: NextConfig): boolean {
 }
 
 /**
- * The generated shared-child module is a common dependency of root entries. A standalone root
- * entry may never be imported, so Next.js checks its directives when it compiles that entry.
+ * With sharing enabled, the generated shared-child module is a common dependency of root entries.
+ * A standalone root entry may never be imported, so Next.js checks its directives when it compiles
+ * that entry.
  */
 function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): void {
   const cached = path.resolve(loader.root, loader.out, `${SHARED_CHILD}.tsx`);
   if (
+    loader.share === 'off' ||
     buildsUseCache(nextConfig) ||
     !existsSync(cached) ||
     throughOwnAdapter(nextConfig, loader.root)

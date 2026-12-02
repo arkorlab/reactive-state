@@ -1,23 +1,27 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   type NewExpression,
   type ObjectLiteralExpression,
   type SpreadAssignment,
   isComputedPropertyName,
   isGetAccessorDeclaration,
   isIdentifier,
+  isObjectLiteralExpression,
   isParenthesizedTypeNode,
   isPropertyAssignment,
   isSetAccessorDeclaration,
   isShorthandPropertyAssignment,
   isSpreadAssignment,
   isSpreadElement,
+  isTypeAliasDeclaration,
   isTypeReferenceNode,
   isUnionTypeNode,
   SyntaxKind,
   type Node,
   type TypeNode,
+  type TypeReferenceNode,
 } from 'typescript/ast';
 
 import { returnedBy } from './answers.ts';
@@ -25,8 +29,10 @@ import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { selectedError } from './framed-array-selections.ts';
 import { arrayError } from './framed-arrays.ts';
-import { frameTypeOf } from './framed-bindings.ts';
+import { frameTypeOf, type FrameBinding } from './framed-bindings.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { framedPrimitiveParameterIterable } from './framed-parameter-iterables.ts';
+import { framedPatternDefaults } from './framed-pattern-defaults.ts';
 import {
   framedChangedRecord,
   framedFormRecord,
@@ -38,6 +44,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { framedConsumedArguments } from './framed-text-arguments.ts';
 import { localTypeBinding } from './local-type-aliases.ts';
 import { qualifiedBuiltinName } from './local-type-builtins.ts';
+import { namedMemberTypes } from './local-type-members.ts';
 import { localArrayIterationKeys } from './local-type-reading.ts';
 
 /** Native query parameters and headers convert each written entry key and value, or record value. */
@@ -170,10 +177,18 @@ function recordValueWords(
 }
 
 function stringRecord(value: Expression): boolean {
-  const selection = frameTypeOf(value);
-  if (selection === undefined || selection.keys.length > 0) return false;
-  let { type } = selection;
-  while (isParenthesizedTypeNode(type)) type = type.type;
+  const selection = frameTypeOf(value, quietRecordDefaults);
+  if (selection === undefined) return false;
+  let memberType = selection.type;
+  for (const key of selection.keys) {
+    const members = namedMemberTypes(memberType, key);
+    const member = members?.length === 1 ? members[0] : undefined;
+    if (member === undefined) return false;
+    memberType = member;
+  }
+  const written = unparenthesizedType(memberType);
+  if (!isTypeReferenceNode(written)) return false;
+  const type = unparenthesizedType(localRecordAlias(written) ?? written);
   if (!isTypeReferenceNode(type)) return false;
   const name = type.typeName;
   const builtin = isIdentifier(name)
@@ -185,14 +200,50 @@ function stringRecord(value: Expression): boolean {
   );
 }
 
+/** A binding default can replace the annotated field with independently supplied values. */
+function quietRecordDefaults(name: Identifier, binding: FrameBinding): boolean {
+  return (
+    framedPatternDefaults(name, binding)?.every((value) => {
+      const record = unwrapped(value);
+      return (
+        isObjectLiteralExpression(record) &&
+        record.properties.every((field) => {
+          return (
+            isPropertyAssignment(field) &&
+            !isComputedPropertyName(field.name) &&
+            framedQuietPrimitive(field.initializer)
+          );
+        })
+      );
+    }) === true
+  );
+}
+
+/** A local nongeneric alias can directly name the same native record type. */
+function localRecordAlias(reference: TypeReferenceNode): TypeNode | undefined {
+  if (reference.typeArguments !== undefined || !isIdentifier(reference.typeName)) return undefined;
+  const alias = localTypeBinding(reference.typeName);
+  return alias !== undefined &&
+    alias !== null &&
+    isTypeAliasDeclaration(alias) &&
+    alias.typeParameters === undefined
+    ? alias.type
+    : undefined;
+}
+
 /** A written union covers all strings when one of its members is the string keyword. */
 function hasStringKey(written: TypeNode): boolean {
-  let type = written;
-  while (isParenthesizedTypeNode(type)) type = type.type;
+  const type = unparenthesizedType(written);
   return (
     type.kind === SyntaxKind.StringKeyword ||
     (isUnionTypeNode(type) && type.types.some((member) => member.kind === SyntaxKind.StringKeyword))
   );
+}
+
+function unparenthesizedType(written: TypeNode): TypeNode {
+  let type = written;
+  while (isParenthesizedTypeNode(type)) type = type.type;
+  return type;
 }
 
 /** Whether a spread's source is a native form, or a name that holds one, which `formWords` reads. */
