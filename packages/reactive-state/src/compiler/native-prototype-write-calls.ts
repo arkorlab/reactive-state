@@ -30,6 +30,7 @@ import { unwrapped } from './bounded.ts';
 import { KEY_READERS, globalPathOf, patternKey, useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedKeyNames } from './framed-keys.ts';
+import { isWellKnownSymbolPath } from './framed-mutator-keys.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 
@@ -234,9 +235,7 @@ export function symbolKey(key: Expression): boolean {
   if (value === undefined) return false;
   const path = globalPath(isCallExpression(value) ? unwrapped(value.expression) : value);
   if (path === undefined) return false;
-  return isCallExpression(value)
-    ? SYMBOLS.has(path.join('.'))
-    : path.length === 2 && path[0] === 'Symbol';
+  return isCallExpression(value) ? SYMBOLS.has(path.join('.')) : isWellKnownSymbolPath(path);
 }
 
 /** What `key` is where it is written, or what a constant never assigned holds; none of a name. */
@@ -248,6 +247,7 @@ function heldConstant(key: Expression): Expression | undefined {
   const held =
     variable !== undefined &&
     isVariableDeclaration(variable) &&
+    isIdentifier(variable.name) &&
     variable.name !== value &&
     assignedTo(variable).length === 0
       ? variable.initializer

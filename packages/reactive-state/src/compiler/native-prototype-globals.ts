@@ -6,6 +6,7 @@ import {
   isClassExpression,
   isElementAccessExpression,
   isEnumDeclaration,
+  isExportAssignment,
   isExportDeclaration,
   isExpression,
   isFunctionDeclaration,
@@ -270,8 +271,12 @@ export function heldWhole(parent: Node, at: Node): boolean {
   );
 }
 
-/** Local names one runtime `export { … }` declaration hands out of its module. */
+/** Local names one runtime export declaration hands out of its module. */
 function localExportNames(statement: Statement): readonly string[] {
+  if (isExportAssignment(statement)) {
+    const value = unwrapped(statement.expression);
+    return isIdentifier(value) ? [value.text] : [];
+  }
   if (
     !isExportDeclaration(statement) ||
     statement.isTypeOnly ||
@@ -285,7 +290,7 @@ function localExportNames(statement: Statement): readonly string[] {
   );
 }
 
-/** Local names runtime `export { … }` clauses hand out of `source`. */
+/** Local names runtime exports hand out of `source`. */
 function exportedNames(source: SourceFile): ReadonlySet<string> {
   let names = EXPORTED.get(source);
   if (names === undefined) {

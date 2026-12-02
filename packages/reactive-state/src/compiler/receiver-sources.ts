@@ -20,6 +20,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { framedOwnObjectSources } from './framed-object-members.ts';
 import { initializerOf } from './framed.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { assignedTo, declaringOf, type Keys, memberName } from './write-declarations.ts';
@@ -50,23 +51,7 @@ function receiversOf(value: Node, path: Keys, seen: Set<string>): readonly Node[
     return [];
   }
   seen.add(asked);
-  if (isIdentifier(at)) {
-    const assigned = receiverGivens(at).flatMap(({ path: member, value: given, keys }) => {
-      const matches =
-        member.length <= path.length &&
-        member.every(
-          (key, index) => key === undefined || path[index] === undefined || key === path[index],
-        );
-      return matches ? receiversOf(given, [...keys, ...path.slice(member.length)], seen) : [];
-    });
-    const apart = bindingReceivers(at, path, seen);
-    if (apart !== undefined) return [...apart, ...assigned];
-    if (path.length === 0) {
-      return [at, ...branchedReceivers(at, path, seen), ...assigned];
-    }
-    const initial = initializerOf(at);
-    return initial === undefined ? assigned : [...receiversOf(initial, path, seen), ...assigned];
-  }
+  if (isIdentifier(at)) return namedReceivers(at, path, seen);
   const branches = receiverBranches(at);
   if (branches !== undefined) {
     return branches.flatMap((each) => receiversOf(each, path, seen));
@@ -76,13 +61,14 @@ function receiversOf(value: Node, path: Keys, seen: Set<string>): readonly Node[
   }
   const [key, ...rest] = path;
   if (isObjectLiteralExpression(at)) {
+    if (key !== undefined) {
+      return framedOwnObjectSources(at, key).flatMap(({ value: source, keys }) =>
+        receiversOf(source, [...keys, ...rest], seen),
+      );
+    }
     return at.properties.flatMap((member): readonly Node[] => {
       if (isSpreadAssignment(member)) {
         return receiversOf(member.expression, path, seen);
-      }
-      const named = memberName(member.name);
-      if (key !== undefined && named !== undefined && named !== key) {
-        return [];
       }
       if (isPropertyAssignment(member)) {
         return receiversOf(member.initializer, rest, seen);
@@ -108,6 +94,25 @@ function receiversOf(value: Node, path: Keys, seen: Set<string>): readonly Node[
     });
   }
   return [];
+}
+
+/** The possible receivers of one lexical name, across its binding and subsequent writes. */
+function namedReceivers(at: Identifier, path: Keys, seen: Set<string>): readonly Node[] {
+  const assigned = receiverGivens(at).flatMap(({ path: member, value: given, keys }) => {
+    const matches =
+      member.length <= path.length &&
+      member.every(
+        (key, index) => key === undefined || path[index] === undefined || key === path[index],
+      );
+    return matches ? receiversOf(given, [...keys, ...path.slice(member.length)], seen) : [];
+  });
+  const apart = bindingReceivers(at, path, seen);
+  if (apart !== undefined) return [...apart, ...assigned];
+  if (path.length === 0) {
+    return [at, ...branchedReceivers(at, path, seen), ...assigned];
+  }
+  const initial = initializerOf(at);
+  return initial === undefined ? assigned : [...receiversOf(initial, path, seen), ...assigned];
 }
 
 const LOGICAL_RECEIVERS = new Set<SyntaxKind>([

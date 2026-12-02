@@ -1,14 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { isExpressionStatement } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { descriptorMapInputs } from '../src/compiler/render-regexp-descriptor-map.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
-import { firstIn, untrackedAt } from '../src/compiler/untracked-reads.ts';
 
 describe('regexp descriptor map source', () => {
-  it('terminates on alias cycles', () => {
-    const source = 'export function Widget(){let a,b;a=b;b=a;return a.constructor.value.$1;}';
+  it('finds the original pattern through cyclic descriptor map aliases', () => {
+    const source =
+      'let a = Object.getOwnPropertyDescriptors(/sample/), b = a; a = b; a.constructor;';
     using api = openTypeScript();
     using parsed = parseModule(api, 'capture.tsx', source);
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(statement !== undefined && isExpressionStatement(statement));
 
-    expect(() => firstIn([parsed.sourceFile], untrackedAt, () => false)).not.toThrow();
+    expect(
+      descriptorMapInputs(statement.expression)?.map((value) => value.getText()),
+    ).toStrictEqual(['/sample/']);
   });
 });

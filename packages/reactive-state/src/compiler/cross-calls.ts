@@ -45,22 +45,10 @@ export function borrowedCallOf(call: CallExpression): BorrowedCall | undefined {
 
 /** Explicit native wrapper arguments, expanding known tuples and retaining uncertain element origins. */
 export function borrowedCallsOf(call: CallExpression): readonly BorrowedCall[] {
-  const callee = unwrapped(call.expression);
-  const reflected = globalPathOf(callee)?.join('.') === 'Reflect.apply';
-  const name = methodOf(call);
-  if (
-    !reflected &&
-    ((name !== 'call' && name !== 'apply') ||
-      (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)))
-  ) {
-    return [];
-  }
-  let sources: readonly SelectedArgument[] = [];
-  if (reflected) sources = borrowedArgumentAt(call, 0);
-  else if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
-    sources = [{ value: callee.expression, keys: [] }];
-  const receivers = borrowedArgumentAt(call, reflected ? 1 : 0);
-  return sources.flatMap((source) => {
+  const target = borrowedCalleeOf(call);
+  if (target === undefined) return [];
+  const receivers = borrowedArgumentAt(call, target.receiverSlot);
+  return target.sources.flatMap((source) => {
     return receivers.map((receiver) => {
       return {
         source: source.value,
@@ -70,6 +58,26 @@ export function borrowedCallsOf(call: CallExpression): readonly BorrowedCall[] {
       };
     });
   });
+}
+
+/** The wrapped callable can be known even if the optional explicit receiver is omitted. */
+export function borrowedCalleeOf(call: CallExpression):
+  | {
+      readonly sources: readonly SelectedArgument[];
+      readonly receiverSlot: number;
+    }
+  | undefined {
+  const callee = unwrapped(call.expression);
+  if (globalPathOf(callee)?.join('.') === 'Reflect.apply')
+    return { sources: borrowedArgumentAt(call, 0), receiverSlot: 1 };
+  const name = methodOf(call);
+  if (
+    (name !== 'call' && name !== 'apply') ||
+    (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee))
+  ) {
+    return undefined;
+  }
+  return { sources: [{ value: callee.expression, keys: [] }], receiverSlot: 0 };
 }
 
 /** The lexical binding of a directly declared function; receiver methods remain unknown. */
@@ -151,29 +159,24 @@ function callerAssigned(name: Identifier, method: string, call: CallExpression):
 
 /** A sole unconditional own caller replaces native forwarding, except with Reflect.apply. */
 export function ownCallerBefore(fn: Node, call: CallExpression): boolean {
-  if (globalPathOf(unwrapped(call.expression))?.join('.') === 'Reflect.apply') {
-    return false;
-  }
+  const callee = unwrapped(call.expression);
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
+  if (globalPathOf(callee)?.join('.') === 'Reflect.apply') return false;
   const method = methodOf(call);
   const name = functionName(fn);
   if (name === undefined || (method !== 'call' && method !== 'apply' && method !== 'bind')) {
     return false;
   }
-  const assigned = callerAssigned(name, method, call);
-  if (assigned === undefined || otherCallerReads(name, assigned, call)) {
+  const source = unwrapped(callee.expression);
+  const binding = declarationOf(name);
+  if (
+    binding === undefined ||
+    !isIdentifier(source) ||
+    source.getSourceFile() !== name.getSourceFile() ||
+    declarationOf(source) !== binding
+  ) {
     return false;
   }
-  if (name.getSourceFile() === call.getSourceFile()) {
-    return true;
-  }
-  const callee = unwrapped(call.expression);
-  const source =
-    method === 'bind' && (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
-      ? callee.expression
-      : borrowedCallOf(call)?.source;
-  return (
-    source !== undefined &&
-    isIdentifier(source) &&
-    !otherCallerReads(source, unwrapped(call.expression), call)
-  );
+  const assigned = callerAssigned(name, method, call);
+  return assigned !== undefined && !otherCallerReads(name, assigned, call);
 }

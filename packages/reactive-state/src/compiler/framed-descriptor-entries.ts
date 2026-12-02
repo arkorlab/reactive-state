@@ -13,6 +13,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { framedKeyNames } from './framed-keys.ts';
 
 /**
@@ -52,7 +53,8 @@ export function framedDescriptorDataCandidates(
   const value = unwrapped(node);
   if (!isObjectLiteralExpression(value)) return undefined;
   const entries = new Map<string, readonly Expression[]>();
-  for (const property of value.properties) {
+  const own = value.properties.filter((property): boolean => !isPrototypeEntry(property));
+  for (const property of own) {
     if (isSpreadAssignment(property)) return undefined;
     const keys = entryKeys(property.name);
     if (keys === undefined) return undefined;
