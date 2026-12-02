@@ -6680,6 +6680,12 @@ describe('native parameter text inputs', () => {
       what: 'a string record spread',
     },
     {
+      input: 'input: Record<string | number, string>',
+      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
+      given: '{ search: value, 0: "first" }',
+      what: 'a string-covering record spread',
+    },
+    {
       input: 'unused: Error',
       expression:
         'Reflect.construct(URLSearchParams, [{ unused, *[Symbol.iterator]() { yield ["query", "ready"]; } }]).toString()',

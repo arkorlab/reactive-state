@@ -14,8 +14,10 @@ import {
   isSpreadAssignment,
   isSpreadElement,
   isTypeReferenceNode,
+  isUnionTypeNode,
   SyntaxKind,
   type Node,
+  type TypeNode,
 } from 'typescript/ast';
 
 import { returnedBy } from './answers.ts';
@@ -179,7 +181,17 @@ function stringRecord(value: Expression): boolean {
     : qualifiedBuiltinName(name) === 'Record';
   const [keys, values] = type.typeArguments ?? [];
   return (
-    builtin && keys?.kind === SyntaxKind.StringKeyword && values?.kind === SyntaxKind.StringKeyword
+    builtin && keys !== undefined && hasStringKey(keys) && values?.kind === SyntaxKind.StringKeyword
+  );
+}
+
+/** A written union covers all strings when one of its members is the string keyword. */
+function hasStringKey(written: TypeNode): boolean {
+  let type = written;
+  while (isParenthesizedTypeNode(type)) type = type.type;
+  return (
+    type.kind === SyntaxKind.StringKeyword ||
+    (isUnionTypeNode(type) && type.types.some((member) => member.kind === SyntaxKind.StringKeyword))
   );
 }
 
