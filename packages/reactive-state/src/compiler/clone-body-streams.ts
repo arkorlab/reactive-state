@@ -212,7 +212,7 @@ function captureContainer(value: Expression, parent: Node): Expression | undefin
     return framedSourceValues(parent)?.includes(value) === true ? parent : undefined;
   if (isArrayLiteralExpression(parent)) return parent;
   return ((isPropertyAssignment(parent) && parent.initializer === value) ||
-    (isShorthandPropertyAssignment(parent) && parent.name === value)) &&
+    (isShorthandPropertyAssignment(parent) && isIdentifier(value) && parent.name === value)) &&
     isObjectLiteralExpression(parent.parent)
     ? parent.parent
     : undefined;

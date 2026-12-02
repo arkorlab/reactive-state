@@ -291,8 +291,8 @@ export function schemaOf(sourceFile: SourceFile, reading: SchemaReading): Schema
   if (declared === undefined) return { files: new Set(), names: new Set() };
   const within = readsWithin(sourceFile, new Set(declared.call.arguments));
   const exported = new Set(exportedNames(sourceFile));
-  for (const name of sourceFile.statements.flatMap((statement) => exportedBy(statement)))
-    exported.add(name);
+  const declaredExports = sourceFile.statements.flatMap((statement) => exportedBy(statement));
+  for (const name of declaredExports) exported.add(name);
   const alone = (name: string): boolean => within.get(name) === true && !exported.has(name);
   const imports = sourceFile.statements.filter((statement): statement is ImportDeclaration => {
     const locals = isImportDeclaration(statement) ? importedLocals(statement) : [];
