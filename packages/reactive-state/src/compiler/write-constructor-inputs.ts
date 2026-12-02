@@ -1,32 +1,37 @@
 import {
+  type BindingElement,
   type CallExpression,
   type Expression,
   isArrayBindingPattern,
   isArrayLiteralExpression,
-  isBindingElement,
   isCallExpression,
   isComputedPropertyName,
   isIdentifier,
   isNewExpression,
+  isObjectBindingPattern,
   isObjectLiteralExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isSpreadElement,
+  isTaggedTemplateExpression,
+  isVariableDeclaration,
   type NewExpression,
   type Node,
+  type ObjectBindingPattern,
   type ObjectLiteralExpression,
   type ParameterDeclaration,
+  type VariableDeclaration,
 } from 'typescript/ast';
 
 import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { framedAppliedPrefix, framedArgumentPrefix } from './framed-keys.ts';
 import { metadataArguments } from './input-bindings.ts';
-import { metadataDefaults } from './input-defaults.ts';
-import { isUnreadRest, literalMember } from './middleware-rest-copies.ts';
+import { metadataBindingDefaults, metadataDefaults } from './input-defaults.ts';
+import { metadataTagBindings } from './input-tags.ts';
+import { isUnreadRest, literalMember, restElementOf } from './middleware-rest-copies.ts';
 import { bindingIdentifiers } from './scope.ts';
-import { restOf } from './write-assignments.ts';
-import { takenApart } from './write-binding-paths.ts';
+import { bindingMemberName, takenApart } from './write-binding-paths.ts';
 import { type Given, memberName } from './write-declarations.ts';
 import { type Invocation, isCallable, sameNode } from './write-handed-formals.ts';
 
@@ -105,7 +110,15 @@ export function callParameterDefaults(
   call: Node,
   construction?: Invocation,
 ): readonly Expression[] {
-  if (!isCallable(fn) || (!isCallExpression(call) && !isNewExpression(call))) return [];
+  if (!isCallable(fn)) return [];
+  if (isTaggedTemplateExpression(call)) {
+    return hasParameterDefaults(fn)
+      ? metadataDefaults(fn, metadataTagBindings(call, fn, new Map()), {
+          provesMembers: accessorLiteralArgument,
+        })
+      : [];
+  }
+  if (!isCallExpression(call) && !isNewExpression(call)) return [];
   return applicableParameterDefaults(fn, () =>
     construction === undefined ? writtenInputs(call) : constructionInputs(call, construction),
   );
@@ -116,13 +129,20 @@ export function applicableParameterDefaults(
   source: { readonly parameters: readonly ParameterDeclaration[] },
   inputs: () => ConstructorInputs,
 ): readonly Expression[] {
-  if (source.parameters.every((each) => each.initializer === undefined && isIdentifier(each.name)))
-    return [];
+  if (!hasParameterDefaults(source)) return [];
   const { given, unknownFrom } = inputs();
   return metadataDefaults(source, metadataArguments(source, given, new Map()), {
     unknownFrom,
     provesMembers: accessorLiteralArgument,
   });
+}
+
+function hasParameterDefaults(source: {
+  readonly parameters: readonly ParameterDeclaration[];
+}): boolean {
+  return source.parameters.some(
+    (each) => each.initializer !== undefined || !isIdentifier(each.name),
+  );
 }
 
 interface DefaultOrigin {
@@ -132,53 +152,97 @@ interface DefaultOrigin {
   readonly rest: boolean;
 }
 
-const DEFAULT_ORIGINS = new WeakMap<ParameterDeclaration, Map<string, readonly DefaultOrigin[]>>();
+type BindingDeclaration = ParameterDeclaration | VariableDeclaration;
+
+const DEFAULT_ORIGINS = new WeakMap<BindingDeclaration, Map<string, readonly DefaultOrigin[]>>();
+const LOCAL_DEFAULTS = new WeakMap<VariableDeclaration, ReadonlySet<Expression>>();
 const DATA_OBJECTS = new WeakMap<ObjectLiteralExpression, boolean>();
 
 /** Each default relevant to a binding, with only its selected literal members where known. */
-export function constructorDefaultOrigins(
-  parameter: ParameterDeclaration,
+export function bindingDefaultOrigins(
+  declaration: BindingDeclaration,
   name: string,
 ): readonly DefaultOrigin[] {
-  const byName = DEFAULT_ORIGINS.get(parameter) ?? new Map<string, readonly DefaultOrigin[]>();
+  const byName = DEFAULT_ORIGINS.get(declaration) ?? new Map<string, readonly DefaultOrigin[]>();
   const cached = byName.get(name);
   if (cached !== undefined) return cached;
-  const { defaults, keys } = takenApart(parameter.name, name, 'unknown');
-  const candidates =
-    parameter.initializer === undefined
-      ? defaults
-      : [...defaults, { value: parameter.initializer, keys }];
-  const bound = bindingIdentifiers(parameter.name).find((each) => each.text === name);
-  const rest = bound !== undefined && restOf(bound, parameter.name);
-  const offset = arrayRestOffset(bound?.parent);
+  const candidates = bindingDefaultCandidates(declaration, name);
+  const bound =
+    candidates.length === 0
+      ? undefined
+      : bindingIdentifiers(declaration.name).find((each) => each.text === name);
+  const rest = bound === undefined ? undefined : restElementOf(bound);
+  const copied = rest !== undefined;
   const origins = candidates.flatMap((given) => {
     const value = defaultMember(given);
     const deep = given.keys.length > 0 && sameNode(value, given.value);
-    const values = deep ? [value] : arrayRestValues(value, offset);
-    return values.map((item) => ({ initializer: given.value, value: item, deep, rest }));
+    const values = deep || rest === undefined ? [value] : restDefaultValues(value, rest);
+    return values.map((item) => ({ initializer: given.value, value: item, deep, rest: copied }));
   });
   byName.set(name, origins);
-  DEFAULT_ORIGINS.set(parameter, byName);
+  DEFAULT_ORIGINS.set(declaration, byName);
   return origins;
 }
 
-/** A named array rest consumes the slots before its binding, even when a slot is omitted. */
-function arrayRestOffset(element: Node | undefined): number | undefined {
-  if (element === undefined || !isBindingElement(element) || element.dotDotDotToken === undefined)
-    return undefined;
-  const pattern = element.parent;
-  if (!isArrayBindingPattern(pattern)) return undefined;
-  const offset = pattern.elements.indexOf(element);
-  return offset === -1 ? undefined : offset;
+/** Parameter root defaults are matched at the call, local binding defaults at their initializer. */
+function bindingDefaultCandidates(declaration: BindingDeclaration, name: string): readonly Given[] {
+  const { initializer } = declaration;
+  if (!isVariableDeclaration(declaration)) {
+    const { defaults, keys } = takenApart(declaration.name, name, 'unknown');
+    return initializer === undefined ? defaults : [...defaults, { value: initializer, keys }];
+  }
+  if (initializer === undefined) return [];
+  let selected = LOCAL_DEFAULTS.get(declaration);
+  if (selected === undefined) {
+    selected = new Set(
+      metadataBindingDefaults(declaration.name, initializer, accessorLiteralArgument),
+    );
+    LOCAL_DEFAULTS.set(declaration, selected);
+  }
+  if (selected.size === 0) return [];
+  return takenApart(declaration.name, name, 'unknown').defaults.filter(({ value }) =>
+    selected.has(value),
+  );
 }
 
-/** Only a written array without unknown spread positions can exclude its consumed entries. */
-function arrayRestValues(value: Expression, offset: number | undefined): readonly Expression[] {
-  if (offset === undefined) return [value];
-  const array = unwrapped(value);
-  return isArrayLiteralExpression(array) && array.elements.every((each) => !isSpreadElement(each))
-    ? array.elements.slice(offset)
-    : [value];
+/** A written data literal can discard the entries its pattern consumes beside the rest copy. */
+function restDefaultValues(value: Expression, rest: BindingElement): readonly Expression[] {
+  const literal = unwrapped(value);
+  const pattern = rest.parent;
+  if (isArrayBindingPattern(pattern) && isArrayLiteralExpression(literal)) {
+    const offset = pattern.elements.indexOf(rest);
+    if (offset !== -1 && literal.elements.every((each) => !isSpreadElement(each)))
+      return literal.elements.slice(offset);
+  }
+  if (
+    isObjectBindingPattern(pattern) &&
+    isObjectLiteralExpression(literal) &&
+    ordinaryData(literal)
+  )
+    return objectRestValues(literal, pattern, rest);
+  return [value];
+}
+
+/** Read only the effective own data values whose names are not definitely consumed. */
+function objectRestValues(
+  object: ObjectLiteralExpression,
+  pattern: ObjectBindingPattern,
+  rest: BindingElement,
+): readonly Expression[] {
+  const excluded = new Set(
+    pattern.elements
+      .filter((element) => element !== rest)
+      .map((element) => bindingMemberName(element)),
+  );
+  const retained = new Set<Expression>();
+  for (const property of object.properties) {
+    if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) continue;
+    const key = memberName(property.name);
+    if (key === undefined || excluded.has(key)) continue;
+    const selected = literalMember(object, key, undefined, 0);
+    if (selected !== undefined && !isUnreadRest(selected)) retained.add(selected);
+  }
+  return [...retained];
 }
 
 /** Follow literal data only; an unresolved path keeps the entire possible default. */

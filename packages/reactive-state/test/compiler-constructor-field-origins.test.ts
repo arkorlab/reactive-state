@@ -31,6 +31,32 @@ describe('a class’s known member keys', () => {
 });
 
 describe('a constructor’s assigned fields', () => {
+  it('follows the selected own helper between the constructor’s assignments', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'class.ts',
+      `class Shape {
+        constructor() {
+          this.label = 'start';
+          this.initialize(this.value = 'argument');
+          this.label = 'end';
+        }
+        initialize(_value) { this.label = original; }
+        unused() { this.label = separate; }
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual([
+      "'start'",
+      "'argument'",
+      'original',
+      "'end'",
+    ]);
+  });
+
   it('records possible receiver writes in constructor defaults before the body', () => {
     using api = openTypeScript();
     using parsed = parseModule(

@@ -44,6 +44,23 @@ describe('class definition and helper defaults', () => {
   it.each([
     { setup: 'function tag() { install(); } tag``;', expected: ['install'], complete: true },
     {
+      setup: 'function tag() { install(); } function run() { if (flag) return; tag``; } run();',
+      expected: ['install'],
+      complete: false,
+    },
+    {
+      setup:
+        'function tag() { install(); } function run() { if (flag) return; else return; tag``; } run();',
+      expected: [],
+    },
+    {
+      setup: 'function tag() { install(); } null ?? tag``;',
+      expected: ['install'],
+      complete: true,
+    },
+    { setup: 'function tag() { install(); } 0 ?? tag``;', expected: [] },
+    { setup: 'function tag() { install(); } while (false) tag``;', expected: [] },
+    {
       setup: 'const tag = () => install(); const alias = tag; alias`text`;',
       expected: ['install'],
     },
@@ -58,6 +75,42 @@ describe('class definition and helper defaults', () => {
       expected: ['install'],
     },
     { setup: 'async function tag() { install(); } tag``;', expected: ['install'], complete: false },
+    {
+      setup: 'function tag() { install(); } if (flag) tag``;',
+      expected: ['install'],
+      complete: false,
+    },
+    {
+      setup: 'function tag() { install(); } if (true) tag``;',
+      expected: ['install'],
+      complete: true,
+    },
+    {
+      setup: 'function tag() { install(); } if (flag) {} else tag``;',
+      expected: ['install'],
+      complete: false,
+    },
+    {
+      setup: 'function tag() { install(); } flag ? tag`` : 0;',
+      expected: ['install'],
+      complete: false,
+    },
+    {
+      setup: 'function tag() { install(); } flag && tag``;',
+      expected: ['install'],
+      complete: false,
+    },
+    { setup: 'function tag() { install(); } false && tag``;', expected: [] },
+    {
+      setup: 'function tag() { install(); } for (const item of items) tag``;',
+      expected: ['install'],
+      complete: false,
+    },
+    {
+      setup: 'function tag() { install(); } function run() { tag``; } if (flag) run();',
+      expected: ['install'],
+      complete: false,
+    },
     {
       setup: 'function tag() { install(); } const other = () => {}; (flag ? tag : other)``;',
       expected: ['install'],

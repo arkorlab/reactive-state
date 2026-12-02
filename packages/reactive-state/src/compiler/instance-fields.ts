@@ -52,6 +52,12 @@ import { metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { mutatorCallInputs } from './write-collection-mutators.ts';
 import { writtenInputs } from './write-constructor-inputs.ts';
+import { detachedReceiver, type ReceiverCapture } from './write-instance-captures.ts';
+import {
+  helperFieldValues,
+  type InstanceHelper,
+  instanceHelperSites,
+} from './write-instance-helpers.ts';
 import { memberName } from './write-member-names.ts';
 import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
 
@@ -159,34 +165,57 @@ export function directlyIn(node: Node, ctor: ConstructorLike): boolean {
 interface Visit {
   readonly node: Node;
   readonly after: boolean;
+  readonly helper?: InstanceHelper;
 }
 
+type VisitNode = (node: Node, helper?: InstanceHelper) => void;
+
+type FollowMethod = (call: CallExpression, nested: boolean) => readonly InstanceHelper[];
+
 /** Calls and writes run after their operands, including any synchronous arrow body on the way. */
-function ownNodes(root: Node, visit: (node: Node) => void): void {
+function ownNodes(root: Node, visit: VisitNode, following?: FollowMethod): void {
   const pending: Visit[] = [{ node: root, after: false }];
   const children: Node[] = [];
   for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
     const { node } = step;
     if (step.after) {
-      visit(node);
+      completeVisit(step, visit, pending, following);
       continue;
     }
     if (isForOfStatement(node)) {
       const iterable = unwrapped(node.expression);
       if (!isArrayLiteralExpression(iterable) || iterable.elements.length > 0) {
         pending.push(
-          { node: node.statement, after: false },
-          { node, after: true },
-          { node: node.initializer, after: false },
+          { ...step, node: node.statement },
+          { ...step, after: true },
+          { ...step, node: node.initializer },
         );
       }
-      pending.push({ node: node.expression, after: false });
+      pending.push({ ...step, node: node.expression });
       continue;
     }
-    if (isBinaryExpression(node) || isCallExpression(node)) pending.push({ node, after: true });
+    if (isBinaryExpression(node) || isCallExpression(node)) pending.push({ ...step, after: true });
     ownChildren(node, children);
     for (let child = children.pop(); child !== undefined; child = children.pop())
-      pending.push({ node: child, after: false });
+      pending.push({ ...step, node: child });
+  }
+}
+
+/** Follow a source receiver helper after evaluating its written arguments. */
+function completeVisit(
+  { node, helper }: Visit,
+  visit: VisitNode,
+  pending: Visit[],
+  following: FollowMethod | undefined,
+): void {
+  visit(node, helper);
+  if (following === undefined || !isCallExpression(node)) return;
+  const calls = following(node, helper !== undefined).toReversed();
+  for (const next of calls) {
+    pending.push({ node: next.body, after: false, helper: next });
+    const defaults = next.defaults.toReversed();
+    for (const initializer of defaults)
+      pending.push({ node: initializer, after: false, helper: next });
   }
 }
 
@@ -314,15 +343,29 @@ function freshReplacement(body: Block): boolean {
 function writtenFields(root: Node, owner?: ConstructorLike): readonly InstanceField[] {
   const fields: InstanceField[] = [];
   const context = owner === undefined ? {} : { owner };
-  ownNodes(root, (node) => {
-    if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind))
-      for (const field of assignedFields(node)) fields.push({ ...context, ...field });
-    if (isForOfStatement(node))
-      for (const field of patternFields(node)) fields.push({ ...context, ...field });
-    if (isCallExpression(node))
-      for (const field of calledFieldWrites(node, owner)) fields.push({ ...context, ...field });
-  });
+  const scope = owner?.parent;
+  const following =
+    scope !== undefined && isClassLike(scope)
+      ? instanceHelperSites(scope, (value) => receiverPath(value)?.length === 0)
+      : undefined;
+  ownNodes(
+    root,
+    (node, helper) => {
+      for (const field of directFieldWrites(node, owner)) {
+        const sources =
+          helper === undefined ? [field.value] : helperFieldValues(field.value, helper);
+        for (const value of sources) fields.push({ ...context, ...field, value });
+      }
+    },
+    following,
+  );
   return fields;
+}
+
+function directFieldWrites(node: Node, owner?: ConstructorLike): readonly InstanceField[] {
+  if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind)) return assignedFields(node);
+  if (isForOfStatement(node)) return patternFields(node);
+  return isCallExpression(node) ? calledFieldWrites(node, owner) : [];
 }
 
 /** A collection mutator can store each of its payloads under an unknown member path. */
@@ -407,6 +450,7 @@ export function thisFields(expression: Expression): readonly (string | undefined
 function receiverPath(expression: Expression): readonly (string | undefined)[] | undefined {
   const keys: (string | undefined)[] = [];
   const seen = new Set<Expression>();
+  const captures: ReceiverCapture[] = [];
   let value = unwrapped(expression);
   while (value.kind !== SyntaxKind.ThisKeyword) {
     if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
@@ -418,10 +462,14 @@ function receiverPath(expression: Expression): readonly (string | undefined)[] |
     const initializer = constantInitializer(value);
     if (initializer === undefined || seen.has(initializer)) return undefined;
     seen.add(initializer);
+    captures.push({ initializer, suffix: keys.length });
     value = unwrapped(initializer);
   }
-  return seen.size === 0 || receiverScope(value) === receiverScope(expression)
-    ? keys.toReversed()
+  const path = keys.toReversed();
+  if (captures.length === 0) return path;
+  const scope = receiverScope(expression);
+  return scope === receiverScope(value) && !detachedReceiver(path, captures, expression, scope)
+    ? path
     : undefined;
 }
 

@@ -6,23 +6,17 @@ import {
   type ElementAccessExpression,
   type PropertyAccessExpression,
   isArrowFunction,
-  isBlock,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
-  isConstructorDeclaration,
   isElementAccessExpression,
   isGetAccessorDeclaration,
   isPropertyAccessExpression,
-  isIfStatement,
   isNewExpression,
   isObjectLiteralExpression,
-  isReturnStatement,
-  isSetAccessorDeclaration,
   isSourceFile,
   isSpreadAssignment,
   isTaggedTemplateExpression,
-  isThrowStatement,
   isVariableDeclaration,
   type NewExpression,
   type Node,
@@ -30,13 +24,13 @@ import {
   type SpreadAssignment,
   type TaggedTemplateExpression,
   type VariableDeclaration,
-  SyntaxKind,
 } from 'typescript/ast';
 
 import { answersLater, isAnswering } from './answers.ts';
 import { accessorCallbacks } from './array-accessor-callbacks.ts';
 import { accessorClassRoots } from './array-accessor-classes.ts';
 import { accessorConstructions } from './array-accessor-constructions.ts';
+import { accessorExecutionChildren } from './array-accessor-control.ts';
 import { accessorHelperDefaults } from './array-accessor-defaults.ts';
 import { accessorEnumerationGetters } from './array-accessor-enumerations.ts';
 import { accessorJsonCallbacks } from './array-accessor-json.ts';
@@ -47,7 +41,6 @@ import { globalPathOf } from './code-globals.ts';
 import { functionNodes } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
-import { definedExpressions } from './held-class-methods.ts';
 import { metadataCallee, metadataInitializer } from './input-callees.ts';
 import { isTypeOnly } from './scope.ts';
 import { possibleBindingGetters, possibleOwnReadGetter } from './throw-getters.ts';
@@ -80,7 +73,12 @@ type ExecutionAnchor =
   | SpreadAssignment
   | VariableDeclaration;
 
-const CALLS = new WeakMap<Node, readonly ExecutionAnchor[]>();
+interface Site<T extends Node> {
+  readonly node: T;
+  readonly complete: boolean;
+}
+
+const CALLS = new WeakMap<Node, readonly Site<ExecutionAnchor>[]>();
 const REACHED = new WeakMap<
   SourceFile,
   WeakMap<Node, ReadonlyMap<CallExpression, AccessorExecution>>
@@ -120,21 +118,32 @@ export function accessorExecutions(
 
 /** A reached source callee contributes its body, never an uninvoked function merely read here. */
 function reachCalls(
-  reading: Reading,
+  parent: Reading,
   source: SourceFile,
   found: Map<CallExpression, AccessorExecution>,
   pending: Reading[],
 ): void {
-  for (const call of callsOf(reading.owner)) {
-    if (isClassDefinition(call)) {
-      if (call.pos < reading.limit) reachEagerClass(call, reading, pending);
-      continue;
-    }
-    if (call.end > reading.limit && !isVariableDeclaration(call)) continue;
-    if (reachGetterInvocation(call, reading, pending)) continue;
+  const possible = parent.complete ? { ...parent, complete: false } : parent;
+  for (const { node: call, complete } of callsOf(parent.owner)) {
+    const reading = complete ? parent : possible;
+    if (!reachedInvocation(call, reading, pending)) continue;
     if (!isTaggedTemplateExpression(call)) reachCall(call, reading, found, pending);
     if (!isNewExpression(call)) reachHelpers(call, reading, source, pending);
   }
+}
+
+/** Collect class and getter work at the cutoff and select invocations evaluated before it. */
+function reachedInvocation(
+  call: ExecutionAnchor,
+  reading: Reading,
+  pending: Reading[],
+): call is CallExpression | NewExpression | TaggedTemplateExpression {
+  if (isClassDefinition(call)) {
+    if (call.pos < reading.limit) reachEagerClass(call, reading, pending);
+    return false;
+  }
+  if (call.end > reading.limit && !isVariableDeclaration(call)) return false;
+  return !reachGetterInvocation(call, reading, pending);
 }
 
 /** Ordinary calls and constructions can enter constructors. Calls can also trigger enumeration. */
@@ -379,22 +388,18 @@ export function compareAccessorOrder(left: readonly number[], right: readonly nu
 }
 
 /** A body index excludes deferred declarations and literal-false branches, never running code. */
-function callsOf(owner: Node): readonly ExecutionAnchor[] {
+function callsOf(owner: Node): readonly Site<ExecutionAnchor>[] {
   const cached = CALLS.get(owner);
   if (cached !== undefined) return cached;
   const body = isAnswering(owner) ? owner.body : owner;
-  const pending: Node[] = body === undefined ? [] : [body];
-  const found: ExecutionAnchor[] = [];
+  const pending: Site<Node>[] = body === undefined ? [] : [{ node: body, complete: true }];
+  const found: Site<ExecutionAnchor>[] = [];
   const skips = browserOnlyIn(owner.getSourceFile());
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+  for (let site = pending.pop(); site !== undefined; site = pending.pop()) {
+    const { node, complete } = site;
     if (skips(node) || isTypeOnly(node)) continue;
     if (isClassDefinition(node)) {
-      found.push(node);
-      continue;
-    }
-    const children = executingChildren(node);
-    if (children !== undefined) {
-      pending.push(...children);
+      found.push({ node, complete });
       continue;
     }
     if (
@@ -406,36 +411,11 @@ function callsOf(owner: Node): readonly ExecutionAnchor[] {
       isSpreadAssignment(node) ||
       isVariableDeclaration(node)
     )
-      found.push(node);
-    node.forEachChild((child) => {
-      pending.push(child);
+      found.push({ node, complete });
+    accessorExecutionChildren(node, (child, certain) => {
+      pending.push({ node: child, complete: complete && certain });
     });
   }
   CALLS.set(owner, found);
   return found;
-}
-
-/** Eager member names, literal branches and the statement prefix that executes in this scope. */
-function executingChildren(node: Node): readonly Node[] | undefined {
-  if (deferred(node)) return definedExpressions(node);
-  if (isIfStatement(node)) {
-    const children: Node[] = [node.expression];
-    const condition = unwrapped(node.expression).kind;
-    if (condition !== SyntaxKind.FalseKeyword) children.push(node.thenStatement);
-    if (condition !== SyntaxKind.TrueKeyword && node.elseStatement !== undefined)
-      children.push(node.elseStatement);
-    return children;
-  }
-  if (!isBlock(node) && !isSourceFile(node)) return undefined;
-  const statements: Node[] = [];
-  for (const statement of node.statements) {
-    statements.push(statement);
-    if (isReturnStatement(statement) || isThrowStatement(statement)) break;
-  }
-  return statements;
-}
-
-/** Creating a function or a class is not a call of its deferred bodies. */
-function deferred(node: Node): boolean {
-  return isAnswering(node) || isConstructorDeclaration(node) || isSetAccessorDeclaration(node);
 }

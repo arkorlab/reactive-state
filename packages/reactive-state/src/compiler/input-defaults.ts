@@ -70,6 +70,32 @@ export function metadataDefaults(
   return found;
 }
 
+/** Applicable defaults of a local binding whose initializer supplies the pattern directly. */
+export function metadataBindingDefaults(
+  binding: BindingName,
+  initializer: Expression,
+  provesMembers: (value: Expression) => boolean,
+): readonly Expression[] {
+  if (!hasBindingDefault(binding)) return [];
+  const found: Expression[] = [];
+  const reading: Reading = { bindings: new Map(), found, provesMembers };
+  bindingDefaults(binding, defaultValue(initializer, reading), reading);
+  return found;
+}
+
+function hasBindingDefault(root: BindingName): boolean {
+  const pending = [root];
+  for (let binding = pending.pop(); binding !== undefined; binding = pending.pop()) {
+    if (isIdentifier(binding)) continue;
+    for (const element of binding.elements) {
+      if (!isBindingElement(element) || element.name === undefined) continue;
+      if (element.initializer !== undefined) return true;
+      pending.push(element.name);
+    }
+  }
+  return false;
+}
+
 /** A parameter's pre-default selection, keeping present rest and template string arrays. */
 function parameterSelection(
   parameter: ParameterDeclaration,

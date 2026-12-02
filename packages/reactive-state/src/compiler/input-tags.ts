@@ -30,7 +30,7 @@ export function metadataTag(
 /** Bind the native strings array and substitutions for one possible source tag. */
 export function metadataTagBindings(
   tag: TaggedTemplateExpression,
-  fn: Answering,
+  fn: { readonly parameters: readonly ParameterDeclaration[] },
   outer: MetadataSource['bindings'],
 ): MetadataSource['bindings'] {
   const substitutions = isTemplateExpression(tag.template)

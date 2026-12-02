@@ -51,9 +51,9 @@ import {
 import { answersOf } from './kept-code.ts';
 import {
   applicableParameterDefaults,
+  bindingDefaultOrigins,
   callParameterDefaults,
   constructionInputs,
-  constructorDefaultOrigins,
   type ConstructorInputs,
   writtenInputs,
 } from './write-constructor-inputs.ts';
@@ -282,7 +282,7 @@ function parameterStep(
   );
   const defaults =
     constructorField || trace.answerDefaults.size > 0
-      ? constructorDefaultOrigins(parameter, at.text)
+      ? bindingDefaultOrigins(parameter, at.text)
       : [];
   for (const origin of defaults) {
     if (constructorField)
@@ -333,6 +333,10 @@ function variableStep(declaration: VariableDeclaration, at: Identifier, deep: bo
   const sources: Source[] = initializer === undefined ? [] : [{ node: initializer, deep: part }];
   for (const given of assignedOrigins(declaration, at, deep))
     sources.push({ node: given.value, deep: part || given.keys.length > 0 });
+  if (!isIdentifier(declaration.name)) {
+    for (const origin of bindingDefaultOrigins(declaration, at.text))
+      if (deep || !origin.rest) sources.push(elementSource(origin.value, deep || origin.deep));
+  }
   return withMemberSources(at, deep, sources);
 }
 
