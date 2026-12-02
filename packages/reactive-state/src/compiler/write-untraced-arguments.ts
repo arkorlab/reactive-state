@@ -192,6 +192,19 @@ function mutatedCollectionInputs(
   return found;
 }
 
+/** A collection chain retains its receiver and the inputs its mutator can store. */
+function chainedCollectionInputs(call: CallExpression): readonly Expression[] {
+  const callee = unwrapped(call.expression);
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return [];
+  const method = frameMemberName(callee);
+  if (method !== 'set' && method !== 'add' && method !== 'fill') return [];
+  const given = method === 'fill' ? call.arguments.slice(0, 1) : call.arguments;
+  return [
+    callee.expression,
+    ...given.map((each) => (isSpreadElement(each) ? each.expression : each)),
+  ];
+}
+
 /**
  * Native collection constructor and mutator inputs that `heldByValue` leaves wrapped; of a branching
  * value, `flag ? new Map(…) : new Map(…)`, those of each arm.
@@ -201,17 +214,7 @@ function collectionInputs(value: Expression): readonly Expression[] {
   if (arms !== undefined) return arms;
   if (isNewExpression(value) && framedNativeConstructor(value.expression, COLLECTION_CONSTRUCTORS))
     return (value.arguments ?? []).map((each) => (isSpreadElement(each) ? each.expression : each));
-  if (isCallExpression(value)) {
-    const callee = unwrapped(value.expression);
-    if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return [];
-    const method = frameMemberName(callee);
-    if (method !== 'set' && method !== 'add' && method !== 'fill') return [];
-    const given = method === 'fill' ? value.arguments.slice(0, 1) : value.arguments;
-    return [
-      callee.expression,
-      ...given.map((each) => (isSpreadElement(each) ? each.expression : each)),
-    ];
-  }
+  if (isCallExpression(value)) return chainedCollectionInputs(value);
   if (!isIdentifier(value)) return [];
   const variable = declaringOf(value)?.variable;
   if (variable === undefined) return [];

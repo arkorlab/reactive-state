@@ -60,8 +60,8 @@ describe('formals of followed calls', () => {
       classesAlone: () => false,
       replacedOn: () => false,
       nativeShadowed: () => false,
-      givenOn: () => undefined,
-      nativePathOf: () => undefined,
+      givenOn: vi.fn<Callees['givenOn']>(),
+      nativePathOf: vi.fn<Callees['nativePathOf']>(),
       nativeOpen: () => false,
     };
 
@@ -81,6 +81,7 @@ describe('inputs of calls with untraced answers', () => {
     );
 
     const values = untracedArguments(statement.expression, false).values;
+
     expect(values.map(({ value }) => value.getText())).toContain('published');
   });
 
@@ -127,11 +128,11 @@ describe('inputs of calls with untraced answers', () => {
       usage !== undefined && isExpressionStatement(usage) && isCallExpression(usage.expression),
     );
     const [show, again] =
-      relay.body?.statements.flatMap((statement) =>
-        isExpressionStatement(statement) && isCallExpression(statement.expression)
+      relay.body?.statements.flatMap((statement) => {
+        return isExpressionStatement(statement) && isCallExpression(statement.expression)
           ? [statement.expression]
-          : [],
-      ) ?? [];
+          : [];
+      }) ?? [];
     assert(show !== undefined && again !== undefined);
     const outer: CallFrame = {
       fn: relay,
@@ -146,6 +147,7 @@ describe('inputs of calls with untraced answers', () => {
     };
 
     const values = untracedArguments(show, false, inner).values;
+
     expect(values.map(({ value }) => value.getText())).toContain('originalLabel');
   });
 });
