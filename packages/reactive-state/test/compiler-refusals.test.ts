@@ -504,6 +504,42 @@ const REFUSED: readonly Refused[] = [
     marker: 'const card',
     reason: 'A collection (`card`) read by both the guard and the host is mutated',
   },
+  ...(
+    [
+      ['reordered', '[card, { title: "fresh" }]', 'slots.reverse();'],
+      ['inserted by a call', '[{ title: "fresh" }]', 'slots.unshift({ title: "head" }, card);'],
+      ['inserted by a write', '[{ title: "fresh" }]', 'slots[1] = card;'],
+    ] as const
+  ).map(([kind, initial, update]): Refused => {
+    return {
+      what: `rest copy of ${kind} array data`,
+      beside: {
+        'domain/change-card.ts':
+          'export function changeCard(copy: Record<string, { title: string }>) { const card = copy[1]; if (card !== undefined) card.title = "updated"; }',
+      },
+      file: 'app/boards/[projectId]/middleware.ts',
+      from: 'LITERAL_CONTAINER_MIDDLEWARE',
+      to: [
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        "import { changeCard } from '@/domain/change-card';",
+        'export default (async ({ params }, next) => {',
+        '  const card = { title: "original" };',
+        `  const slots = ${initial};`,
+        `  ${update}`,
+        '  const { 0: ignored, ...copy } = slots;',
+        '  await requirePublishedProject(params.projectId);',
+        '  changeCard(copy);',
+        '  const response = await next();',
+        '  response.headers.set("X-Card-Title", card.title);',
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ].join('\n'),
+      original: 'LITERAL_CONTAINER_MIDDLEWARE',
+      marker: 'const card',
+      reason: 'A collection (`card`) read by both the guard and the host is mutated',
+    };
+  }),
   {
     what: 'rest member snapshot after a guard write',
     file: 'app/boards/[projectId]/middleware.ts',

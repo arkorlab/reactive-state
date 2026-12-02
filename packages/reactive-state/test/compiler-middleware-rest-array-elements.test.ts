@@ -6,6 +6,7 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 describe('object rest copies of spread elements', () => {
   it.each([
+    { rest: 'const { ...copy } = { ...items };', access: 'copy[0]', retained: true },
     { rest: 'const { ...copy } = { ...[...items] };', access: 'copy[0]', retained: true },
     {
       rest: 'const { ...copy } = { ...["heading", ...items] };',
@@ -120,4 +121,63 @@ describe('possible retention under an object rest exclusion', () => {
     expect(unreadReaches(read.expression, value)).toBe(retained);
     expect(selectedValue(read.expression)).toBeUndefined();
   });
+});
+
+describe('rest copies of arrays exposed before capture', () => {
+  it('keeps an array stored as a normal object property available for later selection', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'rest.ts',
+      `
+      const slots = ['heading'];
+      const { ...copy } = { slots };
+      copy.slots[0];
+    `,
+    );
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(read !== undefined && isExpressionStatement(read));
+
+    expect(selectedValue(read.expression)?.getText()).toBe("'heading'");
+  });
+
+  it.each([
+    { before: 'slots.reverse()', after: '', retained: true },
+    { before: 'slots.unshift({ title: "heading" })', after: '', retained: true },
+    { before: '', after: 'slots.reverse()', retained: false },
+  ])(
+    'tracks retention with $before before capture and $after after capture',
+    ({ before, after, retained }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'rest.ts',
+        `
+        const card = { title: 'card' };
+        const slots = [card, { title: 'other' }];
+        ${before};
+        const { 0: taken, ...copy } = slots;
+        ${after};
+        copy;
+        copy[1];
+        copy[0];
+      `,
+      );
+      const card = parsed.sourceFile.statements[0];
+      const [whole, indexed, excluded] = parsed.sourceFile.statements.slice(-3);
+      assert(card !== undefined && isVariableStatement(card));
+      assert(whole !== undefined && isExpressionStatement(whole));
+      assert(indexed !== undefined && isExpressionStatement(indexed));
+      assert(excluded !== undefined && isExpressionStatement(excluded));
+      const value = card.declarationList.declarations[0]?.initializer;
+      assert(value !== undefined);
+
+      expect(holds(whole.expression, value, true)).toBe(retained);
+      expect(unreadReaches(indexed.expression, value)).toBe(retained);
+      expect(unreadReaches(excluded.expression, value)).toBe(false);
+      expect(selectedValue(indexed.expression)?.getText()).toBe(
+        retained ? undefined : "{ title: 'other' }",
+      );
+    },
+  );
 });

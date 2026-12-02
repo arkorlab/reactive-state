@@ -6,16 +6,26 @@ import {
   isArrayBindingPattern,
   isArrayLiteralExpression,
   isBindingElement,
+  isExpression,
   isIdentifier,
   isObjectBindingPattern,
+  isObjectLiteralExpression,
+  isOmittedExpression,
+  isParameterDeclaration,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isSourceFile,
+  isSpreadAssignment,
   isSpreadElement,
+  isVariableDeclaration,
   type Node,
   type ObjectLiteralExpression,
 } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
+import { argumentArrayExposed } from './framed-array-exposure.ts';
+import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
+import { constantInitializer } from './framed-native-calls.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
@@ -90,6 +100,143 @@ function bindingElementKey(element: BindingElement): string | undefined {
     : takenKey(element);
 }
 
+const FIXED_REST_ARRAYS = new WeakMap<BindingElement, WeakMap<Expression, boolean>>();
+
+/** An array's written positions are usable at a fresh literal or an unexposed const capture. */
+export function fixedRestArray(
+  array: ArrayLiteralExpression,
+  rest: BindingElement,
+  source: Expression = array,
+): boolean {
+  let captures = FIXED_REST_ARRAYS.get(rest);
+  if (captures === undefined) {
+    captures = new WeakMap();
+    FIXED_REST_ARRAYS.set(rest, captures);
+  }
+  const known = captures.get(source);
+  if (known !== undefined) return known;
+  const fixed = fixedArrayAtCapture(array, rest, source);
+  captures.set(source, fixed);
+  return fixed;
+}
+
+function fixedArrayAtCapture(
+  array: ArrayLiteralExpression,
+  rest: BindingElement,
+  source: Expression,
+): boolean {
+  const capture = restInitializer(rest);
+  if (capture === undefined) return false;
+  const root = stableLiteralRoot(capture, rest);
+  if (root === undefined) return false;
+  if (inlineLiteralAt(array, root)) return true;
+  if (source === array || !inlineLiteralAt(source, root)) return false;
+  const spread = stableLiteralRoot(source, rest);
+  return spread !== undefined && inlineLiteralAt(array, spread);
+}
+
+/** A whole const chain is valid only until a use can expose it before this capture. */
+function stableLiteralRoot(capture: Expression, rest: BindingElement): Expression | undefined {
+  const aliases = new Set<FrameBinding>();
+  let root = unwrapped(capture);
+  while (isIdentifier(root)) {
+    const binding = frameDeclarationOf(root);
+    if (binding === undefined || !isVariableDeclaration(binding) || aliases.has(binding))
+      return undefined;
+    const initializer = constantInitializer(root);
+    if (initializer === undefined) return undefined;
+    aliases.add(binding);
+    root = unwrapped(initializer);
+  }
+  return aliases.size === 0 ||
+    (quietRestPattern(rest) && !argumentArrayExposed(capture, aliases, undefined, 'lexical'))
+    ? root
+    : undefined;
+}
+
+function restInitializer(rest: BindingElement): Expression | undefined {
+  for (let at: Node = rest; !isSourceFile(at); at = at.parent) {
+    if (isVariableDeclaration(at)) return at.initializer;
+    if (isParameterDeclaration(at)) return undefined;
+  }
+  return undefined;
+}
+
+/** Only a directly nested literal is known without evaluating a call or following another alias. */
+function inlineLiteralAt(value: Expression, root: Expression): boolean {
+  for (let at: Node = value; at !== root; at = at.parent) {
+    const parent = at.parent;
+    if (isArrayLiteralExpression(parent) || isObjectLiteralExpression(parent)) continue;
+    if (isPropertyAssignment(parent) && parent.initializer === at) continue;
+    if (isSpreadAssignment(parent) || isSpreadElement(parent)) continue;
+    if (isExpression(parent) && isExpression(at) && unwrapped(parent) === unwrapped(at)) continue;
+    return false;
+  }
+  return true;
+}
+
+/** Computed keys and defaults may run after evaluating the source but before making the copy. */
+function quietRestPattern(rest: BindingElement): boolean {
+  for (let at: Node = rest; isBindingElement(at); at = at.parent.parent) {
+    const pattern = at.parent;
+    if (!isArrayBindingPattern(pattern) && !isObjectBindingPattern(pattern)) return false;
+    const unknown = pattern.elements.some((element) => {
+      if (!isBindingElement(element)) return false;
+      const name = element.propertyName;
+      return (
+        element.initializer !== undefined || (name !== undefined && memberName(name) === undefined)
+      );
+    });
+    if (unknown) return false;
+  }
+  return true;
+}
+
+export interface RestMemberRead {
+  readonly element: BindingElement;
+  readonly remaining: number;
+}
+
+/** After the first copied key, the selected value is read normally. */
+export function continuedRestRead(
+  rest: RestMemberRead | undefined,
+  remaining: number,
+): RestMemberRead | undefined {
+  return rest !== undefined && remaining < rest.remaining ? undefined : rest;
+}
+
+/** A fixed array element where no spread or exposed rest source can shift it. */
+export function restArrayMember(
+  value: Expression,
+  name: string,
+  rest: BindingElement | undefined,
+): Expression | undefined {
+  if (!isArrayLiteralExpression(value)) return undefined;
+  if (rest !== undefined && !fixedRestArray(value, rest)) return undefined;
+  const index = Number(name);
+  const element = value.elements[index];
+  if (element === undefined || String(index) !== name) return undefined;
+  if (isOmittedExpression(element) || value.elements.some((each) => isSpreadElement(each)))
+    return undefined;
+  return element;
+}
+
+/** Fresh nested literals expand in order; aliased sources keep their unknown positions. */
+export function* inlineArrayElements(array: ArrayLiteralExpression): Iterable<Expression> {
+  const pending = [array.elements[Symbol.iterator]()];
+  for (let at = pending.at(-1); at !== undefined; at = pending.at(-1)) {
+    const next = at.next();
+    if (next.done === true) pending.pop();
+    else {
+      const element = next.value;
+      const spread = isSpreadElement(element) ? unwrapped(element.expression) : undefined;
+      if (spread !== undefined && isArrayLiteralExpression(spread))
+        pending.push(spread.elements[Symbol.iterator]());
+      else yield element;
+    }
+  }
+}
+
 /**
  * Whether a write into what the code selects as `value` reaches what `rest` copies of `collection`:
  * a value within one of its members that the pattern might retain.
@@ -116,6 +263,7 @@ function takenBeside(
 ): boolean {
   const pattern = rest.parent;
   if (isArrayLiteralExpression(collection)) {
+    if (!fixedRestArray(collection, rest)) return false;
     const elements: readonly Node[] = collection.elements;
     const index = elements.indexOf(member);
     if (elements.slice(0, index + 1).some((each) => isSpreadElement(each))) return false;
