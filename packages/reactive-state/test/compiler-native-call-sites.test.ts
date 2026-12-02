@@ -25,6 +25,9 @@ describe('possible positions in a spread argument list', () => {
     { source: 'write(...xs, ...[candidate, ...ys]);', expected: true },
     { source: 'write(fixed, ...[candidate, ...ys]);', expected: true },
     { source: 'write(...[candidate, ...ys]);', expected: false },
+    { source: 'write(...[fixed, ...xs, candidate]);', expected: true },
+    { source: 'write(...xs, ...[fixed, ...[...ys, candidate]]);', expected: true },
+    { source: 'write(...[fixed, middle, ...xs, candidate]);', expected: false },
   ])('reads the second position supplied by $source', ({ source, expected }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'arguments.ts', source);

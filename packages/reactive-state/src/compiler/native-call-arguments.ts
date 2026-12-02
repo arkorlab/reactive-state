@@ -5,7 +5,7 @@ import {
   type NewExpression,
 } from 'typescript/ast';
 
-import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 
 /** Possible values in one native argument position, without ordinary callee parameter flow. */
 export function nativeArgumentAt(
@@ -33,7 +33,7 @@ export function nativeArgumentAt(
         selected.push(
           ...possiblePrefixValues(each, index - position, uncertain),
           argument.expression,
-          ...(each.alternatives ?? []),
+          ...framedPossibleArguments(each),
         );
         uncertain = true;
       } else {
