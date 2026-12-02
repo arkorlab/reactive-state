@@ -35,12 +35,15 @@ import {
   isTypeOfExpression,
   isVariableDeclaration,
   isVoidExpression,
+  type CallExpression,
+  type NewExpression,
   type Node,
   type PropertyAccessExpression,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { literalName } from './bounded.ts';
+import { framedNativeArguments } from './framed-native-arguments.ts';
 import { readsOf } from './local-module-reads.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { declaringOf, memberName } from './write-declarations.ts';
@@ -59,6 +62,13 @@ interface ListAlias {
 }
 
 const LIMIT = { paths: 8 } as const;
+const TRANSFER_OPTIONS: ReadonlySet<string> = new Set([
+  'MessagePort.prototype.postMessage',
+  'postMessage',
+  'structuredClone',
+  'Window.prototype.postMessage',
+  'Worker.prototype.postMessage',
+]);
 
 /** The comparisons and tests that read a list without handing it on. */
 const COMPARING: ReadonlySet<SyntaxKind> = new Set([
@@ -126,31 +136,62 @@ function metAt(
 } {
   const selected = selectedRead(read, path);
   if (selected === undefined) return { given: [], aliases: [], escapes: false };
-  const { value: at, remaining } = selected;
-  const aliases = retainedAliases(at, remaining);
-  if (aliases !== undefined) return { given: [], aliases, escapes: false };
-  if (remaining.length > 0) return { given: [], aliases: [], escapes: false };
+  const container = containingLiteral(selected.value, selected.remaining);
+  if (container === undefined) return { given: [], aliases: [], escapes: true };
+  const { value: at, remaining } = container;
   const { parent } = at;
-  const method =
-    (isPropertyAccessExpression(parent) || isElementAccessExpression(parent)) &&
-    parent.expression === at &&
-    isCallExpression(parent.parent) &&
-    parent.parent.expression === parent
-      ? parent.parent
+  const aliases =
+    isVariableDeclaration(parent) && parent.initializer === at
+      ? aliasesInBinding(parent.name, remaining)
       : undefined;
-  const handed =
-    (isCallExpression(parent) || isNewExpression(parent)) && parent.arguments?.includes(at) === true
-      ? parent
-      : undefined;
-  const given = (method ?? handed)?.arguments ?? [];
+  if (aliases !== undefined) return { given: [], aliases, escapes: false };
+  const call = joinedCall(at, remaining.length === 0);
+  if (call !== undefined && nativeTransferOptions(call, at, remaining))
+    return { given: [], aliases: [], escapes: false };
+  const given = call?.arguments ?? [];
   return {
     given: given.flatMap((each) => {
       if (each === at) return [];
       return [isSpreadElement(each) ? each.expression : each];
     }),
     aliases: [],
-    escapes: method === undefined && handed === undefined && escapesAt(at),
+    escapes: call === undefined && escapesAt(at),
   };
+}
+
+/** A call receives the list or its wrapper as an argument, or calls a method on the list itself. */
+function joinedCall(
+  at: Expression,
+  wholeList: boolean,
+): CallExpression | NewExpression | undefined {
+  const { parent } = at;
+  if (
+    (isCallExpression(parent) || isNewExpression(parent)) &&
+    parent.arguments?.includes(at) === true
+  )
+    return parent;
+  if (!wholeList || (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)))
+    return undefined;
+  const call = parent.parent;
+  return parent.expression === at && isCallExpression(call) && call.expression === parent
+    ? call
+    : undefined;
+}
+
+/** Native cloning and message sends read a transfer option's list without appending to it. */
+function nativeTransferOptions(
+  call: CallExpression | NewExpression,
+  wrapper: Expression,
+  path: readonly string[],
+): boolean {
+  if (path.length !== 1 || path[0] !== 'transfer') return false;
+  const invocation = framedNativeArguments(call, TRANSFER_OPTIONS);
+  const args = invocation?.args;
+  return (
+    invocation?.constructed === false &&
+    args?.[1] === wrapper &&
+    args.slice(0, 2).every((argument) => !isSpreadElement(argument))
+  );
 }
 
 /** A containing binding supplies the list only through its matching original member path. */
@@ -173,23 +214,22 @@ function selectedRead(
   return { value: at, remaining: [] };
 }
 
-/** Whole aliases and nested named literal fields preserve the captured list's remaining path. */
-function retainedAliases(
+/** Named fields carry the list through literal wrappers. An unread key leaves its use open. */
+function containingLiteral(
   value: Expression,
   path: readonly string[],
-): readonly ListAlias[] | undefined {
+): { readonly value: Expression; readonly remaining: readonly string[] } | undefined {
   let at = wrappedRead(value);
   let keys = path;
   for (;;) {
     const { parent } = at;
-    if (isVariableDeclaration(parent) && parent.initializer === at)
-      return aliasesInBinding(parent.name, keys);
     const property =
       (isPropertyAssignment(parent) && parent.initializer === at) ||
       (isShorthandPropertyAssignment(parent) && isIdentifier(at) && parent.name === at)
         ? parent
         : undefined;
-    if (property === undefined || !isObjectLiteralExpression(property.parent)) return undefined;
+    if (property === undefined || !isObjectLiteralExpression(property.parent))
+      return { value: at, remaining: keys };
     const key = memberName(property.name);
     if (key === undefined) return undefined;
     keys = [key, ...keys];
@@ -249,8 +289,7 @@ function wrappedRead(value: Expression): Expression {
 
 /**
  * Whether a read of a list hands it on otherwise than the walk follows: none of reading its length
- * or an index, writing a member of it, copying its entries out, passing it as an option's value,
- * looping over it, or comparing it.
+ * or an index, writing a member of it, copying its entries out, looping over it, or comparing it.
  */
 function escapesAt(at: Expression): boolean {
   const { parent } = at;

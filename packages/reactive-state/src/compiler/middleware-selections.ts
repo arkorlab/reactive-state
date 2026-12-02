@@ -24,6 +24,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { initializerOf } from './framed.ts';
 import { middlewareArrayElement } from './middleware-array-elements.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
@@ -325,6 +326,7 @@ function unresolvedName(
 function literalMember(value: Expression, name: string): Expression | undefined {
   if (isObjectLiteralExpression(value)) {
     for (const property of value.properties.toReversed()) {
+      if (isPrototypeEntry(property)) continue;
       const entry = literalProperty(property);
       if (entry === undefined) return undefined;
       if (entry.name === name) return entry.value;

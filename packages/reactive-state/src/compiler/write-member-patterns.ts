@@ -3,9 +3,11 @@ import {
   type Expression,
   isArrayLiteralExpression,
   isBinaryExpression,
+  isIdentifier,
   isObjectLiteralExpression,
   isOmittedExpression,
   isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isSpreadAssignment,
   isSpreadElement,
   type ObjectLiteralExpression,
@@ -40,6 +42,16 @@ function objectTargets(
         { target: property.initializer, values: selected(values, memberName(property.name)) },
       ];
     }
+    if (isShorthandPropertyAssignment(property) && isIdentifier(property.name)) {
+      const { name, objectAssignmentInitializer: fallback } = property;
+      const given = selected(values, name.text);
+      return [
+        {
+          target: name,
+          values: fallback === undefined ? given : [...given, { value: fallback, keys: [] }],
+        },
+      ];
+    }
     return isSpreadAssignment(property) ? [{ target: property.expression, values }] : [];
   });
 }
@@ -53,7 +65,7 @@ function arrayTargets(array: ArrayLiteralExpression, values: readonly Given[]): 
   });
 }
 
-/** Each target's selected right-hand source and every written default along its pattern. */
+/** Each target's selected sources and defaults in assignment order. */
 export function memberPatternTargets(target: Expression, value: Expression): readonly Target[] {
   const pending: Target[] = [{ target, values: [{ value, keys: [] }] }];
   const found: Target[] = [];
@@ -67,5 +79,5 @@ export function memberPatternTargets(target: Expression, value: Expression): rea
       pending.push(...arrayTargets(at, work.values));
     } else found.push({ target: at, values: work.values });
   }
-  return found;
+  return found.toReversed();
 }

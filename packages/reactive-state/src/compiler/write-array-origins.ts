@@ -1,12 +1,14 @@
 import {
   type ArrayLiteralExpression,
   type Expression,
+  isArrayLiteralExpression,
   isElementAccessExpression,
   isIdentifier,
   isPropertyAccessExpression,
   isSpreadElement,
   isVariableDeclaration,
   type Node,
+  type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -19,41 +21,52 @@ interface ArrayOrigin {
   readonly consumed: 0 | 1;
 }
 
-const FIXED_ARRAYS = new WeakMap<ArrayLiteralExpression, boolean>();
+const EXPOSED_ARRAYS = new WeakMap<SourceFile, ReadonlySet<ArrayLiteralExpression>>();
 
 /** Whether a literal array's lexical receiver has no use that may change or expose its slots. */
 export function fixedElements(array: ArrayLiteralExpression): boolean {
-  const kept = FIXED_ARRAYS.get(array);
-  if (kept !== undefined) return kept;
   const declaration = array.parent;
   if (!isVariableDeclaration(declaration) || !isIdentifier(declaration.name)) return false;
   const statement = declaration.parent.parent as Node & { readonly modifiers?: readonly Node[] };
   if (statement.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) === true)
     return false;
-  const pending: Node[] = [array.getSourceFile()];
-  let fixed = true;
-  for (let node = pending.pop(); node !== undefined && fixed; node = pending.pop()) {
-    if (
-      isIdentifier(node) &&
-      node !== declaration.name &&
-      node.text === declaration.name.text &&
-      declaringOf(node)?.variable === declaration
-    ) {
-      const access = node.parent;
-      const parent = access.parent;
-      // Only a selected value used as another member's receiver proves the shell unexposed.
-      fixed =
-        isElementAccessExpression(access) &&
-        access.expression === node &&
-        (isPropertyAccessExpression(parent) || isElementAccessExpression(parent)) &&
-        parent.expression === access;
+  return !exposedArrays(array.getSourceFile()).has(array);
+}
+
+/** A selected value used as another member's receiver does not expose the array. */
+function keepsSlots(node: Node): boolean {
+  const access = node.parent;
+  if (!isElementAccessExpression(access) || access.expression !== node) return false;
+  const parent = access.parent;
+  return (
+    (isPropertyAccessExpression(parent) || isElementAccessExpression(parent)) &&
+    parent.expression === access
+  );
+}
+
+/** Finds exposed arrays for all lexical receivers in one pass over their file. */
+function exposedArrays(file: SourceFile): ReadonlySet<ArrayLiteralExpression> {
+  const cached = EXPOSED_ARRAYS.get(file);
+  if (cached !== undefined) return cached;
+  const exposed = new Set<ArrayLiteralExpression>();
+  const pending: Node[] = [file];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isIdentifier(node) && !keepsSlots(node)) {
+      const declaration = declaringOf(node)?.variable;
+      const initializer = declaration?.initializer;
+      if (
+        initializer !== undefined &&
+        declaration?.name !== node &&
+        isArrayLiteralExpression(initializer)
+      )
+        exposed.add(initializer);
     }
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
-  FIXED_ARRAYS.set(array, fixed);
-  return fixed;
+  EXPOSED_ARRAYS.set(file, exposed);
+  return exposed;
 }
 
 /** The selected fixed element, or every possible element when positions are unproven. */

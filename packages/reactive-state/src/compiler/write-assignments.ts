@@ -157,9 +157,12 @@ function loopGivings(node: Node): readonly Giving[] {
 }
 
 /** Whether a name of a pattern is a rest, or lies within one: `...local`, `...[local]`. */
-function restOf(target: Identifier, head: Node): boolean {
-  for (let at: Node = target; at !== head; at = at.parent)
-    if (isSpreadElement(at.parent) || isSpreadAssignment(at.parent)) return true;
+export function restOf(target: Identifier, head: Node): boolean {
+  for (let at: Node = target; at !== head; at = at.parent) {
+    const { parent } = at;
+    if (isSpreadElement(parent) || isSpreadAssignment(parent)) return true;
+    if (isBindingElement(parent) && parent.dotDotDotToken !== undefined) return true;
+  }
   return false;
 }
 

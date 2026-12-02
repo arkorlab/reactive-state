@@ -1,25 +1,34 @@
 import {
   type CallExpression,
+  type ClassLikeDeclaration,
   type Expression,
   type Identifier,
+  isArrayLiteralExpression,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isClassStaticBlockDeclaration,
+  isComputedPropertyName,
+  isDecorator,
   isElementAccessExpression,
   isExpression,
   isExpressionStatement,
   isFunctionDeclaration,
   isFunctionExpression,
+  isHeritageClause,
   isIdentifier,
   isMethodDeclaration,
   isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
+  isPropertyAssignment,
+  isPropertyDeclaration,
   isSetAccessorDeclaration,
   isSourceFile,
   isVariableDeclaration,
   isVariableDeclarationList,
   type Node,
+  SyntaxKind,
   type VariableDeclaration,
 } from 'typescript/ast';
 
@@ -154,7 +163,21 @@ function heldToRun(node: Node, check: RunCheck): boolean {
     return mayRunAt(parent, { ...check, generator: false });
   if (plainVariable(parent, at))
     return readsOf(parent, parent.name, check).some((each) => mayRunAt(each, check));
+  const container = literalContainer(parent, at);
+  if (container !== undefined) return mayRunAt(container, { ...check, generator: false });
   return true;
+}
+
+/** The container whose live use may execute a callable stored in a literal entry. */
+function literalContainer(parent: Node, at: Node): Node | undefined {
+  if (isArrayLiteralExpression(parent)) return parent;
+  if (
+    isPropertyAssignment(parent) &&
+    parent.initializer === at &&
+    isObjectLiteralExpression(parent.parent)
+  )
+    return parent.parent;
+  return undefined;
 }
 
 /** Whether the read `node` of a function, iterator or class may run it (`heldToRun`), once. */
@@ -342,10 +365,35 @@ function generatorExecutorBodies(
   });
 }
 
+/** Code run when defining a class, even if an instance or method never runs. */
+function visitClassDefinition(node: ClassLikeDeclaration, pending: Node[]): void {
+  node.forEachChild((child) => {
+    if (
+      isDecorator(child) ||
+      (isHeritageClause(child) && child.token === SyntaxKind.ExtendsKeyword)
+    )
+      pending.push(child);
+  });
+  for (const member of node.members) {
+    if (isClassStaticBlockDeclaration(member)) pending.push(member);
+    if (
+      isPropertyDeclaration(member) &&
+      member.initializer !== undefined &&
+      member.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true
+    )
+      pending.push(member.initializer);
+    member.forEachChild((child) => {
+      if (isComputedPropertyName(child) || isDecorator(child)) pending.push(child);
+    });
+  }
+}
+
 /** One step of `executorWalk`: `node` recorded, or a callable or class held until a live use. */
 function visitExecutorNode(node: Node, state: WalkState): void {
   if (state.followed.has(node) || isTypeOnly(node)) return;
   if (isDeferred(node) && !mayRun(node, state.followed)) {
+    if ((isClassDeclaration(node) || isClassExpression(node)) && !state.deferred.has(node))
+      visitClassDefinition(node, state.pending);
     state.deferred.add(node);
     return;
   }

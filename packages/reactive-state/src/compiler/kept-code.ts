@@ -7,7 +7,9 @@ import {
   isBinaryExpression,
   isBlock,
   isCallExpression,
+  isComputedPropertyName,
   isConstructorDeclaration,
+  isDecorator,
   isElementAccessExpression,
   isFunctionDeclaration,
   isFunctionExpression,
@@ -51,10 +53,12 @@ export function isFunctionCode(node: Node): boolean {
   );
 }
 
-/** Whether `child` belongs to deferred code rather than the field's class-definition expressions. */
+/** Whether `child` runs in deferred code. Computed member names and decorators run at definition. */
 export function isCodeAt(node: Node, child: Node): boolean {
   return (
     isFunctionCode(node) &&
+    !isComputedPropertyName(child) &&
+    !isDecorator(child) &&
     (!isPropertyDeclaration(node) || (Object.is(node.initializer, child) && !startupField(node)))
   );
 }
