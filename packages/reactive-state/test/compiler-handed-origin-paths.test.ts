@@ -36,6 +36,38 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { constructor(value = {}) { value.label = original; this.value = value; } } return new Box().value;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor(value = { nested: {} }) { const alias = value; alias.nested.label = original; this.value = value; } } return new Box().value;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor(value = {}) { value.label = original; this.value = {}; } } return new Box().value;',
+      expected: false,
+    },
+    {
+      body: 'function Base() { this.value = original; } class Derived extends Base {} return new Derived().value;',
+      expected: true,
+    },
+    {
+      body: 'const Base = function () { this.value = original; }; const Parent = Base as unknown as new () => { value: unknown }; class Derived extends Parent {} return new Derived().value;',
+      expected: true,
+    },
+    {
+      body: 'function Base(value = {}) { value.label = original; this.value = value; } class Derived extends Base { constructor() { super(); } } return new Derived().value;',
+      expected: true,
+    },
+    {
+      body: 'function Base() { this.value = {}; } class Derived extends Base {} return new Derived().value;',
+      expected: false,
+    },
+    {
+      body: 'function Base() { this.value = original; } class Derived extends Base { constructor() { return { value: {} }; } } return new Derived().value;',
+      expected: false,
+    },
+    {
       body: 'class Box { constructor(item = original) { this.item = item; } } return new Box().item;',
       expected: true,
     },
@@ -49,6 +81,50 @@ describe('origins retained through multiple call contexts', () => {
     },
     {
       body: 'class Box { constructor({ item = original }) { this.item = item; } } return new Box({ item: {} }).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor({ item } = { item: {}, unused: original }) { this.item = item; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor({ details: { item } = { item: {}, unused: original } }) { this.item = item; } } return new Box({}).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor([item] = [{}, original]) { this.item = item; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor({ first, second } = { first: original, second: {} }) { this.first = first; this.second = second; } } return new Box().first;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor({ tap, item } = { get tap() { return (this.item = original, original); }, item: {} }) { this.item = item; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'const options: { item?: object } = { item: {} }; delete options.item; class Box { constructor({ item = original }: { item?: object }) { this.item = item; } } return new Box(options).item;',
+      expected: true,
+    },
+    {
+      body: 'const options = { item: {} }; options.item = undefined; class Box { constructor({ item = original }) { this.item = item; } } return new Box(options).item;',
+      expected: true,
+    },
+    {
+      body: 'const options = { item: {} }; const alias = options; delete alias.item; class Box { constructor({ item = original }) { this.item = item; } } return new Box(options).item;',
+      expected: true,
+    },
+    {
+      body: 'const options = { item: {} }; class Box { constructor({ item = original }, extra) { this.item = item; } } return new Box(options, (delete options.item, 0)).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor({ options: { item = original } }) { this.item = item; } } return new Box({ options: { item: {} } }).item;',
+      expected: false,
+    },
+    {
+      body: 'const options = { item: {} }; delete options.item; class Box { constructor({ item = original }) { this.item = {}; } } return new Box(options).item;',
       expected: false,
     },
     {

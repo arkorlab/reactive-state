@@ -87,6 +87,9 @@ describe('evaluating member declarations', () => {
   it.each([
     { value: 'useDraft ? function () { return "draft"; } : makeRun()', unknown: true, bodies: 1 },
     { value: 'makeRun()', unknown: true, bodies: 0 },
+    { value: 'outside', unknown: true, bodies: 0 },
+    { value: 'useDraft ? outside : function () { return "own"; }', unknown: true, bodies: 1 },
+    { value: 'useDraft ? () => this.label : function () {}', unknown: false, bodies: 2 },
     { value: 'useDraft ? function () { return "draft"; } : published', unknown: true, bodies: 1 },
     {
       value: 'useDraft ? function () { return "draft"; } : function () { return "published"; }',
@@ -101,6 +104,7 @@ describe('evaluating member declarations', () => {
       'fields.ts',
       [
         'import { published } from "./labels";',
+        'const outside = () => "external";',
         'declare const useDraft: boolean;',
         'function makeRun() { return function () { return "published"; }; }',
         'class Base { run() { return "base"; } keep() { return "known"; } }',

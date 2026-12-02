@@ -164,7 +164,7 @@ function memberFunction(member: MethodDeclaration | PropertyDeclaration): {
   const available = functions.filter((fn) => !isArrowFunction(fn) || fieldOwnsThis(fn, member));
   return {
     value: available.length === 0 ? undefined : available,
-    opaque: opaque || imports.length > 0,
+    opaque: opaque || imports.length > 0 || available.length < functions.length,
   };
 }
 

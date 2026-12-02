@@ -193,6 +193,17 @@ describe('formals of followed calls', () => {
 describe('inputs of calls with untraced answers', () => {
   it.each([
     { operation: 'Object.assign(items, { 0: published })', copied: true },
+    { operation: '(noop(), Object.assign)(items, { 0: published })', copied: true },
+    {
+      operation: '(noop(), copy)(items, { 0: published })',
+      prefix: 'const copy = Object.assign;',
+      copied: true,
+    },
+    {
+      operation: '(noop(), Object.assign)(items, { 0: published })',
+      prefix: 'const Object = { assign() {} };',
+      copied: false,
+    },
     { operation: 'Object.assign.call(null, items, { 0: published })', copied: true },
     { operation: 'Reflect.apply(Object.assign, null, [items, { 0: published }])', copied: true },
     { operation: 'Object.assign(items, ...otherSources, { 0: published })', copied: true },

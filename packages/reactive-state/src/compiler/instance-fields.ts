@@ -49,7 +49,7 @@ import { memberName } from './write-member-names.ts';
  * in place shares the enclosing `this`.
  * A function a `new` may make instances of — no arrow, no generator, no async function — fills
  * its instance's fields by its own code alike. Each field says which constructor's code fills it,
- * whose formals its value may read; and a class names the source classes its `extends` may be,
+ * whose formals its value may read; and a class names the source constructors its `extends` may be,
  * whose constructors its own hands what `super(…)` is.
  */
 
@@ -69,9 +69,11 @@ export interface InstanceField {
   readonly owner?: ConstructorLike;
 }
 
-/** The bases a class's `extends` may be: source classes, and whether it may be anything else. */
+/** The source constructors a class may extend, with a view for readers following class bases. */
 export interface Bases {
   readonly classes: readonly ClassLikeDeclaration[];
+  readonly constructibles: readonly Constructible[];
+  /** Whether some base is not a known source class. */
   readonly other: boolean;
 }
 
@@ -327,10 +329,9 @@ export function basesOf(declared: Constructible): Bases | undefined {
   const clause = declared.heritageClauses?.find((each) => each.token === SyntaxKind.ExtendsKeyword);
   const [base] = clause?.types ?? [];
   if (base === undefined) return undefined;
-  if (!isExpressionWithTypeArguments(base)) return { classes: [], other: true };
+  if (!isExpressionWithTypeArguments(base)) return { classes: [], constructibles: [], other: true };
   const { values, unresolved } = candidatesOf(base.expression);
-  const classes = values.filter(
-    (value): value is ClassLikeDeclaration => isClassDeclaration(value) || isClassExpression(value),
-  );
-  return { classes, other: unresolved || classes.length < values.length };
+  const constructibles = values.filter((value) => isConstructible(value));
+  const classes = constructibles.filter((value) => isClassLike(value));
+  return { classes, constructibles, other: unresolved || classes.length < values.length };
 }

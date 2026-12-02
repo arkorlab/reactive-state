@@ -35,6 +35,7 @@ import {
   type VariableDeclaration,
 } from 'typescript/ast';
 
+import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
@@ -56,9 +57,9 @@ import {
   superCalls,
 } from './instance-fields.ts';
 import { answersOf } from './kept-code.ts';
-import { takenApart } from './write-binding-paths.ts';
 import {
   constructionInputs,
+  constructorDefaultOrigins,
   type ConstructorInputs,
   writtenInputs,
 } from './write-constructor-inputs.ts';
@@ -144,7 +145,7 @@ interface Trace {
   readonly proof: Proof;
   readonly answer: Node | undefined;
   readonly instances: Map<Constructible, ConstructedInstance | null>;
-  readonly defaultReads: Map<Expression, Node>;
+  readonly defaultReads: Map<Expression, DefaultRead>;
   readonly possibleDefaults: Set<Expression>;
   readonly pending: ScopedSources[];
 }
@@ -268,9 +269,15 @@ function namedStep(at: Identifier, deep: boolean, field: Node | undefined, trace
   if (isParameterDeclaration(declaration)) {
     if (declaration.parent !== field) return scopedStep(declaration.parent, field, trace.answer);
     readParameterDefaults(declaration, at, trace);
-    return onTo(assignedTo(declaration, at).map(({ value }) => elementSource(value)));
+    const sources = assignedTo(declaration, at).map(({ value }) => elementSource(value));
+    return withMemberSources(at, deep, sources);
   }
   return isVariableDeclaration(declaration) ? variableStep(declaration, at, deep) : NONE;
+}
+
+interface DefaultRead {
+  readonly owner: Node;
+  readonly values: Set<Expression>;
 }
 
 /** Follow a constructor default only if it can run and a retained field reads its parameter. */
@@ -279,18 +286,20 @@ function readParameterDefaults(
   at: Identifier,
   trace: Trace,
 ): void {
-  const { defaults } = takenApart(parameter.name, at.text);
-  const values = defaults.map(({ value }) => value);
-  if (parameter.initializer !== undefined) values.push(parameter.initializer);
-  for (const value of values) {
-    if (trace.defaultReads.has(value)) continue;
-    trace.defaultReads.set(value, parameter.parent);
-    if (trace.possibleDefaults.has(value)) queueDefault(value, parameter.parent, trace);
+  for (const { initializer, value } of constructorDefaultOrigins(parameter, at.text)) {
+    const read = trace.defaultReads.get(initializer) ?? {
+      owner: parameter.parent,
+      values: new Set<Expression>(),
+    };
+    if (read.values.has(value)) continue;
+    read.values.add(value);
+    trace.defaultReads.set(initializer, read);
+    if (trace.possibleDefaults.has(initializer)) queueDefaults([value], read.owner, trace);
   }
 }
 
-function queueDefault(value: Expression, owner: Node, trace: Trace): void {
-  trace.pending.push({ owner, sources: [elementSource(value)] });
+function queueDefaults(values: Iterable<Expression>, owner: Node, trace: Trace): void {
+  trace.pending.push({ owner, sources: [...values].map((value) => elementSource(value)) });
 }
 
 /**
@@ -310,7 +319,11 @@ function variableStep(declaration: VariableDeclaration, at: Identifier, deep: bo
   const sources: Source[] = initializer === undefined ? [] : [{ node: initializer, deep: part }];
   for (const given of assignedTo(declaration, at))
     sources.push({ node: given.value, deep: part || given.keys.length > 0 });
-  // A deep read may reach any member, including one written through a descendant path.
+  return withMemberSources(at, deep, sources);
+}
+
+/** A deep read may reach any member, including one written through a descendant path. */
+function withMemberSources(at: Identifier, deep: boolean, sources: Source[]): Step {
   if (deep) {
     for (const given of membersGiven(at)) sources.push({ node: given.value, deep: true });
   }
@@ -375,12 +388,15 @@ function noteConstructorDefaults(
   )
     return;
   const bindings = metadataArguments(ctor, inputs.given, new Map());
-  const defaults = metadataDefaults(ctor, bindings, { unknownFrom: inputs.unknownFrom });
+  const defaults = metadataDefaults(ctor, bindings, {
+    unknownFrom: inputs.unknownFrom,
+    provesMembers: accessorLiteralArgument,
+  });
   for (const value of defaults) {
     if (trace.possibleDefaults.has(value)) continue;
     trace.possibleDefaults.add(value);
-    const owner = trace.defaultReads.get(value);
-    if (owner !== undefined) queueDefault(value, owner, trace);
+    const read = trace.defaultReads.get(value);
+    if (read !== undefined) queueDefaults(read.values, read.owner, trace);
   }
 }
 
@@ -452,7 +468,7 @@ function readInstance(
     bases === undefined || ctor === undefined
       ? []
       : superCalls(ctor).map((call) => superInputs(call, ctor, trace));
-  const instance = { ctor, bases: bases?.classes ?? [], supplied, sites: new Set<Node>() };
+  const instance = { ctor, bases: bases?.constructibles ?? [], supplied, sites: new Set<Node>() };
   trace.instances.set(made, instance);
   return instance;
 }

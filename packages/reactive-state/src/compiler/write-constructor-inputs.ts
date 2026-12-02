@@ -1,11 +1,22 @@
 import {
   type CallExpression,
   type Expression,
+  isArrayLiteralExpression,
+  isComputedPropertyName,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isSpreadElement,
   type NewExpression,
+  type ObjectLiteralExpression,
+  type ParameterDeclaration,
 } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { isUnreadRest, literalMember } from './middleware-rest-copies.ts';
+import { takenApart } from './write-binding-paths.ts';
+import { type Given, memberName } from './write-declarations.ts';
 import type { Invocation } from './write-handed-formals.ts';
 
 /** A large spread keeps defaults beyond its proved prefix possible. */
@@ -47,4 +58,63 @@ export function writtenInputs(site: CallExpression | NewExpression): Constructor
         ? count
         : undefined,
   };
+}
+
+interface DefaultOrigin {
+  readonly initializer: Expression;
+  readonly value: Expression;
+}
+
+const DEFAULT_ORIGINS = new WeakMap<ParameterDeclaration, Map<string, readonly DefaultOrigin[]>>();
+const DATA_OBJECTS = new WeakMap<ObjectLiteralExpression, boolean>();
+
+/** Each default relevant to a binding, with only its selected literal members where known. */
+export function constructorDefaultOrigins(
+  parameter: ParameterDeclaration,
+  name: string,
+): readonly DefaultOrigin[] {
+  const byName = DEFAULT_ORIGINS.get(parameter) ?? new Map<string, readonly DefaultOrigin[]>();
+  const cached = byName.get(name);
+  if (cached !== undefined) return cached;
+  const { defaults, keys } = takenApart(parameter.name, name);
+  const candidates =
+    parameter.initializer === undefined
+      ? defaults
+      : [...defaults, { value: parameter.initializer, keys }];
+  const origins = candidates.map((given) => {
+    const value = defaultMember(given);
+    return { initializer: given.value, value };
+  });
+  byName.set(name, origins);
+  DEFAULT_ORIGINS.set(parameter, byName);
+  return origins;
+}
+
+/** Follow literal data only; an unresolved path keeps the entire possible default. */
+function defaultMember({ value, keys }: Given): Expression {
+  let selected = value;
+  for (const key of keys) {
+    const holder = unwrapped(selected);
+    if (key === undefined || !ordinaryData(holder)) return value;
+    const member = literalMember(holder, key, undefined, 0);
+    if (member === undefined || isUnreadRest(member)) return value;
+    selected = member;
+  }
+  return selected;
+}
+
+/** An earlier property read may run a getter, so require an ordinary data holder. */
+function ordinaryData(value: Expression): boolean {
+  if (isArrayLiteralExpression(value)) return true;
+  if (!isObjectLiteralExpression(value)) return false;
+  const cached = DATA_OBJECTS.get(value);
+  if (cached !== undefined) return cached;
+  const data = value.properties.every((property) => {
+    if (isShorthandPropertyAssignment(property)) return true;
+    if (!isPropertyAssignment(property) || isComputedPropertyName(property.name)) return false;
+    const name = memberName(property.name);
+    return name !== undefined && name !== '__proto__';
+  });
+  DATA_OBJECTS.set(value, data);
+  return data;
 }

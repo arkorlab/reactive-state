@@ -1,4 +1,9 @@
-import { isCallExpression, isExpressionStatement, isFunctionDeclaration } from 'typescript/ast';
+import {
+  isCallExpression,
+  isExpressionStatement,
+  isFunctionDeclaration,
+  type Node,
+} from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
@@ -23,6 +28,61 @@ describe('collection writes through a source helper', () => {
       calls: 'populate(items, original); populate(sibling, separate);',
     },
     {
+      what: 'a default when the payload is omitted',
+      helper: 'function populate(list: string[], payload = original) { list.push(payload); }',
+      calls: 'populate(items); populate(sibling, separate);',
+    },
+    {
+      what: 'an earlier formal read in the payload default',
+      helper: `function populate(list: string[], label: string, payload = label) {
+        list.push(payload);
+      }`,
+      calls: 'populate(items, original); populate(sibling, separate);',
+    },
+    {
+      what: 'a default when the actual is explicitly undefined',
+      helper: 'function populate(list: string[], payload = original) { list.push(payload); }',
+      calls: 'populate(items, undefined); populate(sibling, separate);',
+    },
+    {
+      what: 'a default that remains possible for an opaque actual',
+      helper: `declare function nextLabel(): string | undefined;
+               function populate(list: string[], payload = original) { list.push(payload); }`,
+      calls: 'populate(items, nextLabel()); populate(sibling, separate);',
+      also: ['nextLabel()'],
+    },
+    {
+      what: 'the defined actual while ignoring the inactive payload default',
+      helper: 'function populate(list: string[], payload = separate) { list.push(payload); }',
+      calls: "populate(items, 'always'); populate(sibling);",
+      retained: ["'always'"],
+    },
+    {
+      what: 'a spread and the possible later argument at a still-unknown payload slot',
+      helper: `function populate(list: string[], payload: string, ...later: string[]) {
+        list.push(payload);
+      }`,
+      calls: `const additions: [string] | [] = choose ? [original] : [];
+              populate(items, ...additions, 'fallback'); populate(sibling, separate);`,
+      also: ['additions', "'fallback'"],
+    },
+    {
+      what: 'only the selected payload from a fully resolved spread',
+      helper: `function populate(list: string[], payload: string, ...later: string[]) {
+        list.push(payload);
+      }`,
+      calls: 'populate(items, ...[original, separate] as const); populate(sibling, separate);',
+    },
+    {
+      what: 'the fixed argument ahead of an unread unrelated spread',
+      helper: `function populate(list: string[], payload: string, ...later: string[]) {
+        list.push(payload);
+      }`,
+      calls: `const additions = choose ? [separate] : [];
+              populate(items, original, ...additions); populate(sibling, separate);`,
+      absent: ['additions'],
+    },
+    {
       what: 'an argument passed through a local alias and retained by a second invocation',
       helper: `const store = (list: string[], payload: string) => { list.push(payload); };
                const populate = (list: string[], payload: string) => { store(list, payload); };`,
@@ -45,12 +105,12 @@ describe('collection writes through a source helper', () => {
                function* later(list: string[]) { list.push(separate); yield 1; }`,
       calls: 'populate(items); later(items);',
     },
-  ])('retains $what', ({ helper, calls, also = [] }) => {
+  ])('retains $what', ({ helper, calls, also = [], retained = ['original'], absent = [] }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'labels.ts',
-      `function render(original: string, separate: string, read: (list: string[]) => string) {
+      `function render(original: string, separate: string, choose: boolean, read: (list: string[]) => string) {
         ${helper}
         const items: string[] = [];
         const sibling: string[] = [];
@@ -71,7 +131,80 @@ describe('collection writes through a source helper', () => {
       value.getText(),
     );
 
-    expect(texts).toStrictEqual(expect.arrayContaining(['original', ...also]));
-    expect(texts).not.toContain('separate');
+    expect(texts).toStrictEqual(expect.arrayContaining([...retained, ...also]));
+    expect(texts.filter((value) => value === 'separate' || absent.includes(value))).toStrictEqual(
+      [],
+    );
   });
 });
+
+describe('collection helper traversal across repeated forwarding', () => {
+  it('bounds repeated helper visits while retaining written and captured payloads', () => {
+    const depth = 7;
+    const helpers = Array.from({ length: depth }, (_, offset) => {
+      const index = offset + 1;
+      const next = `step${offset}(list, payload);`;
+      const body =
+        index % 2 === 0 ? `${next} ${next}` : `if (flag) { ${next} } else { 0; ${next} }`;
+      return `function step${index}(list: string[], payload: string) { ${body} }`;
+    });
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      `function render(flag: boolean, original: string, captured: string, separate: string) {
+        function step0(list: string[], payload: string) { list.push(payload, captured); }
+        ${helpers.join('\n')}
+        const items: string[] = [];
+        const sibling: string[] = [];
+        step${depth}(items, original);
+        step${depth}(sibling, separate);
+        read(items);
+      }`,
+    );
+    const values = helperOrigins(parsed.sourceFile.statements[0]);
+
+    expect(values).toStrictEqual(expect.arrayContaining(['original', 'captured']));
+    expect(values).not.toContain('separate');
+    expect(values.filter((value) => value === 'payload').length).toBeLessThan(16 * depth);
+  });
+
+  it('retains distinct actuals and defaults outside one formal’s exact frames', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      `function render(earliest: string, fallback: string, separate: string) {
+        function populate(list: string[], payload = fallback) { list.push(payload); }
+        const items: string[] = [];
+        const sibling: string[] = [];
+        const spread = ['spread payload'] as const;
+        populate(items, earliest);
+        populate(items, ...spread);
+        populate(items);
+        populate(items, 'first'); populate(items, 'second'); populate(items, 'third');
+        populate(items, 'fourth'); populate(items, 'fifth'); populate(items, 'last');
+        populate(sibling, separate);
+        read(items);
+      }`,
+    );
+    const values = helperOrigins(parsed.sourceFile.statements[0]);
+
+    expect(values).toStrictEqual(
+      expect.arrayContaining(['earliest', 'fallback', "'spread payload'", "'first'", "'last'"]),
+    );
+    expect(values).not.toContain('separate');
+  });
+});
+
+/** Values the final invocation in the fixture's function could read from its collection. */
+function helperOrigins(node: Node | undefined): readonly string[] {
+  assert(node !== undefined && isFunctionDeclaration(node));
+  const statement = node.body?.statements.at(-1);
+  assert(
+    statement !== undefined &&
+      isExpressionStatement(statement) &&
+      isCallExpression(statement.expression),
+  );
+  return untracedArguments(statement.expression, false).values.map(({ value }) => value.getText());
+}
