@@ -1,10 +1,11 @@
 import {
-  type ClassDeclaration,
+  type ClassLikeDeclaration,
   type Expression,
   isBlock,
   isClassDeclaration,
   isComputedPropertyName,
   isConstructorDeclaration,
+  isExpression,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
   isGetAccessorDeclaration,
@@ -12,11 +13,15 @@ import {
   isNewExpression,
   isPropertyAccessExpression,
   isTypeNode,
+  isVariableDeclaration,
+  isVariableDeclarationList,
+  isVariableStatement,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { useOf } from './code-globals.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import {
   framedConstructedData,
@@ -106,16 +111,43 @@ function quietTimestampGetter(member: Node): boolean {
 function closedLocalClasses(creation: Expression, chain: SubclassChain): boolean {
   const block = enclosingBlock(creation);
   if (!isBlock(block)) return false;
-  const classes: ClassDeclaration[] = [];
+  const classes = new Set<Node>();
   const allowed = new Set<Node>();
-  if (isNewExpression(creation)) allowed.add(unwrapped(creation.expression));
+  const constructed = isNewExpression(creation) ? unwrapped(creation.expression) : undefined;
+  if (constructed !== undefined) allowed.add(constructed);
   for (const declared of chain.classes) {
-    if (!isClassDeclaration(declared) || declared.parent !== block) return false;
-    classes.push(declared);
+    const binding = localClassBinding(declared, block, constructed);
+    if (binding === undefined) return false;
+    classes.add(declared);
+    classes.add(binding);
+    if (isVariableDeclaration(binding)) allowed.add(binding.name);
     if (declared.name !== undefined) allowed.add(declared.name);
     allowHeritage(declared, allowed);
   }
-  return unexposedClassReferences(creation, new Set<Node>(classes), allowed);
+  return unexposedClassReferences(creation, classes, allowed);
+}
+
+/** A block-local class stays closed when only its one construction or heritage reads it. */
+function localClassBinding(
+  declared: ClassLikeDeclaration,
+  block: Node,
+  constructed: Expression | undefined,
+): Node | undefined {
+  if (isClassDeclaration(declared)) return declared.parent === block ? declared : undefined;
+  if (declared === constructed) return declared;
+  const { at, parent } = useOf(declared);
+  if (
+    !isVariableDeclaration(parent) ||
+    !isExpression(at) ||
+    parent.initializer !== at ||
+    !isIdentifier(parent.name)
+  )
+    return undefined;
+  const list = parent.parent;
+  if (!isVariableDeclarationList(list) || !/^const\b/u.test(list.getText(declared.getSourceFile())))
+    return undefined;
+  const statement = list.parent;
+  return isVariableStatement(statement) && statement.parent === block ? parent : undefined;
 }
 
 /** Stop at the source file rather than following its deliberately absent parent. */
@@ -126,7 +158,7 @@ function enclosingBlock(node: Node): Node {
 }
 
 /** Only the original heritage references are allowed alongside the one construction. */
-function allowHeritage(declared: ClassDeclaration, allowed: Set<Node>): void {
+function allowHeritage(declared: ClassLikeDeclaration, allowed: Set<Node>): void {
   const clauses = declared.heritageClauses;
   if (clauses === undefined) return;
   for (const clause of clauses)
