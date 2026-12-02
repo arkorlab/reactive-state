@@ -1,8 +1,9 @@
-import { type CallExpression, type Expression } from 'typescript/ast';
+import { type CallExpression, type Expression, isIdentifier } from 'typescript/ast';
 
 import { boundCallOf, type BoundCall } from './bound-calls.ts';
 import { borrowedArgumentAt } from './cross-call-arguments.ts';
 import { borrowedCalleeOf, type BorrowedCall } from './cross-calls.ts';
+import { constFollowedValue } from './tuple-spreads.ts';
 
 /** An invoked bind wrapper retains its source callable and every possible bound receiver. */
 export function boundCallsOf(call: CallExpression): readonly BorrowedCall[] {
@@ -32,7 +33,9 @@ function firstBinding(expression: Expression): BoundCall | undefined {
   let selected: BoundCall | undefined;
   let source = expression;
   for (;;) {
-    const next = boundCallOf({ expression: source });
+    const followed = constFollowedValue(source);
+    // Keep the original direct lookup if the const chain stops at a mutable name.
+    const next = boundCallOf({ expression: isIdentifier(followed) ? source : followed });
     if (next === undefined) return selected;
     if (seen.has(next.binding)) return undefined;
     seen.add(next.binding);

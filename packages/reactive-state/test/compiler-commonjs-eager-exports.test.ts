@@ -46,4 +46,62 @@ describe('the initialization of CommonJS exports', () => {
       ),
     ).toStrictEqual(['first']);
   });
+
+  it.each([
+    {
+      source:
+        'function init() { exports.a = original; } init = () => { exports.b = replacement; }; init();',
+      values: ['replacement'],
+      what: 'uses an earlier direct replacement',
+    },
+    {
+      source:
+        'function init() { exports.a = original; } const run = init; init = () => { exports.b = replacement; }; run();',
+      values: ['original'],
+      what: 'preserves an earlier immutable capture',
+    },
+    {
+      source:
+        'function init() { exports.a = original; } init(); init = () => { exports.b = replacement; };',
+      values: ['original'],
+      what: 'preserves an earlier call',
+    },
+    {
+      source: 'function init() { exports.a = original; } init = load(); init();',
+      values: [],
+      what: 'leaves an opaque replacement unresolved',
+    },
+  ])('$what', ({ source, values }) => {
+    expect(publications(source)).toStrictEqual(values);
+  });
+
+  it.each([
+    {
+      body: 'const before = (exports.a = first), item = await ready(exports.b = input), after = (exports.c = later); exports.d = after;',
+      values: ['first', 'input'],
+      what: 'stops in an awaited initializer',
+    },
+    {
+      body: 'exports.a = first; await (exports.b = input, await ready(), exports.c = later); exports.d = after;',
+      values: ['first', 'input'],
+      what: 'stops at an inner await in a sequence',
+    },
+    {
+      body: 'const value = await (flag ? await ready(exports.a = x) : ready(exports.a = y)); exports.b = later;',
+      values: ['x', 'y'],
+      what: 'keeps possible operand work before a definite await',
+    },
+    {
+      body: 'for await (const item of (exports.a = input, [])) { exports.b = later; } exports.c = after;',
+      values: ['input'],
+      what: 'stops before the first pass of for await',
+    },
+    {
+      body: 'for (const item of values) { exports.a = input; } exports.b = next;',
+      values: ['input', 'next'],
+      what: 'keeps publications from an ordinary for-of loop',
+    },
+  ])('$what', ({ body, values }) => {
+    expect(publications(`async function init() { ${body} } init();`)).toStrictEqual(values);
+  });
 });

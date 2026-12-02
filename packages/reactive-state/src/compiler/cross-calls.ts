@@ -23,7 +23,8 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedArgumentAt, type SelectedArgument } from './cross-call-arguments.ts';
-import { declarationOf } from './framed.ts';
+import { executionOwner } from './framed-array-mutations.ts';
+import { declarationOf } from './framed-declarations.ts';
 import { readsBinding } from './scope.ts';
 import type { Keys } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
@@ -150,7 +151,8 @@ function callerAssigned(name: Identifier, method: string, call: CallExpression):
     !isExpressionStatement(statement) ||
     statement.expression !== assignment ||
     !isSourceFile(statement.parent) ||
-    (statement.getSourceFile() === call.getSourceFile() && statement.end > call.pos)
+    statement.parent !== executionOwner(call) ||
+    statement.end > call.pos
   ) {
     return undefined;
   }
