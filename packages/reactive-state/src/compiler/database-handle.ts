@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import {
+  type BindingElement,
   type ElementAccessExpression,
   type ExportSpecifier,
   type Expression,
@@ -21,6 +22,7 @@ import {
   isNamespaceExport,
   isNamespaceImport,
   isNoSubstitutionTemplateLiteral,
+  isObjectBindingPattern,
   isPropertyAccessExpression,
   isStringLiteral,
   isVariableStatement,
@@ -254,19 +256,41 @@ function isTableOf(value: Expression, handles: ReadonlySet<string>): boolean {
  * the handle by (`handles`): each `const` of a member of it by its name, `todos` of `const todos =
  * db.todos`, which no write assigns anew.
  */
-function heldTables(sourceFile: SourceFile, handles: ReadonlySet<string>): ReadonlySet<string> {
+function heldTables(sourceFile: SourceFile, handles: ReadonlySet<string>): Set<string> {
   const constants = sourceFile.statements.flatMap((statement) => {
     return isVariableStatement(statement) && isConstant(statement, sourceFile)
       ? statement.declarationList.declarations
       : [];
   });
-  return new Set(
-    constants.flatMap(({ initializer, name }) => {
-      return initializer !== undefined && isIdentifier(name) && isTableOf(initializer, handles)
-        ? [name.text]
-        : [];
-    }),
-  );
+  const tables = new Set<string>();
+  for (const { initializer, name } of constants) {
+    if (initializer === undefined) continue;
+    const held = unwrapped(initializer);
+    if (isIdentifier(name) && isTableOf(held, handles)) {
+      tables.add(name.text);
+    } else if (isObjectBindingPattern(name) && isIdentifier(held) && handles.has(held.text)) {
+      for (const element of name.elements) {
+        const table = destructuredTable(element);
+        if (table !== undefined) tables.add(table);
+      }
+    }
+  }
+  return tables;
+}
+
+/** A single named table taken from the handle, including a renamed binding. */
+function destructuredTable(element: BindingElement): string | undefined {
+  const { name, propertyName } = element;
+  if (
+    name === undefined ||
+    element.dotDotDotToken !== undefined ||
+    element.initializer !== undefined ||
+    !isIdentifier(name)
+  )
+    return undefined;
+  return propertyName === undefined || isIdentifier(propertyName) || isStringLiteral(propertyName)
+    ? name.text
+    : undefined;
 }
 
 /** What `tableNames` reads a file and the modules it imports by. */
@@ -280,6 +304,7 @@ export interface TableReading {
 /** Whether `sourceFile` exports one of the tables its top level holds (`heldTables`) as `exported`. */
 function exportsTable(sourceFile: SourceFile, exported: string, reading: TableReading): boolean {
   const tables = heldTables(sourceFile, reading.handlesOf(sourceFile));
+  addConstants(sourceFile, tables);
   return sourceFile.statements.some((statement) =>
     ownName(statement, exported).some((local) => tables.has(local)),
   );
@@ -336,12 +361,13 @@ function importedTables(
  * todos = db.todos` there — but none of a namespace, nor of a module that exports one again.
  */
 export function tableNames(sourceFile: SourceFile, reading: TableReading): ReadonlySet<string> {
-  const names = new Set(heldTables(sourceFile, reading.handlesOf(sourceFile)));
+  const names = heldTables(sourceFile, reading.handlesOf(sourceFile));
   for (const statement of sourceFile.statements) {
     for (const each of importedTables(statement, sourceFile.fileName, reading)) {
       names.add(each);
     }
   }
+  addConstants(sourceFile, names);
   return names;
 }
 

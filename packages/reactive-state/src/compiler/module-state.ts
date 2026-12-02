@@ -2,6 +2,9 @@ import path from 'node:path';
 
 import {
   type BinaryExpression,
+  type BindingName,
+  isArrayLiteralExpression,
+  isObjectLiteralExpression,
   type ClassElement,
   type Expression,
   isBinaryExpression,
@@ -28,6 +31,7 @@ import {
 
 import { globalOf, unwrapped } from './bounded.ts';
 import { isMember } from './database-handle.ts';
+import { bindingProjection, selected } from './input-selections.ts';
 import { bindingIdentifiers, hoistedIn } from './scope.ts';
 import { isConstant } from './statements.ts';
 
@@ -217,6 +221,23 @@ function isSettledBinary(node: BinaryExpression): boolean {
   return !RIGHT_OPERAND.has(operator) || isSettled(node.right);
 }
 
+/** Whether a binding takes a known primitive or function from fresh literal containers. */
+function settledSelection(binding: BindingName, name: string, initial: Expression): boolean {
+  const projection = bindingProjection(binding, name, []);
+  if (projection === undefined || projection.fresh) return false;
+  let value = initial;
+  for (const step of projection.steps) {
+    const container = unwrapped(value);
+    if (!isObjectLiteralExpression(container) && !isArrayLiteralExpression(container)) return false;
+    // A default may supply mutable state, and a missing field may be inherited.
+    const member = selected(container, step.key);
+    if (member.unknown || member.value === undefined || step.key === '__proto__') return false;
+    if (step.fallback !== undefined && !isSettled(step.fallback)) return false;
+    value = member.value;
+  }
+  return isSettled(value);
+}
+
 /**
  * The first name of `statement`'s that holds state, but the database's and, of its own module, its
  * schema's and its seed's (`exempts`).
@@ -235,11 +256,17 @@ function variableState(
       (isSettled(initializer) ||
         readsDatabase(initializer, reading.handles) ||
         isBuilt(name.text, initializer, reading));
-    const held = settled
-      ? undefined
-      : bindingIdentifiers(name).find((each) => !exempts(reading, each.text));
-    if (held !== undefined) {
-      return held.text;
+    if (settled) continue;
+    for (const each of bindingIdentifiers(name)) {
+      if (exempts(reading, each.text)) continue;
+      if (
+        constant &&
+        initializer !== undefined &&
+        !isIdentifier(name) &&
+        settledSelection(name, each.text, initializer)
+      )
+        continue;
+      return each.text;
     }
   }
   return undefined;
