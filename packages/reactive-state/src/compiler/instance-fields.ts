@@ -14,12 +14,14 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isComputedPropertyName,
   isConstructorDeclaration,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
   isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
+  isHeritageClause,
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
@@ -42,8 +44,8 @@ import { frameMemberName } from './framed-bindings.ts';
 import { unselectedBranch } from './framed-branches.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { ANY_FIELD, type MemberSource, patternMemberWrites } from './framed-pattern-members.ts';
-import { selectedValues } from './framed-selected-sources.ts';
+import { patternMemberWrites } from './framed-pattern-members.ts';
+import { patternSourceValues } from './framed-selected-sources.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
 import { metadataArguments } from './input-bindings.ts';
@@ -130,7 +132,7 @@ export function constructiblesOf(value: Node): readonly Constructible[] {
 }
 
 /** Whether `declared` is a class. */
-function isClassLike(declared: Constructible): declared is ClassLikeDeclaration {
+function isClassLike(declared: Node): declared is ClassLikeDeclaration {
   return isClassDeclaration(declared) || isClassExpression(declared);
 }
 
@@ -306,8 +308,12 @@ function calledFieldWrites(call: CallExpression): readonly InstanceField[] {
   const mutation = mutatorCallInputs(call);
   if (mutation === undefined) return [];
   const receiver = thisFields(mutation.receiver);
-  if (receiver === undefined) return [];
-  const keys = [...receiver, undefined];
+  if (
+    receiver === undefined &&
+    (mutation.copiesMembers === true || !readsOwnReceiver(mutation.receiver))
+  )
+    return [];
+  const keys = [...(receiver ?? []), undefined];
   return mutation.values.map((value) => ({ keys, value }));
 }
 
@@ -326,20 +332,9 @@ function patternFields(node: Node): readonly InstanceField[] {
     .flatMap(({ member, values }) => {
       const keys = thisFields(member);
       if (keys === undefined) return [];
-      const sources = new Set(values.flatMap((source) => fieldSourceValues(source, node)));
+      const sources = new Set(values.flatMap((source) => patternSourceValues(source, node)));
       return [...sources].map((value) => ({ keys, value }));
     });
-}
-
-/** A literal rest copy retains only its selected own values or its array suffix. */
-function fieldSourceValues(source: MemberSource, at: Node): readonly Expression[] {
-  const { value, keys, without, list } = source;
-  const literal = unwrapped(value);
-  if (list === true && keys.length === 1 && isArrayLiteralExpression(literal))
-    return selectedValues(literal, keys, at, {}).map((entry) => entry.value);
-  if (without !== undefined && keys.length === 0 && isObjectLiteralExpression(literal))
-    return selectedValues(literal, [ANY_FIELD], at, { without }).map((entry) => entry.value);
-  return [value];
 }
 
 /** The expressions supplying sources to `Object.assign(this, …)`, including spread inputs. */
@@ -391,9 +386,28 @@ function readsOwnReceiver(expression: Expression): boolean {
   return origin?.kind === SyntaxKind.ThisKeyword && receiverScope(origin) === receiverScope(value);
 }
 
+/** A computed name and a class's base expression use their definition's enclosing receiver. */
+function definitionOwner(node: Node): Node | undefined {
+  if (
+    isHeritageClause(node) &&
+    node.token === SyntaxKind.ExtendsKeyword &&
+    isClassLike(node.parent)
+  )
+    return node.parent;
+  if (!isComputedPropertyName(node)) return undefined;
+  const member = node.parent;
+  if (isClassLike(member.parent)) return member.parent;
+  return definedExpressions(member).includes(node.expression) ? member : undefined;
+}
+
 function receiverScope(node: Node): Node {
   let scope = node.parent;
-  while (!isSourceFile(scope) && !ownsThis(scope)) scope = scope.parent;
+  while (!isSourceFile(scope)) {
+    const definition = definitionOwner(scope);
+    if (definition !== undefined) scope = definition.parent;
+    else if (ownsThis(scope)) return scope;
+    else scope = scope.parent;
+  }
   return scope;
 }
 

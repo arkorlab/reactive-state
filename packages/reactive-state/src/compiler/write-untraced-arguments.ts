@@ -3,11 +3,14 @@ import {
   type CallExpression,
   type Expression,
   type Identifier,
+  isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
   isElementAccessExpression,
+  isForOfStatement,
   isIdentifier,
   isNewExpression,
+  isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
   isTypeNode,
@@ -20,6 +23,9 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { containedFunctionSources } from './cross-functions.ts';
+import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
+import { patternMemberWrites } from './framed-pattern-members.ts';
+import { patternSourceValues } from './framed-selected-sources.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { handedValues } from './generator-yields.ts';
 import { answersOf } from './kept-code.ts';
@@ -182,14 +188,31 @@ function indexAlias(declaration: VariableDeclaration, aliases: Map<Node, Node[]>
   }
 }
 
-/** The receiver and right-hand value of a member write. */
-function memberWriteInputs(node: Node): CollectionWrite | undefined {
-  if (!isBinaryExpression(node) || !MEMBER_WRITE_OPERATORS.has(node.operatorToken.kind))
-    return undefined;
+/** The receivers and possible inputs of collection mutators and member writes. */
+function collectionWriteInputs(node: Node): readonly CollectionWrite[] {
+  if (isCallExpression(node)) {
+    const mutation = mutatorCallInputs(node);
+    return mutation === undefined ? [] : [mutation];
+  }
+  if (isForOfStatement(node)) return patternWriteInputs(node);
+  if (!isBinaryExpression(node) || !MEMBER_WRITE_OPERATORS.has(node.operatorToken.kind)) return [];
   const left = unwrapped(node.left);
+  if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left))
+    return patternWriteInputs(node);
+  if (assignmentPatternDefault(node)) return [];
   return isPropertyAccessExpression(left) || isElementAccessExpression(left)
-    ? { receiver: left.expression, values: [node.right] }
-    : undefined;
+    ? [{ receiver: left.expression, values: [node.right] }]
+    : [];
+}
+
+/** Each pattern write follows the source selected for its member, retaining opaque sources whole. */
+function patternWriteInputs(node: Node): readonly CollectionWrite[] {
+  return patternMemberWrites(node).map(({ member, values }) => {
+    return {
+      receiver: member.expression,
+      values: values.flatMap((source) => patternSourceValues(source, node)),
+    };
+  });
 }
 
 /** Each scope's alias links and direct writes are read once, independent of the starting binding. */
@@ -204,13 +227,9 @@ function mutationIndex(scope: Node): MutationIndex {
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (isTypeNode(each)) continue;
     if (isVariableDeclaration(each)) indexAlias(each, aliases);
-    const call = isCallExpression(each) ? each : undefined;
-    const direct = call === undefined ? memberWriteInputs(each) : mutatorCallInputs(call);
-    if (call !== undefined) indexHelpers(call, helpers);
-    if (direct !== undefined && direct.values.length > 0) {
-      indexWrite(direct, order, writes);
-      order += 1;
-    }
+    if (isCallExpression(each)) indexHelpers(each, helpers);
+    for (const write of collectionWriteInputs(each)) indexWrite(write, order, writes);
+    order += 1;
     each.forEachChild((child) => {
       pending.push(child);
     });
@@ -226,6 +245,7 @@ function indexWrite(
   order: number,
   writes: Map<Node, IndexedWrite[]>,
 ): void {
+  if (direct.values.length === 0) return;
   const entry = { order, values: direct.values };
   const bindings = new Set(bindingReads(direct.receiver));
   for (const binding of bindings) {

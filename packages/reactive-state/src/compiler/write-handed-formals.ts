@@ -541,10 +541,8 @@ function madeByBind(callee: Expression): Expression {
 
 /** A bind consumes one receiver even when a spread also supplies the first bound arguments. */
 function boundActuals(made: CallExpression, own: readonly Expression[]): readonly Actual[] {
-  const { given } = borrowedActuals(made);
-  return given.some((each) => isSpreadElement(each))
-    ? listed([...given, ...own])
-    : [...positional(given), ...positional(own, given.length)];
+  const { given, reserved } = borrowedActuals(made);
+  return positional([...given, ...own], -reserved);
 }
 
 /**

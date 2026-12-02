@@ -37,7 +37,7 @@ import { frameBindingOf } from './framed-bindings.ts';
 import { callbackTakesList } from './framed-callback-lists.ts';
 import { type HeldWrite, heldMemberWrites, heldValue } from './framed-held-member-writes.ts';
 import { alternativesOf, returnedValues } from './framed-mutator-getters.ts';
-import { ANY_FIELD, fromKey, suffixStart } from './framed-pattern-members.ts';
+import { ANY_FIELD, fromKey, type MemberSource, suffixStart } from './framed-pattern-members.ts';
 import { isWrittenMember } from './framed-written-members.ts';
 import { outermost } from './framed-written-targets.ts';
 
@@ -108,6 +108,17 @@ export function selectedValues(
     following: new Set(),
     without: rest?.without ?? [],
   });
+}
+
+/** A literal rest copy retains only its selected own values or its array suffix. */
+export function patternSourceValues(source: MemberSource, at: Node): readonly Expression[] {
+  const { value, keys, without, list } = source;
+  const literal = unwrapped(value);
+  if (list === true && keys.length === 1 && isArrayLiteralExpression(literal))
+    return selectedValues(literal, keys, at, {}).map((entry) => entry.value);
+  if (without !== undefined && keys.length === 0 && isObjectLiteralExpression(literal))
+    return selectedValues(literal, [ANY_FIELD], at, { without }).map((entry) => entry.value);
+  return [value];
 }
 
 function select(

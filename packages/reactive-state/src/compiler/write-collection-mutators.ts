@@ -50,6 +50,7 @@ interface CollectionCall {
   readonly receiver: Expression;
   readonly values: readonly Expression[];
   readonly returnsReceiver: boolean;
+  readonly copiesMembers?: true;
 }
 
 interface BorrowedArguments {
@@ -128,7 +129,7 @@ function copiedCollectionInputs(
     (globalPathOf(callee)?.join('.') === 'Object.assign' ? call.arguments : []);
   const [receiver, ...sources] = given;
   if (receiver === undefined || isSpreadElement(receiver)) return undefined;
-  return { receiver, values: argumentValues(sources), returnsReceiver: true };
+  return { receiver, values: argumentValues(sources), returnsReceiver: true, copiesMembers: true };
 }
 
 /** The receiver and the arguments of a mutating collection call. */

@@ -209,8 +209,8 @@ function onTo(sources: readonly Source[]): Step {
 }
 
 /** What `each`, a value a call is handed or an array holds, holds: what it spreads, of a spread. */
-function elementSource(each: Expression): Source {
-  return { node: isSpreadElement(each) ? each.expression : each, deep: true };
+function elementSource(each: Expression, deep = true): Source {
+  return { node: isSpreadElement(each) ? each.expression : each, deep };
 }
 
 /** What `at`, a value a function answers or what a constructed field holds, is or holds next. */
@@ -263,10 +263,15 @@ function namedStep(at: Identifier, deep: boolean, field: Node | undefined, trace
   // `arguments` holds what a call hands the function.
   if (declaration === undefined) return at.text === 'arguments' ? FORMAL : NONE;
   if (isParameterDeclaration(declaration)) {
-    if (declaration.parent !== field) return scopedStep(declaration.parent, field, trace.answer);
-    readParameterDefaults(declaration, at, trace);
-    const sources = assignedTo(declaration, at).map(({ value }) => elementSource(value));
-    return withMemberSources(at, deep, sources);
+    const reached = scopedStep(declaration.parent, field, trace.answer).reached;
+    if (reached === 'formal') return FORMAL;
+    const constructorField = declaration.parent === field;
+    if (constructorField) readParameterDefaults(declaration, at, trace);
+    const part = deep || constructorField || !isIdentifier(declaration.name);
+    const sources = assignedTo(declaration, at).map(({ value, keys }) =>
+      elementSource(value, part || keys.length > 0),
+    );
+    return withMemberSources(at, deep, sources, reached);
   }
   return isVariableDeclaration(declaration) ? variableStep(declaration, at, deep) : NONE;
 }
@@ -319,11 +324,16 @@ function variableStep(declaration: VariableDeclaration, at: Identifier, deep: bo
 }
 
 /** A deep read may reach any member, including one written through a descendant path. */
-function withMemberSources(at: Identifier, deep: boolean, sources: Source[]): Step {
+function withMemberSources(
+  at: Identifier,
+  deep: boolean,
+  sources: Source[],
+  reached: Reached = 'none',
+): Step {
   if (deep) {
     for (const given of membersGiven(at)) sources.push({ node: given.value, deep: true });
   }
-  return onTo(sources);
+  return { sources, reached };
 }
 
 /** The operands an expression of `at`'s operator may be: either of `||`, `&&`, `??`; the right of `=` and `,`. */

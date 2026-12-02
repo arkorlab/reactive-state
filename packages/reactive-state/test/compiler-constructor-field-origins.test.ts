@@ -121,6 +121,19 @@ describe('a constructor’s assigned fields', () => {
       fields: [['label', 'original']],
     },
     {
+      statement:
+        'const self = this; class Nested { [(self.label = original, "key")]() { self.label = deferred; } }',
+      fields: [['label', 'original']],
+    },
+    {
+      statement:
+        'const self = this; class Nested extends (self.label = original, Base) { [(self.title = title, "field")] = (self.label = deferred); }',
+      fields: [
+        ['label', 'original'],
+        ['title', 'title'],
+      ],
+    },
+    {
       statement: 'const self = this; self.label = original',
       fields: [['label', 'original']],
     },
@@ -637,5 +650,49 @@ describe('values stored by collection mutators on instance fields', () => {
     const inserted = instanceFields(node)?.filter(({ keys }) => keys.length > 1);
 
     expect(inserted?.map(({ keys, value }) => [keys, value.getText()])).toStrictEqual(fields);
+  });
+});
+
+describe('values stored directly on a collection instance', () => {
+  it.each([
+    {
+      statement: 'this.push(original)',
+      inserted: ['original'],
+    },
+    {
+      statement: 'const list = this; (() => list.unshift(original))()',
+      inserted: ['original'],
+    },
+    {
+      statement: 'const list = this; Array.prototype.splice.call(list, 0, separate, original)',
+      inserted: ['original'],
+    },
+    {
+      statement: 'const nearby = []; nearby.push(separate); this.includes(separate)',
+      inserted: [],
+    },
+    {
+      statement: 'let list = this; list = []; list.push(separate)',
+      inserted: [],
+    },
+    {
+      statement: 'Object.assign(this, ...copies)',
+      inserted: [],
+    },
+  ])('reads whole receiver insertions for $statement', ({ statement, inserted }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'collection-instance.ts',
+      `class Items extends Array {
+        constructor(original, separate, copies) { super(); ${statement}; }
+      }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ keys, value }) => [keys, value.getText()])).toStrictEqual(
+      inserted.map((value) => [[undefined], value]),
+    );
   });
 });

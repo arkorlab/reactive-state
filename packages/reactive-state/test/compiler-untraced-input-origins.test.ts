@@ -192,6 +192,37 @@ describe('formals of followed calls', () => {
 
 describe('inputs of calls with untraced answers', () => {
   it.each([
+    { operation: '[items[0]] = [original]', wanted: 'original' },
+    {
+      operation: '({ label: items[0], other: ignored } = { label: original, other: separate })',
+      wanted: 'original',
+    },
+    { operation: '[items[0] = original] = [123]', wanted: '123', excluded: 'original' },
+    { operation: 'for ([items[0] = original] of [[]]) {}', wanted: 'original' },
+    { operation: '[, ...items[0]] = [separate, original]', wanted: 'original' },
+    { operation: '[items[0]] = source', wanted: 'source' },
+  ])('keeps the source selected by $operation', ({ operation, wanted, excluded = 'separate' }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      `const items = []; const sibling = []; [sibling[0]] = [separate]; ${operation}; show(items);`,
+    );
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(
+      statement !== undefined &&
+        isExpressionStatement(statement) &&
+        isCallExpression(statement.expression),
+    );
+    const values = untracedArguments(statement.expression, false).values.map(({ value }) =>
+      value.getText(),
+    );
+
+    expect(values).toContain(wanted);
+    expect(values).not.toContain(excluded);
+  });
+
+  it.each([
     { operation: 'Object.assign(items, { 0: published })', copied: true },
     { operation: '(noop(), Object.assign)(items, { 0: published })', copied: true },
     {
