@@ -59,7 +59,11 @@ interface ClassEntries {
 export function memberEntries(
   declared: ClassLikeDeclaration,
   methods: Map<string, Node | readonly Node[]>,
-  phase: { readonly statics: boolean; readonly fields: boolean },
+  phase: {
+    readonly statics: boolean;
+    readonly fields: boolean;
+    readonly before?: ClassElement | undefined;
+  },
 ): void {
   const prior = methodUncertaintyOf(methods);
   const entries: ClassEntries = {
@@ -71,6 +75,7 @@ export function memberEntries(
     unreadGetter: false,
   };
   for (const member of declared.members) {
+    if (member === phase.before) break;
     if (!inPhase(member, phase)) continue;
     const key = keyOf(member.name);
     if (key === undefined) {

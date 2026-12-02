@@ -12,6 +12,7 @@ import {
   isElementAccessExpression,
   isForInStatement,
   isForOfStatement,
+  isFunctionDeclaration,
   isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
@@ -257,14 +258,14 @@ function thisOwner(at: Node): Node | undefined {
   return undefined;
 }
 
-/** What a name is or holds next: a formal's, `arguments`', or the values a variable may hold. */
+/** What a name may be or hold, including the members assigned on a declared function. */
 function namedStep(at: Identifier, deep: boolean, field: Node | undefined, trace: Trace): Step {
-  const declaration = frameDeclarationOf(at);
+  const binding = frameDeclarationOf(at);
   // `arguments` holds what a call hands the function.
-  if (declaration === undefined) return at.text === 'arguments' ? FORMAL : NONE;
-  if (isParameterDeclaration(declaration))
-    return parameterStep(declaration, at, { deep, field }, trace);
-  return isVariableDeclaration(declaration) ? variableStep(declaration, at, deep) : NONE;
+  if (binding === undefined) return at.text === 'arguments' ? FORMAL : NONE;
+  if (isParameterDeclaration(binding)) return parameterStep(binding, at, { deep, field }, trace);
+  if (isVariableDeclaration(binding)) return variableStep(binding, at, deep);
+  return deep && isFunctionDeclaration(binding) ? withMemberSources(at, deep, []) : NONE;
 }
 
 function parameterStep(

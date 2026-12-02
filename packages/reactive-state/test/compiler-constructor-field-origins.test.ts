@@ -31,6 +31,71 @@ describe('a class’s known member keys', () => {
 });
 
 describe('a constructor’s assigned fields', () => {
+  it('records writes done by a helper called from an instance initializer', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'class.ts',
+      `class Shape {
+        ready = (this.initialize(), true);
+        initialize() { this.item = original; }
+        constructor() { this.last = 'body'; }
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(
+      instanceFields(node)?.map(({ keys, value }) => [keys[0], value.getText()]),
+    ).toStrictEqual([
+      ['item', 'original'],
+      ['ready', '(this.initialize(), true)'],
+      ['last', "'body'"],
+    ]);
+  });
+
+  it.each([
+    { body: 'if (flag) { await 0; this.item = original; }', values: [] },
+    {
+      body: 'if (flag) { this.item = before; await 0; this.item = late; } this.tail = possible;',
+      values: ['before', 'possible'],
+    },
+    {
+      body: 'if (flag) { await 0; } else { await 1; } this.item = late;',
+      values: [],
+    },
+    {
+      body: 'if (false) { await 0; } this.item = original;',
+      values: ['original'],
+    },
+    {
+      body: 'if (flag) { return; } else { await 0; } this.item = late;',
+      values: [],
+    },
+    {
+      body: 'if (await (this.condition = evaluated, 0)) this.item = later; this.tail = later;',
+      values: ['evaluated'],
+    },
+    {
+      body: '{ this.item = before; await 0; this.item = later; } this.tail = later;',
+      values: ['before'],
+    },
+  ])('reads the synchronous branches in $body', ({ body, values }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'class.ts',
+      `class Shape {
+        constructor() { this.initialize(); }
+        async initialize() { ${body} }
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual(values);
+  });
+
   it('keeps the synchronous writes in an async constructor helper', () => {
     using api = openTypeScript();
     using parsed = parseModule(

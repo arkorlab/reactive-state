@@ -40,6 +40,30 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { ready = (this.initialize(), true); initialize() { this.item = original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { initialize = () => { this.item = original; }; ready = (this.initialize(), true); } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { ready = (this.initialize(), true); initialize() { this.item = original; } initialize = () => {}; } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { initialize() { this.item = original; } initialize = () => {}; ready = (this.initialize(), true); } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { this.run(); } async run() { if (flag) { await 0; this.item = original; } } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { this.run(); } async run() { if (flag) { await 0; } this.item = original; } } return new Box().item;',
+      expected: true,
+    },
+    {
       body: 'class Box { constructor() { this.run(); } async run() { this.item = original; } } return new Box().item;',
       expected: true,
     },
@@ -566,6 +590,22 @@ describe('origins retained through multiple call contexts', () => {
     },
     {
       body: 'function Box() { return { label: "local" }; } const box = new Box(); return flag ? box : box.label;',
+      expected: false,
+    },
+    {
+      body: 'function handler() {} handler.item = original; return handler.item;',
+      expected: true,
+    },
+    {
+      body: 'function handler() {} const alias = handler; alias.item = original; return handler.item;',
+      expected: true,
+    },
+    {
+      body: 'function handler() {} handler.item = original; return handler;',
+      expected: false,
+    },
+    {
+      body: 'function handler() {} function setup() { function handler() {} handler.item = original; } setup(); return handler.item;',
       expected: false,
     },
     {
@@ -1154,6 +1194,117 @@ describe('captured collections detached from their instance fields', () => {
       api,
       'instance-aliases.ts',
       `function read(original: string, flag: boolean) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('constructor-installed values from inherited helpers', () => {
+  it.each([
+    {
+      what: 'a source base prototype method',
+      body: `class Parent { initialize() { this.item = original; } }
+             class Child extends Parent { constructor() { super(); this.initialize(); } }`,
+      expected: true,
+    },
+    {
+      what: 'a derived prototype override',
+      body: `class Parent { initialize() { this.item = original; } }
+             class Child extends Parent {
+               constructor() { super(); this.initialize(); }
+               initialize() {}
+             }`,
+      expected: false,
+    },
+    {
+      what: 'a base callable field shadowing a derived prototype method',
+      body: `class Parent { initialize = () => { this.item = original; }; }
+             class Child extends Parent {
+               constructor() { super(); this.initialize(); }
+               initialize() {}
+             }`,
+      expected: true,
+    },
+    {
+      what: 'a quiet base field shadowing a derived prototype method',
+      body: `class Parent { initialize = () => {}; }
+             class Child extends Parent {
+               constructor() { super(); this.initialize(); }
+               initialize() { this.item = original; }
+             }`,
+      expected: false,
+    },
+    {
+      what: 'a derived field shadowing an inherited implementation',
+      body: `class Parent { initialize() { this.item = original; } }
+             class Child extends Parent {
+               initialize = () => {};
+               constructor() { super(); this.initialize(); }
+             }`,
+      expected: false,
+    },
+    {
+      what: 'an inherited helper calling back into the actual receiver',
+      body: `class Parent { initialize() { this.store(); } store() {} }
+             class Child extends Parent {
+               constructor() { super(); this.initialize(); }
+               store() { this.item = original; }
+             }`,
+      expected: true,
+    },
+    {
+      what: 'multiple source heritage alternatives',
+      body: `class First { initialize() { this.item = original; } }
+             class Second { initialize() {} }
+             const Parent = flag ? First : Second;
+             class Child extends Parent { constructor() { super(); this.initialize(); } }`,
+      expected: true,
+    },
+    {
+      what: 'a known source alternative beside an opaque base',
+      body: `class Known { initialize() { this.item = original; } }
+             const Parent = flag ? Known : loadParent();
+             class Child extends Parent { constructor() { super(); this.initialize(); } }`,
+      expected: true,
+    },
+    {
+      what: 'a write shadowed only along its own heritage alternative',
+      body: `class First { initialize() { this.item = original; } }
+             class Shadowed extends First { initialize = () => {}; }
+             class Other { initialize() {} }
+             const Parent = flag ? Shadowed : Other;
+             class Child extends Parent { constructor() { super(); this.initialize(); } }`,
+      expected: false,
+    },
+    {
+      what: 'an opaque field shadowing a source base implementation',
+      body: `class Parent { initialize() { this.item = original; } }
+             class Child extends Parent {
+               initialize = loadInitializer();
+               constructor() { super(); this.initialize(); }
+             }`,
+      expected: false,
+    },
+    {
+      what: 'an inherited field available before a later derived field initializes',
+      body: `class Parent { initialize = () => { this.item = original; }; }
+             class Child extends Parent {
+               ready = (this.initialize(), true);
+               initialize = () => {};
+             }`,
+      expected: true,
+    },
+  ])('traces $what', ({ body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'inherited-helpers.ts',
+      `function read(original: unknown, flag: boolean) { ${body} return new Child().item; }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));

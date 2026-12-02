@@ -7,22 +7,30 @@ import {
   type FunctionExpression,
   type Identifier,
   isArrowFunction,
+  isClassDeclaration,
+  isClassExpression,
   isElementAccessExpression,
+  isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isFunctionExpression,
+  isGetAccessorDeclaration,
   isIdentifier,
   isMethodDeclaration,
   isParameterDeclaration,
   isPropertyAccessExpression,
+  isPropertyDeclaration,
+  isSetAccessorDeclaration,
   type MethodDeclaration,
   type Node,
   type ParameterDeclaration,
+  type PropertyDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
-import { memberEntries } from './class-member-entries.ts';
+import { candidatesOf } from './class-candidates.ts';
+import { keyOf, memberEntries } from './class-member-entries.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { immediateBody } from './immediate-body.ts';
@@ -70,24 +78,158 @@ function helperRoots(fn: Helper, body: Node): readonly Node[] {
   return roots;
 }
 
-const METHODS = new WeakMap<ClassLikeDeclaration, ReadonlyMap<string, Node | readonly Node[]>>();
+type Bodies = readonly Node[];
+type Entries = ReadonlyMap<string, Bodies>;
+
+const OWN_FIELDS = new WeakMap<Node, Entries>();
+const OWN_METHODS = new WeakMap<Node, Entries>();
+const HELPER_METHODS = new WeakMap<Node, Map<string, Bodies>>();
+const SELECTORS = new WeakMap<ClassLikeDeclaration, readonly string[]>();
+
+function selectorNames(declared: ClassLikeDeclaration): readonly string[] {
+  const known = SELECTORS.get(declared);
+  if (known !== undefined) return known;
+  const found = new Set<string>();
+  for (const member of declared.members) {
+    if (
+      isMethodDeclaration(member) ||
+      isPropertyDeclaration(member) ||
+      isGetAccessorDeclaration(member) ||
+      isSetAccessorDeclaration(member)
+    ) {
+      const key = keyOf(member.name);
+      if (key !== undefined) found.add(key);
+    }
+  }
+  const keys = [...found];
+  SELECTORS.set(declared, keys);
+  return keys;
+}
+
+/**
+ * A sentinel means this phase can leave a lower-priority entry visible. An overwritten sentinel
+ * with no body is a real shadow, including an unread field initializer or accessor.
+ */
+function ownEntries(
+  declared: ClassLikeDeclaration,
+  fields: boolean,
+  before?: PropertyDeclaration,
+): Entries {
+  const entries = fields ? OWN_FIELDS : OWN_METHODS;
+  const scope = before ?? declared;
+  const cached = entries.get(scope);
+  if (cached !== undefined) return cached;
+  const keys = selectorNames(declared);
+  const methods = new Map<string, Node | Bodies>();
+  for (const key of keys) methods.set(key, declared);
+  memberEntries(declared, methods, { statics: false, fields, before });
+  const found = new Map<string, Bodies>();
+  for (const key of keys) {
+    const selected = methods.get(key);
+    if (selected !== declared) found.set(key, entryBodies(selected));
+  }
+  entries.set(scope, found);
+  return found;
+}
+
+function entryBodies(selected: Node | Bodies | undefined): Bodies {
+  if (selected === undefined) return [];
+  return 'kind' in selected ? [selected] : selected;
+}
+
+interface HelperBases {
+  readonly classes: readonly ClassLikeDeclaration[];
+  readonly other: boolean;
+}
+
+const HELPER_BASES = new WeakMap<ClassLikeDeclaration, HelperBases>();
+
+/** Every source base of this class, with any unread ancestry left possible. */
+function helperBases(declared: ClassLikeDeclaration): HelperBases {
+  const known = HELPER_BASES.get(declared);
+  if (known !== undefined) return known;
+  const clause = declared.heritageClauses?.find(({ token }) => token === SyntaxKind.ExtendsKeyword);
+  const [base] = clause?.types ?? [];
+  const candidates =
+    base !== undefined && isExpressionWithTypeArguments(base)
+      ? candidatesOf(base.expression)
+      : undefined;
+  const classes =
+    candidates?.values.filter((value) => isClassDeclaration(value) || isClassExpression(value)) ??
+    [];
+  const other =
+    base !== undefined &&
+    (candidates === undefined ||
+      candidates.unresolved ||
+      classes.length !== candidates.values.length);
+  const result = { classes, other };
+  HELPER_BASES.set(declared, result);
+  return result;
+}
+
+interface Selection {
+  readonly declared: ClassLikeDeclaration;
+  readonly prototype: Bodies | undefined;
+}
+
+/** Carry the nearest written prototype while checking which base can install an own field. */
+function inheritedPrototypes(
+  { declared, prototype }: Selection,
+  key: string,
+  found: Set<Node>,
+): readonly Selection[] {
+  const nearest = prototype ?? ownEntries(declared, false).get(key);
+  const { classes, other } = helperBases(declared);
+  if (nearest !== undefined && (other || classes.length === 0)) {
+    for (const fn of nearest) found.add(fn);
+  }
+  return classes.map((each) => ({ declared: each, prototype: nearest }));
+}
+
+/** Installed fields shadow the whole prototype chain, including the derived prototype. */
+function inheritedBodies(
+  root: ClassLikeDeclaration,
+  key: string,
+  before?: PropertyDeclaration,
+): Bodies {
+  const found = new Set<Node>();
+  const seen = new Map<ClassLikeDeclaration, Set<Bodies | undefined>>();
+  const pending: Selection[] = [{ declared: root, prototype: undefined }];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { declared, prototype } = next;
+    const visited = seen.get(declared) ?? new Set<Bodies | undefined>();
+    if (visited.has(prototype)) continue;
+    seen.set(declared, visited.add(prototype));
+    const field = ownEntries(declared, true, declared === root ? before : undefined).get(key);
+    if (field !== undefined) {
+      for (const fn of field) found.add(fn);
+      continue;
+    }
+    pending.push(...inheritedPrototypes(next, key, found));
+  }
+  return [...found];
+}
 
 function helperMethods(
   declared: ClassLikeDeclaration,
-): ReadonlyMap<string, Node | readonly Node[]> {
-  const known = METHODS.get(declared);
+  key: string,
+  before?: PropertyDeclaration,
+): Bodies {
+  const scope = before ?? declared;
+  const methods = HELPER_METHODS.get(scope) ?? new Map<string, Bodies>();
+  const known = methods.get(key);
   if (known !== undefined) return known;
-  const methods = new Map<string, Node | readonly Node[]>();
-  memberEntries(declared, methods, { statics: false, fields: false });
-  memberEntries(declared, methods, { statics: false, fields: true });
-  METHODS.set(declared, methods);
-  return methods;
+  const bodies = inheritedBodies(declared, key, before);
+  methods.set(key, bodies);
+  HELPER_METHODS.set(scope, methods);
+  return bodies;
 }
 
 /** Follow available same-receiver method bodies once at each written call-and-method pair. */
 export function instanceHelperSites(
   declared: ClassLikeDeclaration,
   ownReceiver: OwnReceiver,
+  beforeField?: PropertyDeclaration,
 ): (call: CallExpression, nested: boolean) => readonly InstanceHelper[] {
   const seen = new Map<CallExpression, Set<Node>>();
   return (call, nested) => {
@@ -95,9 +237,8 @@ export function instanceHelperSites(
     if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return [];
     const key = frameMemberName(target);
     if (key === undefined || !ownReceiver(target.expression)) return [];
-    const possible = helperMethods(declared).get(key);
-    if (possible === undefined) return [];
-    const values: readonly Node[] = Array.isArray(possible) ? possible : [possible as Node];
+    const values = helperMethods(declared, key, beforeField);
+    if (values.length === 0) return [];
     const followed = seen.get(call) ?? new Set<Node>();
     seen.set(call, followed);
     return values.flatMap((fn) => helperAt(fn, call, nested, followed));

@@ -30,6 +30,7 @@ import {
   isSourceFile,
   isSpreadElement,
   type Node,
+  type PropertyDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -264,7 +265,7 @@ function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[
       member.initializer !== undefined &&
       member.modifiers?.some((modifier) => NO_INSTANCE.has(modifier.kind)) !== true
     ) {
-      fields.push(...writtenFields(member.initializer), {
+      fields.push(...writtenFields(member.initializer, undefined, member), {
         keys: [memberName(member.name)],
         value: member.initializer,
       });
@@ -338,13 +339,17 @@ function freshReplacement(body: Block): boolean {
 }
 
 /** What this initializer or constructor writes or copies onto its own receiver. */
-function writtenFields(root: Node, owner?: ConstructorLike): readonly InstanceField[] {
+function writtenFields(
+  root: Node,
+  owner?: ConstructorLike,
+  beforeField?: PropertyDeclaration,
+): readonly InstanceField[] {
   const fields: InstanceField[] = [];
   const context = owner === undefined ? {} : { owner };
-  const scope = owner?.parent;
+  const scope = owner?.parent ?? beforeField?.parent;
   const following =
     scope !== undefined && isClassLike(scope)
-      ? instanceHelperSites(scope, (value) => receiverPath(value)?.length === 0)
+      ? instanceHelperSites(scope, (value) => receiverPath(value)?.length === 0, beforeField)
       : undefined;
   ownNodes(
     root,
