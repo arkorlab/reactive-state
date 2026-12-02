@@ -26,6 +26,15 @@ describe('executable regions of a promise executor', () => {
         'const Task = class extends base() { [key()]() {} static status = status(); field = field(); };',
       calls: ['base()', 'key()', 'status()'],
     },
+    {
+      source: "class Task { constructor(@decorate(resolve('constructor')) input = fallback()) {} }",
+      calls: ["decorate(resolve('constructor'))", "resolve('constructor')"],
+    },
+    {
+      source:
+        "class Task { work(@decorate(resolve('method')) input = fallback()) { resolve('body'); } }",
+      calls: ["decorate(resolve('method'))", "resolve('method')"],
+    },
     { source: 'const holder = { callback: () => resolve(label) };', calls: [] },
     { source: 'const callbacks = [() => resolve(label)];', calls: [] },
     {
@@ -61,6 +70,31 @@ describe('a transfer list kept by a wrapper', () => {
     { source: 'addTransfer({ transfer: list }, candidate);', retained: true },
     { source: 'const key = select(); addTransfer({ [key]: list }, candidate);', retained: true },
     {
+      source:
+        'const options = { transfer: list }; const { ...copy } = options; addTransfer(copy.transfer, candidate);',
+      retained: true,
+    },
+    {
+      source:
+        'const options = { transfer: list }; const { [select()]: picked } = options; addTransfer(picked, candidate);',
+      retained: true,
+    },
+    {
+      source:
+        'const options = { transfer: list, label }; const { transfer: items, ...copy } = options; addTransfer(copy, candidate);',
+      retained: false,
+    },
+    {
+      source:
+        'const options = { transfer: list, metadata }; const { metadata: { [select()]: value } } = options; addTransfer(value, candidate);',
+      retained: false,
+    },
+    {
+      source:
+        'const options = { transfer: list }; const { ["transfer"]: items } = options; addTransfer(items, candidate);',
+      retained: true,
+    },
+    {
       source: 'function options() { return { transfer: list }; } later(candidate);',
       retained: true,
     },
@@ -93,7 +127,7 @@ describe('a middleware literal receiver', () => {
     { literal: '{ __proto__: 1 }', key: '__proto__', value: undefined },
     { literal: '{ label: 2, __proto__: 1 }', key: 'label', value: '2' },
     { literal: '{ __proto__ }', key: '__proto__', value: '3' },
-  ])('reads an own data property of $literal', ({ literal, key, value }) => {
+  ])('selects an own data property, when present, from $literal', ({ literal, key, value }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,

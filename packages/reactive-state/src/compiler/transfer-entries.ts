@@ -7,7 +7,6 @@ import {
   isArrowFunction,
   isAsExpression,
   isBinaryExpression,
-  isBindingElement,
   isCallExpression,
   isConstructorDeclaration,
   isDeleteExpression,
@@ -38,6 +37,7 @@ import {
   type CallExpression,
   type NewExpression,
   type Node,
+  type ObjectBindingPattern,
   type PropertyAccessExpression,
   SyntaxKind,
 } from 'typescript/ast';
@@ -46,6 +46,7 @@ import { literalName } from './bounded.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
 import { readsOf } from './local-module-reads.ts';
 import { bindingIdentifiers } from './scope.ts';
+import { bindingMemberName } from './write-binding-paths.ts';
 import { declaringOf, memberName } from './write-declarations.ts';
 
 /**
@@ -58,6 +59,11 @@ import { declaringOf, memberName } from './write-declarations.ts';
 /** A whole list binding, or a named literal-container path retaining that same list. */
 interface ListAlias {
   readonly name: Identifier;
+  readonly path: readonly string[];
+}
+
+interface ListBinding {
+  readonly name: BindingName;
   readonly path: readonly string[];
 }
 
@@ -237,47 +243,49 @@ function containingLiteral(
   }
 }
 
-/** A whole binding or each fixed matching object selector retains the original list. */
+/** Follow matching fixed selectors; an unresolved binding of the list leaves it escaped. */
 function aliasesInBinding(
   binding: BindingName,
   path: readonly string[],
 ): readonly ListAlias[] | undefined {
-  if (isIdentifier(binding)) return [{ name: binding, path }];
-  // A pattern of the actual list keeps its existing whole-scope escape fallback.
-  if (path.length === 0) return undefined;
   const aliases: ListAlias[] = [];
-  for (const name of bindingIdentifiers(binding)) {
-    const alias = retainingBinding(name, binding, path);
-    if (alias !== undefined) aliases.push(alias);
+  const pending: ListBinding[] = [{ name: binding, path }];
+  for (let selected = pending.pop(); selected !== undefined; selected = pending.pop()) {
+    const { name, path: remaining } = selected;
+    if (isIdentifier(name)) {
+      aliases.push({ name, path: remaining });
+      continue;
+    }
+    // A pattern of the list itself keeps the whole-scope escape fallback.
+    const [key, ...rest] = remaining;
+    if (key === undefined || !isObjectBindingPattern(name)) return undefined;
+    const members = matchingBindings(name, key, rest);
+    if (members === undefined) return undefined;
+    pending.push(...members);
   }
   return aliases;
 }
 
-/** Fixed object-binding selectors retain only the matching original container member path. */
-function retainingBinding(
-  name: Identifier,
-  binding: BindingName,
+/** A rest copy may keep the field unless a named selector already took it out. */
+function matchingBindings(
+  binding: ObjectBindingPattern,
+  key: string,
   path: readonly string[],
-): ListAlias | undefined {
-  const keys: string[] = [];
-  for (let at: Node = name; at !== binding;) {
-    const element = at.parent;
-    if (
-      !isBindingElement(element) ||
-      element.dotDotDotToken !== undefined ||
-      !isObjectBindingPattern(element.parent)
-    )
-      return undefined;
-    let key: string | undefined;
-    if (element.propertyName !== undefined) key = memberName(element.propertyName);
-    else if (element.name !== undefined && isIdentifier(element.name)) key = element.name.text;
-    if (key === undefined) return undefined;
-    keys.unshift(key);
-    at = element.parent;
+): readonly ListBinding[] | undefined {
+  const members: ListBinding[] = [];
+  let copy = false;
+  for (const element of binding.elements) {
+    if (element.dotDotDotToken !== undefined) {
+      copy = true;
+      continue;
+    }
+    const selected = bindingMemberName(element);
+    if (selected === undefined) return undefined;
+    if (selected !== key) continue;
+    if (element.name === undefined) return undefined;
+    members.push({ name: element.name, path });
   }
-  return keys.length <= path.length && keys.every((key, index) => key === path[index])
-    ? { name, path: path.slice(keys.length) }
-    : undefined;
+  return copy && members.length === 0 ? undefined : members;
 }
 
 /** The read and its erased surrounding wrappers share one runtime value. */

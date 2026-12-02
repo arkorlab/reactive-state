@@ -51,6 +51,7 @@ import {
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
+import { forEachDecorator } from './statement-call-scopes.ts';
 
 /**
  * What a native Promise executor's settlement walk (`event-promise-executors.ts`) reads past its
@@ -384,6 +385,11 @@ function visitClassDefinition(node: ClassLikeDeclaration, pending: Node[]): void
       pending.push(member.initializer);
     member.forEachChild((child) => {
       if (isComputedPropertyName(child) || isDecorator(child)) pending.push(child);
+      else if (isParameterDeclaration(child)) {
+        forEachDecorator(child.modifiers, (decorator) => {
+          pending.push(decorator);
+        });
+      }
     });
   }
 }

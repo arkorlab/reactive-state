@@ -58,13 +58,15 @@ describe('write origins of lexical bindings', () => {
     using parsed = parseModule(api, 'binding.ts', `for (const ${head} of rows) {}`);
     const binding = nodesOf(parsed.sourceFile).find((node) => isVariableDeclaration(node));
     assert(binding !== undefined && isVariableDeclaration(binding));
+    const initialized = initializedBy(binding, 'tail');
 
-    expect(initializedBy(binding, 'tail')[0]?.rest).toBe(rest);
+    expect(initialized).toHaveLength(1);
+    expect(initialized[0]?.rest).toBe(rest);
   });
 });
 
 describe('a file with several named literal arrays', () => {
-  it('keeps mutation and selected reads on their own lexical arrays', () => {
+  it('tracks the exposure of each lexical array independently', () => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
