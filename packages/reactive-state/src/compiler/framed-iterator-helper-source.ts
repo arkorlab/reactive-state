@@ -9,6 +9,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
@@ -43,7 +44,7 @@ export function iteratorHelperSource(
   return undefined;
 }
 
-/** Only a quiet numeric literal or a source identifier can supply a helper count. */
+/** A numeric literal, the native safe limit or an unknown identifier supplies the helper count. */
 function helperStep(call: CallExpression): Step | undefined {
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return undefined;
@@ -53,6 +54,8 @@ function helperStep(call: CallExpression): Step | undefined {
   if (argument === undefined) return undefined;
   const value = unwrapped(argument);
   if (isIdentifier(value)) return { method, count: null, source: member.expression };
+  if (globalPathOf(value)?.join('.') === 'Number.MAX_SAFE_INTEGER')
+    return { method, count: Number.MAX_SAFE_INTEGER, source: member.expression };
   if (!isNumericLiteral(value)) return undefined;
   const count = Number(value.text);
   return Number.isSafeInteger(count) && count >= 0
@@ -69,9 +72,12 @@ function selectedIndex(steps: readonly Step[]): number | null {
   for (const step of steps.toReversed()) {
     const count = step.count ?? 0;
     const bound = Math.min(start + count, end);
+    if (step.method === 'take') {
+      end = bound;
+      continue;
+    }
     if (!Number.isSafeInteger(bound)) return null;
-    if (step.method === 'drop') start = bound;
-    else end = bound;
+    start = bound;
   }
   return start < end ? start : -1;
 }

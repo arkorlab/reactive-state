@@ -3,6 +3,7 @@ import {
   type Identifier,
   isIdentifier,
   isOmittedExpression,
+  isVoidExpression,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -23,7 +24,7 @@ export function arrayIntegerBound(
 ): number | undefined {
   if (argument === undefined || isOmittedExpression(argument)) return fallback;
   const value = writtenArrayBound(argument);
-  if (globalPathOf(value)?.join('.') === 'undefined') return fallback;
+  if (isVoidExpression(value) || globalPathOf(value)?.join('.') === 'undefined') return fallback;
   if (value.kind === SyntaxKind.NullKeyword || value.kind === SyntaxKind.FalseKeyword) return 0;
   if (value.kind === SyntaxKind.TrueKeyword) return 1;
   const constant = constantValue(value, constantArrayInitializer);

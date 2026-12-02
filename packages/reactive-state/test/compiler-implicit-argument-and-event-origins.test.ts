@@ -3,6 +3,7 @@ import {
   isForOfStatement,
   isFunctionDeclaration,
   isIdentifier,
+  isNewExpression,
   isReturnStatement,
   type Node,
 } from 'typescript/ast';
@@ -23,6 +24,18 @@ describe('the original value of an implicit arguments slot', () => {
     { before: 'arguments[dynamicIndex] = replacement;', index: undefined },
     { before: 'arguments[1] = replacement;', index: 0 },
     { before: "Object.assign(arguments[0], { label: 'updated' });", index: 0 },
+    {
+      before: "const items = { [arguments[0] = 'updated']() {} };",
+      index: undefined,
+    },
+    {
+      before: "class Item { [arguments[0] = 'updated']() {} }",
+      index: undefined,
+    },
+    {
+      before: "const items = { read() { arguments[0] = 'local'; } };",
+      index: 0,
+    },
     {
       before: 'function nested(value) { arguments[0] = value; } nested(replacement);',
       index: 0,
@@ -50,51 +63,44 @@ describe('a loop over objects held beside a spread', () => {
     {
       initializer: "[new Event('old'), ...tail]",
       before: "events[0] = new Event('current');",
-      wanted: 'current',
-      replaced: 'old',
+      wanted: ['current'],
     },
     {
       initializer: "[new Event('first'), new Event('old'), ...tail]",
       before: "events[1] = new Event('current');",
-      wanted: 'current',
-      replaced: 'old',
+      wanted: ['first', 'current'],
     },
     {
       initializer: "[new Event('first'), new Event('old'), ...tail]",
       before: "const copy = events; copy[1] = new Event('current');",
       iterable: 'copy',
-      wanted: 'current',
-      replaced: 'old',
+      wanted: ['first', 'current'],
     },
     {
       initializer: "[new Event('initial'), ...tail]",
       before: "events[4] = new Event('added');",
-      wanted: 'added',
-      replaced: 'unused',
+      wanted: ['initial', 'added'],
     },
     {
       initializer: "[new Event('initial'), ...tail]",
       before: "events[dynamicIndex] = new Event('unknown');",
-      wanted: 'unknown',
-      replaced: 'unused',
+      wanted: ['initial', 'unknown'],
     },
-  ])(
-    'uses the slot write in $before',
-    ({ before, initializer, iterable = 'events', replaced, wanted }) => {
-      using api = openTypeScript();
-      using parsed = parseModule(
-        api,
-        'event.ts',
-        `const events = ${initializer}; ${before} for (const each of ${iterable}) each;`,
-      );
-      const loop: Node | undefined = parsed.sourceFile.statements.at(-1);
-      assert(loop !== undefined && isForOfStatement(loop) && isExpressionStatement(loop.statement));
-      const name = loop.statement.expression;
-      assert(isIdentifier(name));
-      const values = eventAssignedAnswers(name).map((answer) => answer.getText());
+  ])('uses the slot write in $before', ({ before, initializer, iterable = 'events', wanted }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'event.ts',
+      `const events = ${initializer}; ${before} for (const each of ${iterable}) each;`,
+    );
+    const loop: Node | undefined = parsed.sourceFile.statements.at(-1);
+    assert(loop !== undefined && isForOfStatement(loop) && isExpressionStatement(loop.statement));
+    const name = loop.statement.expression;
+    assert(isIdentifier(name));
+    const values = eventAssignedAnswers(name)
+      .filter((answer) => isNewExpression(answer))
+      .map((answer) => answer.getText());
 
-      expect(values).toContain(`new Event('${wanted}')`);
-      expect(values).not.toContain(`new Event('${replaced}')`);
-    },
-  );
+    expect(new Set(values)).toStrictEqual(new Set(wanted.map((event) => `new Event('${event}')`)));
+  });
 });

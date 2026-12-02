@@ -30,6 +30,8 @@ function finalExpression(file: SourceFile) {
 describe('sources of written native values', () => {
   it.each([
     { steps: '.drop(2).take(1)', index: 2 },
+    { steps: '.drop(9007199254740991).take(1)', index: Number.MAX_SAFE_INTEGER },
+    { steps: '.drop(Number.MAX_SAFE_INTEGER).take(2)', index: Number.MAX_SAFE_INTEGER },
     { steps: '.drop(9007199254740991).drop(1).take(1)', index: null },
     { steps: '.drop(9007199254740991).drop(1).take(0)', index: -1 },
   ])('selects an exact first index only when representable for $steps', ({ steps, index }) => {

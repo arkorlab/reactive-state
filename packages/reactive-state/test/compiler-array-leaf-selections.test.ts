@@ -59,6 +59,15 @@ describe('array views of fill', () => {
     { source: 'Array.prototype.fill.call({ 5: old, length: 1 }, next);', slot: 5, replaced: false },
     { source: 'Array.prototype.fill.call({ 1: old, length: 2 }, next);', slot: 1, replaced: true },
     { source: '[old].fill(next);', slot: 0, replaced: true },
+    { source: '[first, old].fill(next, -1);', slot: 1, replaced: true },
+    { source: '[old, last].fill(next, 0, -1);', slot: 0, replaced: true },
+    { source: '[first, old].fill(next, 0, -1);', slot: 1, replaced: false },
+    { source: '[old].fill(next, 0, void 0);', slot: 0, replaced: true },
+    {
+      source: 'Array.prototype.fill.call({ 1: old, length: 2 }, next, -1);',
+      slot: 1,
+      replaced: true,
+    },
   ])(
     'checks the native length before dropping the original slot for $source',
     ({ source, slot, replaced }) => {
@@ -80,6 +89,17 @@ describe('array views of fill', () => {
     assert(views !== undefined);
 
     expect(views.map(({ value }) => value.getText())).toContain('next');
+  });
+
+  it('retains only the view for a slot outside the relative fill range', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'array.ts', '[first, last].fill(next, 0, -1);');
+    const call = lastValue(parsed.sourceFile);
+    assert(isCallExpression(call));
+
+    expect(
+      fillArrayViews(call, { value: call, index: 1 })?.map(({ value }) => value.getText()),
+    ).toStrictEqual(['[first, last]']);
   });
 });
 
@@ -106,6 +126,7 @@ describe('stored primitive Array.at indices', () => {
     { written: 'true', value: 1 },
     { written: 'null', value: 0 },
     { written: 'undefined', value: 0 },
+    { written: 'void 0', value: 0 },
     { written: '"2"', value: 2 },
   ])('applies numeric indexing through const aliases of $written', ({ written, value }) => {
     using api = openTypeScript();

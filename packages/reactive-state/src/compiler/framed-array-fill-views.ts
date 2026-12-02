@@ -41,7 +41,7 @@ export function fillArrayViews(
     (length !== undefined && reading.index !== undefined && reading.index >= length)
   )
     return [original];
-  if (!fillMayWrite(fill.given, reading.index)) return [original];
+  if (!fillMayWrite(fill.given, reading.index, length)) return [original];
   // A selected slot that a proven covering range replaces holds none of the receiver's element.
   const replaced = reading.index !== undefined && definitelyWrites(fill, reading.index, length);
   const views: ArrayElementView[] = replaced ? [] : [original];
@@ -83,16 +83,20 @@ function definitelyWrites(fill: Fill, index: number, length: number | undefined)
     (fill.alternatives?.length ?? 0) > 0
   )
     return false;
-  const start = arrayIntegerBound(fill.given[1], 0);
-  const end = arrayIntegerBound(fill.given[2], length);
-  return (
-    start !== undefined &&
-    start >= 0 &&
-    start <= index &&
-    end !== undefined &&
-    end >= 0 &&
-    end > index
-  );
+  const start = fillBound(fill.given[1], 0, length);
+  const end = fillBound(fill.given[2], length, length);
+  return start !== undefined && end !== undefined && start <= index && end > index;
+}
+
+/** A known native length turns either signed bound into a clamped receiver position. */
+function fillBound(
+  value: Expression | undefined,
+  fallback: number | undefined,
+  length: number | undefined,
+): number | undefined {
+  const bound = arrayIntegerBound(value, fallback);
+  if (bound === undefined || length === undefined) return bound;
+  return bound < 0 ? Math.max(0, length + bound) : Math.min(bound, length);
 }
 
 /** A fresh literal has a known native length only where its own data establishes it. */
@@ -149,10 +153,14 @@ function nativeFill(call: CallExpression): Fill | undefined {
   };
 }
 
-/** Definite empty or disjoint nonnegative ranges cannot replace a selected element. */
-function fillMayWrite(given: readonly Expression[], index: number | undefined): boolean {
-  const start = arrayIntegerBound(given[1], 0);
-  const end = arrayIntegerBound(given[2], undefined);
+/** Definite empty or disjoint ranges cannot replace a selected element. */
+function fillMayWrite(
+  given: readonly Expression[],
+  index: number | undefined,
+  length: number | undefined,
+): boolean {
+  const start = fillBound(given[1], 0, length);
+  const end = fillBound(given[2], length, length);
   if (
     start !== undefined &&
     end !== undefined &&

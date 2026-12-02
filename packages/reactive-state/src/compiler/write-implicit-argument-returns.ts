@@ -1,19 +1,11 @@
 import {
   type Expression,
   type Identifier,
-  isArrowFunction,
   isCallExpression,
-  isClassDeclaration,
-  isClassExpression,
-  isClassStaticBlockDeclaration,
-  isConstructorDeclaration,
   isElementAccessExpression,
   isExpression,
   isIdentifier,
   isPropertyAccessExpression,
-  isPropertyDeclaration,
-  isSetAccessorDeclaration,
-  isSourceFile,
   isVariableDeclaration,
   isVariableDeclarationList,
   type Node,
@@ -24,6 +16,7 @@ import { isAnswering } from './answers.ts';
 import { allWrittenTargets } from './argument-local-arrays.ts';
 import { unwrapped } from './bounded.ts';
 import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { enclosingArgumentsCallable } from './framed-template-argument-classes.ts';
 import { isTypeOnly } from './scope.ts';
 
 /** An own implicit arguments slot selects an original actual, never a synthetic arguments array. */
@@ -78,8 +71,8 @@ function implicitSource(
     }
     if (!isIdentifier(value)) return undefined;
     if (value.text === 'arguments' && frameDeclarationOf(value) === undefined) {
-      const owner = argumentOwner(value);
-      return owner === undefined ? undefined : { owner, path };
+      const owner = enclosingArgumentsCallable(value);
+      return owner !== undefined && isAnswering(owner) ? { owner, path } : undefined;
     }
     const alias = constantArgumentAlias(value);
     if (alias === undefined) return undefined;
@@ -143,22 +136,4 @@ function constantArgumentAlias(
   )
     return undefined;
   return { value: unwrapped(binding.initializer), keys: selected?.keys ?? [] };
-}
-
-/** Arrows inherit the nearest ordinary callable; class initialization is a different context. */
-function argumentOwner(value: Expression): Node | undefined {
-  for (let at = value.parent; !isSourceFile(at); at = at.parent) {
-    if (isArrowFunction(at)) continue;
-    if (isAnswering(at)) return at;
-    if (
-      isConstructorDeclaration(at) ||
-      isSetAccessorDeclaration(at) ||
-      isClassDeclaration(at) ||
-      isClassExpression(at) ||
-      isClassStaticBlockDeclaration(at) ||
-      isPropertyDeclaration(at)
-    )
-      return undefined;
-  }
-  return undefined;
 }

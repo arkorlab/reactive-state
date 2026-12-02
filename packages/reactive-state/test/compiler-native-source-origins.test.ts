@@ -95,6 +95,8 @@ describe('retained writer owner paths', () => {
     { use: '', quiet: true },
     { use: 'consume(box.slot);', quiet: false },
     { use: 'consume(box.slot.label);', quiet: true },
+    { use: 'box.slot.refresh();', quiet: false },
+    { use: 'box.slot.refresh?.();', quiet: false },
     { use: 'class Other extends helper(box.slot) {}', quiet: false },
   ])('checks the selected owner when $use', ({ use, quiet }) => {
     using api = openTypeScript();
@@ -111,21 +113,26 @@ describe('retained writer owner paths', () => {
     expect(quietWriterOwner(lastValue(parsed.sourceFile), value.right)).toBe(quiet);
   });
 
-  it('keeps the original assignment of the surrounding object', () => {
+  it.each([
+    { container: '{ writer: makeWriter() }', quiet: true },
+    { container: 'register({ writer: makeWriter() })', quiet: false },
+  ])('checks the original assignment of $container', ({ container, quiet }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'owner.ts',
-      'const box = {}; box.slot = { writer: makeWriter() }; box.slot.writer;',
+      `const box = {}; box.slot = ${container}; box.slot.writer;`,
     );
     const assignment = parsed.sourceFile.statements[1];
     assert(assignment !== undefined && isExpressionStatement(assignment));
     const value = assignment.expression;
-    assert(isBinaryExpression(value) && isObjectLiteralExpression(value.right));
-    const writer = value.right.properties[0];
+    assert(isBinaryExpression(value));
+    const literal = isCallExpression(value.right) ? value.right.arguments[0] : value.right;
+    assert(literal !== undefined && isObjectLiteralExpression(literal));
+    const writer = literal.properties[0];
     assert(writer !== undefined && isPropertyAssignment(writer));
 
-    expect(quietWriterOwner(lastValue(parsed.sourceFile), writer.initializer)).toBe(true);
+    expect(quietWriterOwner(lastValue(parsed.sourceFile), writer.initializer)).toBe(quiet);
   });
 });
 

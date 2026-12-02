@@ -2,14 +2,18 @@ import {
   type Expression,
   type Identifier,
   type Node,
+  isArrayLiteralExpression,
   isBinaryExpression,
+  isCallExpression,
   isClassDeclaration,
   isElementAccessExpression,
   isExpressionStatement,
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isIdentifier,
+  isObjectLiteralExpression,
   isPropertyAccessExpression,
+  isPropertyAssignment,
   isVariableDeclaration,
   isVariableDeclarationList,
   SyntaxKind,
@@ -17,6 +21,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import type { SubclassChain } from './framed-constructors.ts';
 import { readsBinding } from './scope.ts';
@@ -143,10 +148,17 @@ function quietPathUse(value: Expression, created: Expression, exact: boolean): b
     (isExpressionStatement(parent) ||
       ((isPropertyAccessExpression(parent) || isElementAccessExpression(parent)) &&
         parent.expression === at &&
-        frameMemberName(parent) !== undefined))
+        frameMemberName(parent) !== undefined &&
+        !calledAsMember(parent)))
   )
     return true;
   return originalAssignment(value, created, exact);
+}
+
+/** A direct method call can expose its receiver even if its arguments do not name it. */
+function calledAsMember(value: Expression): boolean {
+  const { at, parent } = useOf(value);
+  return isCallExpression(parent) && parent.expression === at;
 }
 
 /** Only the source owner path and its writer's original holder assignment keep the root local. */
@@ -173,8 +185,7 @@ function safeHolderReference(
     isBinaryExpression(use.parent) &&
     use.parent.left === use.at &&
     use.parent.operatorToken.kind === SyntaxKind.EqualsToken &&
-    use.parent.right.pos <= root.pos &&
-    root.end <= use.parent.right.end
+    literalHolds(use.parent.right, root)
   );
 }
 
@@ -202,6 +213,22 @@ function originalAssignment(value: Expression, created: Expression, exact: boole
     parent.operatorToken.kind !== SyntaxKind.EqualsToken
   )
     return false;
-  const assigned = unwrapped(parent.right);
-  return exact ? assigned === created : assigned.pos <= created.pos && created.end <= assigned.end;
+  return exact ? unwrapped(parent.right) === created : literalHolds(parent.right, created);
+}
+
+/** The assigned value keeps a direct creation or an element of a plain literal holder. */
+function literalHolds(assigned: Expression, value: Expression): boolean {
+  let member: Node = value;
+  for (;;) {
+    const { at, parent } = useOf(member);
+    if (at === assigned) return true;
+    if (isArrayLiteralExpression(parent)) {
+      member = parent;
+      continue;
+    }
+    if (!isPropertyAssignment(parent) || parent.initializer !== at) return false;
+    const holder = parent.parent;
+    if (!isObjectLiteralExpression(holder) || isPrototypeEntry(parent)) return false;
+    member = holder;
+  }
 }
