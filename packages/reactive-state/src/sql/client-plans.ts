@@ -287,6 +287,11 @@ export class Plans {
     }
   }
 
+  /** The generation of the schema the plans are asked under: it moves as a change of it is seen. */
+  generation(): number {
+    return this.#followed.schema.generation;
+  }
+
   /** Whether a host's SQL may change the context, whose string settings may not be known yet. */
   observesContext(sql: string): boolean {
     return changesContext(sql, this.#catalog?.conforming === true);

@@ -30,10 +30,12 @@ import {
   nearestTsconfig,
   resolveAliasFiles,
 } from '../authority/aliases.ts';
+import { isGeneratedFile } from './app-route.ts';
 import { isErased, readsCodeGlobal } from './code-globals.ts';
 import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
-import { browserMapped, packageFiles, type Side } from './packages.ts';
+import { containsDirectory, directoryMatcher, OPERATION_STUB_PROLOGUE } from './output-paths.ts';
+import { browserMapped, ManifestStore, packageFiles, type Side } from './packages.ts';
 import { unsettledIn } from './settled.ts';
 import { TypeSession } from './type-checker.ts';
 import { checkSyntax, isScript, parseModule } from './typescript.ts';
@@ -85,6 +87,12 @@ export interface ModuleClass {
 
 /** The suffix a component's file carries, which its id is named without. */
 export const COMPONENT_SUFFIX = '.reactive.tsx';
+
+/**
+ * The suffix of a `'use server'` module's file the authority registers though nothing imports it,
+ * which its id keeps: only its extension is left out, as any module's (`members.operations`).
+ */
+export const OPERATIONS_SUFFIX = '.operations.ts';
 
 /** The module the intrinsic is imported from, which no output imports. */
 export const FRAMEWORK = 'framework/react';
@@ -147,12 +155,18 @@ const RANK: Readonly<Record<DependedKind, number>> = {
 export class Modules implements Disposable {
   readonly #api: API;
   readonly #srcDir: string;
+  readonly #isOutputDirectory: ((candidate: string) => boolean) | undefined;
+  readonly #insideOutput = new Map<string, boolean>();
   readonly #stack = new DisposableStack();
   readonly #parsed = new Map<string, ParsedModule>();
   readonly #checked = new Set<string>();
   readonly #kinds = new Map<string, ModuleKind>();
   readonly #aliases = new Map<string, Aliases>();
   readonly #resolutions = new Map<string, ModuleResolution>();
+  /** What each specifier names on each side, from each directory (`identities`). */
+  readonly #identities = new Map<string, readonly string[]>();
+  /** The manifests the compile's lookups read through `packages.ts`, each read once. */
+  readonly #manifests = new ManifestStore();
   /** The files whose kind is being read: one read again is read through a cycle of imports. */
   readonly #reading = new Set<string>();
   /** Each file whose kind its imports made, which a cycle may raise once its other kinds are known. */
@@ -168,6 +182,7 @@ export class Modules implements Disposable {
   constructor(api: API, srcDir: string, outDir?: string) {
     this.#api = api;
     this.#srcDir = srcDir;
+    this.#isOutputDirectory = outDir === undefined ? undefined : directoryMatcher(realFile(outDir));
     this.#types = this.#stack.use(
       new TypeSession(api, outDir, (specifier, importer) => {
         this.resolve(specifier, importer);
@@ -226,6 +241,40 @@ export class Modules implements Disposable {
       this.#aliases.set(tsconfig, aliases);
     }
     return aliases;
+  }
+
+  /** A generated stub is an output, even where an application's page imports it. */
+  #operationOutput(file: string): boolean {
+    const matches = this.#isOutputDirectory;
+    if (matches === undefined || !file.endsWith('.ts')) return false;
+    const directory = path.dirname(file);
+    let inside = this.#insideOutput.get(directory);
+    if (inside === undefined) {
+      inside = containsDirectory(matches, directory);
+      this.#insideOutput.set(directory, inside);
+    }
+    if (!inside || !isGeneratedFile(file)) return false;
+    const text = readFileSync(file, 'utf8');
+    return text.startsWith(`${OPERATION_STUB_PROLOGUE}\n`, text.indexOf('\n') + 1);
+  }
+
+  /**
+   * What `specifier` names from `importer` on `side` (`identities`), of which `importer` gives its
+   * directory alone: where its `tsconfig.json`, its package and the packages it imports are looked
+   * for from.
+   */
+  #identitiesOf(specifier: string, importer: string, side: Side): readonly string[] {
+    const aliased = resolveAliasFiles(this.#aliasesFor(importer), specifier);
+    if (aliased.length > 0) {
+      const mapped = aliased.flatMap((file) => [file, ...browserMapped(file, this.#manifests)]);
+      return [specifier, ...new Set(mapped.map((file) => realFile(file)))];
+    }
+    if (isBuiltin(specifier)) {
+      return [specifier, `node:${specifier.replace(/^node:/u, '')}`];
+    }
+    return PATH.test(specifier) || /^[a-z][\w+.-]*:/iu.test(specifier)
+      ? [specifier]
+      : [specifier, ...packageFiles(specifier, path.dirname(importer), side, this.#manifests)];
   }
 
   /** The application's shared modules `file` imports as it runs, not as types alone. */
@@ -340,32 +389,30 @@ export class Modules implements Disposable {
 
   /**
    * The application's file `specifier` names from `importer` — a path, or an alias of its
-   * `tsconfig.json` — as TypeScript resolves it; none for a package's.
+   * `tsconfig.json` — as TypeScript resolves it. A generated operation stub is recorded as a
+   * resolution choice and skipped as an application's input.
    */
   resolve(specifier: string, importer: string): string | undefined {
     const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
     const resolution = { importer, specifier, file: file ?? null };
     this.#resolutions.set(JSON.stringify(resolution), resolution);
-    return file;
+    return file !== undefined && this.#operationOutput(file) ? undefined : file;
   }
 
   /**
    * The files `specifier` may name from `importer` on `side`, to each of what loads that side —
    * itself as written among them — so that two specifiers of one module are one module where a
-   * module is imported on one side alone (`packages.ts`).
+   * module is imported on one side alone (`packages.ts`). Looked up once a compile, by the side, the
+   * importer's directory and the specifier (`#identitiesOf`).
    */
   identities(specifier: string, importer: string, side: Side): readonly string[] {
-    const aliased = resolveAliasFiles(this.#aliasesFor(importer), specifier);
-    if (aliased.length > 0) {
-      const mapped = aliased.flatMap((file) => [file, ...browserMapped(file)]);
-      return [specifier, ...new Set(mapped.map((file) => realFile(file)))];
+    const key = JSON.stringify([side, path.dirname(importer), specifier]);
+    let known = this.#identities.get(key);
+    if (known === undefined) {
+      known = this.#identitiesOf(specifier, importer, side);
+      this.#identities.set(key, known);
     }
-    if (isBuiltin(specifier)) {
-      return [specifier, `node:${specifier.replace(/^node:/u, '')}`];
-    }
-    return PATH.test(specifier) || /^[a-z][\w+.-]*:/iu.test(specifier)
-      ? [specifier]
-      : [specifier, ...packageFiles(specifier, path.dirname(importer), side)];
+    return known;
   }
 
   /** What the application's `file` is. */

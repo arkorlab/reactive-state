@@ -1,7 +1,10 @@
 /**
  * What the host — its build, its command — tells the compile beside the application's sources: how
  * the application reads its own signed-in session, where it signs its users in itself (`--session`),
- * the private cache a root renders inside for a link's prefetch to carry it (`--prefetch`), and
+ * how it applies a change of that session a server operation asks for (`--session-change`), how it
+ * prepares a server operation (`--prepare-operation`), the private cache a root renders inside for
+ * a link's prefetch to carry it (`--prefetch`), whether the deployment's cache keeps that render
+ * too, by the reader's session (`--prefetch-cache`), and
  * whether anything is shared at all (`--no-share`). Each changes what the compile writes around the
  * components, and nothing of how it reads them: given none, it writes what it wrote before any was.
  */
@@ -26,8 +29,17 @@ export type PrefetchLife =
 export interface HostOptions {
   /** The application's session source (`SessionSource` of `./next`), where it signs in itself. */
   readonly session?: Named | undefined;
+  /** The application's applier of a session change (`SessionChange` of `./next`). */
+  readonly sessionChange?: Named | undefined;
+  /** The application's hook that prepares an operation (`OperationPreparation` of `./next`). */
+  readonly prepareOperation?: Named | undefined;
   /** The lifetime of a private root's cache, where its roots are to be carried by a prefetch. */
   readonly prefetch?: PrefetchLife | undefined;
+  /**
+   * `'remote'` where the deployment's cache keeps the roots a prefetch carries, by the reader's
+   * session (`--prefetch-cache remote`); left out, the browser alone keeps them (`private`).
+   */
+  readonly prefetchCache?: 'remote' | undefined;
   /**
    * `false` where the application turned sharing off (`share: false`): no route's view is every
    * visitor's — each root renders for its own session alone. Left out, the compile shares what it
@@ -50,7 +62,7 @@ export function namedOf(written: string): Named | undefined {
   return at <= 0 || !/^[$A-Z_a-z][\w$]*$/u.test(name) ? undefined : { name, specifier };
 }
 
-/** The output the application's session source is re-exported from, beside the elements. */
+/** The output the application's session source and session-change applier are re-exported from, beside the elements. */
 export const REQUEST_SESSION = 'request-session';
 
 /**
@@ -138,6 +150,44 @@ function refusedPrefetch(message: string): ReactiveCompileError {
 }
 
 /**
+ * `written` (`--prefetch-cache`) as where the roots a prefetch carries are kept: `'remote'` for the
+ * deployment's cache, or nothing for the browser's alone (`private`, as where it is not said).
+ * Refused: a cache of another name; and a remote one where no prefetch names how long it keeps a
+ * render (`host.prefetch`), or where sessions are the demo's — their id is the cookie's value, a
+ * bearer, which no cache's key may hold — rather than the application's own (`host.session`).
+ */
+export function prefetchCacheOf(
+  written: string | undefined,
+  host: Pick<HostOptions, 'prefetch' | 'session'>,
+): 'remote' | undefined {
+  if (written === undefined || written === 'private') {
+    return undefined;
+  }
+  if (written !== 'remote') {
+    throw refusedCache(`\`${written}\` is no prefetch cache: \`private\` or \`remote\`.`);
+  }
+  if (host.prefetch === undefined) {
+    throw refusedCache(
+      "`--prefetch-cache remote` keeps the roots a link's prefetch carries in the deployment's cache, and no `--prefetch` names how long: name a lifetime.",
+    );
+  }
+  if (host.session === undefined) {
+    throw refusedCache(
+      "`--prefetch-cache remote` keys each root it keeps by the reader's session, and the demo's session is its cookie's value, a bearer no cache's key may hold: name the application's own session source (`--session`).",
+    );
+  }
+  return 'remote';
+}
+
+/** The refusal of a `--prefetch-cache` of no cache the roots may be kept in. */
+function refusedCache(message: string): ReactiveCompileError {
+  return new ReactiveCompileError(message, {
+    fileName: '--prefetch-cache',
+    position: { character: 0, line: 0 },
+  });
+}
+
+/**
  * What a root's entry writes of its private cache, where it has one: the import, the lines its body
  * opens with, and the field `renderRoot` is told of it by.
  */
@@ -164,21 +214,61 @@ function cacheLifeArgument(life: PrefetchLife): string {
 
 /**
  * The lines a prefetchable root's entry opens its body with: its private cache, kept by the browser
- * alone for as long as `life` says, which a link's prefetch carries.
+ * alone for as long as `life` says, which a link's prefetch carries — and those a kept root's
+ * entry opens the function it reads the session by with (`keptBody`).
  */
-function prefetchLines(life: PrefetchLife): readonly string[] {
+export function prefetchLines(life: PrefetchLife): readonly string[] {
   return ["  'use cache: private';", `  cacheLife(${cacheLifeArgument(life)});`];
 }
 
 /**
- * The re-export of the application's session source (`<out>/request-session.ts`), which the
- * elements, the stubs and the route import it by: one name, whatever the application's is.
+ * The lines the function a root's entry keeps its render by opens with (`--prefetch-cache
+ * remote`): the deployment's cache, for as long as `life` says — a prefetch carries what it keeps
+ * by the same floors. The entry tags the render before it returns (`keptBody`).
  */
-export function emitRequestSession(session: Named, header: string): string {
-  const exported = session.name === 'default' ? 'default' : session.name;
+export function keptLines(life: PrefetchLife): readonly string[] {
+  return ["  'use cache: remote';", `  cacheLife(${cacheLifeArgument(life)});`];
+}
+
+/** The line that re-exports the application's `named` export as `as`. */
+function reexport(named: Named, as: string): string {
+  return `export { ${named.name} as ${as} } from ${JSON.stringify(named.specifier)};`;
+}
+
+/**
+ * The preparation module (`.mjs`) and its declaration (`.d.mts`). Its only export is the hook,
+ * even if the application's module exports a callable `then`, which a dynamic import would call.
+ */
+export function emitOperationPreparation(named: Named, header: string): string {
+  return [header, reexport(named, 'prepareOperation'), ''].join('\n');
+}
+
+/**
+ * The application's session source, its session-change applier and its operation preparation
+ * (`<out>/request-session.ts`), under the names the elements, stubs and route import. Preparation
+ * loads its module when called because the render also imports this file and the stubs.
+ */
+export function emitRequestSession(
+  { session, sessionChange }: Pick<HostOptions, 'session' | 'sessionChange'>,
+  header: string,
+  prepareFrom?: string,
+): string {
   return [
     header,
-    `export { ${exported} as session } from ${JSON.stringify(session.specifier)};`,
+    ...(session === undefined ? [] : [reexport(session, 'session')]),
+    ...(sessionChange === undefined ? [] : [reexport(sessionChange, 'sessionChange')]),
+    ...(prepareFrom === undefined
+      ? []
+      : [
+          '',
+          'export async function prepareOperation(',
+          "  operation: import('@arkorlab/reactive-state/next').OperationToPrepare,",
+          '): Promise<unknown> {',
+          "  const prepare: import('@arkorlab/reactive-state/next').OperationPreparation =",
+          `    (await import(${JSON.stringify(prepareFrom)})).prepareOperation;`,
+          '  return prepare(operation);',
+          '}',
+        ]),
     '',
   ].join('\n');
 }

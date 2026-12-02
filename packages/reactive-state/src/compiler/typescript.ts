@@ -60,11 +60,10 @@ export function parseModule(
 }
 
 /**
- * Refuses a module whose code the compile writes again — a component, a custom hook — where it does
- * not parse, with TypeScript's own words for the error: `transpileModule` reports what the parser
- * found, which the source file alone does not say. `name` is the module as what is refused names
- * it. A module the compile only classifies is read as it parses; the application's own build
- * reports its errors.
+ * Refuses invalid syntax in a component, custom hook, or module of server operations with
+ * TypeScript's own diagnostic. `transpileModule` reports what the parser found. `name` is how
+ * the diagnostic names the module. For modules the compile only classifies, the application's
+ * own build reports the errors.
  */
 export function checkSyntax(api: API, fileName: string, source: string, name: string): void {
   const parsed = api.transpileModule(source, {

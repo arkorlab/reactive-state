@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import type { AssertedSession } from '../../src/asserted.ts';
+import { MAX_STREAMS_PER_SESSION } from '../../src/authority/stream-admission.ts';
 import type { SessionId } from '../../src/client/contract.ts';
 import { type AuthorityClient, bindingClient } from '../../src/client/index.ts';
 import { type EventReader, readEvents } from '../support/event-stream.ts';
@@ -137,6 +138,48 @@ describe('the application’s own sessions, over the binding', () => {
 
     await expect(events.next()).resolves.toStrictEqual({ data: {}, event: 'renew' });
     await expect(events.next()).rejects.toThrow('The event stream ended.');
+  });
+
+  it('frees a probed stream’s place at expiry while its RPC reader is paused', async () => {
+    const stub = await started(assertedAuthority());
+    const session = alice('k1');
+    const { frame } = await render(stub, session);
+    const held: ReadableStream<Uint8Array>[] = [];
+    onTestFinished(async () => {
+      await Promise.all(held.map(async (stream) => stream.cancel()));
+    });
+    for (let open = 1; open < MAX_STREAMS_PER_SESSION; open += 1) {
+      held.push(valueOf(await stub.events(session, frame.subscription)));
+    }
+    const short = alice(session.id, SHORT_SESSION_MS);
+    const { frame: shortFrame } = await render(stub, short);
+    const stream = valueOf(await stub.events(short, shortFrame.subscription));
+    const reader = stream.getReader();
+    onTestFinished(async () => {
+      await reader.cancel();
+    });
+    await reader.read();
+
+    await expect(stub.events(session, frame.subscription)).resolves.toMatchObject({
+      code: 'TOO_MANY_STREAMS',
+      ok: false,
+      status: 429,
+    });
+    await expect(stub.stats()).resolves.toMatchObject({ streams: MAX_STREAMS_PER_SESSION });
+
+    await expect.poll(async () => (await stub.stats()).streams).toBe(MAX_STREAMS_PER_SESSION - 1);
+
+    const decoder = new TextDecoder();
+    let ending = '';
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        break;
+      }
+      ending += decoder.decode(chunk.value);
+    }
+
+    expect(ending).toBe(': heartbeat\n\nevent: renew\ndata: {}\n\n');
   });
 
   it('renews a stream at its session’s expiry while commits keep coming', async () => {

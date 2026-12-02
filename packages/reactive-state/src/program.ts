@@ -146,8 +146,9 @@ export interface ComponentRef {
 }
 
 /**
- * A server operation — an export of a `'use server'` module a component imports — and the
- * arguments bound to it, as `<form action={deleteTodo.bind(null, projectId, id)}>` renders it.
+ * A server operation — an export of a `'use server'` module the authority registers: one a
+ * component or a hook imports, or one whose file is named `*.operations.ts` — and the arguments
+ * bound to it, as `<form action={deleteTodo.bind(null, projectId, id)}>` renders it.
  * The host binds the operation's own Server Function to the same arguments.
  */
 export interface ActionRef {
@@ -206,6 +207,8 @@ export interface RenderedElement {
   readonly type: string;
   readonly key: string | null;
   readonly props: RenderedProps;
+  /** The props an action is nested in, which the host walks for it: none, where none is. */
+  readonly nested?: readonly string[];
   readonly children: readonly Rendered[];
 }
 
@@ -216,6 +219,8 @@ export interface RenderedModule {
   readonly name: string;
   readonly key: string | null;
   readonly props: RenderedProps;
+  /** The props an action is nested in, which the host walks for it: none, where none is. */
+  readonly nested?: readonly string[];
   readonly children: readonly Rendered[];
 }
 
@@ -654,6 +659,13 @@ export interface OperationCall {
   readonly args: readonly OperationArgument[];
   readonly operationId: string;
   readonly build: string;
+  /**
+   * What the application's own server prepared for the operation (`OperationPreparation` of
+   * `./next`): JSON of `PREPARED_LIMIT` bytes at most, which the operation reads with `prepared()`.
+   * From the application's server only; never kept, and no part of the fingerprint that tells a
+   * resend from another call.
+   */
+  readonly prepared?: Json;
 }
 
 /** What an operation answers: what it returned, and the revision it committed at, if it did. */
@@ -661,6 +673,12 @@ export interface OperationReceipt {
   readonly operationId: string;
   readonly committedRevision: number | null;
   readonly result: Json;
+  /**
+   * The change of the application's own session the operation asked for (`changeSession`), kept
+   * with its answer: a resend answers the same. None of an operation that asked for none, nor of
+   * any that did not succeed; an answer of an older authority has none.
+   */
+  readonly sessionChange?: Json;
   readonly deduplicated: boolean;
 }
 
@@ -708,3 +726,14 @@ export function resourceOf(
   const match = RESOURCE.exec(resource);
   return match === null ? undefined : { id: match[2] ?? '', table: match[1] ?? '' };
 }
+
+/**
+ * The most JSON text a request's values take, which the authority refuses past
+ * (`authority/requests.ts`) and the host's copy of them is bounded by: an update's captured values
+ * (`captures`), and an operation's arguments together (`arguments`), in characters. A JSON value
+ * writes a character at least, so a copy of more values than these can never be accepted.
+ */
+export const REQUEST_LIMITS = Object.freeze({ arguments: 262_144, captures: 4096 });
+
+/** The most an operation's preparation takes (`OperationCall.prepared`), in bytes of its JSON text in UTF-8. */
+export const PREPARED_LIMIT = 4096;

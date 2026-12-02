@@ -5,8 +5,10 @@ import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqli
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ExternalFollower } from '../../src/authority/external.ts';
-import { database, definitionOf } from '../../src/server/schema.ts';
-import { followDrizzle } from '../../src/sql/index.ts';
+import { definitionOf } from '../../src/server/schema.ts';
+import { followDrizzle, followedDb } from '../../src/sql/index.ts';
+import { ownStore, storeThrough } from '../support/follow-store.ts';
+import { bindingValue } from './d1-drizzle-binding.ts';
 import { faultsOf, rendered } from './d1-drizzle-render.ts';
 
 /**
@@ -35,13 +37,74 @@ const plain = sqliteTable(
   },
   (table) => [index('plain_owner').on(table.owner)],
 );
+/** The invitations of teams: one pending of an account in a team at most. */
+const invites = sqliteTable(
+  'invites',
+  {
+    id: text().primaryKey(),
+    team: text().notNull(),
+    account: text().notNull(),
+    status: text().notNull(),
+  },
+  (table) => {
+    return [
+      uniqueIndex('invites_pending')
+        .on(table.account, table.team)
+        .where(sql`${table.status} = 'pending'`),
+      index('invites_team').on(table.team),
+    ];
+  },
+);
+/** The same table, of the same database, as a schema that declares its index of all of its rows. */
+const invitesWhole = sqliteTable(
+  'invites',
+  {
+    id: text().primaryKey(),
+    team: text().notNull(),
+    account: text().notNull(),
+    status: text().notNull(),
+  },
+  (table) => {
+    return [
+      uniqueIndex('invites_pending').on(table.account, table.team),
+      index('invites_team').on(table.team),
+    ];
+  },
+);
 const follow = followDrizzle(schema);
-const tables = definitionOf(database(follow.tables)).tables;
+const tables = definitionOf(followedDb(follow)).tables;
 const db = env.REACTIVE_D1;
 
-/** A follower of the store's log, read to its head. */
+/** `invites` made anew of two invitations of one account in `t1`, the second cancelled. */
+const INVITES = [
+  'DROP TABLE IF EXISTS invites',
+  'CREATE TABLE invites (id TEXT PRIMARY KEY, team TEXT NOT NULL, account TEXT NOT NULL, status TEXT NOT NULL)',
+  "CREATE UNIQUE INDEX invites_pending ON invites (account, team) WHERE status = 'pending'",
+  'CREATE INDEX invites_team ON invites (team)',
+  "INSERT INTO invites VALUES ('x1', 't1', 'a1', 'pending'), ('x2', 't1', 'a1', 'canceled')",
+] as const;
+
+/**
+ * A follow of `invites` as `table` declares it, the table made anew by `statements` and its log,
+ * and a follower of it.
+ */
+async function invitations(
+  table: typeof invites | typeof invitesWhole,
+  statements: readonly string[] = INVITES,
+) {
+  const own = followDrizzle({ invites: table });
+  await db.batch([...statements, ...own.captureSql()].map((statement) => db.prepare(statement)));
+  const orm = drizzle(own.client(db), { schema: { invites: table } });
+  const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
+  return { follower, orm };
+}
+
+/**
+ * A follower of the store's log, read to its head: through `db`, whatever binding a test gave
+ * `follow`, by a follow of the same tables given it.
+ */
 async function following() {
-  const follower = new ExternalFollower(follow.store(db), tables);
+  const follower = new ExternalFollower(storeThrough(followDrizzle(schema), db), tables);
   await follower.changed();
   return follower;
 }
@@ -51,7 +114,7 @@ function pragmaFailingOnce(): D1Database {
   let failing = 1;
   return new Proxy(db, {
     get: (target, key) => {
-      if (key !== 'prepare') return Reflect.get(target, key) as unknown;
+      if (key !== 'prepare') return bindingValue(target, key);
       return (statement: string) => {
         if (!statement.startsWith('PRAGMA index_list') || failing <= 0) {
           return target.prepare(statement);
@@ -91,6 +154,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
         'DROP TRIGGER IF EXISTS app_log',
         'DROP TABLE IF EXISTS sets',
         'DROP TABLE IF EXISTS posts',
+        'DROP TABLE IF EXISTS invites',
         ...made(),
         "INSERT INTO badges VALUES (1, 'p1', 'x')",
         ...follow.captureSql(),
@@ -138,19 +202,24 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     const own = followDrizzle({ shadowed });
     await db.batch(
       [
-        'CREATE TABLE shadowed (id INTEGER PRIMARY KEY, owner TEXT)',
+        // PRAGMA table_info omits this generated shadow. SQLite 3.54 forbids adding a rowid alias
+        // with ALTER TABLE, so declare it when the table is created.
+        'CREATE TABLE shadowed (id INTEGER PRIMARY KEY, owner TEXT, rowid TEXT GENERATED ALWAYS AS (owner) VIRTUAL)',
         'CREATE INDEX shadowed_owner ON shadowed (owner)',
         "INSERT INTO shadowed VALUES (1, 'p1')",
         ...own.captureSql(),
-        // A generated column, which `PRAGMA table_info` leaves out, named as the triggers read the rowid.
-        'ALTER TABLE shadowed ADD COLUMN rowid TEXT GENERATED ALWAYS AS (owner) VIRTUAL',
       ].map((statement) => db.prepare(statement)),
     );
+
+    await expect(
+      db.prepare('SELECT rowid FROM shadowed WHERE id = 1').first('rowid'),
+    ).resolves.toBe('p1');
+
     const orm = drizzle(own.client(db), { schema: { shadowed } });
     const dependencies = await rendered(() =>
       orm.select({ id: shadowed.id }).from(shadowed).where(eq(shadowed.owner, 'p1')),
     );
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     await db.prepare("INSERT INTO shadowed (id, owner) VALUES (2, 'p2')").run();
@@ -173,7 +242,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     );
     const orm = drizzle(own.client(db), { schema: { codes } });
     const dependencies = await rendered(() => orm.select().from(codes).where(eq(codes.id, 1)));
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     await db.prepare("UPDATE OR REPLACE codes SET code = 'A' WHERE id = 2").run();
@@ -202,7 +271,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     );
     const orm = drizzle(own.client(db), { schema: { pairs } });
     const dependencies = await rendered(() => orm.select().from(pairs).where(eq(pairs.owner, 1)));
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     // Of `b` alone, which the trigger before the update reads not of the set `a`.
@@ -230,9 +299,10 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     const dependencies = await rendered(() =>
       orm.select().from(plain).where(eq(plain.owner, 'p1')),
     );
+    // The log, read through a binding of its own, of a follow of the same tables given it.
     const follower = new ExternalFollower(
-      own.store(pragmaFailingOnce()),
-      definitionOf(database(own.tables)).tables,
+      storeThrough(followDrizzle({ plain }), pragmaFailingOnce()),
+      definitionOf(followedDb(own)).tables,
     );
     // Of no answer, each insert is of the table; a minute after, the indexes are asked again.
     await follower.changed();
@@ -321,7 +391,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     const dependencies = await rendered(() =>
       orm.select({ id: norms.id }).from(norms).where(eq(norms.id, 1)),
     );
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     await db.prepare('INSERT OR REPLACE INTO norms (id, code) VALUES (2, NULL)').run();
@@ -357,10 +427,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
       const dependencies = await rendered(() =>
         orm.select().from(plain).where(eq(plain.owner, 'p1')),
       );
-      const follower = new ExternalFollower(
-        own.store(db),
-        definitionOf(database(own.tables)).tables,
-      );
+      const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
       await follower.changed();
 
       await db.prepare("INSERT INTO plain VALUES (1, 'p1')").run();
@@ -388,7 +455,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     const dependencies = await rendered(() =>
       orm.select({ id: gens.id }).from(gens).where(eq(gens.id, 1)),
     );
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     await db.prepare('INSERT OR REPLACE INTO gens (id) VALUES (NULL)').run();
@@ -418,7 +485,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     );
     const orm = drizzle(own.client(db), { schema: { sets } });
     const dependencies = await rendered(() => orm.select().from(sets).where(eq(sets.id, 2)));
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     await db.prepare("UPDATE OR REPLACE sets SET a = 'y' WHERE id = 1").run();
@@ -461,10 +528,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
       );
       const orm = drizzle(own.client(db), { schema: { sets } });
       const dependencies = await rendered(() => orm.select().from(sets).where(eq(sets.id, 2)));
-      const follower = new ExternalFollower(
-        own.store(db),
-        definitionOf(database(own.tables)).tables,
-      );
+      const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
       await follower.changed();
 
       await db.prepare("UPDATE OR REPLACE sets SET a = 'x' WHERE id = 1").run();
@@ -500,7 +564,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     );
     const orm = drizzle(own.client(db), { schema: { sets } });
     const dependencies = await rendered(() => orm.select().from(sets).where(eq(sets.id, 2)));
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     await db.prepare("UPDATE OR REPLACE sets SET a = 'x' WHERE id = 1").run();
@@ -559,7 +623,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     const dependencies = await rendered(() =>
       orm.select().from(plain).where(eq(plain.owner, 'p1')),
     );
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     await db.prepare("UPDATE plain SET owner = 'p3' WHERE id = 2").run();
@@ -594,10 +658,12 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
         ...second.captureSql(),
       ].map((statement) => db.prepare(statement)),
     );
-    const store = first.store(db);
+    const store = storeThrough(first, db);
 
     const read = await store.changes(0, 10);
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1100);
+    // The next read of the schema, ten seconds after, while the triggers are those `captureSql()`
+    // makes.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_100);
     const again = await store.changes(0, 10);
     clock.mockRestore();
 
@@ -636,10 +702,7 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
       const dependencies = await rendered(() =>
         orm.select().from(plain).where(eq(plain.owner, 'p1')),
       );
-      const follower = new ExternalFollower(
-        own.store(db),
-        definitionOf(database(own.tables)).tables,
-      );
+      const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
       await follower.changed();
 
       await db.prepare("INSERT INTO plain VALUES (1, 'p1')").run();
@@ -702,7 +765,16 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
   });
 
   it('refuses in a render a session the binding holds', async () => {
-    const held = Reflect.get(follow.client(db), 'alwaysPrimarySession') as D1DatabaseSession;
+    // Older D1 bindings exposed this session. Keep that escape-path coverage with an authored
+    // binding now that workerd keeps its own always-primary session in a private field.
+    const session = db.withSession('first-primary');
+    const legacy = new Proxy(db, {
+      get: (target, key) => {
+        if (key === 'alwaysPrimarySession') return session;
+        return bindingValue(target, key);
+      },
+    });
+    const held = Reflect.get(follow.client(legacy), 'alwaysPrimarySession') as D1DatabaseSession;
 
     await expect(faultsOf(() => held.prepare('SELECT 1 AS one').all())).resolves.toStrictEqual([
       new Error('A render runs no D1 `prepare`: query by statements, which are followed.'),
@@ -733,5 +805,112 @@ describe("what a D1 database holds of a Drizzle schema's tables", () => {
     expect(faults).toStrictEqual([
       new Error('A render batches the statements of its tracked D1 binding alone.'),
     ]);
+  });
+
+  it("renders a read of a team nothing for another team's rows a unique index of part of the rows meets", async () => {
+    const { follower, orm } = await invitations(invites);
+    const dependencies = await rendered(() =>
+      orm.select().from(invites).where(eq(invites.team, 't1')),
+    );
+    await follower.changed();
+
+    // Of the same account in another team: an invitation, its renewal, and its taking up.
+    const upsert =
+      "INSERT INTO invites VALUES (?, 't2', 'a1', 'pending') ON CONFLICT (account, team) WHERE status = 'pending' DO UPDATE SET status = 'pending'";
+    await db.prepare(upsert).bind('y1').run();
+    await db.prepare(upsert).bind('y2').run();
+    await db.prepare("UPDATE invites SET status = 'accepted' WHERE id = 'y1'").run();
+
+    expect(dependencies.changedBy(await follower.changed())).toBe(false);
+  });
+
+  it('renders a read again for a row a REPLACE deletes by a unique index of part of the rows', async () => {
+    const { follower, orm } = await invitations(invites);
+    const dependencies = await rendered(() =>
+      orm.select().from(invites).where(eq(invites.id, 'x1')),
+    );
+    await follower.changed();
+
+    await db.prepare("INSERT OR REPLACE INTO invites VALUES ('x3', 't1', 'a1', 'pending')").run();
+    const { results } = await db.prepare('SELECT id FROM invites ORDER BY id').all();
+
+    expect(results).toStrictEqual([{ id: 'x2' }, { id: 'x3' }]);
+    expect(dependencies.changedBy(await follower.changed())).toBe(true);
+  });
+
+  it('renders a read again for a row an update meets by the condition of a unique index alone', async () => {
+    const { follower, orm } = await invitations(invites);
+    const dependencies = await rendered(() =>
+      orm.select().from(invites).where(eq(invites.id, 'x1')),
+    );
+    await follower.changed();
+
+    // Of `status` alone: the set's values stay, and the row comes into the index over `x1`.
+    await db.prepare("UPDATE OR REPLACE invites SET status = 'pending' WHERE id = 'x2'").run();
+    const { results } = await db.prepare('SELECT id FROM invites').all();
+
+    expect(results).toStrictEqual([{ id: 'x2' }]);
+    expect(dependencies.changedBy(await follower.changed())).toBe(true);
+  });
+
+  it('renders a read of a team nothing for another team, of an index of all the rows declared of part', async () => {
+    // The database's index is of all of the rows, which the set the schema declares of part of
+    // them meets at each insert and update too.
+    const { follower, orm } = await invitations(invites, [
+      'DROP TABLE IF EXISTS invites',
+      'CREATE TABLE invites (id TEXT PRIMARY KEY, team TEXT NOT NULL, account TEXT NOT NULL, status TEXT NOT NULL)',
+      'CREATE UNIQUE INDEX invites_pending ON invites (account, team)',
+      'CREATE INDEX invites_team ON invites (team)',
+      "INSERT INTO invites VALUES ('x1', 't1', 'a1', 'pending')",
+    ]);
+    const dependencies = await rendered(() =>
+      orm.select().from(invites).where(eq(invites.team, 't1')),
+    );
+    await follower.changed();
+
+    await db.prepare("INSERT INTO invites VALUES ('y1', 't2', 'a1', 'pending')").run();
+
+    expect(dependencies.changedBy(await follower.changed())).toBe(false);
+  });
+
+  it('renders a read again for a row a REPLACE takes by a unique index of part of the rows of a default', async () => {
+    // `account` is NULL as the trigger before the insert reads it, and `'x'` as SQLite writes it.
+    const { follower, orm } = await invitations(invites, [
+      'DROP TABLE IF EXISTS invites',
+      "CREATE TABLE invites (id TEXT PRIMARY KEY, team TEXT NOT NULL, account TEXT NOT NULL DEFAULT 'x', status TEXT NOT NULL)",
+      "CREATE UNIQUE INDEX invites_pending ON invites (account, team) WHERE status = 'pending'",
+      'CREATE INDEX invites_team ON invites (team)',
+      "INSERT INTO invites VALUES ('x1', 't1', 'x', 'pending')",
+    ]);
+    const dependencies = await rendered(() =>
+      orm.select().from(invites).where(eq(invites.id, 'x1')),
+    );
+    await follower.changed();
+
+    await db
+      .prepare(
+        "INSERT OR REPLACE INTO invites (id, team, account, status) VALUES ('x3', 't1', NULL, 'pending')",
+      )
+      .run();
+    const { results } = await db.prepare('SELECT id FROM invites').all();
+
+    expect(results).toStrictEqual([{ id: 'x3' }]);
+    expect(dependencies.changedBy(await follower.changed())).toBe(true);
+  });
+
+  it('renders a read again for a row an update meets by a unique index of part of the rows declared of all', async () => {
+    // The schema's index of all of the rows, whose set the trigger before an update reads changed
+    // alone; the database's of the pending ones.
+    const { follower, orm } = await invitations(invitesWhole);
+    const dependencies = await rendered(() =>
+      orm.select().from(invitesWhole).where(eq(invitesWhole.id, 'x1')),
+    );
+    await follower.changed();
+
+    await db.prepare("UPDATE OR REPLACE invites SET status = 'pending' WHERE id = 'x2'").run();
+    const { results } = await db.prepare('SELECT id FROM invites').all();
+
+    expect(results).toStrictEqual([{ id: 'x2' }]);
+    expect(dependencies.changedBy(await follower.changed())).toBe(true);
   });
 });

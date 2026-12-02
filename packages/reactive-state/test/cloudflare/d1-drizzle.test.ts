@@ -5,8 +5,10 @@ import { alias, index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-cor
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ExternalFollower } from '../../src/authority/external.ts';
-import { database, definitionOf } from '../../src/server/schema.ts';
-import { followDrizzle } from '../../src/sql/index.ts';
+import { definitionOf } from '../../src/server/schema.ts';
+import { followDrizzle, followedDb } from '../../src/sql/index.ts';
+import { ownStore, storeThrough } from '../support/follow-store.ts';
+import { bindingValue } from './d1-drizzle-binding.ts';
 import { faultsOf, notedBy, rendered } from './d1-drizzle-render.ts';
 
 /**
@@ -31,8 +33,16 @@ const tasks = sqliteTable(
 );
 const schema = { projects, tasks };
 const follow = followDrizzle(schema);
-const tables = definitionOf(database(follow.tables)).tables;
+const tables = definitionOf(followedDb(follow)).tables;
 const db = env.REACTIVE_D1;
+
+/**
+ * The store of the log, read through `db` whatever binding a test gave `follow`: of a follow of the
+ * same tables, given it.
+ */
+function storeOfDb() {
+  return storeThrough(followDrizzle(schema), db);
+}
 
 /**
  * `db`, of a D1 that fails `EXPLAIN` the first `times` it is asked — every time, of no `times` — as
@@ -42,7 +52,7 @@ function explaining(times = Infinity): D1Database {
   let failing = times;
   return new Proxy(db, {
     get: (target, key) => {
-      if (key !== 'prepare') return Reflect.get(target, key) as unknown;
+      if (key !== 'prepare') return bindingValue(target, key);
       return (statement: string) => {
         if (!/^EXPLAIN\b/u.test(statement) || failing <= 0) return target.prepare(statement);
         failing -= 1;
@@ -58,7 +68,7 @@ function failingBatches(): D1Database {
     get: (target, key) => {
       if (key === 'batch') return () => Promise.reject(new Error('no batch of reads'));
       if (key === 'prepare') return (statement: string) => target.prepare(statement);
-      return Reflect.get(target, key) as unknown;
+      return bindingValue(target, key);
     },
   });
 }
@@ -78,7 +88,7 @@ function asking(): { readonly asked: string[]; readonly watched: D1Database } {
   const asked: string[] = [];
   const watched = new Proxy(db, {
     get: (target, key) => {
-      if (key !== 'prepare') return Reflect.get(target, key) as unknown;
+      if (key !== 'prepare') return bindingValue(target, key);
       return (statement: string) => {
         asked.push(statement);
         return target.prepare(statement);
@@ -116,7 +126,7 @@ function byCode(orm: ReturnType<typeof drizzle<typeof schema>>, code: string) {
 
 /** A follower of the store's log, read to its head. */
 async function following() {
-  const follower = new ExternalFollower(follow.store(db), tables);
+  const follower = new ExternalFollower(storeOfDb(), tables);
   await follower.changed();
   return follower;
 }
@@ -232,7 +242,7 @@ describe('a Drizzle schema in D1', () => {
 
     const orm = drizzle(own.client(db), { schema: { labels } });
     const dependencies = await rendered(() => orm.select().from(labels).where(eq(labels.id, 'a')));
-    const follower = new ExternalFollower(own.store(db), definitionOf(database(own.tables)).tables);
+    const follower = new ExternalFollower(ownStore(own), definitionOf(followedDb(own)).tables);
     await follower.changed();
 
     await db.prepare("INSERT OR REPLACE INTO labels VALUES ('z', 'first')").run();
@@ -354,7 +364,7 @@ describe('a Drizzle schema in D1', () => {
       const candidates: string[] = [];
       const failing = new Proxy(db, {
         get: (target, key) => {
-          if (key !== 'batch') return Reflect.get(target, key) as unknown;
+          if (key !== 'batch') return bindingValue(target, key);
           return (statements: readonly D1PreparedStatement[]) => {
             if (statements.length > 1) return target.batch([...statements]);
             candidates.push('asked');
@@ -386,7 +396,7 @@ describe('a Drizzle schema in D1', () => {
     ])('reads a table whole of a batch of %s', async (_name, answer) => {
       const odd = new Proxy(db, {
         get: (target, key) => {
-          if (key !== 'batch') return Reflect.get(target, key) as unknown;
+          if (key !== 'batch') return bindingValue(target, key);
           return (statements: readonly D1PreparedStatement[]) =>
             statements.length > 1 ? target.batch([...statements]) : Promise.resolve(answer);
         },
@@ -533,7 +543,7 @@ describe('a Drizzle schema in D1', () => {
     expect(results[0]?.n).toBe(0);
   });
 
-  it('reads every followed table of a virtual table of a text not read plainly', async () => {
+  it('reads the tables its bytecode opens, of JSON’s table function in a text not read plainly', async () => {
     const orm = drizzle(follow.client(db), { schema });
     const read = await rendered(() =>
       orm.all(sql`SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(${'[1]'}))`),
@@ -541,6 +551,10 @@ describe('a Drizzle schema in D1', () => {
     const follower = await following();
 
     await orm.update(projects).set({ title: 'Renamed' }).where(eq(projects.id, 'p2'));
+
+    expect(read.changedBy(await follower.changed())).toBe(false);
+
+    await orm.update(tasks).set({ title: 'Renamed' }).where(eq(tasks.id, 2));
 
     expect(read.changedBy(await follower.changed())).toBe(true);
   });
@@ -762,7 +776,7 @@ describe('a Drizzle schema in D1', () => {
     // The plans answer after the statement has failed.
     const slow = new Proxy(db, {
       get: (target, key) => {
-        if (key !== 'batch') return Reflect.get(target, key) as unknown;
+        if (key !== 'batch') return bindingValue(target, key);
         return async (statements: D1PreparedStatement[]) => {
           await new Promise((resolve) => {
             setTimeout(resolve, 50);
@@ -791,7 +805,7 @@ describe('a Drizzle schema in D1', () => {
     let asked = 0;
     const counted = new Proxy(db, {
       get: (target, key) => {
-        if (key !== 'prepare') return Reflect.get(target, key) as unknown;
+        if (key !== 'prepare') return bindingValue(target, key);
         return (statement: string) => {
           if (statement.startsWith('EXPLAIN ')) asked += 1;
           return target.prepare(statement);
@@ -842,7 +856,7 @@ describe('a Drizzle schema in D1', () => {
   });
 
   it('reads a log further behind than a turn reaches by the tables its entries changed', async () => {
-    const store = follow.store(db);
+    const store = storeOfDb();
     const { head } = await store.changes(0, 10);
     const statements = Array.from({ length: 110 }, (_, at) => {
       return db
