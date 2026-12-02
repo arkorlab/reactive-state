@@ -291,7 +291,7 @@ function localExportNames(statement: Statement): readonly string[] {
 }
 
 /** Local names runtime exports hand out of `source`. */
-function exportedNames(source: SourceFile): ReadonlySet<string> {
+export function exportedNames(source: SourceFile): ReadonlySet<string> {
   let names = EXPORTED.get(source);
   if (names === undefined) {
     names = new Set(source.statements.flatMap((statement) => localExportNames(statement)));

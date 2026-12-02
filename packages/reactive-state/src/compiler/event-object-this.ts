@@ -21,33 +21,64 @@ import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedAssignedSources } from './framed-writes.ts';
 import { answersOf } from './kept-code.ts';
+import {
+  type ExpressionSelection,
+  MAX_NODE_VISITS,
+  MAX_SELECTION_KEYS,
+} from './native-proto-selections.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { membersOff } from './write-await-selections.ts';
 import { memberName } from './write-member-names.ts';
+
+interface ReceiverInput extends ExpressionSelection {
+  readonly owner: ObjectLiteralExpression;
+}
 
 /** Written this-member settlements retain the original object member candidates. */
 export function objectThisInputs(
   owner: ObjectLiteralExpression,
   answer: Expression,
 ): readonly Expression[] {
-  const binding = objectBinding(owner) ?? owner;
-  const pending: Expression[] = [answer];
-  const seen = new Set<Expression>();
+  const pending: ReceiverInput[] = [{ owner, value: answer, keys: [] }];
+  const seen = new Map<Expression, Set<string>>();
   const found: Expression[] = [];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const value = unwrapped(next);
-    if (seen.has(value)) continue;
-    seen.add(value);
-    const selected = membersOff(value, []);
-    if (selected.of.kind !== SyntaxKind.ThisKeyword || selected.keys.length === 0) continue;
-    const candidates = [
-      ...receiverSources(binding, selected.keys).filter((each) => isExpression(each)),
-      ...objectGetterInputs(owner, selected.keys),
-    ];
-    found.push(...candidates);
-    pending.push(...candidates);
+    const selected = membersOff(next.value, []);
+    if (selected.of.kind !== SyntaxKind.ThisKeyword) continue;
+    const keys = [...selected.keys, ...next.keys];
+    if (keys.length === 0 || (next.keys.length > 0 && keys.length > MAX_SELECTION_KEYS)) continue;
+    if (!unseenInput(next.value, keys, seen)) continue;
+    for (const input of receiverInputs(next.owner, keys)) {
+      if (input.keys.length === 0) found.push(input.value);
+      pending.push(input);
+    }
   }
   return found;
+}
+
+/** A getter can accumulate a different suffix through each path, including a recursive one. */
+function unseenInput(
+  value: Expression,
+  keys: ExpressionSelection['keys'],
+  seen: Map<Expression, Set<string>>,
+): boolean {
+  const path = JSON.stringify(keys);
+  const prior = seen.get(value) ?? new Set<string>();
+  if (prior.has(path) || prior.size >= MAX_NODE_VISITS) return false;
+  prior.add(path);
+  seen.set(value, prior);
+  return true;
+}
+
+function receiverInputs(
+  owner: ObjectLiteralExpression,
+  keys: ExpressionSelection['keys'],
+): readonly ReceiverInput[] {
+  const binding = objectBinding(owner) ?? owner;
+  const fields = receiverSources(binding, keys).flatMap((value) =>
+    isExpression(value) ? [{ owner, value, keys: [] }] : [],
+  );
+  return [...fields, ...objectGetterInputs(owner, keys)];
 }
 
 /** Written object wrappers retain the same outer binding and its possible member writes. */
@@ -67,9 +98,9 @@ export function objectBinding(owner: ObjectLiteralExpression): Identifier | unde
 /** Selected getters on the object or a source-written spread may supply its field. */
 function objectGetterInputs(
   owner: ObjectLiteralExpression,
-  keys: readonly (string | undefined)[],
-): readonly Expression[] {
-  const found: Expression[] = [];
+  keys: ExpressionSelection['keys'],
+): readonly ReceiverInput[] {
+  const found: ReceiverInput[] = [];
   const pending: Expression[] = [owner];
   const seen = new Set<Expression>();
   while (pending.length > 0) {
@@ -86,9 +117,9 @@ function objectGetterInputs(
 /** A getter source is either a written alias or an object with written spreads. */
 function objectGetterStep(
   value: Expression,
-  keys: readonly (string | undefined)[],
+  keys: ExpressionSelection['keys'],
   pending: Expression[],
-): readonly Expression[] {
+): readonly ReceiverInput[] {
   if (isIdentifier(value)) {
     const declared = frameDeclarationOf(value);
     if (
@@ -109,21 +140,24 @@ function objectGetterStep(
   if (!isObjectLiteralExpression(value)) return [];
   return value.properties.flatMap((property) => {
     if (isSpreadAssignment(property)) pending.push(property.expression);
-    return isGetAccessorDeclaration(property) ? getterInputs(property, keys) : [];
+    return isGetAccessorDeclaration(property) ? getterInputs(property, value, keys) : [];
   });
 }
 
 /** A selected getter answer remains at the original selected member path. */
 function getterInputs(
   property: GetAccessorDeclaration,
-  keys: readonly (string | undefined)[],
-): readonly Expression[] {
+  owner: ObjectLiteralExpression,
+  keys: ExpressionSelection['keys'],
+): readonly ReceiverInput[] {
   const [name, ...rest] = keys;
   const key = memberName(property.name);
   if (name !== undefined && key !== undefined && name !== key) return [];
-  return answersOf(property).flatMap((answer) => {
-    return rest.length === 0
-      ? [answer]
-      : receiverSources(answer, rest).filter((each) => isExpression(each));
+  return answersOf(property).flatMap((value) => {
+    if (rest.length === 0 || membersOff(value, []).of.kind === SyntaxKind.ThisKeyword)
+      return [{ owner, value, keys: rest }];
+    return receiverSources(value, rest).flatMap((each) =>
+      isExpression(each) ? [{ owner, value: each, keys: [] }] : [],
+    );
   });
 }

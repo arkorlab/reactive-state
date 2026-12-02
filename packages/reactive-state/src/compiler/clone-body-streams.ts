@@ -5,6 +5,7 @@ import {
   isBinaryExpression,
   isBindingElement,
   isCallExpression,
+  isConditionalExpression,
   isExpression,
   isExportAssignment,
   isElementAccessExpression,
@@ -34,6 +35,7 @@ import { keyOf } from './decode-reads.ts';
 import { heldNative, type ProgramReading } from './decoder-streams.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedSourceValues } from './framed-sources.ts';
 import { runsPerCall } from './kept-code.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { receiverSources } from './receiver-sources.ts';
@@ -49,6 +51,13 @@ import { memberName } from './write-member-names.ts';
  */
 
 type BodyCreation = CallExpression | NewExpression;
+
+const CAPTURE_ASSIGNMENTS: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandEqualsToken,
+  SyntaxKind.BarBarEqualsToken,
+  SyntaxKind.EqualsToken,
+  SyntaxKind.QuestionQuestionEqualsToken,
+]);
 
 const RETAINED = new WeakMap<SourceFile, ReadonlySet<BodyCreation>>();
 const CAPTURES = new WeakMap<SourceFile, readonly Expression[]>();
@@ -174,8 +183,7 @@ function capturedValue(value: Expression): boolean {
     if (!isExpression(at)) return false;
     if (isVariableDeclaration(parent)) return parent.initializer === at;
     if (isExportAssignment(parent)) return parent.expression === at;
-    if (isBinaryExpression(parent))
-      return parent.operatorToken.kind === SyntaxKind.EqualsToken && parent.right === at;
+    if (captureAssignment(at, parent)) return true;
     if (isBindingElement(parent))
       return (
         isIdentifier(at) &&
@@ -183,14 +191,25 @@ function capturedValue(value: Expression): boolean {
         isObjectBindingPattern(parent.parent) &&
         isVariableDeclaration(parent.parent.parent)
       );
-    const outer = literalContainer(at, parent);
+    const outer = captureContainer(at, parent);
     if (outer === undefined) return false;
     current = outer;
   }
 }
 
-/** A literal container retains its own direct value, rather than a scalar member read off it. */
-function literalContainer(value: Node, parent: Node): Expression | undefined {
+/** Plain and logical assignments can retain their supplied value at startup. */
+function captureAssignment(value: Expression, parent: Node): boolean {
+  return (
+    isBinaryExpression(parent) &&
+    parent.right === value &&
+    CAPTURE_ASSIGNMENTS.has(parent.operatorToken.kind)
+  );
+}
+
+/** An outer expression retains a selected result or a direct value written into a literal. */
+function captureContainer(value: Expression, parent: Node): Expression | undefined {
+  if (isBinaryExpression(parent) || isConditionalExpression(parent))
+    return framedSourceValues(parent)?.includes(value) === true ? parent : undefined;
   if (isArrayLiteralExpression(parent)) return parent;
   return ((isPropertyAssignment(parent) && parent.initializer === value) ||
     (isShorthandPropertyAssignment(parent) && parent.name === value)) &&

@@ -92,4 +92,28 @@ describe('the database’s own module, as the compile reads its state', () => {
 
     expect([...schema.files]).toStrictEqual(reuse ? [] : ['/app/seed.ts']);
   });
+
+  it.each([
+    ['export { handle as seed };', true],
+    ['export { handle as seed, seed as publicSeed };', false],
+    ["export { handle as seed }; export { seed as other } from './other';", true],
+  ] as const)('distinguishes the local seed in %s', (exports, exclusive) => {
+    using parsed = parseModule(
+      api,
+      'db.ts',
+      [
+        SERVER,
+        'const seed = { notes: [] };',
+        `const handle = database(${TABLES}, { seed });`,
+        exports,
+      ].join('\n'),
+    );
+    const schema = schemaOf(parsed.sourceFile, { exported: 'seed', targetOf });
+
+    expect(schema.names.has('handle')).toBe(true);
+    expect(schema.names.has('seed')).toBe(exclusive);
+    expect(stateIn(parsed.sourceFile, { handles: new Set(), schema: schema.names })).toBe(
+      exclusive ? undefined : 'seed',
+    );
+  });
 });

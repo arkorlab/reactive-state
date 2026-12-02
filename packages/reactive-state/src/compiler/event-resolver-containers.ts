@@ -43,7 +43,7 @@ export function addRestInputs(
   const rest = parameters[index];
   if (rest === undefined) return;
   const prefix = framedArgumentPrefix(call, args, Infinity);
-  if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return;
+  if (prefix.alternatives !== undefined) return;
   const slots = inputs.get(rest) ?? new Map<string, Set<Expression>>();
   for (let each = index; each < prefix.values.length; each += 1) {
     const argument = prefix.values[each];

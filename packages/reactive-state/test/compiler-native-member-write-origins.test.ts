@@ -24,6 +24,57 @@ function lastValue(source: SourceFile): Expression {
 describe('source origins written into a member', () => {
   it.each([
     { body: 'Object.assign(holder, info);', key: 'label', expected: [['info', ['label']]] },
+    { body: 'Object.assign(...[holder], info);', key: 'label', expected: [['info', ['label']]] },
+    {
+      body: 'Object.assign(holder, ...sources, info);',
+      key: 'label',
+      expected: [
+        ['sources', [undefined, 'label']],
+        ['info', ['label']],
+      ],
+    },
+    { body: 'Reflect.set(holder, ...["label", next]);', key: 'label', expected: [['next', []]] },
+    {
+      body: 'Reflect.set(holder, ...entries, next);',
+      key: 'label',
+      expected: [
+        ['entries', [undefined]],
+        ['next', []],
+      ],
+    },
+    { body: 'Reflect.set({}, "label", next, holder);', key: 'label', expected: [['next', []]] },
+    {
+      body: 'Reflect.set({}, "label", next, ...options, holder);',
+      key: 'label',
+      expected: [['next', []]],
+    },
+    { body: 'Reflect.set(holder, "label", next, {});', key: 'label', expected: [] },
+    {
+      body: 'Object.defineProperty(holder, ...["label", { value: next }]);',
+      key: 'label',
+      expected: [['{ value: next }', ['value']]],
+    },
+    {
+      body: 'Object.defineProperties(...[holder, { label: { value: next } }]);',
+      key: 'label',
+      expected: [['{ label: { value: next } }', ['label', 'value']]],
+    },
+    {
+      body: '[holder.label = fallback] = [];',
+      key: 'label',
+      expected: [
+        ['[]', ['0']],
+        ['fallback', []],
+      ],
+    },
+    {
+      body: '[holder.label = fallback] = [next];',
+      key: 'label',
+      expected: [
+        ['[next]', ['0']],
+        ['fallback', []],
+      ],
+    },
     {
       body: '[untouched, holder.label] = [first, second];',
       key: 'label',
@@ -47,6 +98,13 @@ describe('source origins written into a member', () => {
 
   it.each([
     { declaration: '[]', body: 'holder.push(next);', key: '0', values: ['next'] },
+    { declaration: '[]', body: 'holder.splice(0, 0, next);', key: '0', values: ['next'] },
+    {
+      declaration: '[]',
+      body: 'holder.splice(...[0, 0] as const, next);',
+      key: '0',
+      values: ['next'],
+    },
     {
       declaration: '{ push(value: string) { this.last = value; } }',
       body: 'holder.push(next);',
@@ -100,6 +158,11 @@ describe('a source-known own-property reader', () => {
       overrides: true,
     },
     { source: 'const bag = { name: "sample" };', overrides: false },
+    {
+      source: 'const bag = {}; ({ reader: bag.hasOwnProperty } = { reader: () => false });',
+      overrides: true,
+    },
+    { source: 'const bag = {}; ({ label: bag.name } = { label: "sample" });', overrides: false },
     {
       source: 'const bag = Object.assign({}, { ["__proto__"]: { name: "sample" } });',
       overrides: true,

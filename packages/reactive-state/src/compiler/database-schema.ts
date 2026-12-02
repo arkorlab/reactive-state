@@ -5,6 +5,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isExportAssignment,
+  isExportDeclaration,
   isIdentifier,
   isImportDeclaration,
   isModuleDeclaration,
@@ -24,6 +25,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { ownName } from './database-handle.ts';
 import { importsOf, requiredOf } from './imported-modules.ts';
+import { exportedNames } from './native-prototype-globals.ts';
 import { bindingIdentifiers, freeReads } from './scope.ts';
 import { isConstant } from './statements.ts';
 
@@ -152,7 +154,7 @@ function readsWithin(
 ): ReadonlyMap<string, boolean> {
   const within = new Map<string, boolean>();
   const reads = sourceFile.statements.flatMap((statement) =>
-    isImportDeclaration(statement) ? [] : freeReads(statement),
+    isImportDeclaration(statement) || isExportDeclaration(statement) ? [] : freeReads(statement),
   );
   for (const read of reads) {
     within.set(read.text, (within.get(read.text) ?? true) && isWithin(read, nodes));
@@ -288,7 +290,9 @@ export function schemaOf(sourceFile: SourceFile, reading: SchemaReading): Schema
   const declared = declarationOf(sourceFile, reading.exported);
   if (declared === undefined) return { files: new Set(), names: new Set() };
   const within = readsWithin(sourceFile, new Set(declared.call.arguments));
-  const exported = new Set(sourceFile.statements.flatMap((statement) => exportedBy(statement)));
+  const exported = new Set(exportedNames(sourceFile));
+  for (const name of sourceFile.statements.flatMap((statement) => exportedBy(statement)))
+    exported.add(name);
   const alone = (name: string): boolean => within.get(name) === true && !exported.has(name);
   const imports = sourceFile.statements.filter((statement): statement is ImportDeclaration => {
     const locals = isImportDeclaration(statement) ? importedLocals(statement) : [];

@@ -4,18 +4,14 @@ import {
   type Expression,
   type Identifier,
   isArrowFunction,
-  isAssignmentOperator,
   isAwaitExpression,
   isBinaryExpression,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
-  isDeleteExpression,
   isElementAccessExpression,
   isExpression,
   isExpressionStatement,
-  isForInStatement,
-  isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
@@ -23,8 +19,6 @@ import {
   isMethodDeclaration,
   isNewExpression,
   isObjectLiteralExpression,
-  isPostfixUnaryExpression,
-  isPrefixUnaryExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
@@ -51,11 +45,13 @@ import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { possibleKey } from './framed-mutator-keys.ts';
 import { answersOf } from './kept-code.ts';
 import { readsThis } from './native-prototype-defines.ts';
-import { lendsAny, readOnlyUse } from './native-prototype-lent-uses.ts';
+import { lendsAny, readOnlyUse, storedValue } from './native-prototype-lent-uses.ts';
 import { readsBinding } from './scope.ts';
 import { isScript } from './typescript.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 import { memberName } from './write-member-names.ts';
+
+export { TARGET_HOLDERS } from './native-prototype-lent-uses.ts';
 
 /**
  * What an application's modules lend every value of a kind through a native prototype: a member
@@ -73,6 +69,9 @@ import { memberName } from './write-member-names.ts';
 
 /** The prototype of every kind of value, which a reach the compile cannot name may be. */
 const ANY = '*';
+
+/** A retained alias whose prototype could not be determined within the walk's budget. */
+const UNREAD_PROTOTYPE = '?';
 
 /** What spells an array index, or its length, which an array holds of its own. */
 export const ARRAY_OWN = {
@@ -128,14 +127,6 @@ const FLAGS: ReadonlySet<string> = new Set(['configurable', 'enumerable', 'writa
 /** The objects whose members are the globals. */
 const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(['global', 'globalThis', 'self', 'window']);
 
-/** The assignments that store the value they are given: `=` and the logical ones. */
-const STORING: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.AmpersandAmpersandEqualsToken,
-  SyntaxKind.BarBarEqualsToken,
-  SyntaxKind.EqualsToken,
-  SyntaxKind.QuestionQuestionEqualsToken,
-]);
-
 /** The operators that compare what they are given as it is. */
 const STRICT: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.EqualsEqualsEqualsToken,
@@ -146,16 +137,6 @@ const STRICT: ReadonlySet<SyntaxKind> = new Set([
 const LOOSE: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.EqualsEqualsToken,
   SyntaxKind.ExclamationEqualsToken,
-]);
-
-/** What holds a target an assignment or a loop takes a value into: a pattern's parts. */
-export const TARGET_HOLDERS: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.ArrayLiteralExpression,
-  SyntaxKind.ObjectLiteralExpression,
-  SyntaxKind.PropertyAssignment,
-  SyntaxKind.ShorthandPropertyAssignment,
-  SyntaxKind.SpreadAssignment,
-  SyntaxKind.SpreadElement,
 ]);
 
 /** Of each prototype, the values written there of each name: an expression, or a method. */
@@ -331,7 +312,7 @@ function prototypeReached(node: Node, depth = 0): string | undefined {
     return READERS.has(globalPath(unwrapped(node.expression))?.join('.') ?? '') ? ANY : undefined;
   // A name a property or a key goes by, `labels.proto`, `{ proto: 1 }`, reads no constant of its name.
   if (isIdentifier(node)) {
-    return depth < HELD_DEPTH && readsBinding(node) ? heldPrototype(node, depth + 1) : undefined;
+    return readsBinding(node) ? heldPrototype(node, depth + 1) : undefined;
   }
   const key = frameMemberName(node) ?? patternKey(node);
   if (key === '__proto__') return ANY;
@@ -356,7 +337,9 @@ function heldPrototype(name: Identifier, depth: number): string | undefined {
     !wholeConstant(variable)
   )
     return undefined;
-  return prototypeReached(unwrapped(variable.initializer), depth);
+  return depth > HELD_DEPTH
+    ? UNREAD_PROTOTYPE
+    : prototypeReached(unwrapped(variable.initializer), depth);
 }
 
 /** Whether `variable` names its value alone, is never assigned and no export hands it on. */
@@ -427,7 +410,13 @@ function judged(node: Node, prototype: string, scan: Scan): void {
     return;
   }
   const first: Node | undefined = isCallExpression(parent) ? parent.arguments[0] : undefined;
-  if (first === at && isCallExpression(parent) && defined(parent, prototype, scan)) return;
+  if (
+    first === at &&
+    prototype !== UNREAD_PROTOTYPE &&
+    isCallExpression(parent) &&
+    defined(parent, prototype, scan)
+  )
+    return;
   scan.unread = true;
 }
 
@@ -461,48 +450,14 @@ function memberJudged(
     return;
   }
   if (stored.derived === true) return;
-  if (name === undefined || name === '__proto__' || stored.value === undefined) scan.unread = true;
+  if (
+    prototype === UNREAD_PROTOTYPE ||
+    name === undefined ||
+    name === '__proto__' ||
+    stored.value === undefined
+  )
+    scan.unread = true;
   else lend(scan, prototype, name, stored.value);
-}
-
-/**
- * What a write stores: the value of a plain or a logical assignment, none known of a pattern's or a
- * loop's (`value` left out); or what it derives of the value there (`derived`), of a count, a
- * compound assignment or a delete, which is no object written there.
- */
-interface Stored {
-  readonly value?: Expression;
-  readonly derived?: true;
-}
-
-/** What a write of `member` stores (`Stored`); nothing where it is not written. */
-function storedValue(member: Node): Stored | undefined {
-  let { at, parent } = useOf(member);
-  let pattern = false;
-  while (TARGET_HOLDERS.has(parent.kind)) {
-    pattern = true;
-    ({ at, parent } = useOf(parent));
-  }
-  if (isBinaryExpression(parent) && parent.left === at) {
-    const kind = parent.operatorToken.kind;
-    if (!isAssignmentOperator(kind)) return undefined;
-    if (pattern) return {};
-    return STORING.has(kind) ? { value: parent.right } : { derived: true };
-  }
-  if (isForOfStatement(parent) || isForInStatement(parent)) {
-    const initializer: Node = parent.initializer;
-    return initializer === at ? {} : undefined;
-  }
-  return pattern ? undefined : otherWrite(parent);
-}
-
-/** What a count or a delete stores (`Stored`); nothing of another use. */
-function otherWrite(parent: Node): Stored | undefined {
-  const counted =
-    (isPrefixUnaryExpression(parent) || isPostfixUnaryExpression(parent)) &&
-    (parent.operator === SyntaxKind.PlusPlusToken ||
-      parent.operator === SyntaxKind.MinusMinusToken);
-  return counted || isDeleteExpression(parent) ? { derived: true } : undefined;
 }
 
 /** Whether a member read is called as a method of what it is read off. */

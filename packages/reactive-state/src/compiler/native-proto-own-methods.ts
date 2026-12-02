@@ -39,6 +39,7 @@ import { framedCallReturns } from './framed-values.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { handsBagToUnknown, originsOf, sharesOrigin } from './native-proto-aliases.ts';
+import { patternLeafTargets } from './native-proto-member-writes.ts';
 import { bindingProjectionOf } from './native-proto-selections.ts';
 import { parameterSources } from './native-proto-supplied.ts';
 import { writtenArgumentBy, writtenBy } from './written.ts';
@@ -250,7 +251,12 @@ function writesHasOwnPropertyOn(
 
 function writeOverridesHasOwn(node: Node, target: Node, bagOrigins: ReadonlySet<Node>): boolean {
   if (!isExpression(target)) return false;
-  if (isCallExpression(node) && canChangeReaderOf(target, bagOrigins)) return true;
+  if (isCallExpression(node))
+    return canChangeReaderOf(target, bagOrigins) || writesReaderMember(target, bagOrigins);
+  return patternLeafTargets(target).some((leaf) => writesReaderMember(leaf, bagOrigins));
+}
+
+function writesReaderMember(target: Expression, bagOrigins: ReadonlySet<Node>): boolean {
   const member = unwrapped(target);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   if (!canChangeReaderOf(member.expression, bagOrigins)) return false;

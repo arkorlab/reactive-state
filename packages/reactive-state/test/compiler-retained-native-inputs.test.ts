@@ -3,7 +3,11 @@ import { assert, describe, expect, it } from 'vitest';
 
 import { clonedBodyStream } from '../src/compiler/clone-body-streams.ts';
 import { nativeMemberSources } from '../src/compiler/native-element-sources.ts';
-import { ARRAY_OWN, rememberPrototypeLending } from '../src/compiler/native-prototype-lending.ts';
+import {
+  ARRAY_OWN,
+  lentValues,
+  rememberPrototypeLending,
+} from '../src/compiler/native-prototype-lending.ts';
 import { rememberPrototypeSlots } from '../src/compiler/native-prototype-slots.ts';
 import { rememberPrototypeWrites } from '../src/compiler/native-prototype-writes.ts';
 import { unknownSlotInputs } from '../src/compiler/render-regexp-unknown-slots.ts';
@@ -11,6 +15,36 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 describe('a retained body stream', () => {
   it.each([
+    {
+      factory: "new Response('sample')",
+      capture: 'let stream; stream ??= response.body;',
+      retained: true,
+    },
+    {
+      factory: "new Response('sample')",
+      capture: 'const stream = response.body ?? null;',
+      retained: true,
+    },
+    {
+      factory: "new Response('sample')",
+      capture: 'const stream = ready ? response.body : null;',
+      retained: true,
+    },
+    {
+      factory: "new Response('sample')",
+      capture: 'const label = response.body && "ready";',
+      retained: false,
+    },
+    {
+      factory: "new Response('sample')",
+      capture: 'const stream = false ? response.body : null;',
+      retained: false,
+    },
+    {
+      factory: "new Response('sample')",
+      capture: 'publish(ready ? response.body : null);',
+      retained: false,
+    },
     {
       factory: `Response.json({ label: 'sample' })`,
       capture: 'const stream = response.body;',
@@ -63,11 +97,34 @@ describe('writes that leave an inherited value unknown', () => {
     'for ([Object.prototype.label] of labels) {}',
     `Reflect.set(Object.prototype, 'label', 'sample', receiver);`,
     `Array.prototype.__proto__ = { label: 'sample' };`,
+    `({ x: Array.prototype.label = 'fallback' } = { x: 'sample' });`,
+    `[Array.prototype.label = 'fallback'] = ['sample'];`,
+    [
+      'const initial = Array.prototype;',
+      'const first = initial; const second = first; const third = second; const fourth = third;',
+      'const fifth = fourth; const sixth = fifth; const seventh = sixth; const eighth = seventh;',
+      "eighth.label = 'sample';",
+    ].join('\n'),
   ])('reports the provenance of %s as unresolved', (source) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'lending.ts', source);
 
     expect(rememberPrototypeLending(['lending.ts'], () => parsed.sourceFile)).toBe('lending.ts');
+  });
+
+  it.each([
+    `const initial = Array.prototype; const alias = initial; alias.label = 'sample';`,
+    `const values = [Array.prototype.label = 'sample'];`,
+    `const entry = { x: Array.prototype.label = 'sample' };`,
+  ])('keeps the named value of a direct assignment in %s', (source) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'lending.ts', source);
+    const file = parsed.sourceFile;
+
+    expect(rememberPrototypeLending(['lending.ts'], () => file)).toBeUndefined();
+    expect(
+      lentValues(file, ['Array.prototype'], 'label').map((value) => value.getText()),
+    ).toStrictEqual(["'sample'"]);
   });
 
   it('keeps an unread key open to ordinary named prototype data', () => {
@@ -102,6 +159,65 @@ describe('a fresh array with an unread numeric slot', () => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'slot.ts', `${made}[id.length % 2];`);
     const statement = parsed.sourceFile.statements[0];
+    assert(statement !== undefined && isExpressionStatement(statement));
+    rememberPrototypeSlots(['slot.ts'], () => parsed.sourceFile);
+
+    expect(
+      unknownSlotInputs(statement.expression, statement)?.map((value) => value.getText()),
+    ).toStrictEqual(values);
+  });
+
+  it.each([
+    {
+      what: 'an item read within a for-of loop',
+      body: 'for (const item of input) return [item]; return [];',
+      actual: '[]',
+      values: undefined,
+    },
+    {
+      what: 'a key read within a for-in loop',
+      body: 'for (const item in input) return [item]; return [];',
+      actual: '{}',
+      values: undefined,
+    },
+    {
+      what: 'an item held after a for-of loop',
+      body: 'for (var item of input) {} return [item];',
+      actual: '[]',
+      values: undefined,
+    },
+    {
+      what: 'a value read within a catch block',
+      body: 'try { throw input; } catch (item) { return [item]; }',
+      actual: "'sample'",
+      values: undefined,
+    },
+    {
+      what: 'an object default from the call',
+      body: 'const { item = input } = {}; return [item];',
+      actual: "'sample'",
+      values: undefined,
+    },
+    {
+      what: 'an array default from the call',
+      body: 'const [item = input] = []; return [item];',
+      actual: "'sample'",
+      values: undefined,
+    },
+    {
+      what: 'a local literal default',
+      body: 'const { item = "label" } = {}; return [item];',
+      actual: 'undefined',
+      values: ['item'],
+    },
+  ])('reads $what', ({ body, actual, values }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'slot.ts',
+      `function make(input) { ${body} } make(${actual})[id.length % 2];`,
+    );
+    const statement = parsed.sourceFile.statements.at(-1);
     assert(statement !== undefined && isExpressionStatement(statement));
     rememberPrototypeSlots(['slot.ts'], () => parsed.sourceFile);
 

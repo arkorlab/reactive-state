@@ -23,6 +23,18 @@ describe('source-written event container inputs', () => {
     {
       signature: '...args: Array<{ resolve: () => void }>',
       invoked: 'args[0].resolve()',
+      supplied: '{ resolve }, ...more',
+      expected: true,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[1].resolve()',
+      supplied: '...more, { resolve }',
+      expected: false,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[0].resolve()',
       supplied: '{ resolve }',
       expected: true,
     },
@@ -114,5 +126,47 @@ describe('source-written event container inputs', () => {
 
     expect(inputs).toContain('written');
     expect(inputs).not.toContain('otherWritten');
+  });
+
+  it.each([
+    {
+      kind: 'own getter',
+      source:
+        'const owner = { target: { value: written, sibling: unused }, get child() { return this.target; }, read() { return this.child.value; } };',
+      selected: ['written'],
+    },
+    {
+      kind: 'spread getter',
+      source:
+        'const source = { target: { value: written }, get child() { return this.target; } }; const owner = { ...source, target: { value: unused }, read() { return this.child.value; } };',
+      selected: ['written'],
+    },
+    {
+      kind: 'two distinct paths through the same getter',
+      source:
+        'const owner = { values: { a: { value: first }, b: { value: second } }, get table() { return this.values; }, get child() { if (flag) return this.table.a; return this.table.b; }, read() { return this.child.value; } };',
+      selected: ['first', 'second'],
+    },
+    {
+      kind: 'recursive getter path',
+      source:
+        'const owner = { get child() { return this.child.next; }, read() { return this.child.value; } };',
+      selected: [],
+    },
+  ])('keeps the selected suffix for a $kind', ({ source, selected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'events.ts', source);
+    const declaration = parsed.sourceFile.statements.at(-1);
+    assert(declaration !== undefined && isVariableStatement(declaration));
+    const owner = declaration.declarationList.declarations[0]?.initializer;
+    assert(owner !== undefined && isObjectLiteralExpression(owner));
+    const read = owner.properties.find((each) => isMethodDeclaration(each));
+    assert(read !== undefined);
+    const [answer] = answersOf(read);
+    assert(answer !== undefined);
+
+    const inputs = objectThisInputs(owner, answer).map((each) => each.getText());
+
+    expect(new Set(inputs)).toStrictEqual(new Set(selected));
   });
 });
