@@ -395,3 +395,61 @@ describe('object rest after an array tail', () => {
     expect(held(ignored)).toBe(false);
   });
 });
+
+describe('freshness at a prototype rest capture', () => {
+  it.each([
+    { before: 'defaults.entry = replacement;', after: '', exact: false },
+    { before: '', after: 'defaults.entry = replacement;', exact: true },
+  ])('checks capture with "$before" before and "$after" after', ({ before, after, exact }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'prototype-capture.ts',
+      `
+        const initial = { label: "before" };
+        const replacement = { label: "after" };
+        const defaults = { entry: initial };
+        const holder = { __proto__: defaults };
+        ${before}
+        const { __proto__: { ...copy } } = holder;
+        ${after}
+        copy.entry;
+      `,
+    );
+    const original = parsed.sourceFile.statements[0];
+    const next = parsed.sourceFile.statements[1];
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(original !== undefined && isVariableStatement(original));
+    assert(next !== undefined && isVariableStatement(next));
+    assert(read !== undefined && isExpressionStatement(read));
+    const written = original.declarationList.declarations[0]?.initializer;
+    const changed = next.declarationList.declarations[0]?.initializer;
+    assert(written !== undefined && changed !== undefined);
+
+    expect(selectedValue(read.expression)?.getText()).toBe(exact ? written.getText() : undefined);
+    expect(unreadReaches(read.expression, changed)).toBe(!exact);
+  });
+
+  it('leaves a prototype that supplies its own lookup value unresolved', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'prototype-shadow.ts',
+      `
+        const entry = { label: "selected" };
+        const defaults = { entry: { label: "default" }, ["__proto__"]: { entry } };
+        const { __proto__: { ...copy } } = { __proto__: defaults };
+        copy.entry;
+      `,
+    );
+    const declaration = parsed.sourceFile.statements[0];
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(declaration !== undefined && isVariableStatement(declaration));
+    assert(read !== undefined && isExpressionStatement(read));
+    const actual = declaration.declarationList.declarations[0]?.initializer;
+    assert(actual !== undefined);
+
+    expect(selectedValue(read.expression)?.getText()).toBeUndefined();
+    expect(unreadReaches(read.expression, actual)).toBe(true);
+  });
+});

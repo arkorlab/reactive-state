@@ -120,10 +120,11 @@ export function literalSelection(
 function readLiteralSelection(
   expression: Expression,
   selectedKeys: readonly string[],
+  initialRest?: RestMemberRead,
 ): LiteralSelection | typeof UNREAD_REST | undefined {
   const seen = new Set<Expression>();
   let keys = [...selectedKeys];
-  let rest: RestMemberRead | undefined;
+  let rest = initialRest;
   const references: Identifier[] = [];
   let reflected = false;
   let quiet = true;
@@ -513,7 +514,7 @@ function restHolder(name: Identifier):
   if (element === undefined) return undefined;
   const location = restSourceSelection(element, [], 'possible');
   if (location === undefined) return undefined;
-  const selected = readLiteralSelection(source.value, location.keys);
+  const selected = readLiteralSelection(source.value, location.keys, { element, remaining: 0 });
   const value = isUnreadRest(selected) ? selected : selected?.value;
   return value === undefined ? undefined : { value, element, arrayStart: location.arrayStart };
 }

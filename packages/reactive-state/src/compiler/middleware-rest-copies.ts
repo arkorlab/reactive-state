@@ -22,6 +22,7 @@ import {
   type Node,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
+  type PropertyAssignment,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -29,7 +30,6 @@ import { isPrototypeEntry } from './exported-prototypes.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { constantInitializer } from './framed-native-calls.ts';
-import { framedQuietSource } from './framed-native-evaluation.ts';
 import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -141,9 +141,14 @@ function fixedArrayAtCapture(
 }
 
 /** A whole const chain is valid only until a use can expose it before this capture. */
-function stableLiteralRoot(capture: Expression, rest: BindingElement): Expression | undefined {
+function stableLiteralRoot(
+  source: Expression,
+  rest: BindingElement,
+  capture = source,
+): Expression | undefined {
   const aliases = new Set<FrameBinding>();
-  let root = unwrapped(capture);
+  const selected = unwrapped(source);
+  let root = selected;
   while (isIdentifier(root)) {
     const binding = frameDeclarationOf(root);
     if (binding === undefined || !isVariableDeclaration(binding) || aliases.has(binding))
@@ -154,7 +159,8 @@ function stableLiteralRoot(capture: Expression, rest: BindingElement): Expressio
     root = unwrapped(initializer);
   }
   return aliases.size === 0 ||
-    (quietRestPattern(rest) && !argumentArrayExposed(capture, aliases, undefined, 'lexical'))
+    (quietRestPattern(rest) &&
+      !argumentArrayExposed(capture, aliases, (name) => name === selected, 'lexical'))
     ? root
     : undefined;
 }
@@ -236,7 +242,7 @@ export function literalMember(
   remaining: number,
 ): LiteralMemberSelection {
   if (isObjectLiteralExpression(value))
-    return literalObjectMember(value, name, restKeyPosition(rest, remaining));
+    return literalObjectMember(value, name, restKeyPosition(rest, remaining), rest?.element);
   return isArrayLiteralExpression(value) ? restArrayMember(value, name, rest) : undefined;
 }
 
@@ -253,27 +259,61 @@ function literalObjectMember(
   value: ObjectLiteralExpression,
   name: string,
   position: RestKeyPosition,
+  rest: BindingElement | undefined,
 ): LiteralMemberSelection {
-  let unresolved: typeof UNREAD_REST | undefined;
-  let prototype: Expression | undefined;
+  let fallback: LiteralMemberSelection;
   for (const property of value.properties.toReversed()) {
     if (isPrototypeEntry(property)) {
-      if (position === 'ambiguous' && name === '__proto__') unresolved = UNREAD_REST;
-      if (position === 'prefix' && name === '__proto__' && isIdentifier(property.name))
-        prototype = literalPrototype(property.initializer);
+      fallback = prototypeEntrySelection(property, name, position, rest);
       continue;
     }
     const entry = literalProperty(property, position);
-    if (entry === undefined) return unresolved;
+    if (entry === undefined) return isUnreadRest(fallback) ? fallback : undefined;
     if (entry.name === undefined || entry.name === name) return entry.value;
   }
-  return unresolved ?? prototype;
+  return fallback;
 }
 
-/** An ordinary rest prefix can read an explicit object prototype through unchanged const aliases. */
-function literalPrototype(initializer: Expression): Expression | undefined {
-  const written = framedQuietSource(initializer);
-  return written !== undefined && isObjectLiteralExpression(written) ? initializer : undefined;
+/** A prototype entry only describes a possible inherited read before a rest copy. */
+function prototypeEntrySelection(
+  property: PropertyAssignment,
+  name: string,
+  position: RestKeyPosition,
+  rest: BindingElement | undefined,
+): LiteralMemberSelection {
+  if (name !== '__proto__') return undefined;
+  if (position === 'ambiguous') return UNREAD_REST;
+  if (position !== 'prefix' || !isIdentifier(property.name)) return undefined;
+  const holder = property.parent;
+  return isObjectLiteralExpression(holder)
+    ? literalPrototype(property.initializer, holder, rest)
+    : UNREAD_REST;
+}
+
+/** Both the holder and its explicit prototype remain current until the rest binding reads them. */
+function literalPrototype(
+  initializer: Expression,
+  holder: ObjectLiteralExpression,
+  rest: BindingElement | undefined,
+): LiteralMemberSelection {
+  if (rest === undefined) return UNREAD_REST;
+  const capture = restInitializer(rest);
+  if (capture === undefined) return UNREAD_REST;
+  const root = stableLiteralRoot(capture, rest);
+  if (root === undefined || !inlineLiteralAt(holder, root)) return UNREAD_REST;
+  const written = stableLiteralRoot(initializer, rest, capture);
+  return written !== undefined && isObjectLiteralExpression(written) && nativePrototypeRead(written)
+    ? initializer
+    : UNREAD_REST;
+}
+
+/** An own field or an unknown spread may interrupt lookup of the native prototype accessor. */
+function nativePrototypeRead(prototype: ObjectLiteralExpression): boolean {
+  return prototype.properties.every((property) => {
+    if (isSpreadAssignment(property)) return false;
+    const key = memberName(property.name);
+    return key !== undefined && key !== '__proto__';
+  });
 }
 
 /** A literal data value, or the unknown value a copied getter supplies for a possible key. */
