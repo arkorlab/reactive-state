@@ -27,7 +27,7 @@ import {
 import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { declarationOf, initializerOf } from './framed.ts';
-import { rootOf, targetsOf } from './kept.ts';
+import { rootOf, targetsOf } from './kept-code.ts';
 import { freeReads, isTypeOnly, readsBinding } from './scope.ts';
 import { interveningEvaluation } from './written-evaluation.ts';
 import { writtenBy } from './written.ts';
