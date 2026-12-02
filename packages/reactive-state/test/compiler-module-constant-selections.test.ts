@@ -36,7 +36,7 @@ describe('top-level constant selections', () => {
     };
 
     expect(tableNames(tables.sourceFile, reading)).toStrictEqual(
-      new Set(['list', 'rows', 'items', 'notes']),
+      new Set(['items', 'list', 'notes', 'rows']),
     );
     expect(tableNames(app.sourceFile, reading)).toStrictEqual(new Set(['list', 'tasks']));
     expect(tableNames(third.sourceFile, reading)).toStrictEqual(new Set());

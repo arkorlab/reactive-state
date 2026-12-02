@@ -138,13 +138,22 @@ function nestedBindings(
     }
     return [];
   }
-  const name = element.propertyName ?? (isIdentifier(element.name) ? element.name : undefined);
-  const key = name === undefined ? undefined : ownKey(name, resolve);
-  const object = isObjectBindingPattern(pattern);
-  const field = object ? objectBindingValue(source, key, resolve, getters) : undefined;
-  if (isIdentifier(element.name) || inside(element.initializer, before)) return [];
-  const values = object ? [field] : arrayBindingValues(array, index);
-  return withBindingDefault(values, element.initializer, element.name, resolve);
+  const nested = !isIdentifier(element.name) && !inside(element.initializer, before);
+  if (isObjectBindingPattern(pattern)) {
+    const name = element.propertyName ?? (isIdentifier(element.name) ? element.name : undefined);
+    const key = name === undefined ? undefined : ownKey(name, resolve);
+    // Reading the field can run its getter even when the binding ends here.
+    const value = objectBindingValue(source, key, resolve, getters);
+    return nested ? withBindingDefault([value], element.initializer, element.name, resolve) : [];
+  }
+  return nested
+    ? withBindingDefault(
+        arrayBindingValues(array, index),
+        element.initializer,
+        element.name,
+        resolve,
+      )
+    : [];
 }
 
 /** A nested pattern can read its default only after a value that may be undefined. */

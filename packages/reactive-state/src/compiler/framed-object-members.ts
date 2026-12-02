@@ -30,7 +30,7 @@ import { framedEntriesCall, framedEntryValues } from './framed-entry-values.ts';
 import { framedMemberAdmitted } from './framed-error-admission.ts';
 import { framedFactoryReturns } from './framed-factory-returns.ts';
 import { framedArgumentPrefix, framedKeyNames, framedPossibleArguments } from './framed-keys.ts';
-import { isPrimitiveNonObjectLeaf } from './written-object-assign-writes.ts';
+import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
 
 /** Source-written literal property selections retain their possible Error values. */
 export function framedObjectMember(

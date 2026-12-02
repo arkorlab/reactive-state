@@ -59,9 +59,7 @@ export function restSourceSelection(
   for (;;) {
     const pattern = element.parent;
     if (element.dotDotDotToken === undefined) {
-      const key = isArrayBindingPattern(pattern)
-        ? String(pattern.elements.indexOf(element))
-        : takenKey(element);
+      const key = bindingElementKey(element);
       if (key === undefined) return undefined;
       keys.unshift(key);
     } else if (keys[0] !== undefined) {
@@ -75,6 +73,14 @@ export function restSourceSelection(
     if (!isBindingElement(owner)) return { keys, arrayStart };
     element = owner;
   }
+}
+
+/** An ordinary binding element selects its array position or written object key. */
+function bindingElementKey(element: BindingElement): string | undefined {
+  const pattern = element.parent;
+  return isArrayBindingPattern(pattern)
+    ? String(pattern.elements.indexOf(element))
+    : takenKey(element);
 }
 
 /**

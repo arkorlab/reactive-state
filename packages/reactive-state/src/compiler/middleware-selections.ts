@@ -317,25 +317,7 @@ function literalHeldBy(
   unreadArguments: boolean,
   rest?: BindingElement,
 ): readonly Held[] {
-  const given: { readonly at: Expression; readonly itself: boolean }[] = [];
-  if (isObjectLiteralExpression(value)) {
-    for (const property of value.properties) {
-      if (isSpreadAssignment(property)) given.push({ at: property.expression, itself: false });
-      else {
-        const data = writtenPropertyValue(property);
-        if (data !== undefined) given.push({ at: data, itself: true });
-      }
-    }
-  } else if (isArrayLiteralExpression(value)) {
-    for (const element of value.elements) {
-      given.push(
-        isSpreadElement(element)
-          ? { at: element.expression, itself: false }
-          : { at: element, itself: true },
-      );
-    }
-  }
-  return given.flatMap(({ at, itself }) => {
+  return literalEntries(value).flatMap(({ at, itself }) => {
     if (
       rest !== undefined &&
       (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)) &&
@@ -344,6 +326,27 @@ function literalHeldBy(
       return [];
     const selected = selectedValue(at) ?? (unreadArguments ? at : undefined);
     return selected === undefined ? [] : [{ value: selected, itself }];
+  });
+}
+
+interface LiteralEntry {
+  readonly at: Expression;
+  readonly itself: boolean;
+}
+
+/** Source entries keep their own expression; a spread keeps only that expression's members. */
+function literalEntries(value: Expression): readonly LiteralEntry[] {
+  if (isArrayLiteralExpression(value))
+    return value.elements.map((element) =>
+      isSpreadElement(element)
+        ? { at: element.expression, itself: false }
+        : { at: element, itself: true },
+    );
+  if (!isObjectLiteralExpression(value)) return [];
+  return value.properties.flatMap<LiteralEntry>((property) => {
+    if (isSpreadAssignment(property)) return [{ at: property.expression, itself: false }];
+    const data = writtenPropertyValue(property);
+    return data === undefined ? [] : [{ at: data, itself: true }];
   });
 }
 

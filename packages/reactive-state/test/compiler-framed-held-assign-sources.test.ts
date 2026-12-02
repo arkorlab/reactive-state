@@ -10,14 +10,16 @@ import { readSelectsError } from './support/held-member-reads.ts';
  * overwrite.
  */
 const CASES = [
-  ...[true, false].map((remove) => ({
-    id: remove ? 'deleted-own-field-reads-copied-prototype' : 'own-field-hides-copied-prototype',
-    source: `function frames(error: Error) { const box = Object.assign({}, { ["__proto__"]: { value: error } }); Object.defineProperty(box, 'value', { value: 0, configurable: true }); ${remove ? 'delete box.value;' : ''} return box.value; }`,
-    selects: remove,
-  })),
+  ...[true, false].map((remove) => {
+    return {
+      id: remove ? 'deleted-own-field-reads-copied-prototype' : 'own-field-hides-copied-prototype',
+      source: `function frames(error: Error) { const box = Object.assign({}, { ["__proto__"]: { value: error } }); Object.defineProperty(box, 'value', { value: 0, configurable: true }); ${remove ? 'delete box.value;' : ''} return box.value; }`,
+      selects: remove,
+    };
+  }),
   {
     id: 'assign-skips-primitive-prototype-sources',
-    source: `function frames(error: Error) { const box = Object.assign({}, null, undefined, false, 2, 'text'); box.x = error; box.x = 0; return box.x; }`,
+    source: `function frames(error: Error) { const box = Object.assign({}, null, undefined, void 0, false, 2, 3n, 'text'); box.x = error; box.x = 0; return box.x; }`,
     selects: false,
   },
   {
