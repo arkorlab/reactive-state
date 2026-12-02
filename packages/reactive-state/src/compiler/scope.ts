@@ -1,5 +1,5 @@
 import {
-  type ArrowFunction,
+  type FunctionLikeDeclaration,
   type BindingName,
   type Block,
   type CaseBlock,
@@ -7,14 +7,11 @@ import {
   type ClassDeclaration,
   type ClassStaticBlockDeclaration,
   type ClassExpression,
-  type ConstructorDeclaration,
   type EnumDeclaration,
   type ForInStatement,
   type ForOfStatement,
   type ForStatement,
   type FunctionDeclaration,
-  type FunctionExpression,
-  type GetAccessorDeclaration,
   type Identifier,
   isArrowFunction,
   isBindingElement,
@@ -26,7 +23,6 @@ import {
   isClassExpression,
   isClassStaticBlockDeclaration,
   isComputedPropertyName,
-  isConstructorDeclaration,
   isContinueStatement,
   isDecorator,
   isEnumDeclaration,
@@ -52,6 +48,7 @@ import {
   isLiteralTypeNode,
   isMetaProperty,
   isMethodDeclaration,
+  isModuleDeclaration,
   isObjectBindingPattern,
   isOmittedExpression,
   isParameterDeclaration,
@@ -69,11 +66,9 @@ import {
   isVariableDeclaration,
   isVariableDeclarationList,
   isVariableStatement,
-  type MethodDeclaration,
   type Node,
   NodeFlags,
   type ParameterDeclaration,
-  type SetAccessorDeclaration,
   type Statement,
   type VariableDeclaration,
   type VariableDeclarationList,
@@ -295,16 +290,6 @@ function computedNameOf(node: Node): Node | undefined {
     : undefined;
 }
 
-/** A function — an arrow, a declaration, a method — whose parameters are its own. */
-type FunctionNode =
-  | ArrowFunction
-  | ConstructorDeclaration
-  | FunctionDeclaration
-  | FunctionExpression
-  | GetAccessorDeclaration
-  | MethodDeclaration
-  | SetAccessorDeclaration;
-
 /**
  * What opens a scope of its own: a function, a block — a `switch`'s cases are one — a loop's head,
  * a `catch`, a class's static block, and a class expression, whose name is known within it.
@@ -318,7 +303,7 @@ type ScopeNode =
   | ForInStatement
   | ForOfStatement
   | ForStatement
-  | FunctionNode;
+  | FunctionLikeDeclaration;
 
 /** What a scope declares: a parameter, a variable, or a function, a class or an enum of a block. */
 type Declaration =
@@ -327,18 +312,6 @@ type Declaration =
   | FunctionDeclaration
   | ParameterDeclaration
   | VariableDeclaration;
-
-function isFunctionNode(node: Node): node is FunctionNode {
-  return (
-    isArrowFunction(node) ||
-    isFunctionExpression(node) ||
-    isFunctionDeclaration(node) ||
-    isMethodDeclaration(node) ||
-    isConstructorDeclaration(node) ||
-    isGetAccessorDeclaration(node) ||
-    isSetAccessorDeclaration(node)
-  );
-}
 
 /**
  * The reads within `root` of a name it does not declare around them: what a value written there
@@ -417,7 +390,7 @@ export function withinFunction(node: Node, stop: Node): boolean {
 
 function opensScope(node: Node): node is ScopeNode {
   return (
-    isFunctionNode(node) ||
+    isFunctionLikeDeclaration(node) ||
     isClassExpression(node) ||
     isClassStaticBlockDeclaration(node) ||
     isBlock(node) ||
@@ -438,7 +411,7 @@ function declarationsOf(node: ScopeNode): readonly Declaration[] {
   if (isClassStaticBlockDeclaration(node)) {
     return [];
   }
-  if (isFunctionNode(node)) {
+  if (isFunctionLikeDeclaration(node)) {
     return node.parameters;
   }
   if (isBlock(node)) {
@@ -472,7 +445,12 @@ export function isBlockScoped(list: VariableDeclarationList): boolean {
 export function hoistedIn(nodes: readonly Node[]): readonly VariableDeclaration[] {
   const found: VariableDeclaration[] = [];
   const visit = (node: Node): void => {
-    if (isFunctionNode(node) || isClassDeclaration(node) || isClassExpression(node)) {
+    if (
+      isFunctionLikeDeclaration(node) ||
+      isClassDeclaration(node) ||
+      isClassExpression(node) ||
+      isModuleDeclaration(node)
+    ) {
       return;
     }
     if (isVariableDeclarationList(node) && !isBlockScoped(node)) {
@@ -490,7 +468,9 @@ export function hoistedIn(nodes: readonly Node[]): readonly VariableDeclaration[
  * The `var`s a function declares anywhere in its body. The body itself is visited, not only what it
  * holds: an arrow's body may be a function of its own, whose `var`s are its own.
  */
-function hoisted(fn: ClassStaticBlockDeclaration | FunctionNode): readonly VariableDeclaration[] {
+function hoisted(
+  fn: ClassStaticBlockDeclaration | FunctionLikeDeclaration,
+): readonly VariableDeclaration[] {
   return fn.body === undefined ? [] : hoistedIn([fn.body]);
 }
 
@@ -523,7 +503,7 @@ function enter(node: ScopeNode, names: ReadonlySet<string>): ReadonlySet<string>
     inner.add(own);
   }
   // A function other than an arrow has its own `arguments`, which no outer one reaches.
-  if (isFunctionNode(node) && !isArrowFunction(node)) {
+  if (isFunctionLikeDeclaration(node) && !isArrowFunction(node)) {
     inner.add('arguments');
   }
   return declare(declarationsOf(node), inner);
@@ -546,8 +526,8 @@ function declare(
 }
 
 /** What keeps `var`s of its own: a function, and a class's static block. */
-function varScoped(node: Node): node is ClassStaticBlockDeclaration | FunctionNode {
-  return isFunctionNode(node) || isClassStaticBlockDeclaration(node);
+function varScoped(node: Node): node is ClassStaticBlockDeclaration | FunctionLikeDeclaration {
+  return isFunctionLikeDeclaration(node) || isClassStaticBlockDeclaration(node);
 }
 
 /** The body of a node that keeps `var`s of its own, where they are known. */
@@ -572,7 +552,7 @@ export function bindingIdentifiers(name: BindingName): readonly Identifier[] {
  * block, a `for` head, a `catch` clause — a parameter's, a destructured name, a function's, a
  * class's or an enum's.
  */
-function isDeclaredName(node: Identifier): boolean {
+export function isDeclaredName(node: Identifier): boolean {
   const parent = node.parent;
   if (
     isVariableDeclaration(parent) ||

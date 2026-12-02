@@ -4488,10 +4488,15 @@ describe('dynamic sites, and the nodes a component is given', () => {
         '  return { n: 1, read() { return this.n; } };',
         '}',
         'const holder = makeHolder();',
+        'function makeChoice() {',
+        '  let count = 0;',
+        "  return { ['option' + ++count]() { return 't1'; }, pick(text: string) { return text; } };",
+        '}',
+        'const choice = makeChoice();',
         '',
         'export function settle(text: string): string {',
         '  const next = makeCounter();',
-        '  return text + String(FILTERS.includes(text)) + Object.freeze({ text }).text + helpers.pick.name + String(text) + sourceOf(text) + String(next()) + String(read()) + String(has(text)) + String(holder.read()) + String(INDEX[text]);',
+        '  return choice.pick(text) + String(FILTERS.includes(text)) + Object.freeze({ text }).text + helpers.pick.name + String(text) + sourceOf(text) + String(next()) + String(read()) + String(has(text)) + String(holder.read()) + String(INDEX[text]);',
         '}',
       ),
     });
@@ -6680,6 +6685,13 @@ describe('native parameter text inputs', () => {
       what: 'a string record spread',
     },
     {
+      declaration: 'type QueryParams = (Record<string, string>);',
+      input: 'input: QueryParams',
+      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
+      given: '{ search: value }',
+      what: 'an aliased string record spread',
+    },
+    {
       input: 'input: Record<string | number, string>',
       expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
       given: '{ search: value, 0: "first" }',
@@ -6692,10 +6704,11 @@ describe('native parameter text inputs', () => {
       given: 'new Error("unused")',
       what: 'a reflected primitive entry iterator',
     },
-  ])('keeps $what', async ({ input, expression, given }) => {
+  ])('keeps $what', async ({ declaration = '', input, expression, given }) => {
     const app = await application({
       'domain/todo-filter.ts': file(
         "import type { TodoFilter } from '@/navigation';",
+        declaration,
         `function query(${input}): string { return ${expression}; }`,
         `export function normalizeFilter(value: string): TodoFilter { return query(${given}).length === 0 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }`,
       ),

@@ -7,7 +7,6 @@ import {
   isArrowFunction,
   isAsExpression,
   isBinaryExpression,
-  isBindingElement,
   isCallExpression,
   isConstructorDeclaration,
   isDeleteExpression,
@@ -35,14 +34,19 @@ import {
   isTypeOfExpression,
   isVariableDeclaration,
   isVoidExpression,
+  type CallExpression,
+  type NewExpression,
   type Node,
+  type ObjectBindingPattern,
   type PropertyAccessExpression,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { literalName } from './bounded.ts';
+import { framedNativeArguments } from './framed-native-arguments.ts';
 import { readsOf } from './local-module-reads.ts';
 import { bindingIdentifiers } from './scope.ts';
+import { bindingMemberName } from './write-binding-paths.ts';
 import { declaringOf, memberName } from './write-declarations.ts';
 
 /**
@@ -58,7 +62,19 @@ interface ListAlias {
   readonly path: readonly string[];
 }
 
+interface ListBinding {
+  readonly name: BindingName;
+  readonly path: readonly string[];
+}
+
 const LIMIT = { paths: 8 } as const;
+const TRANSFER_OPTIONS: ReadonlySet<string> = new Set([
+  'MessagePort.prototype.postMessage',
+  'postMessage',
+  'structuredClone',
+  'Window.prototype.postMessage',
+  'Worker.prototype.postMessage',
+]);
 
 /** The comparisons and tests that read a list without handing it on. */
 const COMPARING: ReadonlySet<SyntaxKind> = new Set([
@@ -126,38 +142,77 @@ function metAt(
 } {
   const selected = selectedRead(read, path);
   if (selected === undefined) return { given: [], aliases: [], escapes: false };
-  const { value: at, remaining } = selected;
-  const aliases = retainedAliases(at, remaining);
-  if (aliases !== undefined) return { given: [], aliases, escapes: false };
-  if (remaining.length > 0) return { given: [], aliases: [], escapes: false };
+  const container =
+    'escaped' in selected ? undefined : containingLiteral(selected.value, selected.remaining);
+  if (container === undefined) return { given: [], aliases: [], escapes: true };
+  const { value: at, remaining } = container;
   const { parent } = at;
-  const method =
-    (isPropertyAccessExpression(parent) || isElementAccessExpression(parent)) &&
-    parent.expression === at &&
-    isCallExpression(parent.parent) &&
-    parent.parent.expression === parent
-      ? parent.parent
+  const aliases =
+    isVariableDeclaration(parent) && parent.initializer === at
+      ? aliasesInBinding(parent.name, remaining)
       : undefined;
-  const handed =
-    (isCallExpression(parent) || isNewExpression(parent)) && parent.arguments?.includes(at) === true
-      ? parent
-      : undefined;
-  const given = (method ?? handed)?.arguments ?? [];
+  if (aliases !== undefined) return { given: [], aliases, escapes: false };
+  const call = joinedCall(at, remaining.length === 0);
+  if (call !== undefined && nativeTransferOptions(call, at, remaining))
+    return { given: [], aliases: [], escapes: false };
+  const given = call?.arguments ?? [];
   return {
     given: given.flatMap((each) => {
       if (each === at) return [];
       return [isSpreadElement(each) ? each.expression : each];
     }),
     aliases: [],
-    escapes: method === undefined && handed === undefined && escapesAt(at),
+    escapes: call === undefined && escapesAt(at),
   };
 }
 
-/** A containing binding supplies the list only through its matching original member path. */
+/** A call receives the list or its wrapper as an argument, or calls a method on the list itself. */
+function joinedCall(
+  at: Expression,
+  wholeList: boolean,
+): CallExpression | NewExpression | undefined {
+  const { parent } = at;
+  if (
+    (isCallExpression(parent) || isNewExpression(parent)) &&
+    parent.arguments?.includes(at) === true
+  )
+    return parent;
+  if (!wholeList || (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)))
+    return undefined;
+  return parent.expression === at ? callOfMember(parent) : undefined;
+}
+
+/** A direct method call gives its member access's receiver to the callee. */
+function callOfMember(member: Expression): CallExpression | undefined {
+  const callee = wrappedRead(member);
+  const call = callee.parent;
+  return isCallExpression(call) && call.expression === callee ? call : undefined;
+}
+
+/** Native cloning and message sends read a transfer option's list without appending to it. */
+function nativeTransferOptions(
+  call: CallExpression | NewExpression,
+  wrapper: Expression,
+  path: readonly string[],
+): boolean {
+  if (path.length !== 1 || path[0] !== 'transfer') return false;
+  const invocation = framedNativeArguments(call, TRANSFER_OPTIONS);
+  const args = invocation?.args;
+  return (
+    invocation?.constructed === false &&
+    args?.[1] === wrapper &&
+    args.slice(0, 2).every((argument) => !isSpreadElement(argument))
+  );
+}
+
+/** Follow the original member path and retain calls that may use the containing receiver. */
 function selectedRead(
   read: Identifier,
   path: readonly string[],
-): { readonly value: Expression; readonly remaining: readonly string[] } | undefined {
+):
+  | undefined
+  | { readonly escaped: true }
+  | { readonly value: Expression; readonly remaining: readonly string[] } {
   let at = wrappedRead(read);
   for (let index = 0; index < path.length; index += 1) {
     const { parent } = at;
@@ -167,29 +222,29 @@ function selectedRead(
     )
       return { value: at, remaining: path.slice(index) };
     const key = isPropertyAccessExpression(parent) ? parent.name.text : literalName(parent);
-    if (key !== undefined && key !== path[index]) return undefined;
+    if (key !== undefined && key !== path[index])
+      return callOfMember(parent) === undefined ? undefined : { escaped: true };
     at = wrappedRead(parent);
   }
   return { value: at, remaining: [] };
 }
 
-/** Whole aliases and nested named literal fields preserve the captured list's remaining path. */
-function retainedAliases(
+/** Named fields carry the list through literal wrappers. An unread key leaves its use open. */
+function containingLiteral(
   value: Expression,
   path: readonly string[],
-): readonly ListAlias[] | undefined {
+): { readonly value: Expression; readonly remaining: readonly string[] } | undefined {
   let at = wrappedRead(value);
   let keys = path;
   for (;;) {
     const { parent } = at;
-    if (isVariableDeclaration(parent) && parent.initializer === at)
-      return aliasesInBinding(parent.name, keys);
     const property =
       (isPropertyAssignment(parent) && parent.initializer === at) ||
       (isShorthandPropertyAssignment(parent) && isIdentifier(at) && parent.name === at)
         ? parent
         : undefined;
-    if (property === undefined || !isObjectLiteralExpression(property.parent)) return undefined;
+    if (property === undefined || !isObjectLiteralExpression(property.parent))
+      return { value: at, remaining: keys };
     const key = memberName(property.name);
     if (key === undefined) return undefined;
     keys = [key, ...keys];
@@ -197,47 +252,49 @@ function retainedAliases(
   }
 }
 
-/** A whole binding or each fixed matching object selector retains the original list. */
+/** Follow matching fixed selectors; an unresolved binding of the list leaves it escaped. */
 function aliasesInBinding(
   binding: BindingName,
   path: readonly string[],
 ): readonly ListAlias[] | undefined {
-  if (isIdentifier(binding)) return [{ name: binding, path }];
-  // A pattern of the actual list keeps its existing whole-scope escape fallback.
-  if (path.length === 0) return undefined;
   const aliases: ListAlias[] = [];
-  for (const name of bindingIdentifiers(binding)) {
-    const alias = retainingBinding(name, binding, path);
-    if (alias !== undefined) aliases.push(alias);
+  const pending: ListBinding[] = [{ name: binding, path }];
+  for (let selected = pending.pop(); selected !== undefined; selected = pending.pop()) {
+    const { name, path: remaining } = selected;
+    if (isIdentifier(name)) {
+      aliases.push({ name, path: remaining });
+      continue;
+    }
+    // A pattern of the list itself keeps the whole-scope escape fallback.
+    const [key, ...rest] = remaining;
+    if (key === undefined || !isObjectBindingPattern(name)) return undefined;
+    const members = matchingBindings(name, key, rest);
+    if (members === undefined) return undefined;
+    pending.push(...members);
   }
   return aliases;
 }
 
-/** Fixed object-binding selectors retain only the matching original container member path. */
-function retainingBinding(
-  name: Identifier,
-  binding: BindingName,
+/** A rest copy may keep the field unless a named selector already took it out. */
+function matchingBindings(
+  binding: ObjectBindingPattern,
+  key: string,
   path: readonly string[],
-): ListAlias | undefined {
-  const keys: string[] = [];
-  for (let at: Node = name; at !== binding;) {
-    const element = at.parent;
-    if (
-      !isBindingElement(element) ||
-      element.dotDotDotToken !== undefined ||
-      !isObjectBindingPattern(element.parent)
-    )
-      return undefined;
-    let key: string | undefined;
-    if (element.propertyName !== undefined) key = memberName(element.propertyName);
-    else if (element.name !== undefined && isIdentifier(element.name)) key = element.name.text;
-    if (key === undefined) return undefined;
-    keys.unshift(key);
-    at = element.parent;
+): readonly ListBinding[] | undefined {
+  const members: ListBinding[] = [];
+  let copy = false;
+  for (const element of binding.elements) {
+    if (element.dotDotDotToken !== undefined) {
+      copy = true;
+      continue;
+    }
+    const selected = bindingMemberName(element);
+    if (selected === undefined) return undefined;
+    if (selected !== key) continue;
+    if (element.name === undefined) return undefined;
+    members.push({ name: element.name, path });
   }
-  return keys.length <= path.length && keys.every((key, index) => key === path[index])
-    ? { name, path: path.slice(keys.length) }
-    : undefined;
+  return copy && members.length === 0 ? undefined : members;
 }
 
 /** The read and its erased surrounding wrappers share one runtime value. */
@@ -249,8 +306,7 @@ function wrappedRead(value: Expression): Expression {
 
 /**
  * Whether a read of a list hands it on otherwise than the walk follows: none of reading its length
- * or an index, writing a member of it, copying its entries out, passing it as an option's value,
- * looping over it, or comparing it.
+ * or an index, writing a member of it, copying its entries out, looping over it, or comparing it.
  */
 function escapesAt(at: Expression): boolean {
   const { parent } = at;
