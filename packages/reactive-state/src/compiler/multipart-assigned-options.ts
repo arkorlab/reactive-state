@@ -1,0 +1,166 @@
+import {
+  type Expression,
+  type Identifier,
+  type Node,
+  type VariableDeclaration,
+  isTypeNode,
+  isCallExpression,
+  isIdentifier,
+  isNoSubstitutionTemplateLiteral,
+  isNewExpression,
+  isObjectLiteralExpression,
+  isPropertyAccessExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
+  isStringLiteral,
+  isVariableDeclaration,
+  isVariableDeclarationList,
+} from 'typescript/ast';
+
+import { unwrapped } from './bounded.ts';
+import { readsCodeGlobal, useOf } from './code-globals.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
+import { unchangedNativeBind } from './framed-native-bind.ts';
+import {
+  framedQuietData,
+  framedQuietInputs,
+  framedQuietSource,
+} from './framed-native-evaluation.ts';
+import { framedNativeConstructor } from './framed-sources.ts';
+import { readsBinding } from './scope.ts';
+
+const ASSIGN: ReadonlySet<string> = new Set(['Object.assign']);
+const OBJECTS: ReadonlySet<string> = new Set(['Object']);
+const OBJECT_KEYS: ReadonlySet<string> = new Set(['Object.keys']);
+const FORM_DATA: ReadonlySet<string> = new Set(['FormData']);
+
+/** Fixed native Object.assign of plain data literals keeps the last written body. */
+export function assignedOptionsBodies(options: Expression): readonly Expression[] {
+  const value = framedQuietSource(options);
+  if (
+    value === undefined ||
+    !isCallExpression(value) ||
+    exposedGlobalHolder(value) ||
+    !framedNativeConstructor(value.expression, ASSIGN) ||
+    !unchangedNativeBind(value.expression, value, OBJECTS, quietObjectKeysRead) ||
+    !unchangedNativeBind(value.expression, value, FORM_DATA) ||
+    !framedQuietInputs(value.arguments, FORM_DATA)
+  )
+    return [];
+  let body: Expression | undefined;
+  for (const argument of value.arguments) {
+    const entries = plainEntries(argument);
+    if (entries === undefined) return [];
+    for (const entry of entries) if (entry.name === 'body') body = entry.value;
+  }
+  if (body === undefined) return [];
+  const source = framedQuietSource(body);
+  return source !== undefined &&
+    isNewExpression(source) &&
+    framedNativeConstructor(source.expression, FORM_DATA)
+    ? [body]
+    : [];
+}
+
+/** A plain literal exposes no computed keys, accessors, prototype changes or unknown spreads. */
+function plainEntries(
+  argument: Expression,
+): readonly { name: string; value: Expression }[] | undefined {
+  const literal = unwrapped(argument);
+  if (!isObjectLiteralExpression(literal)) return undefined;
+  const entries: { name: string; value: Expression }[] = [];
+  for (const property of literal.properties) {
+    if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property))
+      return undefined;
+    const name = property.name;
+    if (!isIdentifier(name) && !isStringLiteral(name) && !isNoSubstitutionTemplateLiteral(name))
+      return undefined;
+    if (name.text === '__proto__') return undefined;
+    entries.push({
+      name: name.text,
+      value: isPropertyAssignment(property) ? property.initializer : name,
+    });
+  }
+  return entries;
+}
+
+/** A global object handed to code can replace either native constructor. */
+function exposedGlobalHolder(node: Node): boolean {
+  const pending: Node[] = [node.getSourceFile()];
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    if (isTypeNode(value)) continue;
+    if (
+      isIdentifier(value) &&
+      ['global', 'globalThis', 'self', 'window'].includes(value.text) &&
+      readsCodeGlobal(value)
+    )
+      return true;
+    value.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
+}
+
+/** Only a proven native Object.keys on quiet fresh data preserves native assign history. */
+export function quietObjectKeysRead(name: Identifier): boolean {
+  const { at, parent } = useOf(name);
+  if (
+    !isPropertyAccessExpression(parent) ||
+    parent.expression !== at ||
+    !framedNativeConstructor(parent, OBJECT_KEYS)
+  )
+    return false;
+  const call = parent.parent;
+  if (isVariableDeclaration(call)) return quietKeysAlias(call, parent);
+  if (!isCallExpression(call) || call.expression !== parent || call.arguments.length !== 1)
+    return false;
+  const argument = call.arguments[0];
+  return (
+    argument !== undefined &&
+    isObjectLiteralExpression(unwrapped(argument)) &&
+    framedQuietData(argument) &&
+    unchangedNativeBind(parent, call, OBJECTS)
+  );
+}
+
+/** A whole const alias may only call the original keys method with quiet literal data. */
+function quietKeysAlias(declaration: VariableDeclaration, native: Expression): boolean {
+  if (
+    !isIdentifier(declaration.name) ||
+    declaration.initializer !== native ||
+    !isVariableDeclarationList(declaration.parent) ||
+    !/^const\b/u.test(declaration.parent.getText(declaration.getSourceFile())) ||
+    !unchangedNativeBind(native, native, OBJECTS)
+  )
+    return false;
+  const pending: Node[] = [declaration.getSourceFile()];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeNode(node)) continue;
+    if (
+      isIdentifier(node) &&
+      node !== declaration.name &&
+      frameDeclarationOf(node) === declaration &&
+      readsBinding(node) &&
+      !quietKeysAliasCall(node)
+    )
+      return false;
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return true;
+}
+
+/** A direct one-argument invocation does not expose the original keys method. */
+function quietKeysAliasCall(name: Identifier): boolean {
+  const { at, parent } = useOf(name);
+  if (!isCallExpression(parent) || parent.expression !== at || parent.arguments.length !== 1)
+    return false;
+  const argument = parent.arguments[0];
+  return (
+    argument !== undefined &&
+    isObjectLiteralExpression(unwrapped(argument)) &&
+    framedQuietData(argument)
+  );
+}
