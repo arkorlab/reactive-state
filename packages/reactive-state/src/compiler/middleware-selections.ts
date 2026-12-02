@@ -12,7 +12,6 @@ import {
   isGetAccessorDeclaration,
   isIdentifier,
   isObjectLiteralExpression,
-  isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
@@ -29,10 +28,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { globalPathOf } from './code-globals.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
-import { argumentArrayExposed } from './framed-array-exposure.ts';
-import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { initializerOf } from './framed.ts';
 import { middlewareArrayElement } from './middleware-array-elements.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
@@ -51,11 +47,14 @@ import {
   restSourceSelection,
   UNREAD_REST,
 } from './middleware-rest-copies.ts';
+import { unchangedSnapshotSelection } from './middleware-snapshots.ts';
 import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { knownKeys, takenApart } from './write-binding-paths.ts';
 import { declaringOf } from './write-declarations.ts';
 import { memberName } from './write-member-names.ts';
+
+export { primitiveSnapshotValue, unchangedSnapshotSelection } from './middleware-snapshots.ts';
 
 /**
  * What a middleware's written value selects through literal own properties, as
@@ -71,41 +70,30 @@ interface LiteralSelection {
   readonly quiet: boolean;
 }
 
+interface ObjectRestCapture {
+  readonly point: Expression;
+  readonly start: number;
+  checked: number;
+}
+
+/** Only aliases on the source side of a rest binding matter at its capture point. */
+function restCapture(
+  source: BindingSource,
+  previous: RestMemberRead | undefined,
+  capture: ObjectRestCapture | undefined,
+  start: number,
+): ObjectRestCapture | undefined {
+  return previous === undefined && source.rest !== undefined
+    ? { point: source.value, start, checked: start }
+    : capture;
+}
+
 /** Existing callers keep the selected expression without depending on reflection metadata. */
 export function selectedValue(
   expression: Expression,
   selectedKeys: readonly string[] = [],
 ): Expression | undefined {
   return literalSelection(expression, selectedKeys)?.value;
-}
-
-/** The literal supplies a primitive snapshot only before its selected value may have changed. */
-export function unchangedSnapshotSelection(
-  expression: Expression,
-  references: readonly Identifier[],
-): boolean {
-  if (references.length === 0) return true;
-  const bindings = new Set<FrameBinding>();
-  const reads = new Set(references);
-  for (const reference of references) {
-    const binding = frameDeclarationOf(reference);
-    if (binding === undefined && reference.text === 'undefined') continue;
-    if (
-      binding === undefined ||
-      (!isParameterDeclaration(binding) && !isVariableDeclaration(binding))
-    )
-      return false;
-    bindings.add(binding);
-    for (const declared of bindingIdentifiers(binding.name)) reads.add(declared);
-  }
-  return !argumentArrayExposed(expression, bindings, (read) => reads.has(read), 'lexical');
-}
-
-export function primitiveSnapshotValue(value: Expression, kinds: ReadonlySet<SyntaxKind>): boolean {
-  return (
-    kinds.has(value.kind) ||
-    (isIdentifier(value) && value.text === 'undefined' && globalPathOf(value) !== undefined)
-  );
 }
 
 /** A written own data value retains the lexical reads that supply its original collection. */
@@ -125,6 +113,8 @@ function readLiteralSelection(
   const seen = new Set<Expression>();
   let keys = [...selectedKeys];
   let rest = initialRest;
+  let capture: ObjectRestCapture | undefined =
+    initialRest === undefined ? undefined : { point: expression, start: 0, checked: 0 };
   const references: Identifier[] = [];
   let reflected = false;
   let quiet = true;
@@ -149,21 +139,49 @@ function readLiteralSelection(
       const source = bindingSource(value, keys);
       if (source === undefined)
         return unresolvedName(value, keys, { references, reflected, quiet });
+      capture = restCapture(source, rest, capture, references.length);
       rest = combinedRestRead(rest, source.rest);
       keys = [...source.keys];
       value = unwrapped(source.value);
       continue;
     }
     const key = keys.shift();
-    if (key !== undefined) {
-      const selected = literalMember(value, key, rest, keys.length);
-      if (selected?.kind === undefined) return selected;
-      rest = continuedRestRead(rest, keys.length);
-      value = unwrapped(selected);
-      continue;
-    }
-    return { value, references, reflected, quiet };
+    const selected = capturedLiteralMember(value, key, {
+      rest,
+      capture,
+      references,
+      remaining: keys.length,
+    });
+    if (selected?.kind === undefined) return selected;
+    if (key === undefined) return { value: selected, references, reflected, quiet };
+    rest = continuedRestRead(rest, keys.length);
+    value = unwrapped(selected);
   }
+}
+
+/** Exact members and a whole shell both need the copy's original source to be unchanged. */
+function capturedLiteralMember(
+  value: Expression,
+  key: string | undefined,
+  options: {
+    readonly rest: RestMemberRead | undefined;
+    readonly capture: ObjectRestCapture | undefined;
+    readonly references: readonly Identifier[];
+    readonly remaining: number;
+  },
+): Expression | typeof UNREAD_REST | undefined {
+  const { rest, capture, references, remaining } = options;
+  if (
+    rest !== undefined &&
+    capture !== undefined &&
+    isObjectLiteralExpression(value) &&
+    capture.checked < references.length
+  ) {
+    capture.checked = references.length;
+    if (!unchangedSnapshotSelection(capture.point, references.slice(capture.start)))
+      return UNREAD_REST;
+  }
+  return key === undefined ? value : literalMember(value, key, rest, remaining);
 }
 
 /**
@@ -479,12 +497,13 @@ export function copiedBinding(name: Identifier): boolean {
  * declares too (`const { decision } = holder`). A rest copy selects only its retained members,
  * and a binding a default may stand in for stays unresolved.
  */
-function bindingSource(
-  name: Identifier,
-  selected: readonly string[],
-):
-  | { readonly value: Expression; readonly keys: readonly string[]; readonly rest?: RestMemberRead }
-  | undefined {
+interface BindingSource {
+  readonly value: Expression;
+  readonly keys: readonly string[];
+  readonly rest?: RestMemberRead;
+}
+
+function bindingSource(name: Identifier, selected: readonly string[]): BindingSource | undefined {
   const initializer = initializerOf(name);
   if (initializer !== undefined) return { value: initializer, keys: selected };
   const source = patternSource(name);

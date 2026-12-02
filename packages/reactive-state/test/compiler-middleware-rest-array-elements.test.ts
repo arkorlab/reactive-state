@@ -312,6 +312,18 @@ describe('written property names in an object rest selection', () => {
     },
     {
       source:
+        'const { __proto__: { ...copy } } = { "__proto__": { title: "prefix" } }; copy.title;',
+      selected: '"prefix"',
+      what: 'a quoted prototype read before the copied field',
+    },
+    {
+      source:
+        'const { __proto__: { ...copy } } = { ...{ ["__proto__"]: { title: "spread" } }, __proto__: null, ["__proto__"]: { title: "own" } }; copy.title;',
+      selected: '"own"',
+      what: 'a final computed own field before the copied field',
+    },
+    {
+      source:
         'const defaults = { title: "named" }; const alias = defaults; const { __proto__: { ...copy } } = { __proto__: alias }; copy.title;',
       selected: '"named"',
       what: 'a prototype reached through whole const aliases before the copied field',
@@ -341,6 +353,38 @@ describe('written property names in an object rest selection', () => {
     assert(read !== undefined && isExpressionStatement(read));
 
     expect(selectedValue(read.expression)?.getText()).toBe(selected);
+  });
+});
+
+describe('a spread in an object rest prefix', () => {
+  it.each([
+    {
+      properties: '...{ ["__proto__"]: { card } }, __proto__: { card: { title: "other" } }',
+      position: 'before',
+    },
+    {
+      properties: '__proto__: { card: { title: "other" } }, ...{ ["__proto__"]: { card } }',
+      position: 'after',
+    },
+  ])('keeps a possible own value from a spread $position the prototype', ({ properties }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'rest.ts',
+      `
+      const card = { title: 'draft' };
+      const { __proto__: { ...copy } } = { ${properties} };
+      copy.card;
+      `,
+    );
+    const [original, , read] = parsed.sourceFile.statements;
+    assert(original !== undefined && isVariableStatement(original));
+    assert(read !== undefined && isExpressionStatement(read));
+    const card = original.declarationList.declarations[0]?.initializer;
+    assert(card !== undefined);
+
+    expect(selectedValue(read.expression)).toBeUndefined();
+    expect(unreadReaches(read.expression, card)).toBe(true);
   });
 });
 

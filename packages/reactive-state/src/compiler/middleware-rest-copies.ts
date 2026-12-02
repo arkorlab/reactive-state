@@ -261,12 +261,15 @@ function literalObjectMember(
   position: RestKeyPosition,
   rest: BindingElement | undefined,
 ): LiteralMemberSelection {
+  const prototypePrefix =
+    name === '__proto__' && (position === 'prefix' || position === 'ambiguous');
   let fallback: LiteralMemberSelection;
   for (const property of value.properties.toReversed()) {
     if (isPrototypeEntry(property)) {
       fallback = prototypeEntrySelection(property, name, position, rest);
       continue;
     }
+    if (prototypePrefix && isSpreadAssignment(property)) return UNREAD_REST;
     const entry = literalProperty(property, position);
     if (entry === undefined) return isUnreadRest(fallback) ? fallback : undefined;
     if (entry.name === undefined || entry.name === name) return entry.value;
@@ -283,7 +286,7 @@ function prototypeEntrySelection(
 ): LiteralMemberSelection {
   if (name !== '__proto__') return undefined;
   if (position === 'ambiguous') return UNREAD_REST;
-  if (position !== 'prefix' || !isIdentifier(property.name)) return undefined;
+  if (position !== 'prefix') return undefined;
   const holder = property.parent;
   return isObjectLiteralExpression(holder)
     ? literalPrototype(property.initializer, holder, rest)
