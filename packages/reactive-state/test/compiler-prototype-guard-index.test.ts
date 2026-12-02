@@ -24,6 +24,7 @@ describe('written names read by native property guards', () => {
         assert(isIdentifier(declaration.name));
         return bindingWritten(declaration.name, declaration);
       });
+
     expect(assignments).toStrictEqual([false, true]);
     expect(traversed).toHaveBeenCalledTimes(1);
   });

@@ -59,12 +59,12 @@ import { membersGiven } from './write-members.ts';
 
 /** Operators whose source value may be either operand. */
 const EITHER: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.AmpersandAmpersandToken,
   SyntaxKind.AmpersandAmpersandEqualsToken,
-  SyntaxKind.BarBarToken,
+  SyntaxKind.AmpersandAmpersandToken,
   SyntaxKind.BarBarEqualsToken,
-  SyntaxKind.QuestionQuestionToken,
+  SyntaxKind.BarBarToken,
   SyntaxKind.QuestionQuestionEqualsToken,
+  SyntaxKind.QuestionQuestionToken,
 ]);
 
 interface Selection {

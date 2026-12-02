@@ -23,7 +23,7 @@ const CALLEES: Callees = {
   classesAlone: () => false,
   replacedOn: () => false,
   nativeShadowed: () => false,
-  givenOn: () => undefined,
+  givenOn: (): ReturnType<Callees['givenOn']> => undefined,
   nativePathOf: (value) => globalPathOf(value)?.join('.'),
   nativeOpen: () => false,
 };
@@ -54,13 +54,10 @@ describe('native calls with source-written inputs', () => {
     using parsed = parseModule(api, 'inputs.ts', 'new Promise(executor);');
     const [statement] = parsed.sourceFile.statements;
     assert(statement !== undefined && isExpressionStatement(statement));
+    const handed = nativeHanded(statement.expression, CALLEES);
+    const callbacks = handed?.map(({ node, called }) => ({ called, name: node.getText() }));
 
-    expect(
-      nativeHanded(statement.expression, CALLEES)?.map(({ node, called }) => ({
-        called,
-        name: node.getText(),
-      })),
-    ).toStrictEqual([{ called: true, name: 'executor' }]);
+    expect(callbacks).toStrictEqual([{ called: true, name: 'executor' }]);
   });
 
   it.each([
@@ -113,11 +110,10 @@ describe('native calls with source-written inputs', () => {
       'inputs.ts',
       "import { tasks } from './tasks'; tasks.resolve.apply(tasks, [,]); tasks.resolve.apply(tasks, ['draft']);",
     );
-    const calls = parsed.sourceFile.statements.flatMap((statement) =>
-      isExpressionStatement(statement) && isCallExpression(statement.expression)
-        ? [statement.expression]
-        : [],
-    );
+    const calls = parsed.sourceFile.statements.flatMap((statement) => {
+      if (!isExpressionStatement(statement) || !isCallExpression(statement.expression)) return [];
+      return [statement.expression];
+    });
 
     expect(calls.map((call) => importedWrappedPromiseInput(call)?.value.getText())).toStrictEqual([
       undefined,

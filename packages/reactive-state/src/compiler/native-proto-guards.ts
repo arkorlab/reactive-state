@@ -403,8 +403,8 @@ function ownCheck(call: CallExpression, guard: Guard, check: Node): boolean {
 
 function keyUnexposedExcept(ownCall: CallExpression, guard: Guard): boolean {
   if (hasProxyOrigin(guard.keyOrigins)) return false;
-  return !guardSites(ownCall.getSourceFile()).calls.some(
-    (node) => node !== ownCall && handsBagToUnknown(node, guard.keyOrigins),
+  return guardSites(ownCall.getSourceFile()).calls.every(
+    (node) => node === ownCall || !handsBagToUnknown(node, guard.keyOrigins),
   );
 }
 

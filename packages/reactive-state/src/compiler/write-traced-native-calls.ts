@@ -298,12 +298,12 @@ function arrayCallLeaf(at: CallExpression, leaves: ArrayLeaves, seen: ReadonlySe
   const global = globalPathOf(callee)?.join('.');
   const factory = arrayFactoryInputs(at, global, leaves.own, seen);
   if (factory !== undefined) return factory;
-  const ownOnly: ArrayLeaves = { relayed: leaves.own, own: leaves.own };
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
   const method = frameMemberName(callee);
   if (method === undefined || !provenArray(callee.expression, leaves, seen)) return false;
   if (method === 'concat') return at.arguments.every((each) => provenArray(each, leaves, seen));
   if (ARRAY_COPY_METHODS.has(method)) return true;
+  const ownOnly: ArrayLeaves = { relayed: leaves.own, own: leaves.own };
   if (ARRAY_OWN_COPY_METHODS.has(method)) return provenArray(callee.expression, ownOnly, seen);
   return (
     (method === 'map' || method === 'flatMap') &&

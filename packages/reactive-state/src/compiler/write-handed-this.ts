@@ -195,7 +195,7 @@ function closed(made: ClassLikeDeclaration): boolean {
   let declaration: Node | undefined;
   if (isClassDeclaration(made)) declaration = made;
   else {
-    if (made.name !== undefined && classNamesItself(made, made.name)) return false;
+    if (made.name !== undefined && exposesInnerName(made, made.name)) return false;
     const holder = outermost(made).parent;
     if (!isVariableDeclaration(holder) || !isIdentifier(holder.name)) return false;
     if (constantInitializer(holder.name) === undefined) return false;
@@ -215,7 +215,7 @@ function closed(made: ClassLikeDeclaration): boolean {
 }
 
 /** Reads of an inner class-expression name may keep or extend it independently of its holder. */
-function classNamesItself(made: ClassLikeDeclaration, name: Identifier): boolean {
+function exposesInnerName(made: ClassLikeDeclaration, name: Identifier): boolean {
   const pending: Node[] = [made];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;

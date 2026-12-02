@@ -479,8 +479,8 @@ function lentRun(call: CallExpression, direct: Run, callees: Callees): Run | und
   const callee = unwrapped(call.expression);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
   if (
-    (direct.name === 'call' || direct.name === 'apply') &&
     first !== undefined &&
+    (direct.name === 'call' || direct.name === 'apply') &&
     isSpreadElement(first)
   )
     return { ...namedRun(callee.expression, callees), given: undefined, list: undefined };
