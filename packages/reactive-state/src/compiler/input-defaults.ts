@@ -34,6 +34,7 @@ interface Selection {
   readonly unknown: boolean;
   readonly present?: boolean;
   readonly entries?: readonly Expression[];
+  readonly unknownTail?: boolean;
   readonly template?: boolean;
 }
 interface Reading {
@@ -47,12 +48,13 @@ const PRESENT: Selection = { present: true, unknown: true, value: undefined };
 export function metadataDefaults(
   fn: { readonly parameters: readonly ParameterDeclaration[] },
   bindings: MetadataSource['bindings'],
+  unknownFrom?: number,
 ): Expression[] {
   const found: Expression[] = [];
   const reading: Reading = { bindings, found };
-  for (const parameter of metadataParameters(fn)) {
+  for (const [index, parameter] of metadataParameters(fn).entries()) {
     const selectedValue = withDefault(
-      parameterSelection(parameter, bindings),
+      parameterSelection(parameter, bindings, index, unknownFrom),
       parameter.initializer,
       reading,
     );
@@ -67,18 +69,22 @@ export function metadataDefaults(
 function parameterSelection(
   parameter: ParameterDeclaration,
   bindings: MetadataSource['bindings'],
+  index: number,
+  unknownFrom: number | undefined,
 ): Selection {
   const array = presentParameterArray(bindings, parameter);
   if (array !== undefined) {
     const { entries: items, template } = array;
     return {
       entries: items,
+      unknownTail: unknownFrom !== undefined,
       present: true,
       template: template === true,
       unknown: false,
       value: undefined,
     };
   }
+  if (unknownFrom !== undefined && index >= unknownFrom) return UNKNOWN;
   const actual = bindings.get(parameter);
   if (
     actual === undefined ||
@@ -212,7 +218,9 @@ function arraySelection(actual: Selection, array: readonly Expression[], key: st
     return PRESENT;
   }
   const index = Number(key);
-  const entry = String(index) === key ? array[index] : undefined;
+  const isIndex = String(index) === key && Number.isSafeInteger(index) && index >= 0;
+  if (isIndex && index >= array.length && actual.unknownTail === true) return UNKNOWN;
+  const entry = isIndex ? array[index] : undefined;
   return {
     unknown: false,
     value: entry === undefined || isOmittedExpression(entry) ? undefined : entry,
@@ -234,7 +242,12 @@ function restSelection(
     (value !== undefined && isArrayLiteralExpression(value) ? value.elements : undefined);
   return entries === undefined || entries.some((entry) => isSpreadElement(entry))
     ? UNKNOWN
-    : { entries: entries.slice(index), unknown: false, value: actual.value };
+    : {
+        entries: entries.slice(index),
+        unknown: false,
+        unknownTail: actual.unknownTail === true,
+        value: actual.value,
+      };
 }
 
 /** An actual value through constant and parameter aliases, leaving fresh rest shapes unknown. */

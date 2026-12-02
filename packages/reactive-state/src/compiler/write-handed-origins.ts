@@ -94,9 +94,6 @@ const EITHER: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.QuestionQuestionToken,
 ]);
 
-/** Active answer searches keep whole values and member values independent. */
-const ANSWERING = { shallow: new Set<Node>(), deep: new Set<Node>() };
-
 /** The same source function can return a fresh shell whose members still carry an input. */
 const FRESH_RECURSION = {
   shallow: new WeakMap<Node, boolean>(),
@@ -110,9 +107,23 @@ interface ScopedSources {
   readonly sources: readonly Source[];
 }
 
+/** Active and complete answers of one read mode in a proof. */
+interface AnswerReads {
+  readonly active: Set<Node>;
+  readonly complete: Map<Node, Reached>;
+}
+
+/** Each proof reuses complete answers while keeping whole and member reads independent. */
+interface Proof {
+  readonly callees: Callees;
+  readonly shallow: AnswerReads;
+  readonly deep: AnswerReads;
+  recursiveFallbacks: number;
+}
+
 /** Each answer keeps its own pending field origins and visits each construction once. */
 interface Trace {
-  readonly callees: Callees;
+  readonly proof: Proof;
   readonly answer: Node | undefined;
   readonly instances: Set<Constructible>;
   readonly pending: ScopedSources[];
@@ -129,13 +140,19 @@ interface Trace {
  * `deep`, what an object or an array the code makes holds too.
  */
 export function formalBehind(root: Expression, deep: boolean, callees: Callees): boolean {
-  return traced([{ node: root, deep }], undefined, callees) !== 'none';
+  const proof: Proof = {
+    callees,
+    shallow: { active: new Set(), complete: new Map() },
+    deep: { active: new Set(), complete: new Map() },
+    recursiveFallbacks: 0,
+  };
+  return traced([{ node: root, deep }], undefined, proof) !== 'none';
 }
 
 /** What the values `start` and their constructed fields reach in one answer's scope. */
-function traced(start: readonly Source[], answer: Node | undefined, callees: Callees): Reached {
+function traced(start: readonly Source[], answer: Node | undefined, proof: Proof): Reached {
   const trace: Trace = {
-    callees,
+    proof,
     answer,
     instances: new Set(),
     pending: [{ owner: undefined, sources: start }],
@@ -276,7 +293,7 @@ function operandSources(at: BinaryExpression, deep: boolean): readonly Source[] 
  */
 function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Trace): Step {
   if (call.expression.kind === SyntaxKind.ImportKeyword) return NONE;
-  const { callees } = trace;
+  const { callees } = trace.proof;
   const path = callees.nativePathOf(call.expression);
   if (path !== undefined) return nativeHands(call, path, deep) ? onTo(handedSources(call)) : NONE;
   const construction = deep && isNewExpression(call) ? invocationsOf(call, callees)[0] : undefined;
@@ -298,7 +315,7 @@ function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Tr
 function addConstructedFields(invocation: Invocation, trace: Trace): void {
   if (invocation.callee === undefined) return;
   const pending: Constructible[] = [
-    ...trace.callees.classesOf(invocation.callee),
+    ...trace.proof.callees.classesOf(invocation.callee),
     ...invocation.resolved.functions.filter((fn) => isConstructible(fn)),
   ];
   const scopes = new Map<Node, Source[]>();
@@ -410,13 +427,24 @@ function freshRecursiveAnswers(fn: Node, deep: boolean): boolean {
 
 /** What `fn`'s answers — `deep`, what they hold — reach. */
 function answered(fn: Node, deep: boolean, trace: Trace, self = false): Reached {
-  const active = deep ? ANSWERING.deep : ANSWERING.shallow;
-  // Until a fresh terminal answer is proved, keep possible forwarding without another frame.
-  if (active.has(fn)) return self && freshRecursiveAnswers(fn, deep) ? 'none' : 'own';
+  const { proof } = trace;
+  const { active, complete } = deep ? proof.deep : proof.shallow;
+  if (active.has(fn)) {
+    if (self && freshRecursiveAnswers(fn, deep)) return 'none';
+    // Keep possible forwarding without another frame, but don't record it as a complete proof.
+    proof.recursiveFallbacks += 1;
+    return 'own';
+  }
+  const cached = complete.get(fn);
+  if (cached !== undefined) return cached;
+  const { recursiveFallbacks } = proof;
   active.add(fn);
   try {
     const answers = answersOf(fn).map((node) => ({ node, deep }));
-    return traced(answers, fn, trace.callees);
+    const result = traced(answers, fn, proof);
+    // A fallback anywhere below this answer may make its result depend on the active callers.
+    if (recursiveFallbacks === proof.recursiveFallbacks) complete.set(fn, result);
+    return result;
   } finally {
     active.delete(fn);
   }

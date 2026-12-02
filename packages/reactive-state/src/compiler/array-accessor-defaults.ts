@@ -14,7 +14,6 @@ import {
   isPrefixUnaryExpression,
   isStringLiteral,
   isVoidExpression,
-  type ParameterDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -40,7 +39,7 @@ export function accessorHelperDefaults(
     prefix.unknown ||
     (prefix.alternatives?.length ?? 0) > 0 ||
     prefix.values.some((value) => !literalArgument(value))
-      ? accessorPossibleDefaults(source)
+      ? possibleDefaults(source)
       : metadataDefaults(source, metadataArguments(source, prefix.values, new Map()));
   return roots.filter((root) => {
     const value = unwrapped(root);
@@ -49,9 +48,7 @@ export function accessorHelperDefaults(
 }
 
 /** A finite binding-name walk reads initializers as roots, never their children or deferred bodies. */
-export function accessorPossibleDefaults(source: {
-  readonly parameters: readonly ParameterDeclaration[];
-}): readonly Expression[] {
+function possibleDefaults(source: Answering): readonly Expression[] {
   const roots: Expression[] = [];
   const pending: BindingName[] = [];
   for (const parameter of metadataParameters(source)) {

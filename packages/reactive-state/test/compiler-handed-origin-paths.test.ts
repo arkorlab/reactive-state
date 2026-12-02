@@ -56,6 +56,10 @@ describe('origins retained through multiple call contexts', () => {
       expected: true,
     },
     {
+      body: 'function make(seed) { class Box { item = seed; } return new Box(); } return flag ? make(original).item : make(original);',
+      expected: true,
+    },
+    {
       body: 'function make() { class Box { item = original; } return new Box(); } return make().item;',
       expected: true,
     },
@@ -215,6 +219,60 @@ describe('origins retained through multiple call contexts', () => {
 
     expect(formalBehind(answer, false, { ...CALLEES, classesOf: seenClasses })).toBe(false);
     expect(seenClasses.mock.calls.length).toBeLessThanOrEqual(depth * 2 * 2);
+  });
+
+  it.each([
+    { leaf: '{}', expected: false },
+    { leaf: 'original', expected: true },
+  ])(
+    'reads a shared factory answer once across branches containing $leaf',
+    ({ leaf, expected }) => {
+      const depth = 7;
+      const factories = Array.from({ length: depth }, (_, index) => {
+        if (index === 0)
+          return `function make0() { class Leaf { child = ${leaf}; } return new Leaf(); }`;
+        const previous = `make${index - 1}`;
+        return `function make${index}(compact) {
+        class Branch { child = compact ? ${previous}(true) : ${previous}(false); }
+        return new Branch();
+      }`;
+      });
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'factories.ts',
+        `export function outer(original) { ${factories.join(' ')} return make${depth - 1}(true).child; }`,
+      );
+      const [fn] = parsed.sourceFile.statements;
+      assert(fn !== undefined && isFunctionDeclaration(fn));
+      const [answer] = answersOf(fn);
+      assert(answer !== undefined);
+      const seenClasses = vi.fn(CALLEES.classesOf);
+
+      expect(formalBehind(answer, false, { ...CALLEES, classesOf: seenClasses })).toBe(expected);
+      expect(seenClasses.mock.calls.length).toBeLessThanOrEqual(depth * 2);
+    },
+  );
+
+  it('does not reuse an answer that relied on a recursive fallback', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'recursive-calls.ts',
+      `export function outer(original, flag) {
+        function choose(value, again) { return again ? choose(value, false) : value; }
+        return flag ? choose(original, true) : choose({}, true);
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+    const seenFunctions = vi.fn(CALLEES.functionsOf);
+    const visitsPerBranch = 2;
+
+    expect(formalBehind(answer, false, { ...CALLEES, functionsOf: seenFunctions })).toBe(true);
+    expect(seenFunctions).toHaveBeenCalledTimes(visitsPerBranch * 2);
   });
 });
 

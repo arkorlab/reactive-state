@@ -21,11 +21,10 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { accessorPossibleDefaults } from './array-accessor-defaults.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { functionNodes } from './cross-functions.ts';
 import { framedConstructionTargets } from './framed-constructors.ts';
-import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { framedAppliedPrefix, framedArgumentPrefix } from './framed-keys.ts';
 import { metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { nonConstructor } from './input-native-callbacks.ts';
@@ -35,6 +34,7 @@ import { nonConstructor } from './input-native-callbacks.ts';
 type Construction = CallExpression | NewExpression;
 type SourceClass = ClassDeclaration | ClassExpression;
 type SourceConstructor = ConstructorDeclaration | FunctionDeclaration | FunctionExpression;
+type ConstructionArguments = ReturnType<typeof framedArgumentPrefix>;
 
 /** Constructed local bodies and instance initializers add only pending execution roots. */
 export function accessorConstructions(call: Construction): readonly Node[] {
@@ -90,21 +90,19 @@ function constructorOf(source: SourceClass): ConstructorDeclaration | undefined 
   );
 }
 
-/** Fixed written arguments retain the existing selected-default projections. */
-function constructionArguments(call: Construction): readonly Expression[] | undefined {
+/** Fixed arguments keep their positions even before an unresolved part of the list. */
+function constructionArguments(call: Construction): ConstructionArguments {
   const prefix = framedArgumentPrefix(call, call.arguments ?? [], Infinity);
-  if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return undefined;
-  if (isNewExpression(call) || call.expression.kind === SyntaxKind.SuperKeyword)
-    return prefix.values;
-  const list = prefix.values[1];
-  return list === undefined ? undefined : framedAppliedArguments(call, list);
+  if (isNewExpression(call) || call.expression.kind === SyntaxKind.SuperKeyword) return prefix;
+  const knownLength = prefix.knownLength ?? prefix.values.length;
+  const list = knownLength > 1 ? prefix.values[1] : undefined;
+  return list === undefined
+    ? { values: [], unknown: true }
+    : framedAppliedPrefix(call, list, Infinity);
 }
 
 /** A class definition alone executes none of its instance members. */
-function constructionRoots(
-  source: Node,
-  given: readonly Expression[] | undefined,
-): readonly Node[] {
+function constructionRoots(source: Node, given: ConstructionArguments): readonly Node[] {
   if (isClassDeclaration(source) || isClassExpression(source)) {
     const fields = source.members.flatMap((member) => {
       return isPropertyDeclaration(member) &&
@@ -126,11 +124,14 @@ function constructionRoots(
 /** Defaults retain existing argument projections; bodies remain possible, never completion proofs. */
 function constructorRoots(
   source: SourceConstructor,
-  given: readonly Expression[] | undefined,
+  given: ConstructionArguments,
 ): readonly Node[] {
-  const defaults =
-    given === undefined
-      ? accessorPossibleDefaults(source)
-      : metadataDefaults(source, metadataArguments(source, given, new Map()));
+  const values = given.values.slice(0, given.knownLength ?? given.values.length);
+  const unknownFrom = given.unknown ? values.length : undefined;
+  const defaults = metadataDefaults(
+    source,
+    metadataArguments(source, values, new Map()),
+    unknownFrom,
+  );
   return source.body === undefined ? defaults : [...defaults, source.body];
 }

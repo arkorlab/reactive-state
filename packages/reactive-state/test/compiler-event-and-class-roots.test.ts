@@ -96,6 +96,37 @@ describe('class definition and helper defaults', () => {
 
     expect(names.includes('install')).toBe(runsDefault);
   });
+
+  it.each([
+    { call: 'new Box({ value: "set" }, ...args)', expected: ['later'] },
+    { call: 'new Box(...[{ value: "set" }], ...args)', expected: ['later'] },
+    { call: 'Reflect.construct(Box, [{ value: "set" }, ...args])', expected: ['later'] },
+    { call: 'new Box(...exposed, ...args)', expected: ['install', 'later'] },
+    { call: 'new Box(undefined, ...args)', expected: [] },
+    { call: 'new Rest({ value: "set" }, ...args)', expected: ['later'] },
+  ])('uses fixed constructor inputs before a possible suffix in $call', ({ call, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'construction.ts',
+      `type Value = { value?: string };
+       class Box { constructor({ value = install() }: Value, tail = later()) {} }
+       class Rest { constructor(...[{ value = install() } = {}, tail = later()]: [Value?, string?]) {} }
+       declare const args: ConstructorParameters<typeof Box>;
+       const exposed = [{ value: 'set' }];
+       exposed.length = 0;
+       ${call}; dispatch();`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+    const names = Array.from(reached.keys(), (invocation) => invocation.expression.getText());
+
+    const defaults = names
+      .filter((name) => name === 'install' || name === 'later')
+      .toSorted((left, right) => left.localeCompare(right));
+
+    expect(defaults).toStrictEqual(expected);
+  });
 });
 
 describe('event clocks and executor-owned holders', () => {
