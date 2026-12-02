@@ -31,7 +31,7 @@ export function nativeArgumentAt(
       const each = framedArgumentPrefix(call, [argument], index - position + 1);
       if (each.unknown) {
         selected.push(
-          ...exposedAt(each, index - position),
+          ...possiblePrefixValues(each, index - position, uncertain),
           argument.expression,
           ...(each.alternatives ?? []),
         );
@@ -47,11 +47,13 @@ export function nativeArgumentAt(
   return selected;
 }
 
-/** An exposed tuple keeps its original possible selected value beside recorded replacements. */
-function exposedAt(
+/** An earlier unresolved spread can shift any of this prefix's leading values into the slot. */
+function possiblePrefixValues(
   prefix: ReturnType<typeof framedArgumentPrefix>,
   index: number,
+  shifted: boolean,
 ): readonly Expression[] {
+  if (shifted) return prefix.values.slice(0, index + 1);
   const value = prefix.values[index];
   return value === undefined || prefix.alternatives === undefined ? [] : [value];
 }

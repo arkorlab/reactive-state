@@ -5,11 +5,11 @@ import {
   isBinaryExpression,
   isClassDeclaration,
   isElementAccessExpression,
+  isExpressionStatement,
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isIdentifier,
   isPropertyAccessExpression,
-  isTypeNode,
   isVariableDeclaration,
   isVariableDeclarationList,
   SyntaxKind,
@@ -20,6 +20,7 @@ import { useOf } from './code-globals.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import type { SubclassChain } from './framed-constructors.ts';
 import { readsBinding } from './scope.ts';
+import { isTypeSyntax } from './type-syntax.ts';
 
 /** Written subclass identities keep no opaque class or prototype exposure. */
 export function quietWriterClasses(target: Expression, chain: SubclassChain): boolean {
@@ -35,13 +36,13 @@ function collectWriterBases(chain: SubclassChain, bindings: Set<Node>, selected:
   for (const declared of chain.classes) {
     bindings.add(declared);
     if (declared.name !== undefined) selected.add(declared.name);
-    const clauses = declared.heritageClauses;
-    if (clauses === undefined) continue;
-    for (const clause of clauses) {
-      for (const parent of clause.types) {
-        if (isExpressionWithTypeArguments(parent))
-          followWriterClass(parent.expression, bindings, selected);
-      }
+    const heritage = declared.heritageClauses?.find(
+      (clause) => clause.token === SyntaxKind.ExtendsKeyword,
+    );
+    if (heritage === undefined) continue;
+    for (const parent of heritage.types) {
+      if (isExpressionWithTypeArguments(parent))
+        followWriterClass(parent.expression, bindings, selected);
     }
   }
 }
@@ -54,7 +55,7 @@ function exposedWriterClass(
 ): boolean {
   const pending: Node[] = [target.getSourceFile()];
   for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
-    if (isTypeNode(value)) continue;
+    if (isTypeSyntax(value)) continue;
     if (
       isIdentifier(value) &&
       readsBinding(value) &&
@@ -104,7 +105,7 @@ export function quietWriterOwner(owner: Expression, created: Expression): boolea
   if (binding === undefined) return false;
   const pending: Node[] = [root.getSourceFile()];
   for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
-    if (isTypeNode(value)) continue;
+    if (isTypeSyntax(value)) continue;
     if (
       isIdentifier(value) &&
       readsBinding(value) &&
@@ -118,8 +119,8 @@ export function quietWriterOwner(owner: Expression, created: Expression): boolea
         value !== root &&
         other !== undefined &&
         frameDeclarationOf(other.root) === binding &&
-        JSON.stringify(other.keys) === JSON.stringify(selected.keys) &&
-        !originalAssignment(value, created)
+        isPathPrefix(other.keys, selected.keys) &&
+        !quietPathUse(value, created, other.keys.length === selected.keys.length)
       )
         return false;
     }
@@ -128,6 +129,24 @@ export function quietWriterOwner(owner: Expression, created: Expression): boolea
     });
   }
   return true;
+}
+
+function isPathPrefix(prefix: readonly string[], path: readonly string[]): boolean {
+  return prefix.length <= path.length && prefix.every((key, index) => key === path[index]);
+}
+
+/** Reading a field from a prefix does not hand the containing object to another caller. */
+function quietPathUse(value: Expression, created: Expression, exact: boolean): boolean {
+  const { at, parent } = useOf(value);
+  if (
+    !exact &&
+    (isExpressionStatement(parent) ||
+      ((isPropertyAccessExpression(parent) || isElementAccessExpression(parent)) &&
+        parent.expression === at &&
+        frameMemberName(parent) !== undefined))
+  )
+    return true;
+  return originalAssignment(value, created, exact);
 }
 
 /** Only the source owner path and its writer's original holder assignment keep the root local. */
@@ -174,13 +193,15 @@ function streamPath(
   return isIdentifier(value) ? { root: value, keys } : undefined;
 }
 
-/** The original plain holder assignment exposes no existing instance before creation. */
-function originalAssignment(value: Expression, created: Expression): boolean {
+/** A prefix's original holder assignment can contain the selected creation in its value. */
+function originalAssignment(value: Expression, created: Expression, exact: boolean): boolean {
   const { at, parent } = useOf(value);
-  return (
-    isBinaryExpression(parent) &&
-    parent.left === at &&
-    parent.operatorToken.kind === SyntaxKind.EqualsToken &&
-    unwrapped(parent.right) === created
-  );
+  if (
+    !isBinaryExpression(parent) ||
+    parent.left !== at ||
+    parent.operatorToken.kind !== SyntaxKind.EqualsToken
+  )
+    return false;
+  const assigned = unwrapped(parent.right);
+  return exact ? assigned === created : assigned.pos <= created.pos && created.end <= assigned.end;
 }

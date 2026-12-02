@@ -68,8 +68,10 @@ function selectedIndex(steps: readonly Step[]): number | null {
   let end = Infinity;
   for (const step of steps.toReversed()) {
     const count = step.count ?? 0;
-    if (step.method === 'drop') start = Math.min(start + count, end);
-    else end = Math.min(end, start + count);
+    const bound = Math.min(start + count, end);
+    if (!Number.isSafeInteger(bound)) return null;
+    if (step.method === 'drop') start = bound;
+    else end = bound;
   }
   return start < end ? start : -1;
 }

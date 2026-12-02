@@ -8,13 +8,15 @@ import {
   isExpression,
   isIdentifier,
   isPropertyAccessExpression,
-  isTypeNode,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
-import { type FrameDeclaration, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { sourceArrayFunction } from './framed-array-functions.ts';
+import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
+import { type FrameDeclaration, frameMemberName } from './framed-bindings.ts';
 import { resolvesToCallable } from './native-proto-entries.ts';
+import { isTypeSyntax } from './type-syntax.ts';
 
 /**
  * Where a local function is called with what a module holds: by a direct call, or as the callback
@@ -63,8 +65,14 @@ export function callbackSiteOf(callback: Node): CallbackSite | undefined {
   const callee = unwrapped(parent.expression);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
   const method = frameMemberName(callee);
-  const element = method === undefined ? undefined : ITERATING.get(method);
-  if (element === undefined) return undefined;
+  if (method === undefined) return undefined;
+  const element = ITERATING.get(method);
+  if (
+    element === undefined ||
+    sourceArrayFunction(callee) ||
+    arrayMethodMayBeOverridden(parent, method)
+  )
+    return undefined;
   return { receiver: callee.expression, element, reducing: element > 0, seed: parent.arguments[1] };
 }
 
@@ -76,14 +84,13 @@ export function callableUses(source: SourceFile, declaration: FrameDeclaration):
   const callbacks: CallbackSite[] = [];
   const pending: Node[] = [source];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
+    if (isTypeSyntax(node)) continue;
     if (isCallExpression(node) && resolvesToCallable(node.expression, declaration))
       calls.push(node);
-    const site =
-      isIdentifier(node) && node !== declaration.name && frameDeclarationOf(node) === declaration
-        ? callbackSiteOf(node)
-        : undefined;
-    if (site !== undefined) callbacks.push(site);
+    if (isIdentifier(node) && node !== declaration.name) {
+      const site = callbackSiteOf(node);
+      if (site !== undefined && resolvesToCallable(node, declaration)) callbacks.push(site);
+    }
     node.forEachChild((child) => {
       pending.push(child);
     });
