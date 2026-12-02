@@ -28,6 +28,7 @@ function assignsSource(root: Node): boolean {
 
 describe('writes through local function input fields', () => {
   it.each([
+    ['function edit(a, b, item) { item.title = 1; } edit(...[0, 0, settings]);', true],
     [
       'function edit(a, b, { item }) { item.title = 1; } edit(...[0, 0, { item: settings }]);',
       true,
@@ -61,6 +62,18 @@ describe('writes through local function input fields', () => {
     ],
     [
       'function edit(items, index) { items[index].item.title = 1; } edit([{ item: {}, other: settings }], position);',
+      false,
+    ],
+    [
+      'function edit(view, index) { view.rows[index].item.title = 1; } function forward(payload) { edit({ ...payload }, position); } forward({ rows: [{ item: settings }] });',
+      true,
+    ],
+    [
+      'function edit(view, index) { view.rows[index].item.title = 1; } function forward(payload) { edit({ rows: [payload] }, position); } forward({ item: settings });',
+      true,
+    ],
+    [
+      'function edit(view, index) { view.rows[index].item.title = 1; } function forward(payload) { edit({ ...payload }, position); } forward({ rows: [{ item: {}, other: settings }] });',
       false,
     ],
   ] as const)('classifies %s', (source, writes) => {

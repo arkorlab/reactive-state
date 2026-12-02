@@ -123,7 +123,7 @@ function selectedEnvironment(
       keys.push(key);
       continue;
     }
-    const members = selectedMembers(sources, keys, point);
+    const members = selectThroughFormals(sources, keys, point, framedSelectedMembers);
     if (members === undefined) return true;
     sources = members;
     keys = [];
@@ -138,27 +138,44 @@ function environmentAt(
   point: Node,
   isEnvironment: (value: Node) => boolean,
 ): boolean {
-  return sources.some((source) => {
-    const selected = framedSelectedValues(source, keys, point);
-    return selected.some((each) => each.keys.length === 0 && isEnvironment(each.value));
-  });
+  const selected = selectThroughFormals(sources, keys, point, framedSelectedValues);
+  return selected === undefined || selected.some((each) => isEnvironment(each));
 }
 
-/** The possible selections of an unread key, bounded even when several such keys are read. */
-function selectedMembers(
+/** Select members at their written read points, including paths through forwarded formals. */
+function selectThroughFormals(
   sources: readonly Expression[],
   keys: readonly string[],
   point: Node,
+  select: typeof framedSelectedValues,
 ): readonly Expression[] | undefined {
   const members = new Set<Expression>();
-  for (const source of sources) {
-    for (const selected of framedSelectedMembers(source, keys, point)) {
-      if (selected.keys.length > 0) continue;
-      members.add(selected.value);
-      if (members.size >= LIMIT) return undefined;
+  const pending = sources.map((value) => ({ value, keys, point }));
+  let reads = 0;
+  for (let read = pending.pop(); read !== undefined; read = pending.pop()) {
+    for (const selected of select(read.value, read.keys, read.point)) {
+      reads += 1;
+      if (reads >= LIMIT) return undefined;
+      if (selected.keys.length === 0) {
+        members.add(selected.value);
+        continue;
+      }
+      const actuals = memberArguments(selected.value);
+      if (pending.length + actuals.length >= LIMIT) return undefined;
+      for (const value of actuals) pending.push({ value, keys: selected.keys, point: value });
     }
   }
   return [...members];
+}
+
+/** An unread prefix of a forwarded formal is selected again at its original actual. */
+function memberArguments(source: Expression): readonly Expression[] {
+  const value = unwrapped(source);
+  if (!isIdentifier(value)) return [];
+  const declared = frameDeclarationOf(value);
+  return declared !== undefined && isParameterDeclaration(declared)
+    ? originValues(value, declared, value)
+    : [];
 }
 
 /** A definite preceding parameter write replaces its input; local aliases retain their held values at the original read. */
@@ -195,6 +212,7 @@ function formalInputs(name: Expression, fn: Answering): readonly Expression[] {
       ...framedFactoryArguments(name, call, frame.fn, {
         resolve: frameDeclarationOf,
         given: frame.given,
+        laterSpreadPositions: true,
       }),
     );
   }
