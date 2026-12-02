@@ -19,9 +19,12 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
 import { containedFunctionSources } from './cross-functions.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arguments.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { handedValues } from './generator-yields.ts';
 import { answersOf } from './kept-code.ts';
@@ -69,6 +72,19 @@ const COLLECTION_MUTATORS: ReadonlySet<string> = new Set([
   'splice',
   'unshift',
 ]);
+const BORROWED_MAP_SETTERS = new Set(['Map.prototype.set', 'WeakMap.prototype.set']);
+const BORROWED_SINGLE_VALUE = new Set([
+  'Array.prototype.fill',
+  'Set.prototype.add',
+  'WeakSet.prototype.add',
+]);
+const BORROWED_MUTATORS = new Set([
+  ...BORROWED_MAP_SETTERS,
+  ...BORROWED_SINGLE_VALUE,
+  'Array.prototype.push',
+  'Array.prototype.splice',
+  'Array.prototype.unshift',
+]);
 const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.AmpersandAmpersandEqualsToken,
   SyntaxKind.BarBarEqualsToken,
@@ -79,6 +95,10 @@ const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
 interface CollectionWrite {
   readonly receiver: Expression;
   readonly values: readonly Expression[];
+}
+
+interface CollectionCall extends CollectionWrite {
+  readonly returnsReceiver: boolean;
 }
 
 interface IndexedWrite {
@@ -92,6 +112,7 @@ interface MutationIndex {
 }
 
 const MUTATION_INDEX = new WeakMap<Node, MutationIndex>();
+const BORROWED_INPUTS = new WeakMap<CallExpression, CollectionCall | null>();
 
 /** What a source callable handed inside an argument may answer at the call's await boundary. */
 function callableBodyAnswers(fn: Node, awaited: boolean): readonly Expression[] {
@@ -151,19 +172,66 @@ function collectionMethodInputs(
 ): readonly Expression[] {
   if (method === 'fill' && framedWrittenArray(receiver, true) !== undefined)
     return nativeArgumentAt(call, call.arguments, 0);
-  return call.arguments.map((each) => (isSpreadElement(each) ? each.expression : each));
+  return argumentValues(call.arguments);
+}
+
+/** A spread itself carries the possible values of an unresolved argument list. */
+function argumentValues(given: readonly Expression[]): readonly Expression[] {
+  return given.map((each) => (isSpreadElement(each) ? each.expression : each));
+}
+
+/** A borrowed native mutator stores the method's inputs on its explicit receiver. */
+function borrowedWrite(
+  call: CallExpression,
+  target: Expression,
+  receiver: Expression,
+  given: readonly Expression[],
+): CollectionCall {
+  const map = framedNativeConstructor(target, BORROWED_MAP_SETTERS);
+  const returnsReceiver = map || framedNativeConstructor(target, BORROWED_SINGLE_VALUE);
+  const slots = map ? [0, 1] : [0];
+  const values = returnsReceiver
+    ? slots.flatMap((slot) => nativeArgumentAt(call, given, slot))
+    : argumentValues(given);
+  return { receiver, values, returnsReceiver };
+}
+
+/** Resolve native call/apply arguments, keeping an unresolved applied list whole. */
+function borrowedCollectionInputs(
+  call: CallExpression,
+  target: Expression,
+): CollectionCall | undefined {
+  const native = framedNativeArguments(call, BORROWED_MUTATORS);
+  if (native === undefined) {
+    const unresolved = framedUnresolvedCall(call, BORROWED_MUTATORS);
+    return unresolved === undefined
+      ? undefined
+      : borrowedWrite(call, target, unresolved.receiver, unresolved.args);
+  }
+  const slot = globalPathOf(unwrapped(call.expression))?.join('.') === 'Reflect.apply' ? 1 : 0;
+  const receiver = framedArgumentPrefix(call, call.arguments, slot + 1, false).values[slot];
+  if (receiver === undefined) return undefined;
+  const given = native.args ?? (native.applied === undefined ? [] : [native.applied]);
+  return borrowedWrite(call, native.target, receiver, given);
 }
 
 /** The receiver and the arguments of a mutating collection call. */
-function mutatorCallInputs(call: CallExpression): CollectionWrite | undefined {
+function mutatorCallInputs(call: CallExpression): CollectionCall | undefined {
   const callee = unwrapped(call.expression);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
   const method = frameMemberName(callee);
-  if (method === undefined || !COLLECTION_MUTATORS.has(method) || call.arguments.length === 0)
-    return undefined;
+  if (method === 'call' || method === 'apply') {
+    const known = BORROWED_INPUTS.get(call);
+    if (known !== undefined) return known ?? undefined;
+    const borrowed = borrowedCollectionInputs(call, callee.expression);
+    BORROWED_INPUTS.set(call, borrowed ?? null);
+    return borrowed;
+  }
+  if (method === undefined || !COLLECTION_MUTATORS.has(method)) return undefined;
   return {
     receiver: callee.expression,
     values: collectionMethodInputs(call, callee.expression, method),
+    returnsReceiver: method === 'set' || method === 'add' || method === 'fill',
   };
 }
 
@@ -189,7 +257,7 @@ function mutationIndex(scope: Node): MutationIndex {
     if (isTypeNode(each)) continue;
     if (isVariableDeclaration(each)) indexAlias(each, aliases);
     const direct = isCallExpression(each) ? mutatorCallInputs(each) : memberWriteInputs(each);
-    if (direct !== undefined) {
+    if (direct !== undefined && direct.values.length > 0) {
       indexWrite(direct, order, writes);
       order += 1;
     }
@@ -244,11 +312,8 @@ function mutatedCollectionInputs(
 
 /** A collection chain retains its receiver and the inputs its mutator can store. */
 function chainedCollectionInputs(call: CallExpression): readonly Expression[] {
-  const callee = unwrapped(call.expression);
-  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return [];
-  const method = frameMemberName(callee);
-  if (method !== 'set' && method !== 'add' && method !== 'fill') return [];
-  return [callee.expression, ...collectionMethodInputs(call, callee.expression, method)];
+  const write = mutatorCallInputs(call);
+  return write?.returnsReceiver === true ? [write.receiver, ...write.values] : [];
 }
 
 /**

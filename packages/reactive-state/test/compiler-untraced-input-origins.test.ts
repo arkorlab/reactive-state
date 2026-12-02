@@ -251,6 +251,87 @@ describe('inputs of calls with untraced answers', () => {
     expect(values.some(({ value }) => value.getText() === input)).toBe(kept);
   });
 
+  it.each([
+    {
+      source:
+        'const labels = new Map(); Map.prototype.set.call(labels, key, published); show(labels);',
+      expected: ['key', 'published'],
+    },
+    {
+      source:
+        'const labels = new Map(); Reflect.apply(Map.prototype.set, labels, [key, published]); show(labels);',
+      expected: ['key', 'published'],
+    },
+    {
+      source:
+        'const labels = new Set(); const add = Set.prototype.add; add.apply(labels, [published]); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = [0]; Array.prototype.fill.call(labels, published, startIndex); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = [0]; Array.prototype.fill.call(labels, ...[published], startIndex); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = [0]; Array.prototype.push.call(labels, ...entries, published); show(labels);',
+      expected: ['entries', 'published'],
+    },
+    {
+      source:
+        'const labels = new Map(); Reflect.apply(Map.prototype.set, labels, entries); show(labels);',
+      expected: ['entries'],
+    },
+    {
+      source: 'show(Reflect.apply(Map.prototype.set, new Map(), [key, published]));',
+      expected: ['key', 'published'],
+    },
+    {
+      source:
+        'const labels = new Map(); const other = new Map(); Map.prototype.set.call(other, key, published); show(labels);',
+      expected: [],
+    },
+    {
+      source:
+        'const labels = new Map(); const Reflect = { apply() {} }; Reflect.apply(Map.prototype.set, labels, [key, published]); show(labels);',
+      expected: [],
+    },
+    {
+      source:
+        'const Map = { prototype: { set() {} } }; const labels = {}; Map.prototype.set.call(labels, key, published); show(labels);',
+      expected: [],
+    },
+    {
+      source: 'const labels = new Map(); Map.prototype.get.call(labels, key); show(labels);',
+      expected: [],
+    },
+  ])(
+    'tracks written inputs of a borrowed collection mutation in $source',
+    ({ source, expected }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(api, 'labels.ts', source);
+      const statement = parsed.sourceFile.statements.at(-1);
+      assert(
+        statement !== undefined &&
+          isExpressionStatement(statement) &&
+          isCallExpression(statement.expression),
+      );
+      const values = untracedArguments(statement.expression, false).values;
+      const inputs = values
+        .map(({ value }) => value.getText())
+        .filter((value) => ['entries', 'key', 'published', 'startIndex'].includes(value));
+
+      expect(
+        [...new Set(inputs)].toSorted((left, right) => left.localeCompare(right)),
+      ).toStrictEqual(expected);
+    },
+  );
+
   it('reuses derived mutation inputs for another read of the same declaration', () => {
     using api = openTypeScript();
     using parsed = parseModule(
@@ -461,4 +542,31 @@ describe('a selected answer taken apart by a pattern', () => {
 
     expect(untracedAnswer(fn, answersOf(fn))).toBe(unknown);
   });
+});
+
+describe('a tagged answer with possible callable sources', () => {
+  it.each([
+    { tag: '(flag ? written : makeTag())', unknown: true },
+    { tag: '(flag ? written : fallback)', unknown: false },
+    { tag: 'imported', unknown: false },
+    { tag: 'String.raw', unknown: false },
+  ])(
+    'keeps the conservative origin for a tag selected as $tag where needed',
+    ({ tag, unknown }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'labels.ts',
+        `import { imported } from './tag.ts';
+       function written() { return 'written'; }
+       function fallback() { return 'fallback'; }
+       function makeTag() { return (_pieces: TemplateStringsArray, label: string) => label; }
+       function render(flag: boolean, label: string) { return ${tag}\`\${label}\`; }`,
+      );
+      const fn = parsed.sourceFile.statements.at(-1);
+      assert(fn !== undefined && isFunctionDeclaration(fn));
+
+      expect(untracedAnswer(fn, answersOf(fn))).toBe(unknown);
+    },
+  );
 });

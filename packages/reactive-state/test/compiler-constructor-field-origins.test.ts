@@ -31,6 +31,30 @@ describe('a class’s known member keys', () => {
 });
 
 describe('a constructor’s assigned fields', () => {
+  it('records fields before parameter properties and constructor writes', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      `class Card {
+        title = 'title';
+        constructor(readonly value: string) { this.label = value; }
+        label = 'initial';
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(
+      instanceFields(node)?.map(({ keys, value }) => [keys[0], value.getText()]),
+    ).toStrictEqual([
+      ['title', "'title'"],
+      ['label', "'initial'"],
+      ['value', 'value'],
+      ['label', 'value'],
+    ]);
+  });
+
   it('keeps writes in source order and expands a known spread to copied objects', () => {
     using api = openTypeScript();
     using parsed = parseModule(

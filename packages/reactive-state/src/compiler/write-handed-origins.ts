@@ -190,10 +190,11 @@ function variableStep(declaration: VariableDeclaration, at: Identifier, deep: bo
   const sources: Source[] = initializer === undefined ? [] : [{ node: initializer, deep: part }];
   for (const given of assignedTo(declaration, at))
     sources.push({ node: given.value, deep: part || given.keys.length > 0 });
-  if (!deep) return onTo(sources);
-  // What a member code gives it holds is what it holds.
-  const members = membersGiven(at).filter((given) => given.path.length === 1);
-  return onTo([...sources, ...members.map((given) => ({ node: given.value, deep: true }))]);
+  // A deep read may reach any member, including one written through a descendant path.
+  if (deep) {
+    for (const given of membersGiven(at)) sources.push({ node: given.value, deep: true });
+  }
+  return onTo(sources);
 }
 
 /** The operands an expression of `at`'s operator may be: either of `||`, `&&`, `??`; the right of `=` and `,`. */

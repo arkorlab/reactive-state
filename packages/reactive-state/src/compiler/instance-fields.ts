@@ -175,7 +175,6 @@ const FIELDS = new WeakMap<Constructible, readonly InstanceField[] | null>();
 /** The fields of a class's own initializers and constructor. */
 function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[] | undefined {
   const fields: InstanceField[] = [];
-  let replaced = false;
   for (const member of declared.members) {
     if (
       isPropertyDeclaration(member) &&
@@ -183,11 +182,12 @@ function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[
       member.modifiers?.some((modifier) => NO_INSTANCE.has(modifier.kind)) !== true
     )
       fields.push({ keys: [memberName(member.name)], value: member.initializer });
-    if (!isConstructorDeclaration(member) || member.body === undefined) continue;
-    replaced ||= freshReplacement(member.body);
-    fields.push(...parameterFields(member), ...constructorFields(member, member.body));
   }
-  return replaced ? undefined : fields;
+  const ctor = constructorOf(declared);
+  if (ctor?.body === undefined || !isConstructorDeclaration(ctor)) return fields;
+  if (freshReplacement(ctor.body)) return undefined;
+  // The class initializes its own fields before the constructor's writes to the instance.
+  return [...fields, ...parameterFields(ctor), ...constructorFields(ctor, ctor.body)];
 }
 
 /**

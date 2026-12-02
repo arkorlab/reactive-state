@@ -224,11 +224,12 @@ function untracedCall(leaf: Expression, fn: Node, formals?: FormalValues): boole
   if (!readsOwnBinding(leaf, fn)) return false;
   if (isTaggedTemplateExpression(leaf)) {
     const tag = unwrapped(leaf.tag);
-    const { functions, imports } = functionSources(tag);
+    const { functions, imports, opaque } = functionSources(tag);
     return (
-      functions.length === 0 &&
-      imports.length === 0 &&
-      globalPathOf(tag)?.join('.') !== 'String.raw'
+      opaque ||
+      (functions.length === 0 &&
+        imports.length === 0 &&
+        globalPathOf(tag)?.join('.') !== 'String.raw')
     );
   }
   const ownLeaves: LeafValues = (value) => valueLeaves(value, fn, leaf);

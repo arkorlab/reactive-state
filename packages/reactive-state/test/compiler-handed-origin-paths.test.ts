@@ -36,6 +36,22 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'const box = { nested: {} }; box.nested.item = original; return box.nested.item;',
+      expected: true,
+    },
+    {
+      body: 'const box = { nested: {} }; box["nested"].item = original; return box.nested;',
+      expected: true,
+    },
+    {
+      body: 'const box = { nested: {} }; box.nested.item = original; return box;',
+      expected: false,
+    },
+    {
+      body: 'const box = { nested: {} }; box.nested.item = { label: "local" }; return box.nested.item;',
+      expected: false,
+    },
+    {
       body: 'function Box() { return original; } return new Box().label;',
       expected: true,
     },
@@ -73,7 +89,11 @@ describe('origins retained through multiple call contexts', () => {
     },
   ])('traces the formal in $body', ({ body, expected }) => {
     using api = openTypeScript();
-    using parsed = parseModule(api, 'origin.ts', `function outer(original, flag) { ${body} }`);
+    using parsed = parseModule(
+      api,
+      'origin.ts',
+      `export function outer(original, flag) { ${body} }`,
+    );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));
     const [answer] = answersOf(fn);
