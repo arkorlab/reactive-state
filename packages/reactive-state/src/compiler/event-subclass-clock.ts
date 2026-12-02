@@ -17,7 +17,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { frameDeclarationOf } from './framed-bindings.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import {
   framedConstructedData,
   framedSubclassChain,
@@ -29,7 +29,7 @@ import { readsBinding } from './scope.ts';
 
 /** Native Event heritage supplies possible clock receivers, separate from own-member quiet proofs. */
 
-const EVENTS: ReadonlySet<string> = new Set(['Event']);
+const EVENTS: ReadonlySet<string> = new Set(['CustomEvent', 'Event']);
 
 /** The existing lexical native-base proof, without interpreting ordinary constructor results. */
 export function eventSubclassConstructor(target: Expression): boolean {
@@ -43,7 +43,8 @@ export function quietEventSubclassRead(value: Expression): boolean {
   const member = creation.parent;
   if (
     (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
-    member.expression !== creation
+    member.expression !== creation ||
+    frameMemberName(member) !== 'timeStamp'
   )
     return false;
   const chain = framedSubclassChain(creation.expression, EVENTS);

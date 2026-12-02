@@ -53,6 +53,7 @@ function asked(): void {
 
 process.on('SIGINT', asked);
 process.on('SIGTERM', asked);
+process.on('disconnect', asked);
 
 registerPaths(path.resolve('tsconfig.json'));
 const compiled = pathToFileURL(path.join(outDir, 'authority.mts')).href;
