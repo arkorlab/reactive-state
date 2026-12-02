@@ -1,10 +1,4 @@
-import {
-  type Expression,
-  isBinaryExpression,
-  isIdentifier,
-  type Node,
-  SyntaxKind,
-} from 'typescript/ast';
+import { isBinaryExpression, isIdentifier, type Node, SyntaxKind } from 'typescript/ast';
 import { describe, expect, it } from 'vitest';
 
 import { environmentFormalWrite } from '../src/compiler/environment-formal-writes.ts';
@@ -16,13 +10,14 @@ function assignsSource(root: Node): boolean {
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken) {
       const targets = framedWrittenTargets(node);
-      const selected = (target: Expression) =>
-        environmentFormalWrite(
+      const writes = targets.some((target) => {
+        return environmentFormalWrite(
           node,
           target,
           (value) => isIdentifier(value) && value.text === 'settings',
         );
-      if (targets.some(selected)) return true;
+      });
+      if (writes) return true;
     }
     node.forEachChild((child) => {
       pending.push(child);

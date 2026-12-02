@@ -16,6 +16,7 @@ import {
   isSpreadAssignment,
   isVariableDeclaration,
   type MethodDeclaration,
+  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type ParameterDeclaration,
   type PropertyAssignment,
@@ -200,7 +201,10 @@ function controllerMember(
 }
 
 /** Only the final closed source field determines which callback the stream invokes. */
-function selectedSourceMethod(source: ObjectLiteralExpression, name: string) {
+function selectedSourceMethod(
+  source: ObjectLiteralExpression,
+  name: string,
+): ObjectLiteralElementLike | undefined {
   for (const property of source.properties.toReversed()) {
     if (isSpreadAssignment(property)) return undefined;
     const key = memberName(property.name);

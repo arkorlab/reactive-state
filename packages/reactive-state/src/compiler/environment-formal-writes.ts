@@ -178,9 +178,9 @@ function destructuredInputs(
   if (selected === undefined || selected.keys.length === 0) return undefined;
   if (!isParameterDeclaration(selected.binding)) return undefined;
   const inputs = framedParameterInputs(call, frame.fn, selected.binding, frame.given) ?? [];
-  return inputs.flatMap((input) =>
-    framedSelectedValues(input, selected.keys, call)
+  return inputs.flatMap((input) => {
+    return framedSelectedValues(input, selected.keys, call)
       .filter((each) => each.keys.length === 0)
-      .map((each) => each.value),
-  );
+      .map((each) => each.value);
+  });
 }

@@ -42,8 +42,11 @@ export function lineOf(
 ): readonly ClassLikeDeclaration[] {
   const line = [made];
   const seen = new Set<ClassLikeDeclaration>(line);
-  for (let index = 0; index < line.length; index += 1) {
-    const base = line[index]?.heritageClauses
+  let index = 0;
+  while (index < line.length) {
+    const current = line[index];
+    index += 1;
+    const base = current?.heritageClauses
       ?.find((clause) => clause.token === SyntaxKind.ExtendsKeyword)
       ?.types.at(0);
     if (base === undefined || !isExpressionWithTypeArguments(base)) continue;

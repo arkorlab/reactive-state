@@ -187,8 +187,7 @@ function sameLinkTarget(left: Expression, right: Expression): boolean {
   const targetPath = globalPath(target);
   return (
     path !== undefined &&
-    targetPath !== undefined &&
-    path.length === targetPath.length &&
+    path.length === targetPath?.length &&
     path.every((key, index) => key === targetPath[index])
   );
 }

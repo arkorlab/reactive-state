@@ -9,6 +9,19 @@ import {
 import { framedReadableStreamResult } from '../src/compiler/framed-readable-stream-results.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
+function queuedError(value: Node): boolean {
+  return value.getText() === 'new Error("sample")';
+}
+
+function awaitedQueuedError(
+  value: Node,
+  _made: boolean,
+  _keys?: readonly string[],
+  awaited?: boolean,
+): boolean {
+  return awaited === true && queuedError(value);
+}
+
 describe('opt-in stream and factory callback origins', () => {
   it.each([
     { replacement: '', queued: true },
@@ -38,10 +51,9 @@ describe('opt-in stream and factory callback origins', () => {
       assert(isVariableDeclaration(declaration) && declaration.initializer !== undefined);
       const selected = { made: false, keys: ['value'] };
       const source = declaration.initializer;
-      const queuedValue = (value: Node): boolean => value.getText() === 'new Error("sample")';
 
-      expect(framedReadableStreamResult(source, selected, queuedValue, true)).toBe(queued);
-      expect(framedReadableStreamResult(source, selected, queuedValue)).toBeUndefined();
+      expect(framedReadableStreamResult(source, selected, queuedError, true)).toBe(queued);
+      expect(framedReadableStreamResult(source, selected, queuedError)).toBeUndefined();
     },
   );
 
@@ -63,16 +75,10 @@ describe('opt-in stream and factory callback origins', () => {
     );
     const name = returned.expression;
     const types = new Set(['Error']);
-    const queued = (
-      value: Node,
-      _made: boolean,
-      _keys?: readonly string[],
-      awaited?: boolean,
-    ): boolean => awaited === true && value.getText() === 'new Error("sample")';
 
-    expect(framedArrayCallbackError(name, false, types, queued)).toBe(false);
-    expect(framedAsyncFactoryCallbackError(name, false, types, queued)).toBe(true);
-    expect(framedEnvironmentArrayCallbackError(name, false, types, queued)).toBe(true);
+    expect(framedArrayCallbackError(name, false, types, awaitedQueuedError)).toBe(false);
+    expect(framedAsyncFactoryCallbackError(name, false, types, awaitedQueuedError)).toBe(true);
+    expect(framedEnvironmentArrayCallbackError(name, false, types, awaitedQueuedError)).toBe(true);
   });
 });
 

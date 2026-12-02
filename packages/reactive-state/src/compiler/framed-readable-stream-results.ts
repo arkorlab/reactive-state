@@ -8,6 +8,7 @@ import {
   isBlock,
   isCallExpression,
   isElementAccessExpression,
+  isExpression,
   isExpressionStatement,
   isIdentifier,
   isNewExpression,
@@ -81,7 +82,8 @@ function savedChunkReplaced(node: Expression, keys: readonly string[]): boolean 
   const read = unwrapped(node);
   if (!isAwaitExpression(read)) return false;
   const { at, parent } = useOf(read);
-  if (!isVariableDeclaration(parent) || parent.initializer !== at) return false;
+  if (!isVariableDeclaration(parent) || !isExpression(at) || parent.initializer !== at)
+    return false;
   const write = assignmentAfter(parent);
   if (write === undefined) return false;
   const target = unwrapped(write.left);
