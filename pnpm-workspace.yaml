@@ -22,7 +22,7 @@ catalog:
   '@vitest/eslint-plugin': 1.6.28
   drizzle-kit: 0.31.11
   drizzle-orm: 0.45.4
-  eslint: 10.13.0
+  eslint: 10.16.0
   eslint-config-prettier: 10.1.8
   eslint-import-resolver-typescript: 4.4.5
   eslint-plugin-import-x: 4.17.1
@@ -74,8 +74,8 @@ strictPeerDependencies: true
 overrides:
   # GHSA-g3hv-75wg-m249: these lint dependencies use the maintained matcher API. import-x alone needs
   # its removed `makeRe` calls adapted, which the exact-version patch below does.
-  'eslint>minimatch': 11.0.3
-  '@eslint/config-array>minimatch': 11.0.3
+  'eslint>minimatch': 11.0.10
+  '@eslint/config-array>minimatch': 11.0.10
   '@typescript-eslint/typescript-estree>minimatch': 11.0.3
   'eslint-plugin-import-x>minimatch': 11.0.3
   'eslint-plugin-sonarjs>minimatch': 11.0.3
