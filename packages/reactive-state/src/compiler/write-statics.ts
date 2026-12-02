@@ -1,14 +1,14 @@
 import {
   type ClassLikeDeclaration,
   type Expression,
+  isArrowFunction,
   isClassDeclaration,
   isClassExpression,
   isClassStaticBlockDeclaration,
-  isExpression,
-  isFunctionDeclaration,
-  isFunctionExpression,
+  isFunctionLikeDeclaration,
   isGetAccessorDeclaration,
   isMethodDeclaration,
+  isParameterDeclaration,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
   isSourceFile,
@@ -20,42 +20,43 @@ import { memberName } from './write-declarations.ts';
 
 /** The literal name of a class field, method or accessor, which shadows a base's static member. */
 export function staticName(member: Node): string | undefined {
-  return isPropertyDeclaration(member) ||
+  if (
+    isPropertyDeclaration(member) ||
     isMethodDeclaration(member) ||
     isGetAccessorDeclaration(member) ||
     isSetAccessorDeclaration(member)
-    ? memberName(member.name)
-    : undefined;
+  ) {
+    const isStatic = member.modifiers?.some(
+      (modifier) => modifier.kind === SyntaxKind.StaticKeyword,
+    );
+    return isStatic === true ? memberName(member.name) : undefined;
+  }
+  return undefined;
 }
 
 /** The class whose static initializer owns `this` or `super`, with nested receivers left alone. */
 export function staticOwner(value: Expression): ClassLikeDeclaration | undefined {
   for (let at: Node = value; !isSourceFile(at); at = at.parent) {
     const parent = at.parent;
-    if (isClassStaticBlockDeclaration(parent)) {
-      const owner = parent.parent;
-      return isClassDeclaration(owner) || isClassExpression(owner) ? owner : undefined;
-    }
-    if (isPropertyDeclaration(parent)) {
-      const owner = parent.parent;
-      return isExpression(at) &&
-        parent.initializer === at &&
-        parent.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true &&
-        (isClassDeclaration(owner) || isClassExpression(owner))
-        ? owner
+    if (isClassStaticBlockDeclaration(parent)) return ownerOf(parent);
+    if (isPropertyDeclaration(parent) && Object.is(parent.initializer, at))
+      return parent.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) ===
+        true
+        ? ownerOf(parent)
         : undefined;
-    }
     if (
-      isFunctionDeclaration(parent) ||
-      isFunctionExpression(parent) ||
-      isMethodDeclaration(parent) ||
-      isGetAccessorDeclaration(parent) ||
-      isSetAccessorDeclaration(parent) ||
-      isClassDeclaration(parent) ||
-      isClassExpression(parent)
+      isFunctionLikeDeclaration(parent) &&
+      !isArrowFunction(parent) &&
+      (Object.is(parent.body, at) || isParameterDeclaration(at))
     ) {
       return undefined;
     }
   }
   return undefined;
+}
+
+/** The class directly declaring this initializer or static block. */
+function ownerOf(member: Node): ClassLikeDeclaration | undefined {
+  const { parent } = member;
+  return isClassDeclaration(parent) || isClassExpression(parent) ? parent : undefined;
 }

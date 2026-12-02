@@ -11,6 +11,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isComputedPropertyName,
   isConditionalExpression,
   isConstructorDeclaration,
   isElementAccessExpression,
@@ -48,6 +49,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { borrowedArgumentAt } from './cross-call-arguments.ts';
 import { type BorrowedCall, borrowedCallsOf } from './cross-calls.ts';
 import type { FrameBinding } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
@@ -204,7 +206,7 @@ export function patternOwner(element: Node): FrameBinding | undefined {
 /**
  * Each argument at its formal position, past `offset` positions bound before it; from a spread on,
  * at any position from the count of arguments ahead of it that are not spreads, as a spread may be
- * empty.
+ * empty. A negative offset reserves a receiver slot that an opaque spread may leave unfilled.
  */
 function positional(given: readonly Expression[], offset = 0): readonly Actual[] {
   let fixed = offset;
@@ -213,7 +215,7 @@ function positional(given: readonly Expression[], offset = 0): readonly Actual[]
     const spreads = isSpreadElement(argument);
     spread ||= spreads;
     const value = spreads ? argument.expression : argument;
-    const actual = { node: argument, value, index: fixed, spread };
+    const actual = { node: argument, value, index: Math.max(0, fixed), spread };
     if (!spreads) fixed += 1;
     return actual;
   });
@@ -326,7 +328,7 @@ function borrowedInvocations(
     method === 'bind' &&
     (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
   )
-    sources = [{ source: callee.expression, keys: [], receiver: unspread(call.arguments[0]) }];
+    sources = [{ source: callee.expression, keys: [], receiver: boundReceiver(call) }];
   if (sources.length === 0) return [];
   // A `call`, `apply` or `bind` code may have given the function is no native one: it may be any —
   // but where what it was given is read as the callee itself (`checked` off).
@@ -335,8 +337,7 @@ function borrowedInvocations(
   if (checked && !reflected && replaced) return [unreadInvocation(call)];
   // What `bind` makes runs nothing where no code may call it: `void keep.bind(box)`.
   const idle = method === 'bind' && neverRun(call) ? true : undefined;
-  const given = borrowedActuals(call, reflected ? 2 : 1);
-  const actuals = reflected || method === 'apply' ? listed(given) : positional(given);
+  const actuals = wrapperActuals(call, reflected, method);
   return sources.map(({ source, keys, receiver }) => {
     return {
       callee: source,
@@ -348,32 +349,47 @@ function borrowedInvocations(
   });
 }
 
-/** Known wrapper slots are consumed before formals take the remainder, including a spread's tail. */
-function borrowedActuals(call: CallExpression, offset: number): readonly Expression[] {
-  const { arguments: given } = call;
-  if (!given.some((argument) => isSpreadElement(argument))) return given.slice(offset);
-  const prefix = framedArgumentPrefix(call, given, Infinity);
-  if (!prefix.unknown && prefix.alternatives === undefined) return prefix.values.slice(offset);
-  return possibleBorrowedActuals(call, offset);
+/** An apply takes its one list slot. A call forwards the remaining positional arguments. */
+function wrapperActuals(
+  call: CallExpression,
+  reflected: boolean,
+  method: string | undefined,
+): readonly Actual[] {
+  if (reflected || method === 'apply')
+    return listed(borrowedArgumentAt(call, reflected ? 2 : 1).map(({ value }) => value));
+  const { given, reserved } = borrowedActuals(call);
+  return positional(given, -reserved);
 }
 
-/** Counts known wrapper slots without dropping a spread that may also supply actuals. */
-function possibleBorrowedActuals(call: CallExpression, offset: number): readonly Expression[] {
+interface BorrowedActuals {
+  readonly given: readonly Expression[];
+  /** An unresolved leading spread may leave its receiver slot to the first later argument. */
+  readonly reserved: 0 | 1;
+}
+
+/** One receiver value is consumed before formals take the remainder of a known argument prefix. */
+function borrowedActuals(call: CallExpression): BorrowedActuals {
   const { arguments: given } = call;
-  let remaining = offset;
+  if (!given.some((argument) => isSpreadElement(argument)))
+    return { given: given.slice(1), reserved: 0 };
+  const prefix = framedArgumentPrefix(call, given, Infinity);
+  if (!prefix.unknown && prefix.alternatives === undefined)
+    return { given: prefix.values.slice(1), reserved: 0 };
+  return possibleBorrowedActuals(call);
+}
+
+/** A leading unresolved spread can supply both the receiver and native actuals, or neither. */
+function possibleBorrowedActuals(call: CallExpression): BorrowedActuals {
+  const { arguments: given } = call;
   for (const [index, argument] of given.entries()) {
-    if (remaining === 0) return given.slice(index);
-    if (!isSpreadElement(argument)) {
-      remaining -= 1;
-      continue;
-    }
+    if (!isSpreadElement(argument)) return { given: given.slice(index + 1), reserved: 0 };
     const spread = framedArgumentPrefix(call, [argument], Infinity);
-    if (spread.unknown || spread.alternatives !== undefined) return given.slice(index);
-    if (spread.values.length > remaining)
-      return [...spread.values.slice(remaining), ...given.slice(index + 1)];
-    remaining -= spread.values.length;
+    if (spread.unknown || spread.alternatives !== undefined)
+      return { given: given.slice(index), reserved: 1 };
+    if (spread.values.length > 0)
+      return { given: [...spread.values.slice(1), ...given.slice(index + 1)], reserved: 0 };
   }
-  return [];
+  return { given: [], reserved: 0 };
 }
 
 /**
@@ -423,9 +439,13 @@ function unreadInvocation(call: CallExpression): Invocation {
   return { callee: call.expression, resolved: { functions: [], unread: true }, actuals };
 }
 
-/** `argument` where it is no spread: what a call hands a position as it is. */
-function unspread(argument: Expression | undefined): Expression | undefined {
-  return argument === undefined || isSpreadElement(argument) ? undefined : argument;
+/** The receiver of a bind, when the first value is known even through a fixed spread. */
+function boundReceiver(call: CallExpression): Expression | undefined {
+  const { arguments: given } = call;
+  const first = given[0];
+  if (first === undefined || !isSpreadElement(first)) return first;
+  const prefix = framedArgumentPrefix(call, given, 1);
+  return prefix.unknown || prefix.alternatives !== undefined ? undefined : prefix.values[0];
 }
 
 /**
@@ -509,6 +529,14 @@ function madeByBind(callee: Expression): Expression {
   return constantOrigin(callee) ?? unwrapped(callee);
 }
 
+/** A bind consumes one receiver even when a spread also supplies the first bound arguments. */
+function boundActuals(made: CallExpression, own: readonly Expression[]): readonly Actual[] {
+  const { given } = borrowedActuals(made);
+  return given.some((each) => isSpreadElement(each))
+    ? listed([...given, ...own])
+    : [...positional(given), ...positional(own, given.length)];
+}
+
 /**
  * A call of what a native `bind` made, `remember.bind(undefined, id)(holder)`, or of a name that
  * holds it: the function bound, handed the bound arguments first, then the call's; past a bound
@@ -522,11 +550,8 @@ function boundInvocation(call: CallExpression, callees: Callees): Invocation | u
   // A `bind` code may have given the function made what it answers: it may be any function.
   if (callees.replacedOn(method.expression, 'bind')) return unreadInvocation(call);
   const resolved = callees.functionsOf(method.expression, []);
-  const given = made.arguments.slice(1);
-  const actuals = given.some((each) => isSpreadElement(each))
-    ? listed([...given, ...call.arguments])
-    : [...positional(given), ...positional(call.arguments, given.length)];
-  return { callee: method.expression, resolved, actuals, receiver: unspread(made.arguments[0]) };
+  const actuals = boundActuals(made, call.arguments);
+  return { callee: method.expression, resolved, actuals, receiver: boundReceiver(made) };
 }
 
 /**
@@ -543,11 +568,7 @@ function boundConstruction(node: NewExpression, callees: Callees): Invocation | 
   if (callees.replacedOn(method.expression, 'bind')) return undefined;
   const resolved = constructed(method.expression, callees);
   if (resolved.functions.length === 0 && !resolved.unread) return undefined;
-  const given = made.arguments.slice(1);
-  const own = node.arguments ?? [];
-  const actuals = given.some((each) => isSpreadElement(each))
-    ? listed([...given, ...own])
-    : [...positional(given), ...positional(own, given.length)];
+  const actuals = boundActuals(made, node.arguments ?? []);
   return { callee: method.expression, resolved, actuals };
 }
 
@@ -584,8 +605,13 @@ export function argumentsReads(fn: Callable): readonly Identifier[] {
       found.push(node);
       return;
     }
-    // A function of its own, but an arrow, has `arguments` of its own.
-    if (isCallable(node) && !isArrowFunction(node)) return;
+    // A nested function owns its body's arguments. A computed name evaluates in the outer scope.
+    if (isCallable(node) && !isArrowFunction(node)) {
+      node.forEachChild((child) => {
+        if (isComputedPropertyName(child)) visit(child);
+      });
+      return;
+    }
     node.forEachChild(visit);
   };
   for (const formal of fn.parameters) formal.forEachChild(visit);

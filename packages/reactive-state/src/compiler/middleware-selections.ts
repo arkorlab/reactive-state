@@ -1,7 +1,6 @@
 import {
   type BinaryExpression,
   type BindingElement,
-  type ArrayLiteralExpression,
   type ElementAccessExpression,
   type Expression,
   type Identifier,
@@ -10,10 +9,9 @@ import {
   isBinaryExpression,
   isConditionalExpression,
   isElementAccessExpression,
+  isGetAccessorDeclaration,
   isIdentifier,
   isObjectLiteralExpression,
-  isOmittedExpression,
-  isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
@@ -31,11 +29,8 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
-import { argumentArrayExposed } from './framed-array-exposure.ts';
-import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
-import { declarationOf, initializerOf } from './framed.ts';
+import { initializerOf } from './framed.ts';
 import { middlewareArrayElement } from './middleware-array-elements.ts';
-import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
 import { middlewareReflection } from './middleware-reflections.ts';
 import {
@@ -43,20 +38,23 @@ import {
   continuedRestRead,
   copiedBelow,
   fixedRestArray,
-  inlineArrayElements,
   isUnreadRest,
   literalMember,
+  objectRestArray,
   restElementOf,
   type RestMemberRead,
   restSourceKey,
   restSourceSelection,
   UNREAD_REST,
 } from './middleware-rest-copies.ts';
+import { unchangedSnapshotSelection } from './middleware-snapshots.ts';
 import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { knownKeys, takenApart } from './write-binding-paths.ts';
 import { declaringOf } from './write-declarations.ts';
 import { memberName } from './write-member-names.ts';
+
+export { primitiveSnapshotValue, unchangedSnapshotSelection } from './middleware-snapshots.ts';
 
 /**
  * What a middleware's written value selects through literal own properties, as
@@ -72,41 +70,30 @@ interface LiteralSelection {
   readonly quiet: boolean;
 }
 
+interface ObjectRestCapture {
+  readonly point: Expression;
+  readonly start: number;
+  checked: number;
+}
+
+/** Only aliases on the source side of a rest binding matter at its capture point. */
+function restCapture(
+  source: BindingSource,
+  previous: RestMemberRead | undefined,
+  capture: ObjectRestCapture | undefined,
+  start: number,
+): ObjectRestCapture | undefined {
+  return previous === undefined && source.rest !== undefined
+    ? { point: source.value, start, checked: start }
+    : capture;
+}
+
 /** Existing callers keep the selected expression without depending on reflection metadata. */
 export function selectedValue(
   expression: Expression,
   selectedKeys: readonly string[] = [],
 ): Expression | undefined {
   return literalSelection(expression, selectedKeys)?.value;
-}
-
-/** The literal supplies a primitive snapshot only before its selected value may have changed. */
-export function unchangedSnapshotSelection(
-  expression: Expression,
-  references: readonly Identifier[],
-): boolean {
-  if (references.length === 0) return true;
-  const bindings = new Set<FrameBinding>();
-  const reads = new Set(references);
-  for (const reference of references) {
-    const binding = frameDeclarationOf(reference);
-    if (binding === undefined && reference.text === 'undefined') continue;
-    if (
-      binding === undefined ||
-      (!isParameterDeclaration(binding) && !isVariableDeclaration(binding))
-    )
-      return false;
-    bindings.add(binding);
-    for (const declared of bindingIdentifiers(binding.name)) reads.add(declared);
-  }
-  return !argumentArrayExposed(expression, bindings, (read) => reads.has(read), 'lexical');
-}
-
-export function primitiveSnapshotValue(value: Expression, kinds: ReadonlySet<SyntaxKind>): boolean {
-  return (
-    kinds.has(value.kind) ||
-    (isIdentifier(value) && value.text === 'undefined' && declarationOf(value) === undefined)
-  );
 }
 
 /** A written own data value retains the lexical reads that supply its original collection. */
@@ -121,10 +108,13 @@ export function literalSelection(
 function readLiteralSelection(
   expression: Expression,
   selectedKeys: readonly string[],
+  initialRest?: RestMemberRead,
 ): LiteralSelection | typeof UNREAD_REST | undefined {
   const seen = new Set<Expression>();
   let keys = [...selectedKeys];
-  let rest: RestMemberRead | undefined;
+  let rest = initialRest;
+  let capture: ObjectRestCapture | undefined =
+    initialRest === undefined ? undefined : { point: expression, start: 0, checked: 0 };
   const references: Identifier[] = [];
   let reflected = false;
   let quiet = true;
@@ -149,21 +139,49 @@ function readLiteralSelection(
       const source = bindingSource(value, keys);
       if (source === undefined)
         return unresolvedName(value, keys, { references, reflected, quiet });
+      capture = restCapture(source, rest, capture, references.length);
       rest = combinedRestRead(rest, source.rest);
       keys = [...source.keys];
       value = unwrapped(source.value);
       continue;
     }
     const key = keys.shift();
-    if (key !== undefined) {
-      const selected = literalMember(value, key, rest, keys.length);
-      if (selected?.kind === undefined) return selected;
-      rest = continuedRestRead(rest, keys.length);
-      value = unwrapped(selected);
-      continue;
-    }
-    return { value, references, reflected, quiet };
+    const selected = capturedLiteralMember(value, key, {
+      rest,
+      capture,
+      references,
+      remaining: keys.length,
+    });
+    if (selected?.kind === undefined) return selected;
+    if (key === undefined) return { value: selected, references, reflected, quiet };
+    rest = continuedRestRead(rest, keys.length);
+    value = unwrapped(selected);
   }
+}
+
+/** Exact members and a whole shell both need the copy's original source to be unchanged. */
+function capturedLiteralMember(
+  value: Expression,
+  key: string | undefined,
+  options: {
+    readonly rest: RestMemberRead | undefined;
+    readonly capture: ObjectRestCapture | undefined;
+    readonly references: readonly Identifier[];
+    readonly remaining: number;
+  },
+): Expression | typeof UNREAD_REST | undefined {
+  const { rest, capture, references, remaining } = options;
+  if (
+    rest !== undefined &&
+    capture !== undefined &&
+    isObjectLiteralExpression(value) &&
+    capture.checked < references.length
+  ) {
+    capture.checked = references.length;
+    if (!unchangedSnapshotSelection(capture.point, references.slice(capture.start)))
+      return UNREAD_REST;
+  }
+  return key === undefined ? value : literalMember(value, key, rest, remaining);
 }
 
 /**
@@ -254,11 +272,11 @@ function unreadRestMember(
   if (!isIdentifier(name)) return false;
   const rest = restHolder(name);
   if (rest === undefined) return false;
-  const original = restSourceKey(rest.element, key, 'possible');
-  if (original === undefined || selectedValue(at) !== undefined) return false;
+  if (restSourceKey(rest.element, key, 'possible') === undefined || selectedValue(at) !== undefined)
+    return false;
   return (
     isUnreadRest(rest.value) ||
-    reachesHeld(objectRestHeld(rest.value, rest.element, original), collection, false)
+    reachesHeld(objectRestHeld(rest.value, rest.element, key, rest.arrayStart), collection, false)
   );
 }
 
@@ -316,7 +334,7 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
   if (alternatives !== undefined)
     return alternatives.map((at) => ({ value: selectedValue(at) ?? unwrapped(at), itself }));
   const rest = unreadArguments && isIdentifier(value) ? restHolder(value) : undefined;
-  if (rest === undefined) return literalHeldBy(value, unreadArguments);
+  if (rest === undefined) return literalHeldBy(value, unreadArguments, itself);
   if (
     isUnreadRest(rest.value) ||
     (isArrayLiteralExpression(rest.value) && !fixedRestArray(rest.value, rest.element))
@@ -324,13 +342,17 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
     return [UNREAD_REST];
   return isObjectLiteralExpression(rest.value)
     ? objectRestHeld(rest.value, rest.element)
-    : literalHeldBy(rest.value, unreadArguments, rest.element);
+    : literalHeldBy(rest.value, unreadArguments, false, rest.element);
 }
 
 /** Inline spreads retain their written members only where the object-rest pattern copies them. */
-function objectRestHeld(value: Expression, rest: BindingElement, key?: string): Held[] {
-  const members: Expression[] = [];
-  const arrayMembers: Held[] = [];
+function objectRestHeld(
+  value: Expression,
+  rest: BindingElement,
+  key?: string,
+  arrayStart = 0,
+): Held[] {
+  const members: Held[] = [];
   const pending = [value];
   const seen = new Set<Expression>();
   for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
@@ -341,13 +363,12 @@ function objectRestHeld(value: Expression, rest: BindingElement, key?: string): 
     if (alternatives !== undefined) pending.push(...alternatives);
     else if (isObjectLiteralExpression(literal))
       members.push(...objectRestEntries(literal, rest, pending, key));
-    else if (isArrayLiteralExpression(literal))
-      for (const member of objectRestArray(literal, rest, source, key)) arrayMembers.push(member);
+    else if (isArrayLiteralExpression(literal)) {
+      const items = objectRestArray(literal, source, { arrayStart, key, rest, selectedValue });
+      for (const member of items) members.push(member);
+    }
   }
-  return [
-    ...members.map((at) => ({ value: selectedValue(at) ?? at, itself: true })),
-    ...arrayMembers,
-  ];
+  return members;
 }
 
 /** Literal object spreads are expanded under the same exclusions as the outer rest. */
@@ -356,61 +377,24 @@ function objectRestEntries(
   rest: BindingElement,
   pending: Expression[],
   key?: string,
-): readonly Expression[] {
-  const members: Expression[] = [];
+): readonly Held[] {
+  const members: Held[] = [];
   for (const property of literal.properties) {
     if (isSpreadAssignment(property)) pending.push(property.expression);
-    else {
+    else if (isGetAccessorDeclaration(property)) {
+      const name = memberName(property.name);
+      if (
+        name === undefined ||
+        ((key === undefined || key === name) && restSourceKey(rest, name, 'possible') !== undefined)
+      )
+        members.push(UNREAD_REST);
+    } else if (!isPrototypeEntry(property)) {
       const data = writtenPropertyValue(property, key);
-      if (data !== undefined && copiedBelow(data, literal, rest)) members.push(data);
+      if (data !== undefined && copiedBelow(data, literal, rest))
+        members.push({ value: selectedValue(data) ?? data, itself: true });
     }
   }
   return members;
-}
-
-/** Closed array spreads supply fixed positions; unknown lengths keep all possible later members. */
-function objectRestArray(
-  array: ArrayLiteralExpression,
-  rest: BindingElement,
-  source: Expression,
-  key?: string,
-): readonly Held[] {
-  const index = key === undefined ? undefined : canonicalArrayIndex(key);
-  if (key !== undefined && index === undefined) return [];
-  if (!fixedRestArray(array, rest, source)) return [UNREAD_REST];
-  const members: Held[] = [];
-  let position: number | undefined = 0;
-  for (const element of inlineArrayElements(array)) {
-    if (index !== undefined && position !== undefined && position > index) break;
-    if (isSpreadElement(element)) {
-      members.push(restSpreadMember(element.expression, rest));
-      position = undefined;
-      continue;
-    }
-    if (index === undefined || position === undefined || position === index)
-      rememberRestArrayMember(members, element, position, rest);
-    if (position !== undefined) position += 1;
-  }
-  return members;
-}
-
-function restSpreadMember(source: Expression, rest: BindingElement): Held {
-  const value = selectedValue(source) ?? source;
-  return isArrayLiteralExpression(value) && !fixedRestArray(value, rest, source)
-    ? UNREAD_REST
-    : { value, itself: false };
-}
-
-function rememberRestArrayMember(
-  members: Held[],
-  item: Expression,
-  position: number | undefined,
-  rest: BindingElement,
-): void {
-  if (isOmittedExpression(item)) return;
-  if (position !== undefined && restSourceKey(rest, String(position), 'possible') === undefined)
-    return;
-  members.push({ value: selectedValue(item) ?? item, itself: true });
 }
 
 function writtenPropertyValue(
@@ -418,7 +402,6 @@ function writtenPropertyValue(
   key?: string,
 ): Expression | undefined {
   if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) return undefined;
-  if (key !== undefined && isPrototypeEntry(property)) return undefined;
   const written = key === undefined ? undefined : memberName(property.name);
   if (written !== undefined && written !== key) return undefined;
   if (isPropertyAssignment(property)) return property.initializer;
@@ -429,9 +412,10 @@ function writtenPropertyValue(
 function literalHeldBy(
   value: Expression,
   unreadArguments: boolean,
+  retainsReceiver: boolean,
   rest?: BindingElement,
 ): readonly Held[] {
-  return literalEntries(value).flatMap(({ at, itself }) => {
+  return literalEntries(value, retainsReceiver).flatMap(({ at, itself }) => {
     if (
       rest !== undefined &&
       (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)) &&
@@ -449,7 +433,7 @@ interface LiteralEntry {
 }
 
 /** Source entries keep their own expression; a spread keeps only that expression's members. */
-function literalEntries(value: Expression): readonly LiteralEntry[] {
+function literalEntries(value: Expression, retainsReceiver: boolean): readonly LiteralEntry[] {
   if (isArrayLiteralExpression(value))
     return value.elements.map((element) => {
       return isSpreadElement(element)
@@ -459,6 +443,7 @@ function literalEntries(value: Expression): readonly LiteralEntry[] {
   if (!isObjectLiteralExpression(value)) return [];
   return value.properties.flatMap<LiteralEntry>((property) => {
     if (isSpreadAssignment(property)) return [{ at: property.expression, itself: false }];
+    if (!retainsReceiver && isPrototypeEntry(property)) return [];
     const data = writtenPropertyValue(property);
     return data === undefined ? [] : [{ at: data, itself: true }];
   });
@@ -512,12 +497,13 @@ export function copiedBinding(name: Identifier): boolean {
  * declares too (`const { decision } = holder`). A rest copy selects only its retained members,
  * and a binding a default may stand in for stays unresolved.
  */
-function bindingSource(
-  name: Identifier,
-  selected: readonly string[],
-):
-  | { readonly value: Expression; readonly keys: readonly string[]; readonly rest?: RestMemberRead }
-  | undefined {
+interface BindingSource {
+  readonly value: Expression;
+  readonly keys: readonly string[];
+  readonly rest?: RestMemberRead;
+}
+
+function bindingSource(name: Identifier, selected: readonly string[]): BindingSource | undefined {
   const initializer = initializerOf(name);
   if (initializer !== undefined) return { value: initializer, keys: selected };
   const source = patternSource(name);
@@ -534,10 +520,12 @@ function bindingSource(
 }
 
 /** The source of a rest shell is read separately from the shell's new identity. */
-function restHolder(
-  name: Identifier,
-):
-  | { readonly value: Expression | typeof UNREAD_REST; readonly element: BindingElement }
+function restHolder(name: Identifier):
+  | {
+      readonly value: Expression | typeof UNREAD_REST;
+      readonly element: BindingElement;
+      readonly arrayStart: number;
+    }
   | undefined {
   const source = patternSource(name);
   if (source === undefined) return undefined;
@@ -545,9 +533,9 @@ function restHolder(
   if (element === undefined) return undefined;
   const location = restSourceSelection(element, [], 'possible');
   if (location === undefined) return undefined;
-  const selected = readLiteralSelection(source.value, location.keys);
+  const selected = readLiteralSelection(source.value, location.keys, { element, remaining: 0 });
   const value = isUnreadRest(selected) ? selected : selected?.value;
-  return value === undefined ? undefined : { value, element };
+  return value === undefined ? undefined : { value, element, arrayStart: location.arrayStart };
 }
 
 /** A written binding's pattern prefix, before any selection from its new name. */

@@ -15,7 +15,7 @@ import { type Given, type Keys, memberName } from './write-declarations.ts';
  * The key `element`, of an object's pattern, takes its member by: `box` of `{ box: held }`, of `{
  * ['box']: held }`, of `{ box }` (`memberName`).
  */
-function keyOf(element: BindingElement): string | undefined {
+export function bindingMemberName(element: BindingElement): string | undefined {
   if (element.propertyName !== undefined) {
     return memberName(element.propertyName);
   }
@@ -52,7 +52,7 @@ export function takenApart(binding: BindingName, name: string): Taken {
       break;
     }
     if (element.dotDotDotToken === undefined) {
-      keys.push(isObjectBindingPattern(pattern) ? keyOf(element) : String(place));
+      keys.push(isObjectBindingPattern(pattern) ? bindingMemberName(element) : String(place));
     }
     if (element.initializer !== undefined) {
       defaults.push({ depth: keys.length, value: element.initializer });

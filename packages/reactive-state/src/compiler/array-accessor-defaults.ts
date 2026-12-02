@@ -11,6 +11,7 @@ import {
   isNumericLiteral,
   isObjectLiteralExpression,
   isPropertyAssignment,
+  isPrefixUnaryExpression,
   isStringLiteral,
   isVoidExpression,
   SyntaxKind,
@@ -20,6 +21,7 @@ import type { Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { metadataArguments, metadataParameters } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 
@@ -79,6 +81,7 @@ function literalArgument(argument: Expression): boolean {
 function literalParts(value: Expression): readonly Expression[] | undefined {
   if (
     isLiteralExpression(value) ||
+    (isPrefixUnaryExpression(value) && framedQuietPrimitive(value)) ||
     value.kind === SyntaxKind.NullKeyword ||
     value.kind === SyntaxKind.TrueKeyword ||
     value.kind === SyntaxKind.FalseKeyword ||

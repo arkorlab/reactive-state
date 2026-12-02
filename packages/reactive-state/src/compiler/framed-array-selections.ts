@@ -2,7 +2,6 @@ import {
   type ArrayLiteralExpression,
   type CallExpression,
   type Expression,
-  type Identifier,
   isArrayLiteralExpression,
   isArrowFunction,
   isBlock,
@@ -23,10 +22,10 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
 import { arrayCopyMayBeOverridden, arrayCopyViews } from './framed-array-copies.ts';
-import { writtenArrayElements } from './framed-array-elements.ts';
 import { entryArrayViews } from './framed-array-enumerations.ts';
 import { argumentArrayExposed, argumentArrayReached } from './framed-array-exposure.ts';
 import { arrayFactoryViews } from './framed-array-factories.ts';
+import { constantArrayInitializer, selectedArrayIndex } from './framed-array-index.ts';
 import { arrayProjectedViews, arrayProjectionMayBeOverridden } from './framed-array-projections.ts';
 import {
   arrayRestView,
@@ -34,12 +33,12 @@ import {
   insideView,
   keyedArrayView as keyedView,
 } from './framed-array-rest.ts';
+import { insertedErrors, spreadReadings } from './framed-array-source-readings.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { asyncArrayFactoryViews } from './framed-async-array-factories.ts';
 import { frameBindingOf, frameMemberName, type FrameBinding } from './framed-bindings.ts';
 import { framedCopiedUnread } from './framed-copied-inputs.ts';
 import { asyncFoundElements } from './framed-find-results.ts';
-import { UnfollowableError } from './framed-getter-writes.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { mapperRestReadingViews } from './framed-mapper-rest.ts';
 import {
@@ -50,7 +49,6 @@ import {
 import { framedQuietOperand } from './framed-quiet-operands.ts';
 import { framedCondition } from './framed-sources.ts';
 import { framedAssignedSources } from './framed-writes.ts';
-import { constantValue } from './numbers.ts';
 
 /** Native array element selections retain the error identity of their possible results. */
 
@@ -76,7 +74,7 @@ export function framedArrayAt(node: Expression, proof: ElementProof): boolean | 
   if (selected === undefined) return undefined;
   const { receiver } = selected;
   if (!selected.borrowed && arrayMethodMayBeOverridden(node, 'at')) return true;
-  const index = selected.unknown ? undefined : selectedIndex(selected.argument);
+  const index = selected.unknown ? undefined : selectedArrayIndex(selected.argument);
   if (index !== undefined && !Number.isFinite(index)) return false;
   return selectedError(receiver, index, proof, node);
 }
@@ -129,7 +127,7 @@ function appliedArgument(expression: Expression): Pick<AtSelection, 'argument' |
   while (isIdentifier(value) && !seen.has(value)) {
     seen.add(value);
     const selected = frameBindingOf(value);
-    const initializer = constantInitializer(value);
+    const initializer = constantArrayInitializer(value);
     if (selected === undefined || initializer === undefined) break;
     aliases.add(selected.binding);
     value = unwrapped(initializer);
@@ -142,21 +140,6 @@ function appliedArgument(expression: Expression): Pick<AtSelection, 'argument' |
   if (argument === undefined || isOmittedExpression(argument))
     return { argument: undefined, unknown: false };
   return { argument, unknown: isSpreadElement(argument) };
-}
-
-/** Native at converts an omitted argument or primitive constant to its truncated numeric index. */
-function selectedIndex(argument: Expression | undefined): number | undefined {
-  if (argument === undefined) return 0;
-  const value = unwrapped(argument);
-  if (
-    value.kind === SyntaxKind.NullKeyword ||
-    value.kind === SyntaxKind.FalseKeyword ||
-    globalPathOf(value)?.join('.') === 'undefined'
-  )
-    return 0;
-  if (value.kind === SyntaxKind.TrueKeyword) return 1;
-  const constant = constantValue(value, constantInitializer);
-  return constant === undefined ? undefined : Math.trunc(Number(constant)) || 0;
 }
 
 /**
@@ -203,38 +186,6 @@ function assignedArrays(value: Expression, index: number | undefined): readonly 
   return readings;
 }
 
-/**
- * Possible inserted values retain selection identity without converting nested arrays into their
- * elements. An array a native object mutator may write is not followed: it may hold an error.
- */
-function insertedErrors(
-  reading: ElementReading,
-  read: Node | undefined,
-  proof: ElementProof,
-  pending: ElementReading[],
-): boolean {
-  if (read === undefined) return false;
-  const { keys, copied } = reading;
-  let written: ReturnType<typeof writtenArrayElements>;
-  try {
-    written = writtenArrayElements(reading.value, read, reading.index);
-  } catch (error) {
-    if (error instanceof UnfollowableError) return true;
-    throw error;
-  }
-  for (const source of written) {
-    const element = source.value;
-    if (source.array === true) {
-      pending.push({ value: element, index: undefined, keys, copied });
-      continue;
-    }
-    if (source.keys.length === 0 && isSpreadElement(element))
-      pending.push({ value: element.expression, index: undefined, keys, copied });
-    else if (proof.error(element, [...source.keys, ...(keys ?? [])])) return true;
-  }
-  return false;
-}
-
 /** A whole lexical array alias retains its initializer without inventing member types. */
 function arrayInitializer(value: Expression): Expression | undefined {
   if (!isIdentifier(value)) return undefined;
@@ -266,35 +217,6 @@ function literalError(
     else if (keyedError(element, reading.keys, proof, pending)) return true;
   }
   return false;
-}
-
-/**
- * A spread's source keeps every element possible, still followed for what the reading copies
- * (`copied`); a projection at the position, known or not, adds its values, read on by the keys.
- */
-function spreadReadings(
-  spread: SpreadElement,
-  array: ArrayLiteralExpression,
-  reading: ElementReading,
-  proof: ElementProof,
-): readonly ElementReading[] {
-  const { index, keys, copied } = reading;
-  const source = { value: spread.expression, index: undefined, keys, copied };
-  const readings: ElementReading[] = [source];
-  if (index !== undefined && (index < (reading.start ?? 0) || index >= (reading.end ?? Infinity)))
-    return readings;
-  const projected = proof.spread?.(spread, array, index, keys ?? []);
-  if (projected !== undefined) readings.push(...projected);
-  return readings;
-}
-
-/** Only unchanged whole const names supply an exact numeric selector. */
-function constantInitializer(name: Identifier): Expression | undefined {
-  const selected = frameBindingOf(name);
-  if (selected === undefined || selected.keys.length > 0) return undefined;
-  const { binding } = selected;
-  const list = binding.parent;
-  return /^const\s/u.test(list.getText(binding.getSourceFile())) ? binding.initializer : undefined;
 }
 
 /** Native predicate selectors retain any possible selected element, excluding indexes and booleans. */
@@ -493,7 +415,7 @@ function arrayReadingError(reading: ElementReading, context: ReadingContext): bo
   if (framedCopiedUnread({ ...reading, value })) return true;
   pending.push(...nestedArrayReadings({ ...reading, value }));
   if (typedError(value, reading, proof)) return true;
-  if (insertedErrors({ ...reading, value }, reading.capture ?? read, proof, pending)) return true;
+  if (insertedErrors({ ...reading, value }, read, proof, pending)) return true;
   pending.push(
     ...assignedArrays(value, reading.index).map((source) => ({ ...reading, ...source })),
   );

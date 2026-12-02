@@ -1,10 +1,11 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { NextConfig } from 'next';
 
+import { isGeneratedFile } from '../compiler/app-route.ts';
 import { type CacheLifeConfig, cacheLifeProfiles } from '../compiler/cache-life.ts';
 import { prefetchOf } from '../compiler/emit-host.ts';
 import { ReactiveCompileError } from '../compiler/errors.ts';
@@ -295,14 +296,16 @@ function buildsUseCache(nextConfig: NextConfig): boolean {
 }
 
 /**
- * The generated shared-child module is a common dependency of root entries. A standalone root
- * entry may never be imported, so Next.js checks its directives when it compiles that entry.
+ * With sharing enabled, the generated shared-child module is a common dependency of root entries.
+ * A standalone root entry may never be imported, so Next.js checks its directives when it compiles
+ * that entry.
  */
 function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): void {
   const cached = path.resolve(loader.root, loader.out, `${SHARED_CHILD}.tsx`);
   if (
+    loader.share === 'off' ||
     buildsUseCache(nextConfig) ||
-    !existsSync(cached) ||
+    !isGeneratedFile(cached) ||
     throughOwnAdapter(nextConfig, loader.root)
   )
     return;

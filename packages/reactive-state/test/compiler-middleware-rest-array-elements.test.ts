@@ -1,4 +1,4 @@
-import { isExpressionStatement, isVariableStatement } from 'typescript/ast';
+import { type Expression, isExpressionStatement, isVariableStatement } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
 import { holds, selectedValue, unreadReaches } from '../src/compiler/middleware-selections.ts';
@@ -312,6 +312,36 @@ describe('written property names in an object rest selection', () => {
     },
     {
       source:
+        'const { __proto__: { ...copy } } = { "__proto__": { title: "prefix" } }; copy.title;',
+      selected: '"prefix"',
+      what: 'a quoted prototype read before the copied field',
+    },
+    {
+      source:
+        'const { __proto__: { ...copy } } = { ...{ ["__proto__"]: { title: "spread" } }, __proto__: null, ["__proto__"]: { title: "own" } }; copy.title;',
+      selected: '"own"',
+      what: 'a final computed own field before the copied field',
+    },
+    {
+      source:
+        'const defaults = { title: "named" }; const alias = defaults; const { __proto__: { ...copy } } = { __proto__: alias }; copy.title;',
+      selected: '"named"',
+      what: 'a prototype reached through whole const aliases before the copied field',
+    },
+    {
+      source:
+        'const defaults = { title: "inherited" }; const { __proto__: { ...copy } } = { ["__proto__"]: { title: "own" }, __proto__: defaults }; copy.title;',
+      selected: '"own"',
+      what: 'an own field before a rest copy with a named prototype',
+    },
+    {
+      source:
+        'const defaults = { title: "old" }; defaults.title = "new"; const { __proto__: { ...copy } } = { __proto__: defaults }; copy.title;',
+      selected: undefined,
+      what: 'an updated named prototype before the copied field',
+    },
+    {
+      source:
         'const { ...outer } = { __proto__: { title: "prototype" } }; const { ...copy } = outer.__proto__; copy.title;',
       selected: undefined,
       what: 'a prototype initializer across two rest copies',
@@ -323,5 +353,147 @@ describe('written property names in an object rest selection', () => {
     assert(read !== undefined && isExpressionStatement(read));
 
     expect(selectedValue(read.expression)?.getText()).toBe(selected);
+  });
+});
+
+describe('a spread in an object rest prefix', () => {
+  it.each([
+    {
+      properties: '...{ ["__proto__"]: { card } }, __proto__: { card: { title: "other" } }',
+      position: 'before',
+    },
+    {
+      properties: '__proto__: { card: { title: "other" } }, ...{ ["__proto__"]: { card } }',
+      position: 'after',
+    },
+  ])('keeps a possible own value from a spread $position the prototype', ({ properties }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'rest.ts',
+      `
+      const card = { title: 'draft' };
+      const { __proto__: { ...copy } } = { ${properties} };
+      copy.card;
+      `,
+    );
+    const [original, , read] = parsed.sourceFile.statements;
+    assert(original !== undefined && isVariableStatement(original));
+    assert(read !== undefined && isExpressionStatement(read));
+    const card = original.declarationList.declarations[0]?.initializer;
+    assert(card !== undefined);
+
+    expect(selectedValue(read.expression)).toBeUndefined();
+    expect(unreadReaches(read.expression, card)).toBe(true);
+  });
+});
+
+describe('object rest after an array tail', () => {
+  it.each([
+    {
+      pattern: 'const [head, ...{ 1: ignored, ...rest }] = [leading, retained, excluded];',
+      read: 'rest',
+      whole: true,
+    },
+    {
+      pattern: 'const [head, ...{ 1: ignored, ...rest }] = [...[leading], retained, excluded];',
+      read: 'rest[0]',
+      whole: false,
+    },
+    {
+      pattern: 'const [head, ...rest] = [...[leading], retained, excluded];',
+      read: 'rest[0]',
+      whole: false,
+    },
+  ])('keeps the tail member selected by $read in $pattern', ({ pattern, read, whole }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'nested-rest.ts',
+      `
+        const leading = { label: "head" };
+        const retained = { label: "kept" };
+        const excluded = { label: "ignored" };
+        ${pattern}
+        ${read};
+      `,
+    );
+    const expressions = parsed.sourceFile.statements;
+    const leading = expressions[0];
+    const retained = expressions[1];
+    const excluded = expressions[2];
+    const selection = expressions.at(-1);
+    assert(leading !== undefined && isVariableStatement(leading));
+    assert(retained !== undefined && isVariableStatement(retained));
+    assert(excluded !== undefined && isVariableStatement(excluded));
+    assert(selection !== undefined && isExpressionStatement(selection));
+    const head = leading.declarationList.declarations[0]?.initializer;
+    const member = retained.declarationList.declarations[0]?.initializer;
+    const ignored = excluded.declarationList.declarations[0]?.initializer;
+    assert(head !== undefined && member !== undefined && ignored !== undefined);
+    const held = (value: Expression): boolean =>
+      whole ? holds(selection.expression, value, true) : unreadReaches(selection.expression, value);
+
+    expect(held(member)).toBe(true);
+    expect(held(head)).toBe(false);
+    expect(held(ignored)).toBe(false);
+  });
+});
+
+describe('freshness at a prototype rest capture', () => {
+  it.each([
+    { before: 'defaults.entry = replacement;', after: '', exact: false },
+    { before: '', after: 'defaults.entry = replacement;', exact: true },
+  ])('checks capture with "$before" before and "$after" after', ({ before, after, exact }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'prototype-capture.ts',
+      `
+        const initial = { label: "before" };
+        const replacement = { label: "after" };
+        const defaults = { entry: initial };
+        const holder = { __proto__: defaults };
+        ${before}
+        const { __proto__: { ...copy } } = holder;
+        ${after}
+        copy.entry;
+      `,
+    );
+    const original = parsed.sourceFile.statements[0];
+    const next = parsed.sourceFile.statements[1];
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(original !== undefined && isVariableStatement(original));
+    assert(next !== undefined && isVariableStatement(next));
+    assert(read !== undefined && isExpressionStatement(read));
+    const written = original.declarationList.declarations[0]?.initializer;
+    const changed = next.declarationList.declarations[0]?.initializer;
+    assert(written !== undefined && changed !== undefined);
+
+    expect(selectedValue(read.expression)?.getText()).toBe(exact ? written.getText() : undefined);
+    expect(unreadReaches(read.expression, changed)).toBe(!exact);
+  });
+
+  it('leaves a prototype that supplies its own lookup value unresolved', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'prototype-shadow.ts',
+      `
+        const entry = { label: "selected" };
+        const defaults = { entry: { label: "default" }, ["__proto__"]: { entry } };
+        const { __proto__: { ...copy } } = { __proto__: defaults };
+        copy.entry;
+      `,
+    );
+    const declaration = parsed.sourceFile.statements[0];
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(declaration !== undefined && isVariableStatement(declaration));
+    assert(read !== undefined && isExpressionStatement(read));
+    const actual = declaration.declarationList.declarations[0]?.initializer;
+    assert(actual !== undefined);
+
+    expect(selectedValue(read.expression)?.getText()).toBeUndefined();
+    expect(unreadReaches(read.expression, actual)).toBe(true);
   });
 });

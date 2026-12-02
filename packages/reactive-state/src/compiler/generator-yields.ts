@@ -8,15 +8,19 @@ import {
   isCallExpression,
   isCatchClause,
   isConditionalExpression,
+  isComputedPropertyName,
   isDeleteExpression,
   isElementAccessExpression,
   isForInStatement,
   isForOfStatement,
+  isGetAccessorDeclaration,
   isIdentifier,
+  isMethodDeclaration,
   isParameterDeclaration,
   isPostfixUnaryExpression,
   isPrefixUnaryExpression,
   isPropertyAccessExpression,
+  isSetAccessorDeclaration,
   isSourceFile,
   isSpreadElement,
   isTemplateExpression,
@@ -73,13 +77,28 @@ function yieldsOf(fn: Node, awaited: boolean): readonly YieldExpression[] {
   const found: YieldExpression[] = [];
   const pending: Node[] = [fn];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (node !== fn && FUNCTION_BOUNDARIES.has(node.kind)) continue;
+    if (node !== fn && FUNCTION_BOUNDARIES.has(node.kind)) {
+      const key = computedMethodKey(node);
+      if (key !== undefined) pending.push(key);
+      continue;
+    }
     if (isYieldExpression(node)) found.push(node);
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
   return found;
+}
+
+/** A computed method key evaluates in the scope that creates the method. */
+function computedMethodKey(node: Node): Expression | undefined {
+  if (
+    !isMethodDeclaration(node) &&
+    !isGetAccessorDeclaration(node) &&
+    !isSetAccessorDeclaration(node)
+  )
+    return undefined;
+  return isComputedPropertyName(node.name) ? node.name.expression : undefined;
 }
 
 /** The values a `yield` hands as written: a directly delegated array's elements, or its operand. */

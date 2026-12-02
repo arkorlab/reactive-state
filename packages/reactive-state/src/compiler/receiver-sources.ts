@@ -26,6 +26,11 @@ import { takenApart } from './write-binding-paths.ts';
 import { assignedTo, declaringOf, type Keys, memberName } from './write-declarations.ts';
 import { type MemberGiven, membersGiven } from './write-members.ts';
 
+interface ReceiverWalk {
+  readonly active: Map<Node, number[]>;
+  readonly seen: Set<string>;
+}
+
 /**
  * Source-written member and whole-binding replacements of the same lexical receiver: a variable's,
  * and a JavaScript class or function declaration's, whose binding an assignment replaces too.
@@ -44,17 +49,27 @@ function receiverGivens(name: Identifier): readonly MemberGiven[] {
 }
 
 /** Source-written receivers found below `value` at `path`, through lexical names and own members. */
-function receiversOf(value: Node, path: Keys, seen: Set<string>): readonly Node[] {
+function receiversOf(value: Node, path: Keys, walk: ReceiverWalk): readonly Node[] {
   const at = isExpression(value) ? unwrapped(value) : value;
+  const lengths = walk.active.get(at) ?? [];
+  const previous = lengths.at(-1);
+  if (previous !== undefined && path.length >= previous) return [];
   const asked = `${at.getSourceFile().fileName}:${String(at.pos)}:${String(at.end)}:${JSON.stringify(path)}`;
-  if (seen.has(asked)) {
-    return [];
-  }
-  seen.add(asked);
-  if (isIdentifier(at)) return namedReceivers(at, path, seen);
+  if (walk.seen.has(asked)) return [];
+  walk.seen.add(asked);
+  lengths.push(path.length);
+  walk.active.set(at, lengths);
+  const found = selectedReceivers(at, path, walk);
+  lengths.pop();
+  return found;
+}
+
+/** A distinct path can select the same source node again after the current branch ends. */
+function selectedReceivers(at: Node, path: Keys, walk: ReceiverWalk): readonly Node[] {
+  if (isIdentifier(at)) return namedReceivers(at, path, walk);
   const branches = receiverBranches(at);
   if (branches !== undefined) {
-    return branches.flatMap((each) => receiversOf(each, path, seen));
+    return branches.flatMap((each) => receiversOf(each, path, walk));
   }
   if (path.length === 0) {
     return [at];
@@ -63,25 +78,25 @@ function receiversOf(value: Node, path: Keys, seen: Set<string>): readonly Node[
   if (isObjectLiteralExpression(at)) {
     if (key !== undefined) {
       return framedOwnObjectSources(at, key).flatMap(({ value: source, keys }) =>
-        receiversOf(source, [...keys, ...rest], seen),
+        receiversOf(source, [...keys, ...rest], walk),
       );
     }
     return at.properties.flatMap((member): readonly Node[] => {
       if (isSpreadAssignment(member)) {
-        return receiversOf(member.expression, path, seen);
+        return receiversOf(member.expression, path, walk);
       }
       if (isPropertyAssignment(member)) {
-        return receiversOf(member.initializer, rest, seen);
+        return receiversOf(member.initializer, rest, walk);
       }
-      return isShorthandPropertyAssignment(member) ? receiversOf(member.name, rest, seen) : [];
+      return isShorthandPropertyAssignment(member) ? receiversOf(member.name, rest, walk) : [];
     });
   }
   if (isArrayLiteralExpression(at)) {
     // This walk proves no slot stability, so mutations may select any source element.
     return at.elements.flatMap((member): readonly Node[] => {
       return isSpreadElement(member)
-        ? receiversOf(member.expression, [undefined, ...rest], seen)
-        : receiversOf(member, rest, seen);
+        ? receiversOf(member.expression, [undefined, ...rest], walk)
+        : receiversOf(member, rest, walk);
     });
   }
   if (isClassDeclaration(at) || isClassExpression(at)) {
@@ -89,7 +104,7 @@ function receiversOf(value: Node, path: Keys, seen: Set<string>): readonly Node[
       return isPropertyDeclaration(member) &&
         member.initializer !== undefined &&
         (key === undefined || memberName(member.name) === key)
-        ? receiversOf(member.initializer, rest, seen)
+        ? receiversOf(member.initializer, rest, walk)
         : [];
     });
   }
@@ -97,22 +112,22 @@ function receiversOf(value: Node, path: Keys, seen: Set<string>): readonly Node[
 }
 
 /** The possible receivers of one lexical name, across its binding and subsequent writes. */
-function namedReceivers(at: Identifier, path: Keys, seen: Set<string>): readonly Node[] {
+function namedReceivers(at: Identifier, path: Keys, walk: ReceiverWalk): readonly Node[] {
   const assigned = receiverGivens(at).flatMap(({ path: member, value: given, keys }) => {
     const matches =
       member.length <= path.length &&
       member.every(
         (key, index) => key === undefined || path[index] === undefined || key === path[index],
       );
-    return matches ? receiversOf(given, [...keys, ...path.slice(member.length)], seen) : [];
+    return matches ? receiversOf(given, [...keys, ...path.slice(member.length)], walk) : [];
   });
-  const apart = bindingReceivers(at, path, seen);
+  const apart = bindingReceivers(at, path, walk);
   if (apart !== undefined) return [...apart, ...assigned];
   if (path.length === 0) {
-    return [at, ...branchedReceivers(at, path, seen), ...assigned];
+    return [at, ...branchedReceivers(at, path, walk), ...assigned];
   }
   const initial = initializerOf(at);
-  return initial === undefined ? assigned : [...receiversOf(initial, path, seen), ...assigned];
+  return initial === undefined ? assigned : [...receiversOf(initial, path, walk), ...assigned];
 }
 
 const LOGICAL_RECEIVERS = new Set<SyntaxKind>([
@@ -132,7 +147,7 @@ function receiverBranches(value: Node): readonly Expression[] | undefined {
 }
 
 /** Branched receivers through whole lexical aliases, without evaluating call results. */
-function branchedReceivers(name: Identifier, path: Keys, seen: Set<string>): readonly Node[] {
+function branchedReceivers(name: Identifier, path: Keys, walk: ReceiverWalk): readonly Node[] {
   let value: Expression = name;
   const aliases = new Set<Expression>();
   while (isIdentifier(value) && !aliases.has(value)) {
@@ -141,26 +156,26 @@ function branchedReceivers(name: Identifier, path: Keys, seen: Set<string>): rea
     if (initial === undefined) return [];
     value = unwrapped(initial);
   }
-  return receiverBranches(value) === undefined ? [] : receiversOf(value, path, seen);
+  return receiverBranches(value) === undefined ? [] : receiversOf(value, path, walk);
 }
 
 /** A pattern binding retains its written source selection and defaults, never caller values. */
 function bindingReceivers(
   name: Identifier,
   path: Keys,
-  seen: Set<string>,
+  walk: ReceiverWalk,
 ): readonly Node[] | undefined {
   const declared = declaringOf(name)?.variable;
   if (declared === undefined || isIdentifier(declared.name)) return undefined;
   const { keys, defaults } = takenApart(declared.name, name.text);
   const initial = declared.initializer === undefined ? [] : [{ keys, value: declared.initializer }];
   const selected = [...initial, ...defaults].flatMap((given) =>
-    receiversOf(given.value, [...given.keys, ...path], seen),
+    receiversOf(given.value, [...given.keys, ...path], walk),
   );
   return path.length === 0 ? [name, ...selected] : selected;
 }
 
 /** Source-written receiver values at a selected path, with lexical cycles and calls left opaque. */
 export function receiverSources(value: Node, path: Keys): readonly Node[] {
-  return receiversOf(value, path, new Set());
+  return receiversOf(value, path, { active: new Map(), seen: new Set() });
 }

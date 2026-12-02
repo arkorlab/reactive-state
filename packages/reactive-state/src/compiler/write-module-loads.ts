@@ -57,10 +57,7 @@ export function requireSpecifier(node: CallExpression): Expression | undefined {
   const callees = selectedValues(node.expression);
   const callee = callees?.length === 1 ? callees[0] : undefined;
   if (callee === undefined) return undefined;
-  if (isRequire(callee)) {
-    const prefix = framedArgumentPrefix(node, node.arguments, 1);
-    return prefix.unknown || (prefix.alternatives?.length ?? 0) > 0 ? undefined : prefix.values[0];
-  }
+  if (isRequire(callee)) return firstFixedArgument(node);
   const bound = selectedBind(callee);
   if (bound === undefined || !nativeRequire(bound.source))
     return nativePrefixArguments(node, onlyRequire, 1)?.[0];
@@ -117,8 +114,14 @@ function wrapsRequire(node: CallExpression, callee: Expression): boolean {
     if ((name === 'call' || name === 'apply') && nativeRequire(callee.expression)) return true;
   }
   if (globalPathOf(callee)?.join('.') !== 'Reflect.apply') return false;
-  const target = node.arguments[0];
+  const target = firstFixedArgument(node);
   return target !== undefined && nativeRequire(target);
+}
+
+/** A consumed first slot stays unknown if a spread may change which argument occupies it. */
+function firstFixedArgument(node: CallExpression): Expression | undefined {
+  const prefix = framedArgumentPrefix(node, node.arguments, 1);
+  return prefix.unknown || (prefix.alternatives?.length ?? 0) > 0 ? undefined : prefix.values[0];
 }
 
 /** Whether a value may select the native `require`; an unread selection may where it is named. */
