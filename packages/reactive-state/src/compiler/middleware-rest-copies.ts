@@ -19,6 +19,7 @@ import {
   isSpreadElement,
   isVariableDeclaration,
   type Node,
+  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
 } from 'typescript/ast';
 
@@ -193,8 +194,17 @@ function quietRestPattern(rest: BindingElement): boolean {
 }
 
 export interface RestMemberRead {
-  readonly element: BindingElement;
+  readonly element: BindingElement | undefined;
   readonly remaining: number;
+}
+
+/** Concurrent captures leave an array's positions unresolved until both copied paths are read. */
+export function combinedRestRead(
+  current: RestMemberRead | undefined,
+  source: RestMemberRead | undefined,
+): RestMemberRead | undefined {
+  if (current === undefined || source === undefined) return source ?? current;
+  return { element: undefined, remaining: Math.min(current.remaining, source.remaining) };
 }
 
 /** After the first copied key, the selected value is read normally. */
@@ -205,18 +215,57 @@ export function continuedRestRead(
   return rest !== undefined && remaining < rest.remaining ? undefined : rest;
 }
 
-/** A fixed array element where no spread or exposed rest source can shift it. */
-export function restArrayMember(
+/** Exposed or ambiguous array positions may contain an unwritten identity. */
+export const UNREAD_REST = { kind: undefined } as const;
+
+export function isUnreadRest(value: unknown): value is typeof UNREAD_REST {
+  return value === UNREAD_REST;
+}
+
+/** A surviving own data value, or an array selection whose rest source remains unknown. */
+export function literalMember(
   value: Expression,
   name: string,
-  rest: BindingElement | undefined,
-): Expression | undefined {
-  if (!isArrayLiteralExpression(value)) return undefined;
-  if (rest !== undefined && !fixedRestArray(value, rest)) return undefined;
+  rest: RestMemberRead | undefined,
+): Expression | typeof UNREAD_REST | undefined {
+  if (isObjectLiteralExpression(value)) {
+    for (const property of value.properties.toReversed()) {
+      const entry = literalProperty(property);
+      if (entry === undefined) return undefined;
+      if (entry.name === name) return entry.value;
+    }
+  }
+  return isArrayLiteralExpression(value) ? restArrayMember(value, name, rest) : undefined;
+}
+
+/** One explicitly named own data property. */
+function literalProperty(
+  property: ObjectLiteralElementLike,
+): { readonly name: string; readonly value: Expression } | undefined {
+  if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) return undefined;
+  if (!isIdentifier(property.name)) return undefined;
+  return {
+    name: property.name.text,
+    value: isPropertyAssignment(property) ? property.initializer : property.name,
+  };
+}
+
+/** Only a fixed position selects an element exactly. */
+function restArrayMember(
+  value: ArrayLiteralExpression,
+  name: string,
+  rest: RestMemberRead | undefined,
+): Expression | typeof UNREAD_REST | undefined {
   const index = Number(name);
+  if (!Number.isSafeInteger(index) || index < 0 || String(index) !== name) return undefined;
+  if (rest !== undefined && (rest.element === undefined || !fixedRestArray(value, rest.element)))
+    return UNREAD_REST;
   const element = value.elements[index];
-  if (element === undefined || String(index) !== name) return undefined;
-  if (isOmittedExpression(element) || value.elements.some((each) => isSpreadElement(each)))
+  if (
+    element === undefined ||
+    isOmittedExpression(element) ||
+    value.elements.some((each) => isSpreadElement(each))
+  )
     return undefined;
   return element;
 }

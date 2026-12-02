@@ -39,15 +39,18 @@ import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
 import { middlewareReflection } from './middleware-reflections.ts';
 import {
+  combinedRestRead,
   continuedRestRead,
   copiedBelow,
   fixedRestArray,
   inlineArrayElements,
-  restArrayMember,
+  isUnreadRest,
+  literalMember,
   restElementOf,
   type RestMemberRead,
   restSourceKey,
   restSourceSelection,
+  UNREAD_REST,
 } from './middleware-rest-copies.ts';
 import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
@@ -109,6 +112,14 @@ export function literalSelection(
   expression: Expression,
   selectedKeys: readonly string[] = [],
 ): LiteralSelection | undefined {
+  const selected = readLiteralSelection(expression, selectedKeys);
+  return isUnreadRest(selected) ? undefined : selected;
+}
+
+function readLiteralSelection(
+  expression: Expression,
+  selectedKeys: readonly string[],
+): LiteralSelection | typeof UNREAD_REST | undefined {
   const seen = new Set<Expression>();
   let keys = [...selectedKeys];
   let rest: RestMemberRead | undefined;
@@ -136,15 +147,15 @@ export function literalSelection(
       const source = bindingSource(value, keys);
       if (source === undefined)
         return unresolvedName(value, keys, { references, reflected, quiet });
-      rest = source.rest ?? rest;
+      rest = combinedRestRead(rest, source.rest);
       keys = [...source.keys];
       value = unwrapped(source.value);
       continue;
     }
     const key = keys.shift();
     if (key !== undefined) {
-      const selected = literalMember(value, key, rest?.element);
-      if (selected === undefined) return undefined;
+      const selected = literalMember(value, key, rest);
+      if (selected?.kind === undefined) return selected;
       rest = continuedRestRead(rest, keys.length);
       value = unwrapped(selected);
       continue;
@@ -235,7 +246,10 @@ function unreadRestMember(
   if (rest === undefined) return false;
   const original = restSourceKey(rest.element, key, 'possible');
   if (original === undefined || selectedValue(at) !== undefined) return false;
-  return reachesHeld(objectRestHeld(rest.value, rest.element, original), collection, false);
+  return (
+    isUnreadRest(rest.value) ||
+    reachesHeld(objectRestHeld(rest.value, rest.element, original), collection, false)
+  );
 }
 
 /** Whether `value` is written within `collection`, a member of it at some depth. */
@@ -260,9 +274,6 @@ export function holds(
   return reachesHeld(pending, collection, unreadArguments, retainedMember);
 }
 
-/** Exposed slots can hold an identity absent from the written initializer. */
-const UNREAD_REST = 'unread rest array';
-
 /** A value a literal holds, or one whose members it copies (`itself` false). */
 type Held = typeof UNREAD_REST | { readonly value: Expression; readonly itself: boolean };
 
@@ -274,7 +285,7 @@ function reachesHeld(
 ): boolean {
   const seen = { retained: new Set<Expression>(), copied: new Set<Expression>() };
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (each === UNREAD_REST) return true;
+    if (isUnreadRest(each)) return true;
     // A copied shell does not gain the retained identity of a rest-shared member.
     if (each.itself && (each.value === collection || retainedMember?.(each.value) === true))
       return true;
@@ -296,7 +307,10 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
     return alternatives.map((at) => ({ value: selectedValue(at) ?? unwrapped(at), itself }));
   const rest = unreadArguments && isIdentifier(value) ? restHolder(value) : undefined;
   if (rest === undefined) return literalHeldBy(value, unreadArguments);
-  if (isArrayLiteralExpression(rest.value) && !fixedRestArray(rest.value, rest.element))
+  if (
+    isUnreadRest(rest.value) ||
+    (isArrayLiteralExpression(rest.value) && !fixedRestArray(rest.value, rest.element))
+  )
     return [UNREAD_REST];
   return isObjectLiteralExpression(rest.value)
     ? objectRestHeld(rest.value, rest.element)
@@ -512,14 +526,17 @@ function bindingSource(
 /** The source of a rest shell is read separately from the shell's new identity. */
 function restHolder(
   name: Identifier,
-): { readonly value: Expression; readonly element: BindingElement } | undefined {
+):
+  | { readonly value: Expression | typeof UNREAD_REST; readonly element: BindingElement }
+  | undefined {
   const source = patternSource(name);
   if (source === undefined) return undefined;
   const element = restElementOf(source.bound);
   if (element === undefined) return undefined;
   const location = restSourceSelection(element, [], 'possible');
   if (location === undefined) return undefined;
-  const value = selectedValue(source.value, location.keys);
+  const selected = readLiteralSelection(source.value, location.keys);
+  const value = isUnreadRest(selected) ? selected : selected?.value;
   return value === undefined ? undefined : { value, element };
 }
 
@@ -550,32 +567,4 @@ function unresolvedName(
   selection: Omit<LiteralSelection, 'value'>,
 ): LiteralSelection | undefined {
   return keys.length === 0 ? { value, ...selection } : undefined;
-}
-
-/** A surviving own data value from a written collection; opaque keys and spreads stay unproven. */
-function literalMember(
-  value: Expression,
-  name: string,
-  rest: BindingElement | undefined,
-): Expression | undefined {
-  if (isObjectLiteralExpression(value)) {
-    for (const property of value.properties.toReversed()) {
-      const entry = literalProperty(property);
-      if (entry === undefined) return undefined;
-      if (entry.name === name) return entry.value;
-    }
-  }
-  return restArrayMember(value, name, rest);
-}
-
-/** One explicitly named own data property. */
-function literalProperty(
-  property: ObjectLiteralElementLike,
-): { readonly name: string; readonly value: Expression } | undefined {
-  if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) return undefined;
-  if (!isIdentifier(property.name)) return undefined;
-  return {
-    name: property.name.text,
-    value: isPropertyAssignment(property) ? property.initializer : property.name,
-  };
 }

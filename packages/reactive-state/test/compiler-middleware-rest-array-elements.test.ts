@@ -181,3 +181,52 @@ describe('rest copies of arrays exposed before capture', () => {
     },
   );
 });
+
+describe('member reads through successive rest copies', () => {
+  it('keeps a reordered array and a nested rest source possible without a stale selection', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'rest.ts',
+      `
+      const metadata = { title: 'card' };
+      const { ...outer } = { slots: [{ metadata }, { metadata: { title: 'other' } }] };
+      const slots = outer.slots;
+      slots.reverse();
+      const { 0: first, ...inner } = slots;
+      const { ...last } = inner[1];
+      inner[1];
+      last.metadata;
+    `,
+    );
+    const original = parsed.sourceFile.statements[0];
+    assert(original !== undefined && isVariableStatement(original));
+    const metadata = original.declarationList.declarations[0]?.initializer;
+    const [indexed, nested] = parsed.sourceFile.statements.slice(-2);
+    assert(metadata !== undefined);
+    assert(indexed !== undefined && isExpressionStatement(indexed));
+    assert(nested !== undefined && isExpressionStatement(nested));
+
+    expect(selectedValue(indexed.expression)).toBeUndefined();
+    expect(unreadReaches(indexed.expression, metadata)).toBe(true);
+    expect(selectedValue(nested.expression)).toBeUndefined();
+    expect(unreadReaches(nested.expression, metadata)).toBe(true);
+  });
+
+  it('still selects known properties of successive plain object copies', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'rest.ts',
+      `
+      const { ...outer } = { card: { title: 'heading' } };
+      const { ...inner } = outer.card;
+      inner.title;
+    `,
+    );
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(read !== undefined && isExpressionStatement(read));
+
+    expect(selectedValue(read.expression)?.getText()).toBe("'heading'");
+  });
+});
