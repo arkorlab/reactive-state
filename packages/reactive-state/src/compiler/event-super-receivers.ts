@@ -13,6 +13,7 @@ import {
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
+  isHeritageClause,
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
@@ -76,17 +77,17 @@ export function eventInstanceHome(node: Expression): SuperHome | undefined {
   while (child.parent.kind !== SyntaxKind.SourceFile) {
     const parent = child.parent;
     const at = isParameterDeclaration(parent) && isDecorator(child) ? parent.parent : parent;
-    if (closesInstanceHome(at)) return undefined;
+    if (closesInstanceHome(at, child)) return undefined;
     if (!homeMember(at)) {
       child = at;
       continue;
     }
     const owner = at.parent;
-    if (!isClassDeclaration(owner) && !isClassExpression(owner)) return undefined;
     if (isComputedPropertyName(child) || isDecorator(child)) {
       child = owner;
       continue;
     }
+    if (!isClassDeclaration(owner) && !isClassExpression(owner)) return undefined;
     return at.modifiers?.some((each) => each.kind === SyntaxKind.StaticKeyword) === true
       ? undefined
       : { owner, member: at };
@@ -94,14 +95,14 @@ export function eventInstanceHome(node: Expression): SuperHome | undefined {
   return undefined;
 }
 
-/** Ordinary functions and class bodies have their own binding of this. */
-function closesInstanceHome(node: Node): boolean {
+/** A class heritage clause or decorator runs in the enclosing receiver binding. */
+function closesInstanceHome(node: Node, child: Node): boolean {
+  if (isClassDeclaration(node) || isClassExpression(node))
+    return !isHeritageClause(child) && !isDecorator(child);
   return (
     node.kind === SyntaxKind.ClassStaticBlockDeclaration ||
     isFunctionDeclaration(node) ||
-    isFunctionExpression(node) ||
-    isClassDeclaration(node) ||
-    isClassExpression(node)
+    isFunctionExpression(node)
   );
 }
 

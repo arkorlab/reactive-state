@@ -48,7 +48,7 @@ import {
 } from 'typescript/ast';
 
 import { bindingIdentifiers, hoistedIn, isBlockScoped } from './scope.ts';
-import { assignmentsIn, type Given, takenInto } from './write-assignments.ts';
+import { assignmentsIn, type Given, restOf, takenInto } from './write-assignments.ts';
 import { hoistsOverVar, varInitializersIn } from './write-var-initializers.ts';
 
 export type { Given, Keys } from './write-assignments.ts';
@@ -186,7 +186,7 @@ function parameterOf(node: Node, name: string): ParameterDeclaration | undefined
 }
 
 /**
- * Whether `node` hands each pass its own `name`: a `for … of`'s or a `for … in`'s variable, a
+ * Whether `node` hands each pass its own `name`: a `for … of` or `for … in` block-scoped variable, a
  * `catch`'s. A classic `for`'s head is declared once (`declarationsAt`).
  */
 function givesEachPass(node: Node, name: string): boolean {
@@ -198,6 +198,7 @@ function givesEachPass(node: Node, name: string): boolean {
   return (
     initializer !== undefined &&
     isVariableDeclarationList(initializer) &&
+    isBlockScoped(initializer) &&
     initializer.declarations.some((declaration) => binds(declaration.name, name))
   );
 }
@@ -257,7 +258,7 @@ function addNamespace(statement: ModuleDeclaration, declared: Map<string, Declar
  * whose name reads what binds it as the code runs.
  */
 function addDeclared(statement: Statement, declared: Map<string, Declaring>): void {
-  if (isVariableStatement(statement)) {
+  if (isVariableStatement(statement) && isBlockScoped(statement.declarationList)) {
     for (const variable of statement.declarationList.declarations) {
       addVariable(variable, declared);
     }
@@ -315,7 +316,10 @@ const DECLARED = new WeakMap<Node, ReadonlyMap<string, Declaring>>();
  */
 function declarationsAt(at: Node): ReadonlyMap<string, Declaring> | undefined {
   const head =
-    isForStatement(at) && at.initializer !== undefined && isVariableDeclarationList(at.initializer)
+    isForStatement(at) &&
+    at.initializer !== undefined &&
+    isVariableDeclarationList(at.initializer) &&
+    isBlockScoped(at.initializer)
       ? at.initializer.declarations
       : [];
   const scope = varScopeOf(at);
@@ -365,26 +369,32 @@ export function declaringOf(name: Identifier): Declaring | undefined {
 
 /** `declaringOf`'s walk out through the scopes around a name. */
 function nearestDeclaring(name: Identifier): Declaring | undefined {
+  let fromParameter = false;
   for (let at: Node = name.parent; ; at = at.parent) {
     const parameter = parameterOf(at, name.text);
     if (parameter !== undefined) {
       return { variable: parameter };
     }
-    if (namesItself(at, name.text)) {
-      return { own: at };
-    }
     if (givesEachPass(at, name.text)) {
       return undefined;
     }
-    const declared = declaredAt(at, name.text);
+    const declared = fromParameter ? undefined : declaredAt(at, name.text);
     if (declared !== undefined) {
       return declared;
     }
-    if (isSourceFile(at)) {
-      const imported = importsIn(at).get(name.text);
-      return imported === undefined ? undefined : { imported };
+    if (namesItself(at, name.text)) {
+      return { own: at };
     }
+    if (isSourceFile(at)) return importDeclaration(at, name.text);
+    // The body bindings are unavailable while parameters and their closures are initialized.
+    fromParameter = isParameterDeclaration(at);
   }
+}
+
+/** The declaration record for a module's runtime import by local name. */
+function importDeclaration(file: SourceFile, name: string): Declaring | undefined {
+  const imported = importsIn(file).get(name);
+  return imported === undefined ? undefined : { imported };
 }
 
 /**
@@ -441,10 +451,7 @@ export function visibleDeclarationAt(at: Node, name: string): Declaring | undefi
     if (givesEachPass(around, name)) return undefined;
     const declared = runtimeDeclarationAt(around, name, fromParameter);
     if (declared !== undefined) return declared;
-    if (isSourceFile(around)) {
-      const imported = importsIn(around).get(name);
-      return imported === undefined ? undefined : { imported };
-    }
+    if (isSourceFile(around)) return importDeclaration(around, name);
     // Parameter initializers and their closures cannot see the function body's hoisted variables.
     fromParameter = isParameterDeclaration(around);
   }
@@ -458,10 +465,10 @@ function runtimeDeclarationAt(
 ): Declaring | undefined {
   const parameter = parameterOf(at, name);
   if (parameter !== undefined) return { variable: parameter };
-  if (namesItself(at, name)) return { own: at };
-  if (fromParameter) return undefined;
-  const declared = declaredAt(at, name);
-  return declared?.variable !== undefined && isAmbient(declared.variable) ? undefined : declared;
+  const declared = fromParameter ? undefined : declaredAt(at, name);
+  if (declared !== undefined && (declared.variable === undefined || !isAmbient(declared.variable)))
+    return declared;
+  return namesItself(at, name) ? { own: at } : undefined;
 }
 
 /**
@@ -495,7 +502,10 @@ export function initializedBy(declaration: Variable, name: string): readonly Giv
     : undefined;
   if (loop !== undefined && (isForOfStatement(loop) || isForInStatement(loop))) {
     const [taken, ...defaults] = takenInto(target, declaration.name, loop.expression);
-    const element = taken === undefined ? [] : [{ ...taken, keys: [undefined, ...taken.keys] }];
+    const rest =
+      isForOfStatement(loop) && restOf(target, declaration.name) ? { rest: true as const } : {};
+    const element =
+      taken === undefined ? [] : [{ ...taken, keys: [undefined, ...taken.keys], ...rest }];
     return [...element, ...defaults];
   }
   return takenInto(target, declaration.name, declaration.initializer);

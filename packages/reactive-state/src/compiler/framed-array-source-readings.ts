@@ -60,11 +60,12 @@ export function insertedErrors(
   proof: InsertionProof,
   pending: ArrayElementView[],
 ): boolean {
-  if (read === undefined) return false;
+  const capture = reading.capture ?? read;
+  if (capture === undefined) return false;
   const { keys, copied } = reading;
   let written: ReturnType<typeof writtenArrayElements>;
   try {
-    written = writtenArrayElements(reading.value, read, reading.index);
+    written = writtenArrayElements(reading.value, capture, reading.index);
   } catch (error) {
     if (error instanceof UnfollowableError) return true;
     throw error;
@@ -72,11 +73,11 @@ export function insertedErrors(
   for (const source of written) {
     const element = source.value;
     if (source.array === true) {
-      pending.push({ value: element, index: undefined, keys, copied });
+      pending.push({ value: element, index: undefined, keys, copied, capture });
       continue;
     }
     if (source.keys.length === 0 && isSpreadElement(element))
-      pending.push({ value: element.expression, index: undefined, keys, copied });
+      pending.push({ value: element.expression, index: undefined, keys, copied, capture });
     else if (proof.error(element, [...source.keys, ...(keys ?? [])])) return true;
   }
   return false;

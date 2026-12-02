@@ -20,10 +20,12 @@ import {
   isVariableDeclarationList,
   type Node,
   type ObjectLiteralElementLike,
+  type ObjectLiteralExpression,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { initializerOf } from './framed.ts';
 import { middlewareArrayElement } from './middleware-array-elements.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
@@ -214,32 +216,45 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
   const alternatives = unreadArguments ? argumentAlternatives(value) : undefined;
   if (alternatives !== undefined)
     return alternatives.map((at) => ({ value: selectedValue(at) ?? unwrapped(at), itself }));
-  return literalHeldBy(value, unreadArguments);
+  return literalHeldBy(value, unreadArguments, itself);
 }
 
 /** Own literal entries retain their values; a spread copies only its source's members. */
-function literalHeldBy(value: Expression, unreadArguments: boolean): readonly Held[] {
-  const given: { readonly at: Expression; readonly itself: boolean }[] = [];
-  if (isObjectLiteralExpression(value)) {
-    for (const property of value.properties) {
-      if (isPropertyAssignment(property)) given.push({ at: property.initializer, itself: true });
-      else if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
-        given.push({ at: property.name, itself: true });
-      else if (isSpreadAssignment(property)) given.push({ at: property.expression, itself: false });
-    }
-  } else if (isArrayLiteralExpression(value)) {
-    for (const element of value.elements) {
+function literalHeldBy(
+  value: Expression,
+  unreadArguments: boolean,
+  retainsReceiver: boolean,
+): readonly Held[] {
+  const given = isObjectLiteralExpression(value)
+    ? literalObjectEntries(value, retainsReceiver)
+    : [];
+  if (isArrayLiteralExpression(value))
+    for (const element of value.elements)
       given.push(
         isSpreadElement(element)
           ? { at: element.expression, itself: false }
           : { at: element, itself: true },
       );
-    }
-  }
   return given.flatMap(({ at, itself }) => {
     const selected = selectedValue(at) ?? (unreadArguments ? at : undefined);
     return selected === undefined ? [] : [{ value: selected, itself }];
   });
+}
+
+/** An original object retains its prototype, while a copy retains only own members. */
+function literalObjectEntries(
+  value: ObjectLiteralExpression,
+  retainsReceiver: boolean,
+): { readonly at: Expression; readonly itself: boolean }[] {
+  const entries: { readonly at: Expression; readonly itself: boolean }[] = [];
+  for (const property of value.properties) {
+    if (!retainsReceiver && isPrototypeEntry(property)) continue;
+    if (isPropertyAssignment(property)) entries.push({ at: property.initializer, itself: true });
+    else if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
+      entries.push({ at: property.name, itself: true });
+    else if (isSpreadAssignment(property)) entries.push({ at: property.expression, itself: false });
+  }
+  return entries;
 }
 
 /** Only argument escapes follow written alternatives, preserving the enclosing copy's identity. */
@@ -325,6 +340,7 @@ function unresolvedName(
 function literalMember(value: Expression, name: string): Expression | undefined {
   if (isObjectLiteralExpression(value)) {
     for (const property of value.properties.toReversed()) {
+      if (isPrototypeEntry(property)) continue;
       const entry = literalProperty(property);
       if (entry === undefined) return undefined;
       if (entry.name === name) return entry.value;
