@@ -22,7 +22,6 @@ export {
   type Field,
   type FieldType,
   integer,
-  json,
   MAX_TEXT_LENGTH,
   type Order,
   type Query,
@@ -39,6 +38,7 @@ export {
 } from './schema.ts';
 export type { FieldRef, Json, User, Value } from '../program.ts';
 export { changeSession } from './change-session.ts';
+export { prepared } from './prepared.ts';
 export { refuse } from './refuse.ts';
 
 /**

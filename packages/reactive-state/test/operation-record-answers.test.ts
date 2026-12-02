@@ -9,7 +9,8 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { Engine } from '../src/authority/node-engine.ts';
 import { type OperationCall, PROTOCOL_VERSION } from '../src/program.ts';
 import { database, table, text as field } from '../src/server/schema.ts';
-import { engineOf, openedWith } from './support/drizzle.ts';
+import { databaseFor, engineOf, openedWith } from './support/drizzle.ts';
+import { followInternals } from './support/follow-store.ts';
 
 /**
  * What the authority answers, and keeps, of an operation that writes the application's own tables
@@ -29,8 +30,6 @@ const BUILD = 'b_drizzle';
 const MODULE = 'actions/answers';
 /** How long a call may run in a test of its time, and how long one waits that runs past it. */
 const TIME = { pastMs: 600, timeoutMs: 200 } as const;
-/** How long a statement the code did not wait for is let to begin. */
-const LATE_MS = 100;
 /** Each test makes a PGlite of its own, as long as a second and more under load. */
 const TEST_TIMEOUT_MS = 30_000;
 /** Long enough that only `poke()` reads the log in a test. */
@@ -76,9 +75,13 @@ function said(error: unknown): string {
   return error instanceof Error ? `${error.message} ${String(error.cause)}` : String(error);
 }
 
-/** What `insert` does `LATE_MS` on, of code that did not wait for it: what it is refused with is noted. */
-async function later(insert: () => Promise<unknown>, noted: { error?: unknown }): Promise<void> {
-  await wait(LATE_MS);
+/** What `insert` does once the operation has answered, with its refusal noted. */
+async function later(
+  answered: Promise<undefined>,
+  insert: () => Promise<unknown>,
+  noted: { error?: unknown },
+): Promise<void> {
+  await answered;
   try {
     await insert();
   } catch (error) {
@@ -90,7 +93,7 @@ async function later(insert: () => Promise<unknown>, noted: { error?: unknown })
 async function setupOf() {
   const setup = await openedWith(schema, DDL);
   const declared = database({
-    ...setup.follow.tables,
+    ...followInternals(setup.follow).tables,
     notes: table({ body: field({ maxLength: 64 }) }),
   });
   return { declared, setup };
@@ -211,6 +214,10 @@ describe('an operation whose refusal was kept before a statement of it ran', () 
     async () => {
       const { declared, setup } = await setupOf();
       const late: { error?: unknown; done?: Promise<void> } = {};
+      const answered = Promise.withResolvers<undefined>();
+      onTestFinished(() => {
+        answered.resolve(undefined);
+      });
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -219,6 +226,7 @@ describe('an operation whose refusal was kept before a statement of it ran', () 
             hurried: (): Promise<void> => {
               // Not awaited: it begins after the operation has answered.
               late.done = later(
+                answered.promise,
                 async () => setup.orm.insert(tasks).values({ id: 't2', title: 'Late' }),
                 late,
               );
@@ -231,6 +239,7 @@ describe('an operation whose refusal was kept before a statement of it ran', () 
       const call = callOf('hurried');
 
       const first = await rejection(engine.operate(session, call));
+      answered.resolve(undefined);
       await late.done;
       const again = await rejection(engine.operate(session, call));
 
@@ -251,7 +260,7 @@ function engineAt(
 ): Engine {
   return new Engine({
     buildId: BUILD,
-    database: database(setup.follow.tables),
+    database: databaseFor(setup),
     externalPollMs: IDLE_POLL_MS,
     filename,
     operations: { [MODULE]: operations },
@@ -265,7 +274,6 @@ function engineAt(
         writable: [],
       },
     ],
-    stores: { [setup.follow.storeName]: setup.follow.store(setup.pg) },
     timeoutMs: TIME.timeoutMs,
   });
 }

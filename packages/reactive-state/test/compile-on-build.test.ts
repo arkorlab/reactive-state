@@ -71,6 +71,15 @@ const GREETED = [
 const SHARED_GREETED = GREETED.replace('@/.generated/greeting', '@shared/greeting');
 /** What the compiler refuses: a component file without its component. */
 const NO_COMPONENT = 'export const notAComponent = 1;\n';
+/** A module of server operations nothing imports, which the compile registers by its name. */
+const AUDIT = [
+  "'use server';",
+  '',
+  'export async function auditProject(projectId: string): Promise<string> {',
+  '  return projectId;',
+  '}',
+  '',
+].join('\n');
 /** Long enough for a compile that waits on another's lock to be seen waiting. */
 const HELD_MS = 300;
 const MS_PER_SECOND = 1000;
@@ -157,6 +166,55 @@ describe('compileProject', () => {
     expect(again).toMatchObject({ changed: false, compiled: false });
   });
 
+  it('moves the preparation bridge when a handwritten module is added beside it', async () => {
+    const dir = application({
+      'src/session.ts': [
+        'export function session() { return null; }',
+        'export function prepareOperation() { return { available: true }; }',
+        '',
+      ].join('\n'),
+    });
+    const options = {
+      prepareOperation: '@/session#prepareOperation',
+      projectDir: dir,
+      session: '@/session#session',
+    };
+    const out = path.join(dir, '.reactive');
+    const requestSession = path.join(out, 'request-session.ts');
+    const sibling = path.join(out, 'operation-preparation.mts');
+    const handwritten = 'export const title = "Application settings";\n';
+
+    await compileProject(options);
+
+    expect(readFileSync(requestSession, 'utf8')).toContain('import("./operation-preparation.mjs")');
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
+
+    writeFileSync(sibling, handwritten, { flag: 'wx' });
+
+    await expect(compileProject(options)).resolves.toMatchObject({ changed: true, compiled: true });
+    expect(readFileSync(requestSession, 'utf8')).toContain(
+      'import("./operation-preparation$2.mjs")',
+    );
+    expect(
+      ['.mjs', '.d.mts'].map((extension) =>
+        readFileSync(path.join(out, `operation-preparation$2${extension}`), 'utf8'),
+      ),
+    ).toStrictEqual([
+      expect.stringContaining('export { prepareOperation as prepareOperation } from "@/session";'),
+      expect.stringContaining('prepareOperation'),
+    ]);
+    expect(
+      ['.mjs', '.d.mts'].some((extension) =>
+        existsSync(path.join(out, `operation-preparation${extension}`)),
+      ),
+    ).toBe(false);
+    expect(readFileSync(sibling, 'utf8')).toBe(handwritten);
+    await expect(compileProject(options)).resolves.toMatchObject({
+      changed: false,
+      compiled: false,
+    });
+  });
+
   it('compiles again where a source changed, inside the components’ directory or out of it', async () => {
     const dir = application();
     await compileProject({ projectDir: dir });
@@ -174,6 +232,20 @@ describe('compileProject', () => {
       readFileSync(path.join(dir, '.reactive/components/hello.authority.mts'), 'utf8'),
     ).toContain('Hi,');
     expect(outside).toMatchObject({ changed: false, compiled: true });
+  });
+
+  it('writes the stub of a module of server operations added since, which nothing imports, by its name', async () => {
+    const dir = application();
+    await compileProject({ projectDir: dir });
+
+    mkdirSync(path.join(dir, 'src/actions'));
+    writeFileSync(path.join(dir, 'src/actions/audit.operations.ts'), AUDIT);
+    const added = await compileProject({ projectDir: dir });
+
+    expect(added).toMatchObject({ changed: true, compiled: true });
+    expect(readFileSync(path.join(dir, '.reactive/actions/audit.operations.ts'), 'utf8')).toContain(
+      'operate("actions/audit.operations", "auditProject", args, ',
+    );
   });
 
   it('compiles again where a page is added under a folder out of the application the app directory links to, and walks a link back to a folder along the way no further', async () => {

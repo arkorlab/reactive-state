@@ -27,6 +27,7 @@ import {
   isVariableDeclaration,
   isVariableStatement,
   type Node,
+  type SourceFile,
   SyntaxKind,
   type TypeNode,
   type VariableStatement,
@@ -45,6 +46,8 @@ interface Assertion {
   readonly keys: readonly string[];
 }
 type Resolve = (name: Identifier) => Node | undefined;
+
+const FACTORY_WRITES = new WeakMap<SourceFile, ReadonlyMap<string, readonly Identifier[]>>();
 
 /** Transparent wrappers retain an assertion's written type before the receiver is unwrapped. */
 export function framedValueShape(node: Expression): {
@@ -124,20 +127,30 @@ function unchangedFactory(
   declared: FunctionDeclaration,
   resolve: Resolve,
 ): FunctionDeclaration | undefined {
-  const pending: Node[] = [declared.getSourceFile()];
+  const name = declared.name?.text;
+  if (name === undefined) return declared;
+  const writes = factoryWrites(declared.getSourceFile()).get(name) ?? [];
+  return writes.some((written) => resolve(written) === declared) ? undefined : declared;
+}
+
+/** Record the written syntax once; the caller still resolves each matching lexical binding. */
+function factoryWrites(source: SourceFile): ReadonlyMap<string, readonly Identifier[]> {
+  const cached = FACTORY_WRITES.get(source);
+  if (cached !== undefined) return cached;
+  const writes = new Map<string, Identifier[]>();
+  const pending: Node[] = [source];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (
-      isIdentifier(node) &&
-      node.text === declared.name?.text &&
-      reassignedName(node) &&
-      resolve(node) === declared
-    )
-      return undefined;
+    if (isIdentifier(node) && reassignedName(node)) {
+      const named = writes.get(node.text) ?? [];
+      named.push(node);
+      writes.set(node.text, named);
+    }
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
-  return declared;
+  FACTORY_WRITES.set(source, writes);
+  return writes;
 }
 
 /** A direct, destructured, unary or loop write to the name itself, excluding its object's fields. */

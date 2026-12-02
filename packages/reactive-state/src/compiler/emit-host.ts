@@ -1,9 +1,10 @@
 /**
  * What the host — its build, its command — tells the compile beside the application's sources: how
  * the application reads its own signed-in session, where it signs its users in itself (`--session`),
- * how it applies a change of that session a server operation asks for (`--session-change`),
- * the private cache a root renders inside for a link's prefetch to carry it (`--prefetch`), whether
- * the deployment's cache keeps that render too, by the reader's session (`--prefetch-cache`), and
+ * how it applies a change of that session a server operation asks for (`--session-change`), how it
+ * prepares a server operation (`--prepare-operation`), the private cache a root renders inside for
+ * a link's prefetch to carry it (`--prefetch`), whether the deployment's cache keeps that render
+ * too, by the reader's session (`--prefetch-cache`), and
  * whether anything is shared at all (`--no-share`). Each changes what the compile writes around the
  * components, and nothing of how it reads them: given none, it writes what it wrote before any was.
  */
@@ -30,6 +31,8 @@ export interface HostOptions {
   readonly session?: Named | undefined;
   /** The application's applier of a session change (`SessionChange` of `./next`). */
   readonly sessionChange?: Named | undefined;
+  /** The application's hook that prepares an operation (`OperationPreparation` of `./next`). */
+  readonly prepareOperation?: Named | undefined;
   /** The lifetime of a private root's cache, where its roots are to be carried by a prefetch. */
   readonly prefetch?: PrefetchLife | undefined;
   /**
@@ -233,18 +236,39 @@ function reexport(named: Named, as: string): string {
 }
 
 /**
- * The re-export of the application's session source and of its applier of a session change
- * (`<out>/request-session.ts`), which the elements, the stubs and the route import them by: one name
- * each, whatever the application's is.
+ * The preparation module (`.mjs`) and its declaration (`.d.mts`). Its only export is the hook,
+ * even if the application's module exports a callable `then`, which a dynamic import would call.
+ */
+export function emitOperationPreparation(named: Named, header: string): string {
+  return [header, reexport(named, 'prepareOperation'), ''].join('\n');
+}
+
+/**
+ * The application's session source, its session-change applier and its operation preparation
+ * (`<out>/request-session.ts`), under the names the elements, stubs and route import. Preparation
+ * loads its module when called because the render also imports this file and the stubs.
  */
 export function emitRequestSession(
-  host: Pick<HostOptions, 'session' | 'sessionChange'>,
+  { session, sessionChange }: Pick<HostOptions, 'session' | 'sessionChange'>,
   header: string,
+  prepareFrom?: string,
 ): string {
   return [
     header,
-    ...(host.session === undefined ? [] : [reexport(host.session, 'session')]),
-    ...(host.sessionChange === undefined ? [] : [reexport(host.sessionChange, 'sessionChange')]),
+    ...(session === undefined ? [] : [reexport(session, 'session')]),
+    ...(sessionChange === undefined ? [] : [reexport(sessionChange, 'sessionChange')]),
+    ...(prepareFrom === undefined
+      ? []
+      : [
+          '',
+          'export async function prepareOperation(',
+          "  operation: import('@arkorlab/reactive-state/next').OperationToPrepare,",
+          '): Promise<unknown> {',
+          "  const prepare: import('@arkorlab/reactive-state/next').OperationPreparation =",
+          `    (await import(${JSON.stringify(prepareFrom)})).prepareOperation;`,
+          '  return prepare(operation);',
+          '}',
+        ]),
     '',
   ].join('\n');
 }

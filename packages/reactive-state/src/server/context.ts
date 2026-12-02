@@ -44,18 +44,12 @@ export interface Evaluation {
    * that nothing tracks (`./untracked.ts`); none for any other.
    */
   readonly shared?: { readonly boundToRequest: (what: string) => void } | undefined;
-  /**
-   * The record of `table` with that id, or `null`: an id no record could have names none. An
-   * external table's store answers it in time (`external.ts`).
-   */
-  readonly get: (table: string, id: unknown) => Entry | null | Promise<Entry | null>;
+  /** The record of `table` with that id, or `null`: an id no record could have names none. */
+  readonly get: (table: string, id: unknown) => Entry | null;
   /** The records of `table` a query names (`{ where, select?, orderBy?, limit? }`), in its order. */
-  readonly findMany: (
-    table: string,
-    query: unknown,
-  ) => readonly Entry[] | Promise<readonly Entry[]>;
+  readonly findMany: (table: string, query: unknown) => readonly Entry[];
   /** How many records of `table` a query names (`{ where }`). */
-  readonly count: (table: string, query: unknown) => number | Promise<number>;
+  readonly count: (table: string, query: unknown) => number;
   /** Makes a record, in the operation's transaction: it answers the record, its id the authority's. */
   readonly insert: (table: string, fields: unknown) => Entry;
   /** Changes fields of a record there is, in the operation's transaction. */
@@ -89,6 +83,11 @@ export interface Evaluation {
    * (`changeSession`), once: it throws where the operation asked already. An operation's alone.
    */
   readonly changeSession?: ((change: Json) => void) | undefined;
+  /**
+   * What the application's own server prepared for the operation (`prepared`): the JSON it sent with
+   * the call, or none where it sent none. An operation's alone.
+   */
+  readonly prepared?: (() => Json | undefined) | undefined;
   /**
    * Told of a connection of the application's own tables the operation uses (`followDrizzle`'s
    * PGlite, a connection checked out of its pool), with a probe of whether it is in a transaction
@@ -263,6 +262,20 @@ async function endedBy(
  */
 export function sessionChanger(): ((change: Json) => void) | undefined {
   return storage().getStore()?.evaluation.changeSession;
+}
+
+/**
+ * The preparation reader (`Evaluation.prepared`) of the operation in the current async context,
+ * or none outside an operation. A closed operation slot answers `'settled'`, including when a
+ * timer or a library callback retains that context. Where a library dispatches callbacks in its
+ * own context, a caller needs to bind the callback or read the preparation before registering it.
+ */
+export function preparation(): (() => Json | undefined) | 'settled' | undefined {
+  const slot = storage().getStore();
+  if (slot?.evaluation.prepared === undefined) {
+    return undefined;
+  }
+  return slot.open ? slot.evaluation.prepared : 'settled';
 }
 
 /**
