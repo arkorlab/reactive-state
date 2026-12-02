@@ -4,7 +4,7 @@ import { assert, describe, expect, it } from 'vitest';
 import { holds, unreadReaches } from '../src/compiler/middleware-selections.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
-describe('object rest copies of array elements', () => {
+describe('object rest copies of spread elements', () => {
   it.each([
     { rest: 'const { ...copy } = { ...[...items] };', access: 'copy[0]', retained: true },
     {
@@ -18,6 +18,51 @@ describe('object rest copies of array elements', () => {
       retained: false,
     },
     { rest: 'const { ...copy } = { ...[...items] };', access: 'copy', retained: false },
+    {
+      rest: 'const { ...copy } = { ...{ 0x1: card }, ...{ title: "heading" } };',
+      access: 'copy[1]',
+      retained: true,
+    },
+    {
+      rest: 'const { ...copy } = { ...{ title: "heading" }, ["0"]: card };',
+      access: 'copy[0]',
+      retained: true,
+    },
+    {
+      rest: 'const { ...copy } = { 0: card, ...{ title: "heading" } };',
+      access: 'copy[0]',
+      retained: true,
+    },
+    {
+      rest: 'const { ...copy } = { ...{ title: "heading" }, [slot]: card };',
+      access: 'copy[0]',
+      retained: true,
+    },
+    {
+      rest: 'const { ...copy } = { ...{ 1: card }, ...{ title: "heading" } };',
+      access: 'copy[0]',
+      retained: false,
+    },
+    {
+      rest: 'const { 0: picked, ...copy } = { ...{ 0: card }, ...{ title: "heading" } };',
+      access: 'copy[0]',
+      retained: false,
+    },
+    {
+      rest: 'const { ...copy } = { ...{ selected: card }, ...{ title: "heading" } };',
+      access: 'copy.selected',
+      retained: true,
+    },
+    {
+      rest: 'const { ...copy } = { ...{ selected: card }, ...{ title: "heading" } };',
+      access: 'copy["selected"]',
+      retained: true,
+    },
+    {
+      rest: 'const { ...copy } = { ...{ selected: card }, ...{ title: "heading" } };',
+      access: 'copy.other',
+      retained: false,
+    },
   ])('tracks the possible retained value of $access after $rest', ({ rest, access, retained }) => {
     using api = openTypeScript();
     using parsed = parseModule(

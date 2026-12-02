@@ -25,14 +25,17 @@ import {
   type Node,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
+  type PropertyAccessExpression,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { initializerOf } from './framed.ts';
 import { middlewareArrayElement } from './middleware-array-elements.ts';
+import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
 import { middlewareReflection } from './middleware-reflections.ts';
 import {
@@ -45,6 +48,7 @@ import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { knownKeys, takenApart } from './write-binding-paths.ts';
 import { declaringOf } from './write-declarations.ts';
+import { memberName } from './write-member-names.ts';
 
 /**
  * What a middleware's written value selects through literal own properties, as
@@ -188,9 +192,8 @@ function constantOf(name: Identifier): Expression | undefined {
 }
 
 /**
- * Whether a write into `written` may reach `collection` through a key the code does not show: what
- * that key is read off is the collection, holds it or stands within it, so any member of it may be
- * the one written (`holder[pick(id)].allowed = …`).
+ * Whether an unresolved member write may reach `collection`. An unread key may select any
+ * retained value; a rest copy may also retain a value from a spread under a known key.
  */
 export function unreadReaches(written: Expression, collection: Node): boolean {
   for (
@@ -200,7 +203,7 @@ export function unreadReaches(written: Expression, collection: Node): boolean {
   ) {
     const key = memberKey(at);
     if (key !== undefined) {
-      if (isElementAccessExpression(at) && unreadRestIndex(at, key, collection)) return true;
+      if (unreadRestMember(at, key, collection)) return true;
       continue;
     }
     const value = selectedValue(at.expression);
@@ -212,17 +215,19 @@ export function unreadReaches(written: Expression, collection: Node): boolean {
   return false;
 }
 
-/** An unresolved index of an array-backed rest may select one of its retained values. */
-function unreadRestIndex(at: ElementAccessExpression, key: string, collection: Node): boolean {
+/** An unresolved rest member may select a retained value from a spread or computed entry. */
+function unreadRestMember(
+  at: ElementAccessExpression | PropertyAccessExpression,
+  key: string,
+  collection: Node,
+): boolean {
   const name = unwrapped(at.expression);
-  if (!isIdentifier(name) || !/^\d+$/u.test(key)) return false;
+  if (!isIdentifier(name)) return false;
   const rest = restHolder(name);
   if (rest === undefined) return false;
   const original = restSourceKey(rest.element, key);
-  const index = Number(original);
-  if (!Number.isSafeInteger(index) || index < 0 || String(index) !== original) return false;
-  if (selectedValue(at) !== undefined) return false;
-  return reachesHeld(objectRestHeld(rest.value, rest.element, index), collection, false);
+  if (original === undefined || selectedValue(at) !== undefined) return false;
+  return reachesHeld(objectRestHeld(rest.value, rest.element, original), collection, false);
 }
 
 /** Whether `value` is written within `collection`, a member of it at some depth. */
@@ -288,7 +293,7 @@ function heldBy(value: Expression, unreadArguments = false, itself = true): read
 }
 
 /** Inline spreads retain their written members only where the object-rest pattern copies them. */
-function objectRestHeld(value: Expression, rest: BindingElement, index?: number): Held[] {
+function objectRestHeld(value: Expression, rest: BindingElement, key?: string): Held[] {
   const members: Expression[] = [];
   const arrayMembers: Held[] = [];
   const pending = [value];
@@ -300,9 +305,9 @@ function objectRestHeld(value: Expression, rest: BindingElement, index?: number)
     const alternatives = argumentAlternatives(literal);
     if (alternatives !== undefined) pending.push(...alternatives);
     else if (isObjectLiteralExpression(literal))
-      members.push(...objectRestEntries(literal, rest, pending, index));
+      members.push(...objectRestEntries(literal, rest, pending, key));
     else if (isArrayLiteralExpression(literal))
-      for (const member of objectRestArray(literal, rest, index)) arrayMembers.push(member);
+      for (const member of objectRestArray(literal, rest, key)) arrayMembers.push(member);
   }
   return [
     ...members.map((at) => ({ value: selectedValue(at) ?? at, itself: true })),
@@ -315,13 +320,13 @@ function objectRestEntries(
   literal: ObjectLiteralExpression,
   rest: BindingElement,
   pending: Expression[],
-  index?: number,
+  key?: string,
 ): readonly Expression[] {
   const members: Expression[] = [];
   for (const property of literal.properties) {
     if (isSpreadAssignment(property)) pending.push(property.expression);
-    else if (index === undefined) {
-      const data = writtenPropertyValue(property);
+    else {
+      const data = writtenPropertyValue(property, key);
       if (data !== undefined && copiedBelow(data, literal, rest)) members.push(data);
     }
   }
@@ -332,8 +337,10 @@ function objectRestEntries(
 function objectRestArray(
   array: ArrayLiteralExpression,
   rest: BindingElement,
-  index?: number,
+  key?: string,
 ): readonly Held[] {
+  const index = key === undefined ? undefined : canonicalArrayIndex(key);
+  if (key !== undefined && index === undefined) return [];
   const members: Held[] = [];
   let position: number | undefined = 0;
   for (const element of inlineArrayElements(array)) {
@@ -380,11 +387,16 @@ function rememberRestArrayMember(
   members.push({ value: selectedValue(item) ?? item, itself: true });
 }
 
-function writtenPropertyValue(property: ObjectLiteralElementLike): Expression | undefined {
+function writtenPropertyValue(
+  property: ObjectLiteralElementLike,
+  key?: string,
+): Expression | undefined {
+  if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) return undefined;
+  if (key !== undefined && isPrototypeEntry(property)) return undefined;
+  const written = key === undefined ? undefined : memberName(property.name);
+  if (written !== undefined && written !== key) return undefined;
   if (isPropertyAssignment(property)) return property.initializer;
-  return isShorthandPropertyAssignment(property) && isIdentifier(property.name)
-    ? property.name
-    : undefined;
+  return isIdentifier(property.name) ? property.name : undefined;
 }
 
 /** Own literal entries retain their values; a spread copies only its source's members. */
