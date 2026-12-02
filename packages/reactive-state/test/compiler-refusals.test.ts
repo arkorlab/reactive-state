@@ -454,6 +454,192 @@ const REFUSED: readonly Refused[] = [
   },
 
   {
+    what: 'rest binding shared nested collection mutation',
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst box={category:'sample',decision};\nconst {category,...rest}=box;\nawait requirePublishedProject(params.projectId);\nrest.decision.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
+    what: 'rest binding shared nested collection argument',
+    beside: {
+      'domain/change-decision.ts':
+        'export function changeDecision(copy: { decision: { allowed: boolean } }) { copy.decision.allowed = true; }',
+    },
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nimport {changeDecision} from '@/domain/change-decision';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst box={category:'sample',decision};\nconst {category,...rest}=box;\nawait requirePublishedProject(params.projectId);\nchangeDecision(rest);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
+    what: 'a rest copy may retain a collection beside a computed exclusion',
+    beside: {
+      'domain/change-card.ts':
+        'export function changeCard(copy: Record<string, { title: string }>) { const card = copy[0]; if (card !== undefined) card.title = "updated"; }',
+    },
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: [
+      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+      "import { requirePublishedProject } from '@/publication';",
+      "import { changeCard } from '@/domain/change-card';",
+      'export default (async ({ params }, next) => {',
+      '  const card = { title: "original" };',
+      '  const slots: Record<string, { title: string }> = { ...[card] };',
+      '  const { [params.projectId]: ignored, ...copy } = slots;',
+      '  await requirePublishedProject(params.projectId);',
+      '  changeCard(copy);',
+      '  const response = await next();',
+      '  response.headers.set("X-Card-Title", card.title);',
+      '  return response;',
+      '}) satisfies RouteMiddleware<{ projectId: string }>;',
+    ].join('\n'),
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const card',
+    reason: 'A collection (`card`) read by both the guard and the host is mutated',
+  },
+  ...(
+    [
+      ['reordered', '[card, { title: "fresh" }]', 'slots.reverse();'],
+      ['inserted by a call', '[{ title: "fresh" }]', 'slots.unshift({ title: "head" }, card);'],
+      ['inserted by a write', '[{ title: "fresh" }]', 'slots[1] = card;'],
+    ] as const
+  ).map(([kind, initial, update]): Refused => {
+    return {
+      what: `rest copy of ${kind} array data`,
+      beside: {
+        'domain/change-card.ts':
+          'export function changeCard(copy: Record<string, { title: string }>) { const card = copy[1]; if (card !== undefined) card.title = "updated"; }',
+      },
+      file: 'app/boards/[projectId]/middleware.ts',
+      from: 'LITERAL_CONTAINER_MIDDLEWARE',
+      to: [
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        "import { changeCard } from '@/domain/change-card';",
+        'export default (async ({ params }, next) => {',
+        '  const card = { title: "original" };',
+        `  const slots = ${initial};`,
+        `  ${update}`,
+        '  const { 0: ignored, ...copy } = slots;',
+        '  await requirePublishedProject(params.projectId);',
+        '  changeCard(copy);',
+        '  const response = await next();',
+        '  response.headers.set("X-Card-Title", card.title);',
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ].join('\n'),
+      original: 'LITERAL_CONTAINER_MIDDLEWARE',
+      marker: 'const card',
+      reason: 'A collection (`card`) read by both the guard and the host is mutated',
+    };
+  }),
+  ...['.title', '.details.title', '["details"].title'].map((member): Refused => {
+    return {
+      what: `a const alias of a nested rest member written through ${member}`,
+      file: 'app/boards/[projectId]/middleware.ts',
+      from: 'LITERAL_CONTAINER_MIDDLEWARE',
+      to: [
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const card = { title: "original", details: { title: "original" } };',
+        '  const { ...outer } = { slots: [card] };',
+        '  const { ...inner } = outer.slots;',
+        '  const payload = inner[0]!;',
+        '  await requirePublishedProject(params.projectId);',
+        `  payload${member} = "updated";`,
+        '  const response = await next();',
+        `  response.headers.set("X-Card-Title", card${member});`,
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ].join('\n'),
+      original: 'LITERAL_CONTAINER_MIDDLEWARE',
+      marker: 'const card',
+      reason: 'A collection (`card`) read by both the guard and the host is mutated',
+    };
+  }),
+  ...(
+    [
+      ['featured', false],
+      ['"featured"', false],
+      ['["featured"]', false],
+      ['["featured"]', true],
+    ] as const
+  ).map(([property, destructured]): Refused => {
+    return {
+      what: `stale primitive snapshot after a guard write of ${property}${destructured ? ' (pattern)' : ''}`,
+      file: 'app/boards/[projectId]/middleware.ts',
+      from: 'LITERAL_CONTAINER_MIDDLEWARE',
+      to: [
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        `  const card = { ${property}: false };`,
+        '  const selected = (card.featured = params.projectId.length > 0);',
+        destructured ? '  const { featured } = card;' : '  const featured = card.featured;',
+        '  await requirePublishedProject(selected ? params.projectId : "");',
+        '  const response = await next();',
+        '  response.headers.set("X-Featured", String(featured));',
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ].join('\n'),
+      original: 'LITERAL_CONTAINER_MIDDLEWARE',
+      marker: 'const card',
+      reason: 'A collection (`card`) read by both the guard and the host is mutated',
+    };
+  }),
+  {
+    what: 'rest member snapshot after a guard write',
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst {category,...rest}={category:'sample',decision};\nconst selected=(rest.decision.allowed=params.projectId.length>0);\nconst allowed=rest.decision.allowed;\nawait requirePublishedProject(selected ? params.projectId : '');\nconst response=await next();\nresponse.headers.set('X-Decision',String(allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
+    what: 'nested array rest tracks its original element',
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst skipped={allowed:false};\nconst decision={allowed:false};\nconst [first,...[...rest]]=[skipped,decision];\nawait requirePublishedProject(params.projectId);\nrest[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
+    what: 'object rest keeps array members after a spread',
+    beside: {
+      'domain/change-decision.ts':
+        'export function changeDecision(copy: { 1: { allowed: boolean } }) { copy[1].allowed = true; }',
+    },
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nimport {changeDecision} from '@/domain/change-decision';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst labels=['label'];\nconst {category,...rest}={...[...labels,decision],category:'sample'};\nawait requirePublishedProject(params.projectId);\nchangeDecision(rest);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
+    what: 'shifted array tail snapshot after a guard write',
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst [first,...rest]=['sample',decision];\nconst selected=(rest[0]!.allowed=params.projectId.length>0);\nconst allowed=rest[0]!.allowed;\nawait requirePublishedProject(selected ? params.projectId : '');\nconst response=await next();\nresponse.headers.set('X-Decision',String(allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
     what: 'literal container replacement shared mutation',
     file: 'app/boards/[projectId]/middleware.ts',
     from: 'LITERAL_CONTAINER_MIDDLEWARE',
@@ -538,6 +724,32 @@ const REFUSED: readonly Refused[] = [
     from: 'const renderedFilter = effectiveFilter;',
     marker: 'renderedFilter} />',
     reason: 'a shared module that answers otherwise',
+    to: 'const renderedFilter = effectiveFilter;',
+  },
+
+  {
+    what: 'reflected text tuple updated between loop iterations',
+    beside: {
+      'domain/todo-filter.ts':
+        "import type { TodoFilter } from '@/navigation';\nfunction address(error: Error): string {\n  const args: [string] = ['https://example.test/'];\n  let result = '';\n  let count = 0;\n  do {\n    result = (Reflect.construct(URL, args) as URL).href;\n  } while ((args[0] = error as never, count++ < 1));\n  return result;\n}\nexport function normalizeFilter(value: string): TodoFilter { return address(new Error('sample')).length === 0 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }\n",
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'writes an error it did not make as text',
+    to: 'const renderedFilter = effectiveFilter;',
+  },
+
+  {
+    what: 'finite record spread includes extra parameter fields',
+    beside: {
+      'domain/todo-filter.ts':
+        "import type { TodoFilter } from '@/navigation';\nfunction query(input: Record<'page', string>): string { return new URLSearchParams({ ...input }).toString(); }\nexport function normalizeFilter(value: string): TodoFilter {\n  const params = { page: '1', note: new Error('sample') };\n  return query(params).length === 0 ? 'all' : value === 'active' || value === 'done' ? value : 'all';\n}\n",
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'writes an error it did not make as text',
     to: 'const renderedFilter = effectiveFilter;',
   },
   {
@@ -828,6 +1040,58 @@ const REFUSED: readonly Refused[] = [
     reason: 'a shared module that answers otherwise',
     to: 'const renderedFilter = effectiveFilter;',
   },
+
+  ...[
+    "function frames(error: Error) { function read() { return error; } { function read() { return 'fixed'; } void read(); } return read().stack; }",
+    "function frames(error: Error) { var read = 'fixed'; { function read() { return error; } return read().stack; } }",
+  ].map((definition, index): Refused => {
+    return {
+      beside: {
+        'domain/todo-filter.ts': [
+          "import type { TodoFilter } from '@/navigation';",
+          definition,
+          'export function normalizeFilter(value: string): TodoFilter {',
+          "  return (frames(new Error(value))?.length ?? 0) > 0 ? 'all' : 'done';",
+          '}',
+        ].join('\n'),
+      },
+      file: 'components/project-workspace.reactive.tsx',
+      from: 'const renderedFilter = effectiveFilter;',
+      marker: 'renderedFilter} />',
+      reason: 'a shared module that answers otherwise',
+      to: 'const renderedFilter = effectiveFilter;',
+      what: `a shared helper reading frames through a shadowed factory ${String(index + 1)}`,
+    };
+  }),
+
+  ...[
+    { name: 'literal', open: '', close: '', key: '__proto__' },
+    { name: 'assigned literal', open: 'Object.assign(', close: ')', key: '__proto__' },
+    { name: 'copied prototype', open: 'Object.assign({}, ', close: ')', key: '["__proto__"]' },
+  ].map(({ name, open, close, key }): Refused => {
+    const object = `{ ${key}: { get value() { return error; }, set value(_value) {} } }`;
+    return {
+      beside: {
+        'domain/todo-filter.ts': [
+          "import type { TodoFilter } from '@/navigation';",
+          'function frames(error: Error) {',
+          `  const options = ${open}${object}${close} as unknown as { value: { stack?: string } };`,
+          "  options.value = { stack: 'fixed' };",
+          '  return options.value.stack;',
+          '}',
+          'export function normalizeFilter(value: string): TodoFilter {',
+          "  return (frames(new Error(value))?.length ?? 0) > 0 ? 'all' : 'done';",
+          '}',
+        ].join('\n'),
+      },
+      file: 'components/project-workspace.reactive.tsx',
+      from: 'const renderedFilter = effectiveFilter;',
+      marker: 'renderedFilter} />',
+      reason: 'a shared module that answers otherwise',
+      to: 'const renderedFilter = effectiveFilter;',
+      what: `an inherited setter on a ${name}`,
+    };
+  }),
 
   {
     what: 'native at shared collection mutation',
@@ -1133,6 +1397,21 @@ const REFUSED: readonly Refused[] = [
         "import type { TodoFilter } from '@/navigation';",
         'function frames(error:Error){return new RegExp({[Symbol.match]:true,source:error,flags:""} as never).source;}',
         "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
+      ].join('\n'),
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    to: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'its code writes an error it did not make as text',
+  },
+  {
+    what: 'a pattern from a parameter reads Error words',
+    beside: {
+      'domain/todo-filter.ts': [
+        "import type { TodoFilter } from '@/navigation';",
+        'function frames(error: Error, source: string) { return RegExp(source).test(error as never); }',
+        "export function normalizeFilter(value: string): TodoFilter { return frames(new Error('ordinary'), value) ? 'all' : 'active'; }",
       ].join('\n'),
     },
     file: 'components/project-workspace.reactive.tsx',
@@ -1888,6 +2167,24 @@ const REFUSED: readonly Refused[] = [
       what: `a shared helper testing a copied or computed stateful pattern: ${declaration}`,
     };
   }),
+  {
+    beside: {
+      'domain/search-pattern.ts': 'export const pattern = /draft/g;\n',
+      'domain/todo-filter.ts': [
+        "import type { TodoFilter } from '@/navigation';",
+        "import { pattern } from './search-pattern';",
+        'export function normalizeFilter(value: string): TodoFilter {',
+        "  return pattern.test(value) ? 'all' : 'done';",
+        '}',
+      ].join('\n'),
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'a shared module that answers otherwise',
+    to: 'const renderedFilter = effectiveFilter;',
+    what: 'a shared helper testing an imported stateful pattern',
+  },
   ...[
     "new Blob([value], { endings: 'native' }).size",
     "new File([value], 'x', { lastModified: 0, endings: 'native' }).size",

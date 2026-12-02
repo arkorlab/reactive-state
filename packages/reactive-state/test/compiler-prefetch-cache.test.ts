@@ -352,7 +352,7 @@ describe('where the roots a prefetch carries are kept', () => {
     expect(loaderOptionsOf(reactiveRule(loader))).toMatchObject(options);
     expect(projectOfLoader(loader)).toMatchObject(options);
     expect(givenHost(projectOfLoader(loader))).toMatchObject(options);
-    expect(withReactiveState({}, options)).toBeDefined();
+    expect(withReactiveState({ cacheComponents: true }, options)).toBeDefined();
     expect(loaderOptions({})).not.toHaveProperty('prefetchCache');
   });
 });

@@ -1,6 +1,7 @@
 import {
   type ElementAccessExpression,
   type Expression,
+  isComputedPropertyName,
   isElementAccessExpression,
   isFunctionExpression,
   isGetAccessorDeclaration,
@@ -16,7 +17,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { frameMemberName } from './framed-bindings.ts';
+import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { answersOf } from './kept-code.ts';
 import type { Keys } from './write-declarations.ts';
@@ -43,9 +44,14 @@ export function getterPath(
   const object = writtenObject(member.expression);
   const key = frameMemberName(member);
   if (object === undefined || key === undefined) return undefined;
-  const getter = object.properties.findLast(
-    (each) => isGetAccessorDeclaration(each) && memberName(each.name) === key,
-  );
+  const getter = object.properties.findLast((each) => {
+    return (
+      isGetAccessorDeclaration(each) &&
+      (isComputedPropertyName(each.name)
+        ? constantKey(each.name.expression)
+        : memberName(each.name)) === key
+    );
+  });
   if (getter === undefined) return undefined;
   let held: Keys | undefined;
   for (const answer of answersOf(getter)) {

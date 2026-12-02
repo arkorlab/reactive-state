@@ -33,7 +33,7 @@ import {
   flatMappedSourceIndex,
 } from './framed-array-flatten.ts';
 import { arrayFromMapping, emptyFromMapperInput } from './framed-array-from-mapper.ts';
-import { sourceArrayFunction, sourceCallbackFunction } from './framed-array-functions.ts';
+import { sourceArrayFunction } from './framed-array-functions.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { framedAtMethod } from './framed-at-methods.ts';
@@ -301,7 +301,7 @@ function unchangedMapper(callback: Expression): boolean {
 function mapperSources(value: Expression): readonly Expression[] | undefined {
   const sources = framedSourceValues(value);
   if (sources !== undefined) return sources;
-  if (!isIdentifier(value)) return sourceCallbackFunction(value) ? [] : undefined;
+  if (!isIdentifier(value)) return sourceArrayFunction(value) ? [] : undefined;
   if (framedAssignedValues(value).length > 0) return undefined;
   const declaration = frameDeclarationOf(value);
   if (declaration !== undefined && isFunctionDeclaration(declaration)) return [];
