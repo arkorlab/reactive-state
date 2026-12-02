@@ -28,6 +28,7 @@ import { isPrototypeEntry } from './exported-prototypes.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { constantInitializer } from './framed-native-calls.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
@@ -256,13 +257,8 @@ function literalObjectMember(
   for (const property of value.properties.toReversed()) {
     if (isPrototypeEntry(property)) {
       if (position === 'ambiguous' && name === '__proto__') unresolved = UNREAD_REST;
-      if (
-        position === 'prefix' &&
-        name === '__proto__' &&
-        isIdentifier(property.name) &&
-        isObjectLiteralExpression(unwrapped(property.initializer))
-      )
-        prototype = property.initializer;
+      if (position === 'prefix' && name === '__proto__' && isIdentifier(property.name))
+        prototype = literalPrototype(property.initializer);
       continue;
     }
     const entry = literalProperty(property);
@@ -270,6 +266,12 @@ function literalObjectMember(
     if (entry.name === name) return entry.value;
   }
   return unresolved ?? prototype;
+}
+
+/** An ordinary rest prefix can read an explicit object prototype through unchanged const aliases. */
+function literalPrototype(initializer: Expression): Expression | undefined {
+  const written = framedQuietSource(initializer);
+  return written !== undefined && isObjectLiteralExpression(written) ? initializer : undefined;
 }
 
 /** One explicitly named own data property. */

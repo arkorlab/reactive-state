@@ -312,6 +312,24 @@ describe('written property names in an object rest selection', () => {
     },
     {
       source:
+        'const defaults = { title: "named" }; const alias = defaults; const { __proto__: { ...copy } } = { __proto__: alias }; copy.title;',
+      selected: '"named"',
+      what: 'a prototype reached through whole const aliases before the copied field',
+    },
+    {
+      source:
+        'const defaults = { title: "inherited" }; const { __proto__: { ...copy } } = { ["__proto__"]: { title: "own" }, __proto__: defaults }; copy.title;',
+      selected: '"own"',
+      what: 'an own field before a rest copy with a named prototype',
+    },
+    {
+      source:
+        'const defaults = { title: "old" }; defaults.title = "new"; const { __proto__: { ...copy } } = { __proto__: defaults }; copy.title;',
+      selected: undefined,
+      what: 'an updated named prototype before the copied field',
+    },
+    {
+      source:
         'const { ...outer } = { __proto__: { title: "prototype" } }; const { ...copy } = outer.__proto__; copy.title;',
       selected: undefined,
       what: 'a prototype initializer across two rest copies',

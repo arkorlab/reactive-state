@@ -89,6 +89,10 @@ describe('collections read across split middleware parts', () => {
       'String(decision.nested.allowed)',
     ],
     [
+      'const decision = { id: params.projectId, label: "pending" }; const defaults = { decision }; const { __proto__: { ...copy } } = { __proto__: defaults }; const project = await requirePublishedProject(decision.id); copy.decision.label = project.title;',
+      'decision.label',
+    ],
+    [
       'const decision = { count: 0 }; const alias = decision; await requirePublishedProject(params.projectId); alias.count++;',
       'String(decision.count)',
     ],
