@@ -15,11 +15,12 @@ const NAMESPACES = new Set(['Object', 'Reflect']);
 export function prototypeApisUnexposed(
   read: CallExpression,
   selected: readonly Expression[],
+  namespaces: ReadonlySet<string> = NAMESPACES,
 ): boolean {
   const pending: Node[] = [read.getSourceFile()];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;
-    if (isExpression(node) && namespaceExposure(node, read, selected)) return false;
+    if (isExpression(node) && namespaceExposure(node, read, selected, namespaces)) return false;
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -32,8 +33,9 @@ function namespaceExposure(
   node: Expression,
   read: CallExpression,
   selected: readonly Expression[],
+  namespaces: ReadonlySet<string>,
 ): boolean {
-  if (!NAMESPACES.has(globalPathOf(node)?.join('.') ?? '')) return false;
+  if (!namespaces.has(globalPathOf(node)?.join('.') ?? '')) return false;
   if (selected.some((value) => node.pos >= value.pos && node.end <= value.end)) return false;
   const owner = executionOwner(read);
   const other = executionOwner(node);

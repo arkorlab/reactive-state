@@ -25,11 +25,13 @@ import {
   type ParameterDeclaration,
   type SourceFile,
   SyntaxKind,
+  type VariableDeclaration,
 } from 'typescript/ast';
 
 import { type Answering, isAnswering, parametersOf } from './answers.ts';
 import { literalName } from './bounded.ts';
 import { patternKey } from './code-globals.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import { declarationOf } from './framed.ts';
 import { readsOf } from './local-module-reads.ts';
 import { constantValue } from './numbers.ts';
@@ -87,7 +89,7 @@ export function expandIdentifierQuery(
   pending: EventQuery[],
 ): void {
   const declared = declarationOf(id);
-  if (declared !== undefined && isVariableDeclaration(declared)) {
+  if (declared !== undefined && isVariableDeclaration(declared) && !shadowedBinding(id, declared)) {
     if (declared.initializer !== undefined) {
       pending.push({ expr: declared.initializer, keys });
     }
@@ -102,6 +104,15 @@ export function expandIdentifierQuery(
   }
   pushBoundIdentifierOrigins(bound, keys, pending);
   pushIdentifierWriteSites(bound, keys, pending);
+}
+
+/**
+ * Whether a binding nearer to `id` than the block-level `declared` one (a `for…of` loop's, a
+ * `catch`'s) takes its name, which the block lookup does not see.
+ */
+function shadowedBinding(id: Identifier, declared: VariableDeclaration): boolean {
+  const nearest = frameDeclarationOf(id);
+  return nearest !== undefined && nearest !== declared;
 }
 
 /** Resolves the subject expression(s) feeding `pattern` from a declaration, outer element, or parameter. */

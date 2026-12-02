@@ -37,6 +37,7 @@ const TAIL = { reflect: 3 } as const;
 interface GetSource {
   readonly receiver: Expression;
   readonly args: readonly Expression[];
+  readonly borrowed: boolean;
 }
 
 interface GroupRead {
@@ -51,11 +52,28 @@ export function framedMapGroupedResult(
   call: CallExpression,
   read: GroupRead,
   error: ErrorValue,
+  possible = false,
 ): true | undefined {
   const get = selectedGet(call);
-  if (get === undefined || !iteratorQuietValues(get.args)) return undefined;
-  const source = nativeGroup(get.receiver, call);
+  if (get === undefined || (!possible && !iteratorQuietValues(get.args))) return undefined;
+  const source = nativeGroup(get.receiver, call, possible, get.borrowed);
   if (source === undefined) return undefined;
+  const values = groupedValues(source, get, read, { possible, call });
+  if (values === undefined) return undefined;
+  for (const value of values) {
+    if (error(value, read.made, read.keys.slice(1))) return true;
+  }
+  return undefined;
+}
+
+/** A selected group preserves the original element under its selected key and index. */
+function groupedValues(
+  source: CallExpression,
+  get: GetSource,
+  read: GroupRead,
+  context: { readonly possible: boolean; readonly call: CallExpression },
+): readonly Expression[] | undefined {
+  const { possible, call } = context;
   const given = argumentsOf(source, source.arguments);
   const input = given?.[0];
   const callback = given?.[1];
@@ -63,31 +81,40 @@ export function framedMapGroupedResult(
     input === undefined ||
     callback === undefined ||
     given === undefined ||
-    !iteratorQuietValues(given.slice(2))
+    (!possible && !iteratorQuietValues(given.slice(2)))
   )
     return undefined;
   const key = callbackKey(callback);
   if (key === undefined || key !== framedMapKey(get.args[0])) return undefined;
   const index = read.keys[0];
-  if (index === undefined || !/^(?:0|[1-9]\d*)$/u.test(index)) return undefined;
+  if (index === undefined || (!/^(?:0|[1-9]\d*)$/u.test(index) && !(possible && index === '\0')))
+    return undefined;
   const selected = framedAppliedArguments(source, input, false);
   if (selected === undefined) return undefined;
   const elements = argumentsOf(source, selected);
-  if (elements === undefined || !iteratorQuietValues(elements)) return undefined;
-  const value = elements[Number(index)];
-  if (value === undefined || !carriedGroup(value, [...given, ...elements, ...get.args], call))
-    return undefined;
-  return error(value, read.made, read.keys.slice(1)) ? true : undefined;
+  if (elements === undefined || (!possible && !iteratorQuietValues(elements))) return undefined;
+  const values = possible && index === '\0' ? elements : [elements[Number(index)]];
+  return values.filter((value): value is Expression => {
+    return (
+      value !== undefined &&
+      (possible || carriedGroup(value, [...given, ...elements, ...get.args], call))
+    );
+  });
 }
 
 /** A source-known fresh group is consumed before any other runtime work or execution owner. */
-function nativeGroup(receiver: Expression, read: CallExpression): CallExpression | undefined {
+function nativeGroup(
+  receiver: Expression,
+  read: CallExpression,
+  possible: boolean,
+  borrowed: boolean,
+): CallExpression | undefined {
   const source = wholeConstant(receiver);
   if (source === undefined || !isCallExpression(source) || !nativeGrouping(source.expression))
     return undefined;
   return executionOwner(source) === executionOwner(read) &&
-    iteratorPrefixQuiet(source, read) &&
-    framedOriginPrefix(source)
+    ((possible && borrowed) || iteratorPrefixQuiet(source, read)) &&
+    (possible || framedOriginPrefix(source))
     ? source
     : undefined;
 }
@@ -178,13 +205,17 @@ function selectedGet(call: CallExpression): GetSource | undefined {
   if (receiver === undefined) return undefined;
   const apply = !reflect && frameMemberName(callee) === 'apply';
   const offset = apply ? 2 : 1;
-  return { receiver, args: [...consumed, ...original.slice(reflect ? TAIL.reflect : offset)] };
+  return {
+    receiver,
+    args: [...consumed, ...original.slice(reflect ? TAIL.reflect : offset)],
+    borrowed: true,
+  };
 }
 
 /** A directly selected get retains its source receiver rather than evaluating an unrelated callable. */
 function directGet(call: CallExpression, receiver: Expression): GetSource | undefined {
   const args = argumentsOf(call, call.arguments);
-  return args === undefined ? undefined : { receiver, args };
+  return args === undefined ? undefined : { receiver, args, borrowed: false };
 }
 
 /** A finite unexposed argument tuple expands only where every consumed slot stays source-known. */

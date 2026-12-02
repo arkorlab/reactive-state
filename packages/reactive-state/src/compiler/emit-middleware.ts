@@ -33,14 +33,48 @@ const ROUTING = '@arkorlab/reactive-state/routing';
 const BODY_INDENT = '  ';
 
 /** The type the contract hands a middleware's context with, where the middleware declares none. */
-function contractContext(routeParams: string): string {
-  return `{ readonly request: Request; readonly params: ${routeParams} }`;
+function contractContext(routeParams: string, request: string): string {
+  return `{ readonly request: ${request}; readonly params: ${routeParams} }`;
 }
 
 /** A name of the contract's an output imports, under a name none of the middleware's takes. */
 function ownName(split: MiddlewareSplit, name: string): string {
   const { declared, names } = split.names;
   return unusedName(name, (each) => names.topLevel.has(each) || declared.has(each));
+}
+
+type PlatformType = 'Request' | 'Response';
+
+/** A generated platform annotation keeps the source's value and type bindings separate. */
+function platformName(
+  split: MiddlewareSplit,
+  type: PlatformType,
+  aliases: Map<PlatformType, string>,
+): string {
+  const { declared, names } = split.names;
+  if (!names.topLevel.has(type) && !declared.has(type)) return type;
+  const known = aliases.get(type);
+  if (known !== undefined) return known;
+  const name = ownName(split, `Platform${type}`);
+  aliases.set(type, name);
+  return name;
+}
+
+/** Private aliases read the existing contract without capturing source globals or utility names. */
+function platformAliases(
+  split: MiddlewareSplit,
+  aliases: ReadonlyMap<PlatformType, string>,
+): readonly string[] {
+  if (aliases.size === 0) return [];
+  const args = ownName(split, 'PlatformArguments');
+  return [
+    `type ${args}<Callable> = Callable extends (...args: infer Args) => unknown ? Args : never;`,
+    ...[...aliases].map(([type, name]) => {
+      const method = type === 'Request' ? 'before' : 'after';
+      const selected = type === 'Request' ? "[0]['request']" : '[1]';
+      return `type ${name} = ${args}<import(${literal(ROUTING)}).MiddlewareEnvelope[${literal(method)}]>${selected};`;
+    }),
+  ];
 }
 
 /** `import type { … } from '@arkorlab/reactive-state/routing'` of `names`, each as an output names it. */
@@ -234,6 +268,7 @@ function beforeLines(
   split: MiddlewareSplit,
   helpers: Map<string, string>,
   types: Set<string>,
+  platforms: Map<PlatformType, string>,
 ): readonly string[] {
   const { before } = split;
   if (before === undefined) {
@@ -247,11 +282,12 @@ function beforeLines(
     const routeParams = ownName(split, 'RouteParams');
     helpers.set('RouteParams', routeParams);
     const declared = split.contextType;
+    const request = platformName(split, 'Request', platforms);
     if (declared === undefined) {
-      parameter = `${binding}: ${contractContext(routeParams)}`;
+      parameter = `${binding}: ${contractContext(routeParams, request)}`;
     } else {
       const context = ownName(split, 'context');
-      parameter = `${context}: ${contractContext(routeParams)}`;
+      parameter = `${context}: ${contractContext(routeParams, request)}`;
       lines.push(`${BODY_INDENT}const ${binding} = ${context} as ${declared.text};`);
       for (const name of declared.reads) {
         types.add(name);
@@ -273,7 +309,10 @@ function beforeLines(
  * middleware's declares anywhere — its parameter, and the type of it, named at the top level where
  * `before` is the envelope's own, not a name the part after `next` declares itself.
  */
-function afterLines(split: MiddlewareSplit): readonly string[] {
+function afterLines(
+  split: MiddlewareSplit,
+  platforms: Map<PlatformType, string>,
+): readonly string[] {
   const { after } = split;
   if (after === undefined) {
     return [];
@@ -288,17 +327,18 @@ function afterLines(split: MiddlewareSplit): readonly string[] {
     : unusedName(`_${after.response.text}`, declared);
   const handedName = (base: string): string =>
     unusedName(base, (each) => each === response || declared(each));
-  const signature = (locals: string): string =>
-    `export ${after.awaits ? 'async ' : ''}function after(${locals}: Readonly<Record<string, unknown>>, ${response}: Response): ${after.awaits ? 'Promise<void>' : 'void'} {`;
+  const locals = handedName(after.locals.length === 0 ? '_locals' : 'locals');
+  const responseType = platformName(split, 'Response', platforms);
+  const signature = (): string =>
+    `export ${after.awaits ? 'async ' : ''}function after(${locals}: Readonly<Record<string, unknown>>, ${response}: ${responseType}): ${after.awaits ? 'Promise<void>' : 'void'} {`;
   if (after.locals.length === 0) {
-    return [signature(handedName('_locals')), bodyOf(after.statements, sourceFile), '}'];
+    return [signature(), bodyOf(after.statements, sourceFile), '}'];
   }
-  const locals = handedName('locals');
   const handed = ownName(split, 'Handed');
   return [
     `type ${handed} = Awaited<ReturnType<typeof before>>;`,
     '',
-    signature(locals),
+    signature(),
     `${BODY_INDENT}const { ${after.locals.join(', ')} } = ${locals} as ${handed};`,
     bodyOf(after.statements, sourceFile),
     '}',
@@ -309,13 +349,15 @@ function afterLines(split: MiddlewareSplit): readonly string[] {
 export function emitEnvelope(split: MiddlewareSplit): string {
   const helpers = new Map<string, string>();
   const types = unionOf(split.before?.types, split.after?.types);
-  const before = beforeLines(split, helpers, types);
-  const after = afterLines(split);
+  const platforms = new Map<PlatformType, string>();
+  const before = beforeLines(split, helpers, types, platforms);
+  const after = afterLines(split, platforms);
   const values = unionOf(split.before?.values, split.after?.values);
   return [
     header(split.fileName, 'middleware'),
     ...routingImport(helpers),
     ...importsOf(split, values, types, 'envelope'),
+    ...(platforms.size === 0 ? [] : ['', ...platformAliases(split, platforms)]),
     '',
     `export const id = ${literal(split.id)};`,
     ...(before.length === 0 ? [] : ['', ...before]),

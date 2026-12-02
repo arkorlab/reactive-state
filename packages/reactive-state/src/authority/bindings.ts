@@ -310,3 +310,23 @@ export function verifySubscription(
   }
   return { build: check.build, digest, revision, root, session: check.session, view };
 }
+
+/**
+ * Whether `token` is a subscription this authority signed for a session: whichever session, and
+ * whether it still lasts, are what a render checks; only that session's request follows it. A
+ * visitor of none's, one tampered with, or anything else is not.
+ */
+export function signedForSession(secret: string, token: unknown): boolean {
+  let claims: Readonly<Partial<Record<string, unknown>>>;
+  try {
+    claims = claimsOf(secret, token);
+  } catch {
+    return false;
+  }
+  return (
+    claims['t'] === SUBSCRIPTION &&
+    claims['v'] === TOKEN_VERSION &&
+    typeof claims['session'] === 'string' &&
+    claims['session'] !== sessionTag(secret, '')
+  );
+}

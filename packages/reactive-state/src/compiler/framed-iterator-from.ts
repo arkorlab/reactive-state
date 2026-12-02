@@ -46,6 +46,8 @@ type ErrorValue = (value: Expression, made: boolean, keys: readonly string[]) =>
 interface IteratorRead {
   readonly made: boolean;
   readonly keys: readonly string[];
+  readonly index?: number | null;
+  readonly writerOrigins?: boolean;
   readonly capture: CallExpression;
   readonly consumer: Expression;
 }
@@ -84,7 +86,7 @@ export function framedIteratorFromResult(
       source === undefined ||
       proof.own(source.bindings, DEFAULT_ITERATOR, current) ||
       argumentArrayExposed(input, source.bindings, undefined, false) ||
-      !framedOriginPrefix(source.value)
+      (read.writerOrigins !== true && !framedOriginPrefix(source.value))
     )
       return undefined;
     if (isCallExpression(source.value) && iteratorFromInput(source.value, read) !== undefined) {
@@ -110,6 +112,7 @@ function sourceResult(
 ): boolean | undefined {
   const value = at.source.value;
   if (isArrayLiteralExpression(value)) return arrayResult(at, read, error);
+  if (read.index !== undefined && read.index !== 0) return undefined;
   const set = finiteSetSelection(value, {
     capture: at.call,
     consumer: read.consumer,
@@ -133,9 +136,10 @@ function sourceResult(
 /** An unchanged raw literal array supplies its first default-iterator element. */
 function arrayResult(at: FromSource, read: IteratorRead, error: ErrorValue): boolean | undefined {
   if (!sourceQuiet(at.source.value, at.call, read.capture)) return undefined;
+  const index = read.index === null ? undefined : (read.index ?? 0);
   return selectedError(
     at.input,
-    0,
+    index,
     {
       error: (value, path = []) => {
         return (

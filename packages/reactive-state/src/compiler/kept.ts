@@ -32,7 +32,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { declarationOf, type Declared, initializerOf } from './framed.ts';
+import { declarationOf, type Declared, initializerOf } from './framed-declarations.ts';
 import { isIterator } from './iterators.ts';
 import { keptAliasOf } from './kept-aliases.ts';
 import { isCodeAt, runsPerCall } from './kept-code.ts';

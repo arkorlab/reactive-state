@@ -2,6 +2,8 @@ import {
   type CallExpression,
   type Expression,
   isArrayLiteralExpression,
+  isCallExpression,
+  isNewExpression,
   isOmittedExpression,
   isSpreadElement,
   isVoidExpression,
@@ -11,7 +13,9 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { constantValue } from './numbers.ts';
 
+const ARRAY: ReadonlySet<string> = new Set(['Array']);
 const ARRAY_FROM: ReadonlySet<string> = new Set(['Array.from']);
 
 /** A source-known native factory keeps the original iterable and synchronous mapper positions. */
@@ -58,5 +62,14 @@ export function arrayFromMapping(call: CallExpression):
 
 export function emptyFromMapperInput(receiver: Expression): boolean {
   const value = unwrapped(receiver);
-  return isArrayLiteralExpression(value) && value.elements.length === 0;
+  if (isArrayLiteralExpression(value)) return value.elements.length === 0;
+  if (
+    (!isCallExpression(value) && !isNewExpression(value)) ||
+    !framedNativeConstructor(value.expression, ARRAY)
+  ) {
+    return false;
+  }
+  const given = value.arguments ?? [];
+  const first = given[0];
+  return first === undefined || (given.length === 1 && constantValue(first) === 0);
 }

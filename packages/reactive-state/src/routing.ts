@@ -330,6 +330,8 @@ export interface SharedRenderRequest {
    * route's page where it is served, and its gate to read a request's path as Next.js does.
    */
   readonly site?: SiteShape;
+  /** Lets a host that supports deferred rendering send parts of a session render separately. */
+  readonly defer?: true;
 }
 
 /**
