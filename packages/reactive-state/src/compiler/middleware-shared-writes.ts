@@ -226,9 +226,8 @@ function constantDeclarations(
 }
 
 /**
- * A pattern's selected literal data and written defaults, without retaining unrelated entries; of
- * the host's identities (`whole`), a given value the compile cannot select through literal own
- * properties — a call's answer, an object spread — stands whole in its place.
+ * A pattern's selected literal data and written defaults keep only current identities. When the
+ * compile cannot prove the selection, the host still reads the original value (`whole`).
  */
 function bindingValues(
   declaration: VariableDeclaration,
@@ -248,9 +247,9 @@ function bindingValues(
   ]) {
     const selected = literalSelection(given.value, knownKeys(given.keys));
     const stale =
-      whole &&
       selected !== undefined &&
-      primitiveSnapshotValue(selected.value, PRIMITIVES) &&
+      (mayMakeCollection(selected.value) ||
+        (whole && primitiveSnapshotValue(selected.value, PRIMITIVES))) &&
       !unchangedSnapshotSelection(given.value, selected.references);
     if (selected !== undefined && !stale) values.push(selected.value);
     else if (whole) values.push(given.value);

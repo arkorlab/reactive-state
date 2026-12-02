@@ -1,7 +1,11 @@
+import { isVariableStatement } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { openTypeScript } from '../src/compiler/index.ts';
+import { mutatedSharedConstant } from '../src/compiler/middleware-shared-writes.ts';
+import { bindingIdentifiers } from '../src/compiler/scope.ts';
+import { parseModule } from '../src/compiler/typescript.ts';
 import { application, type Application, compiledApp, removed } from './fixtures/application.ts';
 
 /** A collection copied into guard and envelope cannot carry a mutation between those copies. */
@@ -111,6 +115,34 @@ describe('collections read across split middleware parts', () => {
     expect(compiled.refusals[0]?.reason).toContain('mutated');
   });
 
+  it.each(['box.entry', 'box["entry"]'])(
+    'tracks the holder of a collection selected after %s was replaced',
+    (member) => {
+      using parsed = parseModule(
+        api,
+        'middleware.ts',
+        `const original = { label: 'before' }; const replacement = { label: 'pending' }; const box = { entry: original }; ${member} = replacement; const { entry } = box; replacement.label = 'updated';`,
+      );
+      const constants = parsed.sourceFile.statements
+        .filter((statement) => isVariableStatement(statement))
+        .map((statement) => {
+          return {
+            statement,
+            declares: statement.declarationList.declarations.flatMap((binding) =>
+              bindingIdentifiers(binding.name).map((name) => name.text),
+            ),
+          };
+        });
+      const mutated = mutatedSharedConstant(
+        constants,
+        (constant) => constant.declares.includes('box'),
+        (name) => name === 'entry',
+      );
+
+      expect(mutated?.declares).toStrictEqual(['box']);
+    },
+  );
+
   it.each([
     [
       'const decision = { allowed: false }; const allowed = decision.allowed; const copied = () => allowed; const project = await requirePublishedProject(params.projectId); decision.allowed = project.title.length > 0;',
@@ -158,6 +190,15 @@ describe('collections read across split middleware parts', () => {
     ],
   ])('preserves readonly, one-part and primitive snapshots: %s', async (before, header) => {
     const compiled = await compile(before, header);
+
+    expect(compiled.refusals).toStrictEqual([]);
+  });
+
+  it('retains a selected object captured before its holder is changed', async () => {
+    const compiled = await compile(
+      "const original = { label: 'before' }; const replacement = { id: params.projectId, label: 'pending' }; const box = { entry: original }; const { entry } = box; box.entry = replacement; const project = await requirePublishedProject(replacement.id); replacement.label = project.title;",
+      'entry.label',
+    );
 
     expect(compiled.refusals).toStrictEqual([]);
   });

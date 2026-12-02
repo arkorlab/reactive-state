@@ -1,4 +1,4 @@
-import { isExpressionStatement, isVariableStatement } from 'typescript/ast';
+import { type Expression, isExpressionStatement, isVariableStatement } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
 import { holds, selectedValue, unreadReaches } from '../src/compiler/middleware-selections.ts';
@@ -341,5 +341,57 @@ describe('written property names in an object rest selection', () => {
     assert(read !== undefined && isExpressionStatement(read));
 
     expect(selectedValue(read.expression)?.getText()).toBe(selected);
+  });
+});
+
+describe('object rest after an array tail', () => {
+  it.each([
+    {
+      pattern: 'const [head, ...{ 1: ignored, ...rest }] = [leading, retained, excluded];',
+      read: 'rest',
+      whole: true,
+    },
+    {
+      pattern: 'const [head, ...{ 1: ignored, ...rest }] = [...[leading], retained, excluded];',
+      read: 'rest[0]',
+      whole: false,
+    },
+    {
+      pattern: 'const [head, ...rest] = [...[leading], retained, excluded];',
+      read: 'rest[0]',
+      whole: false,
+    },
+  ])('keeps the tail member selected by $read in $pattern', ({ pattern, read, whole }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'nested-rest.ts',
+      `
+        const leading = { label: "head" };
+        const retained = { label: "kept" };
+        const excluded = { label: "ignored" };
+        ${pattern}
+        ${read};
+      `,
+    );
+    const expressions = parsed.sourceFile.statements;
+    const leading = expressions[0];
+    const retained = expressions[1];
+    const excluded = expressions[2];
+    const selection = expressions.at(-1);
+    assert(leading !== undefined && isVariableStatement(leading));
+    assert(retained !== undefined && isVariableStatement(retained));
+    assert(excluded !== undefined && isVariableStatement(excluded));
+    assert(selection !== undefined && isExpressionStatement(selection));
+    const head = leading.declarationList.declarations[0]?.initializer;
+    const member = retained.declarationList.declarations[0]?.initializer;
+    const ignored = excluded.declarationList.declarations[0]?.initializer;
+    assert(head !== undefined && member !== undefined && ignored !== undefined);
+    const held = (value: Expression): boolean =>
+      whole ? holds(selection.expression, value, true) : unreadReaches(selection.expression, value);
+
+    expect(held(member)).toBe(true);
+    expect(held(head)).toBe(false);
+    expect(held(ignored)).toBe(false);
   });
 });

@@ -1,25 +1,28 @@
 import {
+  type Block,
   isArrowFunction,
   isArrayBindingPattern,
   isArrayLiteralExpression,
   isBindingElement,
   isCallExpression,
   isExpressionStatement,
+  isFunctionDeclaration,
   isIdentifier,
   isSpreadElement,
   isVariableStatement,
   type SourceFile,
+  SyntaxKind,
   type VariableDeclaration,
 } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
 import { copiedBelow } from '../src/compiler/middleware-rest-copies.ts';
-import { holds } from '../src/compiler/middleware-selections.ts';
+import { holds, primitiveSnapshotValue } from '../src/compiler/middleware-selections.ts';
 import { callbackMutation } from '../src/compiler/middleware-serialization-writes.ts';
 import { mutatedCollection } from '../src/compiler/middleware-shared-writes.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
-function variableAt(source: SourceFile, index: number): VariableDeclaration {
+function variableAt(source: SourceFile | Block, index: number): VariableDeclaration {
   const statement = source.statements[index];
   assert(statement !== undefined && isVariableStatement(statement));
   const declaration = statement.declarationList.declarations[0];
@@ -223,5 +226,68 @@ describe('middleware serialization hooks', () => {
     assert(isIdentifier(row.name));
 
     expect(mutatedCollection(row.name, row.initializer)).toBe(mutated);
+  });
+});
+
+describe('middleware snapshot primitives', () => {
+  it.each([
+    {
+      what: 'a parameter',
+      source: 'function snapshot(undefined: { flag: boolean }) { const value = undefined; }',
+      primitive: false,
+    },
+    {
+      what: 'an imported value',
+      source:
+        'import { supplied as undefined } from "./values.js"; function snapshot() { const value = undefined; }',
+      primitive: false,
+    },
+    {
+      what: 'a local binding',
+      source: 'function snapshot() { const undefined = { flag: true }; const value = undefined; }',
+      primitive: false,
+    },
+    {
+      what: 'the global value next to an unrelated parameter',
+      source:
+        'function other(undefined: unknown) {} function snapshot() { const value = undefined; }',
+      primitive: true,
+    },
+    {
+      what: 'a primitive literal',
+      source: 'function snapshot(undefined: unknown) { const value = false; }',
+      primitive: true,
+    },
+  ])('classifies $what', ({ source, primitive }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'snapshot.ts', source);
+    const fn = parsed.sourceFile.statements.at(-1);
+    assert(fn !== undefined && isFunctionDeclaration(fn) && fn.body !== undefined);
+    const value = variableAt(fn.body, fn.body.statements.length - 1).initializer;
+    assert(value !== undefined);
+
+    expect(primitiveSnapshotValue(value, new Set([SyntaxKind.FalseKeyword]))).toBe(primitive);
+  });
+});
+
+describe('object rest copies of accessors', () => {
+  it.each([
+    { pattern: '...rest', write: 'rest.entry.allowed = true', mutated: true },
+    { pattern: '...rest', write: 'const saved = rest.entry; saved.allowed = true', mutated: true },
+    { pattern: '...rest', write: 'publish(rest)', mutated: true },
+    { pattern: 'entry: taken, ...rest', write: 'publish(rest)', mutated: false },
+    { pattern: '...rest', write: 'rest.other.allowed = true', mutated: false },
+  ])('tracks $write through { $pattern }', ({ pattern, write, mutated }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'getters.ts',
+      `const decision = { allowed: false };
+      const { ${pattern} } = { get entry() { return decision; }, other: {} }; ${write};`,
+    );
+    const decision = variableAt(parsed.sourceFile, 0);
+    assert(isIdentifier(decision.name));
+
+    expect(mutatedCollection(decision.name, decision.initializer)).toBe(mutated);
   });
 });
