@@ -19,6 +19,7 @@ import type { DatabaseExport } from './database-handle.ts';
 import {
   type AppInput,
   type CompiledComponent,
+  DURABLE_OBJECT_MODULE,
   emitElements,
   emitDurableObject,
   emitRegistry,
@@ -35,14 +36,13 @@ import { type HostOptions, namedOf } from './emit-host.ts';
 import { emitRoutesModule, middlewareOutputs, ROUTES_MODULE } from './emit-routes.ts';
 import { ReactiveCompileError } from './errors.ts';
 import { type HookModule, HookModules } from './hooks.ts';
-import { emitStubs, hostOf, rootPrefetch } from './host.ts';
-import type { ImportedModule } from './imports.ts';
+import { emitStubs, hostOf, rootPrefetch, rootRemote } from './host.ts';
 import type { Manifest } from './manifest.ts';
 import { rememberModuleResolutions } from './module-resolutions.ts';
-import { COMPONENT_SUFFIX, type ModuleClass, Modules } from './modules.ts';
+import { COMPONENT_SUFFIX, type ModuleClass, Modules, OPERATIONS_SUFFIX } from './modules.ts';
 import { checkNodeArguments } from './node-arguments.ts';
-import { operationCallables } from './operation-callables.ts';
-import { type OperationModule, operationExports } from './operations.ts';
+import { operationModules } from './operation-modules.ts';
+import { containsDirectory, directoryMatcher } from './output-paths.ts';
 import { NO_ROUTING, scanRouting } from './routes.ts';
 import { byCodeUnits } from './splice.ts';
 import { typeNames } from './type-names.ts';
@@ -57,7 +57,8 @@ export { openTypeScript } from './typescript.ts';
  * The compiler of an application's `.reactive.tsx` components — the documented subset, and nothing
  * it cannot carry over whole (packages/reactive-state/README.md). Every component under the source
  * directory is compiled, with the custom hooks, the `'use server'` modules and the shared modules it
- * reaches, into one build:
+ * reaches — and each `'use server'` module there named `*.operations.ts`, which nothing need import
+ * — into one build:
  *
  * - `<id>.authority.mts`, the authority's program of each component: its server part, as the
  *   application wrote it, its JSX rendered as data, and for one with state, its client part;
@@ -75,7 +76,7 @@ export { openTypeScript } from './typescript.ts';
 export interface CompileOptions {
   /** The application's source directory, which every component's id is the path in. */
   readonly srcDir: string;
-  /** Where the compile writes its outputs: `.reactive`, in the application's root. */
+  /** A dedicated directory for generated outputs, usually `.reactive` beside `srcDir`. */
   readonly outDir: string;
   /** The application's `app` directory, which the compile writes the route into. */
   readonly appDir: string;
@@ -88,11 +89,29 @@ export interface CompileOptions {
    */
   readonly session?: string;
   /**
+   * The module and the export that applies the change of the application's own session a server
+   * operation asks for (`SessionChange` of `./next`): `<specifier>#<export>`. Not given, a change
+   * is logged and left unapplied.
+   */
+  readonly sessionChange?: string;
+  /**
+   * The module and the export that prepares an operation on the application's server before the
+   * authority runs it (`OperationPreparation` of `./next`): `<specifier>#<export>`. Not given,
+   * nothing is prepared.
+   */
+  readonly prepareOperation?: string;
+  /**
    * The private cache a root renders inside, for a link's prefetch to carry it: a `cacheLife`
    * profile of the application's config, or `<stale>/<revalidate>/<expire>` in seconds. Not given,
    * no root is cached.
    */
   readonly prefetch?: string;
+  /**
+   * Where the roots a prefetch carries are kept: `private`, the browser alone, as where it is not
+   * given; or `remote`, the deployment's cache too, keyed by the reader's session, of a build that
+   * names its `prefetch` and the application's own `session`.
+   */
+  readonly prefetchCache?: string;
   /**
    * `false` turns sharing off: the compile shares no route's view, and every root renders for its
    * own session. Not given, it shares what it shows renders alike for every visitor.
@@ -153,11 +172,19 @@ function realDirectory(directory: string): string {
 }
 
 function compileWith(api: API, options: CompileOptions): Compiled {
-  // What the host tells the compile is refused before a source is read: nothing is written of a
-  // build its host misnamed the session source, or the prefetch's lifetime, of.
+  const srcDir = realDirectory(options.srcDir);
+  const outDir = path.resolve(options.outDir);
+  const realOutDir = realDirectory(outDir);
+  // A configuration that cannot be built is refused before a source is read or an output drafted.
   let host: HostOptions;
   try {
     host = hostOf(options);
+    if (containsDirectory(directoryMatcher(realOutDir), srcDir)) {
+      throw new ReactiveCompileError(
+        'The source and output directories overlap because the output contains the source. Choose a dedicated output directory, such as `.reactive` next to the source directory.',
+        { fileName: '--out', position: { character: 0, line: 0 } },
+      );
+    }
   } catch (error) {
     if (error instanceof ReactiveCompileError) {
       return {
@@ -170,8 +197,6 @@ function compileWith(api: API, options: CompileOptions): Compiled {
     }
     throw error;
   }
-  const srcDir = realDirectory(options.srcDir);
-  const outDir = path.resolve(options.outDir);
   const appDir = path.resolve(options.appDir);
   using modules = new Modules(api, srcDir, outDir);
   const hooks = new HookModules(modules);
@@ -189,12 +214,26 @@ function compileWith(api: API, options: CompileOptions): Compiled {
       throw error;
     }
   };
-  const components = componentFiles(srcDir, outDir).flatMap((file) => {
+  // Skip the physical output directory: each stub of a named operation is a `'use server'` module
+  // of the same name.
+  const named = namedFiles(srcDir, realOutDir);
+  const components = named.components.flatMap((file) => {
     const compiled = attempt(() => compileComponent(file, { hooks, modules }));
     return compiled === undefined ? [] : [compiled];
   });
   checkNodeArguments(components, attempt);
-  const operations = operationModules(components, hooks.all(), modules, attempt);
+  // A module nothing imports is imported by its path from the outputs, each by its real path: a
+  // link in `outDir` or in `srcDir`, as it was given, leads where Node loads the module from.
+  const operations = operationModules(
+    {
+      components,
+      hooks: hooks.all(),
+      named: named.operations,
+      srcDir: path.resolve(options.srcDir),
+    },
+    modules,
+    attempt,
+  );
   const database = namedOf(options.database ?? DEFAULT_DATABASE);
   const exported = database === undefined ? undefined : resolvedDatabase(database, modules, outDir);
   // The pages, the layouts and the route middleware it reads are the build's as much as a
@@ -294,14 +333,29 @@ function byPath(a: readonly string[], b: readonly string[]): number {
   return byCodeUnits(a[0] ?? '', b[0] ?? '');
 }
 
-/** Whether a directory or a file is no component of the application's: packages, and what is hidden. */
+/** Whether a directory or a file holds nothing the compile finds by name: packages, mocks, what is hidden. */
 function isHidden(name: string): boolean {
-  return name === 'node_modules' || name.startsWith('.');
+  // A test runner's manual mocks bear the names of the modules they stand in for, and are none of
+  // the application's: a mock of a module of server operations would be registered, or refused.
+  return name === 'node_modules' || name === '__mocks__' || name.startsWith('.');
 }
 
-/** Every component under `srcDir`, in a stable order: no package's, none of what the compile wrote. */
-function componentFiles(srcDir: string, outDir: string): readonly string[] {
-  const found: string[] = [];
+/** The files the compile finds by their names under its source directory, in a stable order. */
+interface NamedFiles {
+  /** Each component (`COMPONENT_SUFFIX`). */
+  readonly components: readonly string[];
+  /** Each module of server operations (`OPERATIONS_SUFFIX`), which nothing need import. */
+  readonly operations: readonly string[];
+}
+
+/**
+ * Every component and every module named as one of server operations under `srcDir`: no package's,
+ * none of a hidden directory's or of what the compile wrote, and none through a link.
+ */
+function namedFiles(srcDir: string, outDir: string): NamedFiles {
+  const components: string[] = [];
+  const operations: string[] = [];
+  const isOutput = directoryMatcher(outDir);
   const visit = (directory: string): void => {
     const entries = readdirSync(directory, { withFileTypes: true });
     for (const entry of entries) {
@@ -310,44 +364,19 @@ function componentFiles(srcDir: string, outDir: string): readonly string[] {
         continue;
       }
       if (entry.isDirectory()) {
-        visit(full);
+        if (!isOutput(full)) visit(full);
       } else if (entry.isFile() && entry.name.endsWith(COMPONENT_SUFFIX)) {
-        found.push(full);
+        components.push(full);
+      } else if (entry.isFile() && entry.name.endsWith(OPERATIONS_SUFFIX)) {
+        operations.push(full);
       }
     }
   };
   visit(srcDir);
-  return found.toSorted(byCodeUnits);
-}
-
-/** The `'use server'` modules the components and the hooks import, each read once. */
-function operationModules(
-  components: readonly CompiledComponent[],
-  hookModules: readonly HookModule[],
-  modules: Modules,
-  attempt: <T>(run: () => T) => T | undefined,
-): readonly OperationModule[] {
-  const found = new Map<string, OperationModule>();
-  const imported: ImportedModule[] = [
-    ...components.flatMap(({ component }) => component.modules),
-    ...hookModules.flatMap((module) => module.modules),
-  ];
-  for (const module of imported) {
-    const { file, id, kind } = module.target;
-    if (file === undefined || kind !== 'operations' || found.has(file)) {
-      continue;
-    }
-    const parsed = modules.parse(file, false);
-    const described = attempt(() => {
-      const exports = operationExports(parsed);
-      const callables = operationCallables(parsed);
-      return { callables, exports };
-    });
-    if (id !== undefined && described !== undefined) {
-      found.set(file, { ...described, fileName: parsed.name, id, written: module.written });
-    }
-  }
-  return [...found.values()].toSorted((a, b) => byCodeUnits(a.id, b.id));
+  return {
+    components: components.toSorted(byCodeUnits),
+    operations: operations.toSorted(byCodeUnits),
+  };
 }
 
 /**
@@ -426,6 +455,7 @@ function emitAll(emitting: Emitting): Map<string, string> {
         : undefined;
     };
   };
+  const byId = new Map(app.components.map((compiled) => [compiled.component.id, compiled]));
   for (const compiled of app.components) {
     const { component, sides, writes } = compiled;
     const base = path.join(outDir, component.id);
@@ -447,7 +477,11 @@ function emitAll(emitting: Emitting): Map<string, string> {
     const route = app.routing?.roots.get(component.id);
     const sharedRoute = app.routing?.routes.find((each) => each.route === route)?.shared;
     const prefetch = rootPrefetch(app.host, { route, sharedRoute });
-    put(`${base}.root.tsx`, emitRoot(compiled, `${base}.root.tsx`, outDir, { prefetch, route }));
+    const remote = rootRemote(app.host, { compiled, life: prefetch, route }, byId);
+    put(
+      `${base}.root.tsx`,
+      emitRoot(compiled, `${base}.root.tsx`, outDir, { prefetch, remote, route }),
+    );
   }
   for (const module of app.hooks) {
     const file = path.join(outDir, `${module.id}${path.extname(module.file)}`);
@@ -456,9 +490,13 @@ function emitAll(emitting: Emitting): Map<string, string> {
   const session = app.host?.session;
   emitStubs(app, outDir, put);
   put(path.join(outDir, 'elements.ts'), emitElements(app));
-  put(path.join(outDir, 'server-functions.ts'), emitServerFunctions(session !== undefined));
-  put(path.join(outDir, 'authority.mts'), emitRegistry(app));
-  put(path.join(outDir, 'durable-object.mjs'), emitDurableObject());
+  put(
+    path.join(outDir, 'server-functions.ts'),
+    emitServerFunctions(session !== undefined, app.host?.prefetchCache === 'remote'),
+  );
+  const registry = path.join(outDir, 'authority.mts');
+  put(registry, emitRegistry(app, registry));
+  put(path.join(outDir, DURABLE_OBJECT_MODULE), emitDurableObject());
   const routing = app.routing ?? NO_ROUTING;
   // Held against every output before them, and nothing against them: both of two routes that differ
   // in case alone are written, and nothing put after them is named under `middleware/`.

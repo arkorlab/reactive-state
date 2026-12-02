@@ -13,6 +13,7 @@ export type {
 export type { RowChange } from './dependencies.ts';
 export type { SqlDriver, SqlParameter } from './sql.ts';
 export { AuthorityError } from './errors.ts';
+export type { AuthorityErrorEvent, OnError } from './error-hook.ts';
 export { type Registry, registryOf, type RegistryOptions } from './programs.ts';
 export {
   type AuthorityServer,
@@ -21,12 +22,3 @@ export {
 } from './http.ts';
 export { type Authority, type AuthorityOptions, startAuthority } from './start.ts';
 export { registerPaths } from './paths.ts';
-export type {
-  ExternalChange,
-  ExternalChanges,
-  ExternalQuery,
-  ExternalRecord,
-  ExternalStore,
-  ExternalStores,
-  ExternalTable,
-} from './external.ts';

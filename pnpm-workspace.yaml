@@ -5,8 +5,8 @@ packages:
 
 # One version of each dependency, named once here and read as `catalog:` everywhere else.
 catalog:
-  '@cloudflare/vitest-plugin': 1.4.11
-  '@cloudflare/workers-types': 5.20261030.1
+  '@cloudflare/vitest-plugin': 1.8.1
+  '@cloudflare/workers-types': 5.20261113.1
   '@electric-sql/pglite': 0.5.16
   # Moves with `@electric-sql/pglite`, of which it takes the same version exactly.
   '@electric-sql/pglite-socket': 0.2.19
@@ -74,8 +74,8 @@ strictPeerDependencies: true
 overrides:
   # GHSA-g3hv-75wg-m249: these lint dependencies use the maintained matcher API. import-x alone needs
   # its removed `makeRe` calls adapted, which the exact-version patch below does.
-  'eslint>minimatch': 11.0.9
-  '@eslint/config-array>minimatch': 11.0.9
+  'eslint>minimatch': 11.0.10
+  '@eslint/config-array>minimatch': 11.0.10
   '@typescript-eslint/typescript-estree>minimatch': 11.0.3
   'eslint-plugin-import-x>minimatch': 11.0.3
   'eslint-plugin-sonarjs>minimatch': 11.0.3

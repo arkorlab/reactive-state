@@ -18,12 +18,17 @@ declare global {
       readonly SITELESS: DurableObjectNamespace<AuthorityObject>;
       /** The object of an application of one call (`ZeroConfigAuthority`). */
       readonly ZERO_CONFIG: DurableObjectNamespace<AuthorityObject>;
+      readonly APART: DurableObjectNamespace<AuthorityObject>;
       /** The same, of a log that takes a while to make (`SlowStartAuthority`). */
       readonly SLOW_START: DurableObjectNamespace<AuthorityObject>;
       /** The same, of a log whose making never ends (`HungStartAuthority`). */
       readonly HUNG_START: DurableObjectNamespace<AuthorityObject>;
       /** The same, whose storage fails to arm its first alarm as it starts (`ArmFailsAuthority`). */
       readonly ARM_FAILS: DurableObjectNamespace<AuthorityObject>;
+      /** The object whose render fault its `onError` reports (`ReportingAuthority`). */
+      readonly REPORTING: DurableObjectNamespace<AuthorityObject>;
+      /** The object whose database fails each prune of its log, told to its `onError` (`PruneReportingAuthority`). */
+      readonly PRUNE_REPORTING: DurableObjectNamespace<AuthorityObject>;
       /** The application's own D1, with trigger-based change capture. */
       readonly REACTIVE_D1: D1Database;
     }

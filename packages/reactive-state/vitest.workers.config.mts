@@ -47,6 +47,9 @@ export default defineConfig({
           // An application of one call, as the compile's own module makes its object.
           // eslint-disable-next-line unicorn/no-keyword-prefix -- Miniflare's option name.
           ZERO_CONFIG: { className: 'ZeroConfigAuthority', useSQLite: true },
+          // The same, with a server operation that awaits.
+          // eslint-disable-next-line unicorn/no-keyword-prefix -- Miniflare's option name.
+          APART: { className: 'ApartAuthority', useSQLite: true },
           // The same, of a log that takes a while to make, and of one whose making never ends.
           // eslint-disable-next-line unicorn/no-keyword-prefix -- Miniflare's option name.
           SLOW_START: { className: 'SlowStartAuthority', useSQLite: true },
@@ -55,6 +58,12 @@ export default defineConfig({
           // The same, whose storage fails to arm the alarm of its first prune as it starts.
           // eslint-disable-next-line unicorn/no-keyword-prefix -- Miniflare's option name.
           ARM_FAILS: { className: 'ArmFailsAuthority', useSQLite: true },
+          // An application whose render fails, and an `onError` that notes the env it is given.
+          // eslint-disable-next-line unicorn/no-keyword-prefix -- Miniflare's option name.
+          REPORTING: { className: 'ReportingAuthority', useSQLite: true },
+          // An application whose database fails each prune of its log, and an `onError` that notes it.
+          // eslint-disable-next-line unicorn/no-keyword-prefix -- Miniflare's option name.
+          PRUNE_REPORTING: { className: 'PruneReportingAuthority', useSQLite: true },
         },
         d1Databases: ['REACTIVE_D1'],
         bindings: {

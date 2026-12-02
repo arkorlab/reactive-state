@@ -58,12 +58,21 @@ export class Call {
    */
   #boundReads = 0;
   #lastBound: string | undefined;
+  /** Whether a fault of the call was told to the application's `onError` where it was met. */
+  reported = false;
 
-  constructor(what: string, timeoutMs: number) {
+  /**
+   * `queued` says whether the call holds the authority's one queue while its code runs; a call
+   * apart from it (an operation on the application's own tables) is answered when it settles.
+   */
+  constructor(what: string, timeoutMs: number, queued = true) {
     this.#what = what;
     this.#timer = setTimeout(() => {
+      const consequence = queued
+        ? "it holds the authority's one queue, which every request waits in."
+        : "it runs apart from the authority's queue, which moves on, and its caller waits for it.";
       const error = new Error(
-        `${what} did not settle within ${String(timeoutMs)} ms: it holds the authority's one queue, which every request waits in.`,
+        `${what} did not settle within ${String(timeoutMs)} ms: ${consequence}`,
       );
       this.#fault ??= { error };
       this.#timedOut = error;
@@ -88,7 +97,8 @@ export class Call {
       this.#stillOpen();
       return value;
     } catch (error) {
-      if (!isAuthorityError(error)) {
+      // A read that settles once the call closed is no part of its outcome.
+      if (!isAuthorityError(error) && this.#open) {
         this.#fault ??= { error };
       }
       throw error;
@@ -105,8 +115,8 @@ export class Call {
     this.#stillOpen();
     try {
       const answered = read();
-      // An external table's store answers in time: what it fails with is the call's fault as well,
-      // and an answer that comes after the call settled is none.
+      // A read that answers in time — of the application's SQL, a row's: what it fails with is the
+      // call's fault as well, and an answer that comes after the call settled is none.
       return answered instanceof Promise ? (this.#awaited(answered) as T) : answered;
     } catch (error) {
       if (!isAuthorityError(error)) {
@@ -177,6 +187,11 @@ export class Call {
    */
   outcome(thrown: unknown): unknown {
     return this.#fault === undefined ? asRefusal(thrown) : this.#fault.error;
+  }
+
+  /** Whether the call has answered, or timed out: nothing it is asked is answered now. */
+  get settled(): boolean {
+    return !this.#open;
   }
 
   close(): void {
@@ -277,12 +292,23 @@ export function renderEvaluation(
 }
 
 /**
+ * The preparation and callbacks shared by an operation's own evaluation and its transaction.
+ */
+export type OperationHooks = Pick<
+  Evaluation,
+  'applicationConnection' | 'changeSession' | 'externalWrite' | 'prepared'
+>;
+
+/**
  * What a server operation reads and writes outside its transaction: the committed records, noted
  * nowhere — nothing renders an operation again — and no write: those are made in `transaction`.
+ * Each statement its code sends that may write a table of the application's own is told to
+ * `externalWrite` first.
  */
 export function operationEvaluation(
   scope: Scope,
   transaction: <T>(body: () => Promise<T>) => Promise<T>,
+  hooks: OperationHooks = {},
 ): Evaluation {
   const why = 'a server operation writes in its transaction, `db.transaction(async () => …)`';
   return {
@@ -290,6 +316,7 @@ export function operationEvaluation(
     delete: (table) => {
       throw misuse(scope, `db.${table}.delete`, why);
     },
+    ...hooks,
     insert: (table) => {
       throw misuse(scope, `db.${table}.insert`, why);
     },
@@ -302,9 +329,14 @@ export function operationEvaluation(
 
 /**
  * What an operation's transaction reads and writes: its reads see its writes, and its writes wait
- * in it. It opens no other transaction inside it.
+ * in it. It opens no other transaction inside it. A statement its code sends that may write a table
+ * of the application's own is the operation's, told to `externalWrite` as outside it.
  */
-export function transactionEvaluation(scope: Scope, transaction: Transaction): Evaluation {
+export function transactionEvaluation(
+  scope: Scope,
+  transaction: Transaction,
+  hooks: OperationHooks = {},
+): Evaluation {
   return {
     ...reads(scope, { source: transaction, tables: scope.tables, track: undefined }),
     delete: (table, id) => {
@@ -312,6 +344,7 @@ export function transactionEvaluation(scope: Scope, transaction: Transaction): E
         transaction.delete(table, id);
       });
     },
+    ...hooks,
     insert: (table, fields) => scope.call.answer(() => transaction.insert(table, fields)),
     transaction: () => {
       return Promise.reject(

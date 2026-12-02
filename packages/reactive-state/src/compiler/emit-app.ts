@@ -11,6 +11,7 @@ import {
   prefetchParts,
   REQUEST_SESSION,
 } from './emit-host.ts';
+import { EXPIRE_FUNCTION, KEPT_IMPORTS, keptBody } from './emit-kept.ts';
 import { operationCallableType } from './emit-operation-types.ts';
 import { registryExports, registryImports, routingManifest } from './emit-routes.ts';
 import type { SiteInput } from './frames.ts';
@@ -18,6 +19,7 @@ import type { HookModule } from './hooks.ts';
 import { importDeclarations } from './imports.ts';
 import type { ComponentManifest, Manifest } from './manifest.ts';
 import type { OperationModule } from './operations.ts';
+import { OPERATION_STUB_PROLOGUE } from './output-paths.ts';
 import { NO_ROUTING, type Routing } from './routes.ts';
 import type { Ref, Sides } from './sides.ts';
 import type { Site } from './sites.ts';
@@ -64,11 +66,13 @@ const APPLICATION = "the application's components";
 
 /**
  * The specifier one output imports another by: a relative path, without its extension, as an import
- * writes it — in single quotes, or escaped where a name in the path asks for it.
+ * writes it — in single quotes, or escaped where a name in the path asks for it. It begins by `./`
+ * or `../` whole: a folder named with a dot (`.reactive`) is beside the importer, and a path that
+ * began by it would be a package's.
  */
 export function relativeSpecifier(from: string, to: string): string {
   const relative = path.relative(path.dirname(from), to).split(path.sep).join('/');
-  const named = relative.startsWith('.') ? relative : `./${relative}`;
+  const named = relative.startsWith('../') ? relative : `./${relative}`;
   return specifierLiteral(named);
 }
 
@@ -96,67 +100,103 @@ function exportName(name: string): string {
 }
 
 /**
+ * The type of the props a page renders a component's root with, of a component of a parameter: the
+ * type literal its parameter writes without the props it types as nodes, or the type its parameter
+ * names without those TypeScript types as nodes, nor those the compile read as nodes (`RootProps`).
+ */
+function rootPropsType(component: Component, named: boolean): string {
+  const annotation =
+    component.propsType?.getText(component.sourceFile) ?? 'Readonly<Record<string, unknown>>';
+  const nodes = component.props.filter((prop) => prop.node).map((prop) => literal(prop.name));
+  if (named) {
+    const read = nodes.length === 0 ? '' : `, ${nodes.join(' | ')}`;
+    return `RootProps<${annotation}${read}>`;
+  }
+  return nodes.length === 0 ? annotation : `Omit<${annotation}, ${nodes.join(' | ')}>`;
+}
+
+/** What a root's entry imports of this package's `./next`. */
+function rootImports(named: boolean, kept: boolean): string {
+  const imported = [
+    ...(kept ? ['keptRootTag', 'keptSessionOf', 'keptUserTag'] : []),
+    'renderRoot',
+    ...(kept ? ['requestSession'] : []),
+    ...(named ? ['type RootProps'] : []),
+  ];
+  return `import { ${imported.join(', ')} } from '${NEXT}';`;
+}
+
+/** What a root's entry is told of the caches it is kept in. */
+interface RootCaches {
+  /** The route the root is registered by, whose guards are run wherever it renders. */
+  readonly route?: string | undefined;
+  /** The private cache the root renders inside, for a link's prefetch to carry it, where it does. */
+  readonly prefetch?: PrefetchLife | undefined;
+  /**
+   * Of a build whose roots the deployment's cache keeps (`--prefetch-cache remote`), whether it
+   * keeps this one (`rootRemote`): either way, the root hands its page the build's `expire`.
+   */
+  readonly remote?: { readonly kept: boolean } | undefined;
+}
+
+/**
  * A component's root entry (`<id>.root.tsx`): what a page renders it as, through the authority. A
  * page renders a root with its JSON props alone: the props that hold nodes are none of its own —
  * those its parameter's type literal types as nodes, or, where its parameter names the type of its
- * props, which the compile does not read, those TypeScript types as nodes (`RootProps`).
+ * props, which the compile does not read, those TypeScript types as nodes (`RootProps`). A root
+ * the deployment's cache keeps renders inside a function of its entry's own (`emit-kept.ts`).
  */
 export function emitRoot(
   compiled: CompiledComponent,
   file: string,
   outDir: string,
-  {
-    prefetch,
-    route,
-  }: {
-    /** The route the root is registered by, whose guards are run wherever it renders. */
-    readonly route?: string | undefined;
-    /** The private cache the root renders inside, for a link's prefetch to carry it, where it does. */
-    readonly prefetch?: PrefetchLife | undefined;
-  } = {},
+  { prefetch, remote, route }: RootCaches = {},
 ): string {
   const { component } = compiled;
-  const { parameter, propsType, sourceFile } = component;
-  const types = typeNames(propsType);
+  const types = typeNames(component.propsType);
   const lines = component.modules.flatMap((module) => {
     const typed = module.bindings.filter((binding) => types.has(binding.name.text));
     return typed.map((binding) => ({ binding, from: module.written, typeOnly: true }));
   });
-  let signature = '()';
-  let props = 'props: {}';
-  const named = propsType !== undefined && !isTypeLiteralNode(propsType);
-  if (parameter !== undefined) {
-    const annotation = propsType?.getText(sourceFile) ?? 'Readonly<Record<string, unknown>>';
-    const nodes = component.props.filter((prop) => prop.node).map((prop) => literal(prop.name));
-    if (named) {
-      const read = nodes.length === 0 ? '' : `, ${nodes.join(' | ')}`;
-      signature = `(props: RootProps<${annotation}${read}>)`;
-    } else {
-      signature =
-        nodes.length === 0
-          ? `(props: ${annotation})`
-          : `(props: Omit<${annotation}, ${nodes.join(' | ')}>)`;
-    }
-    props = 'props';
-  }
+  const named = component.propsType !== undefined && !isTypeLiteralNode(component.propsType);
+  const typed = component.parameter === undefined ? undefined : rootPropsType(component, named);
+  const life = remote?.kept === true ? prefetch : undefined;
   const elements = relativeSpecifier(file, path.join(outDir, 'elements'));
   const serverFunctions = relativeSpecifier(file, path.join(outDir, 'server-functions'));
-  // The route a root is registered by, whose guards are run wherever it renders.
-  const routed = route === undefined ? '' : `route: ${literal(route)}, `;
-  const cached = prefetchParts(prefetch);
-  return [
+  const expiring = remote === undefined ? '' : 'expire, ';
+  const cached = prefetchParts(life === undefined ? prefetch : undefined);
+  const head = [
     header(`${component.id}.reactive.tsx`),
-    ...cached.imports,
-    named
-      ? `import { renderRoot, type RootProps } from '${NEXT}';`
-      : `import { renderRoot } from '${NEXT}';`,
+    ...(life === undefined ? cached.imports : KEPT_IMPORTS),
+    rootImports(named, life !== undefined),
     ...importDeclarations(lines),
     `import { elements } from ${elements};`,
-    `import { update, view } from ${serverFunctions};`,
+    `import { ${expiring}update, view } from ${serverFunctions};`,
     '',
-    `export default async function ${component.name}${signature} {`,
+  ];
+  if (life !== undefined) {
+    const taken = (name: string): boolean => name === component.name || types.has(name);
+    const kept = unusedName('kept', taken);
+    const asks = unusedName('keptSession', (name) => taken(name) || name === kept);
+    const root = {
+      asks,
+      id: literal(component.id),
+      kept,
+      life,
+      name: component.name,
+      props: typed,
+    };
+    return [...head, ...keptBody(root)].join('\n');
+  }
+  const parameter = typed === undefined ? '' : `props: ${typed}`;
+  const props = typed === undefined ? 'props: {}' : 'props';
+  // The route a root is registered by, whose guards are run wherever it renders.
+  const routed = route === undefined ? '' : `route: ${literal(route)}, `;
+  return [
+    ...head,
+    `export default async function ${component.name}(${parameter}) {`,
     ...cached.body,
-    `  return renderRoot({ component: ${literal(component.id)}, elements, ${props}, ${routed}${cached.field}update, view });`,
+    `  return renderRoot({ component: ${literal(component.id)}, elements, ${props}, ${routed}${cached.field}${expiring}update, view });`,
     '}',
     '',
   ].join('\n');
@@ -253,14 +293,16 @@ export function emitElements(input: AppInput): string {
 
 /**
  * The Server Functions a page writes a field with, and has a root rendered again with for the
- * dynamic sites it shows (`server-functions.ts`).
+ * dynamic sites it shows (`server-functions.ts`) — and, of a build whose roots the deployment's cache
+ * keeps (`kept`), the one it expires its session's kept roots by (`expire`).
  */
-export function emitServerFunctions(sessions = false): string {
+export function emitServerFunctions(sessions = false, kept = false): string {
   return [
     header(APPLICATION, 'components'),
     "'use server';",
     '',
-    `import { updateField, viewRoot, type ViewAnswer } from '${NEXT}';`,
+    ...(kept ? ["import { refresh } from 'next/cache';", ''] : []),
+    `import { ${kept ? 'expireKeptRoots, ' : ''}updateField, viewRoot, type ViewAnswer } from '${NEXT}';`,
     "import type { FieldReceipt, Result } from '@arkorlab/reactive-state/program';",
     "import { elements } from './elements';",
     '',
@@ -274,18 +316,31 @@ export function emitServerFunctions(sessions = false): string {
     '  return viewRoot(input, elements);',
     '}',
     '',
+    ...(kept ? EXPIRE_FUNCTION : []),
   ].join('\n');
 }
 
+/** What a stub is handed of the host: where the re-exports are, and which of them there are. */
+export interface StubHost {
+  readonly from: string;
+  readonly session: boolean;
+  readonly sessionChange: boolean;
+  readonly prepareOperation: boolean;
+  /** Whether the build keeps its roots in the deployment's cache (`--prefetch-cache remote`). */
+  readonly kept: boolean;
+}
+
 /**
- * The stub of a `'use server'` module (`<module id>.ts`): each function, run by the authority, typed
- * as the module's own — its parameters, and what it answers — through an import of its types alone,
- * so that a page's `<form action={publish.bind(null, id)}>` is checked as the original would be.
+ * The stub of a `'use server'` module (`<module id>.ts`, at `file`): each function, run by the
+ * authority, typed as the module's own — its parameters, and what it answers — through an import of
+ * its types alone, so that a page's `<form action={publish.bind(null, id)}>` is checked as the
+ * original would be.
  */
 export function emitStub(
   operation: OperationModule,
+  file: string,
   buildId: string,
-  sessionFrom?: string,
+  host?: StubHost,
 ): string {
   const source = unusedName(
     'source',
@@ -296,10 +351,25 @@ export function emitStub(
     'session$',
     (name) => name === source || operation.exports.includes(name),
   );
+  const change = unusedName(
+    'sessionChange$',
+    (name) => name === source || name === session || operation.exports.includes(name),
+  );
+  const prepare = unusedName(
+    'prepareOperation$',
+    (name) =>
+      name === source || name === session || name === change || operation.exports.includes(name),
+  );
   const by =
-    sessionFrom === undefined
+    host === undefined
       ? literal(buildId)
-      : `{ build: ${literal(buildId)}, session: ${session} }`;
+      : `{ ${[
+          `build: ${literal(buildId)}`,
+          ...(host.session ? [`session: ${session}`] : []),
+          ...(host.sessionChange ? [`sessionChange: ${change}`] : []),
+          ...(host.prepareOperation ? [`prepareOperation: ${prepare}`] : []),
+          ...(host.kept ? ['kept: true'] : []),
+        ].join(', ')} }`;
   const mirrored = [...(operation.callables?.values() ?? [])].flatMap(
     (callable) => callable.written ?? [],
   );
@@ -337,11 +407,15 @@ export function emitStub(
   });
   return [
     header(operation.fileName, 'module'),
-    "'use server';",
-    '',
-    `import { operate } from '${NEXT}';`,
-    ...(sessionFrom === undefined ? [] : [`import { session as ${session} } from ${sessionFrom};`]),
-    ...(needsOriginal ? [`import type * as ${source} from ${operation.written};`] : []),
+    OPERATION_STUB_PROLOGUE,
+    ...(host?.session === true ? [`import { session as ${session} } from ${host.from};`] : []),
+    ...(host?.sessionChange === true
+      ? [`import { sessionChange as ${change} } from ${host.from};`]
+      : []),
+    ...(host?.prepareOperation === true
+      ? [`import { prepareOperation as ${prepare} } from ${host.from};`]
+      : []),
+    ...(needsOriginal ? [`import type * as ${source} from ${operation.specifierFrom(file)};`] : []),
     ...(mirrored.length === 0 ? [] : ['', `type ${result}<Value> = Promise<Awaited<Value>>;`]),
     ...functions,
     '',
@@ -349,25 +423,10 @@ export function emitStub(
 }
 
 /**
- * The names the authority's registry declares or imports at its top level besides the application's,
- * and the shape of the rest of them: each name it generates — `program$…`, `operations$…`, `guard$…`,
- * `database$` — has a `$` in it (`localNames`, `moduleNames`).
+ * The authority's registry (`authority.mts`, at `file`): every program, every operation module, the
+ * database.
  */
-const REGISTRY_NAMES: ReadonlySet<string> = new Set([
-  'buildId',
-  'database',
-  'middleware',
-  'MiddlewareProgram',
-  'operations',
-  'programs',
-  'RegisteredRoute',
-  'RouteRegistration',
-  'routes',
-  'sessions',
-]);
-
-/** The authority's registry (`authority.mts`): every program, every operation module, the database. */
-export function emitRegistry(input: AppInput): string {
+export function emitRegistry(input: AppInput, file: string): string {
   const programs = input.components.map(({ component }) => component.id).toSorted(byCodeUnits);
   const programNames = localNames(programs, 'program');
   const operationNames = localNames(
@@ -375,18 +434,10 @@ export function emitRegistry(input: AppInput): string {
     'operations',
   );
   const { database } = input;
-  // The database is imported by its own name unless the registry declares or imports that name
-  // itself — `database`, `routes`, the names of what it exports, the types it imports — or may
-  // generate it: a name with a `$` in it.
-  const aliased =
-    database.name === 'default' || REGISTRY_NAMES.has(database.name) || database.name.includes('$');
-  const local = aliased ? 'database$' : database.name;
-  const from = specifierLiteral(database.specifier);
-  const imported = aliased ? `${database.name} as database$` : database.name;
   const databaseImport =
     database.name === 'default'
-      ? `import database$ from ${from};`
-      : `import { ${imported} } from ${from};`;
+      ? `import database$ from ${specifierLiteral(database.specifier)};`
+      : `import { ${database.name} as database$ } from ${specifierLiteral(database.specifier)};`;
   const operations = input.operations.map(
     (operation) => `${keyOf(operation.id)}: ${operationNames.get(operation.id) ?? ''}`,
   );
@@ -396,10 +447,10 @@ export function emitRegistry(input: AppInput): string {
       (id) =>
         `import * as ${programNames.get(id) ?? ''} from ${siblingSpecifier(id, '.authority.mts')};`,
     ),
-    ...input.operations.map(
-      (operation) =>
-        `import * as ${operationNames.get(operation.id) ?? ''} from ${operation.written};`,
-    ),
+    ...input.operations.map((operation) => {
+      const namespace = operationNames.get(operation.id) ?? '';
+      return `import * as ${namespace} from ${operation.specifierFrom(file)};`;
+    }),
     databaseImport,
     ...registryImports(input.routing ?? NO_ROUTING),
     '',
@@ -408,12 +459,16 @@ export function emitRegistry(input: AppInput): string {
     operations.length === 0
       ? 'export const operations = {};'
       : `export const operations = { ${operations.join(', ')} };`,
-    `export const database = ${local};`,
+    'export const database = database$;',
     ...(input.host?.session === undefined ? [] : ["export const sessions = 'asserted';"]),
     ...registryExports(input.routing ?? NO_ROUTING),
     '',
   ].join('\n');
 }
+
+/** The module of the authority's Durable Object in the compile's output, and its one export. */
+export const DURABLE_OBJECT_MODULE = 'durable-object.mjs';
+export const DURABLE_OBJECT_CLASS = 'ReactiveAuthority';
 
 /**
  * The authority's Durable Object of the application (`durable-object.mjs`), for a host that
@@ -428,7 +483,7 @@ export function emitDurableObject(): string {
     '',
     "import * as application from './authority.mts';",
     '',
-    'export const ReactiveAuthority = authorityObject(application);',
+    `export const ${DURABLE_OBJECT_CLASS} = authorityObject(application);`,
     '',
   ].join('\n');
 }

@@ -10,6 +10,7 @@ import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/ind
 import {
   application,
   type Application,
+  cli,
   compiledApp,
   node,
   output,
@@ -3209,6 +3210,87 @@ describe('the compiler, beyond the application as it is written', () => {
     // As it is, `"__proto__": …` sets an object literal's prototype; computed, it is a key.
     expect(output(compiled, app, 'elements.ts')).toMatch(/^ {4}\["__proto__"\]: /mu);
     expect(output(compiled, app, 'authority.mts')).toMatch(/\{ \["__proto__"\]: /u);
+  });
+
+  it('registers all named operations in an unimported operations file', async () => {
+    const modulePath = 'actions/status.operations.ts';
+    const { compiled } = await compiling({
+      [modulePath]: file(
+        "'use server';",
+        'function describeProject(id: string): string { return "Project " + id; }',
+        'export async function summarize(id: string): Promise<string> { return describeProject(id); }',
+        'export async function isActive(id: string): Promise<boolean> { return id !== ""; }',
+      ),
+    });
+
+    expect(compiled.manifest?.operations['actions/status.operations']).toStrictEqual({
+      exports: ['summarize', 'isActive'],
+      source: modulePath,
+    });
+  });
+
+  it(
+    'keeps a checked build current when a page under middleware imports an operation stub',
+    { timeout: 120_000 },
+    async () => {
+      const { app, compiled } = await compiling({
+        'app/audit/middleware.ts': file(
+          'export default async function middleware(_context: unknown, next: () => Promise<Response>) {',
+          '  return next();',
+          '}',
+        ),
+        'app/audit/page.tsx': file(
+          "import { publishBoard } from '../../../.reactive/actions/publication';",
+          'export default function Page() {',
+          '  async function audit() {',
+          "    'use server';",
+          "    await publishBoard('p1');",
+          '  }',
+          '  return <form action={audit}><button type="submit">Audit</button></form>;',
+          '}',
+        ),
+      });
+
+      writeOutputs(compiled.outputs, app.out);
+      const checked = cli(app.src, '--out', app.out, '--app', app.appDir, '--check');
+
+      expect(checked.stderr).toBe('');
+      expect(checked.status).toBe(0);
+    },
+  );
+
+  it('takes server operations nested in an object and an array a Client Component is handed', async () => {
+    const { app, compiled } = await compiling({
+      'components/nested-actions.reactive.tsx': file(
+        "import { publishBoard, withdrawBoard } from '@/actions/publication';",
+        "import { Menu } from '@/controls/menu';",
+        '',
+        'export default function NestedActions({ projectId }: { projectId: string }) {',
+        '  return (',
+        '    <Menu',
+        '      commands={{ publish: publishBoard.bind(null, projectId), more: [withdrawBoard.bind(null, projectId)] }}',
+        '      list={[publishBoard, [withdrawBoard]]}',
+        '      byId={{ [projectId]: publishBoard }}',
+        '    />',
+        '  );',
+        '}',
+      ),
+      'controls/menu.tsx': file(
+        "'use client';",
+        '',
+        'export function Menu(_props: {',
+        '  readonly commands: unknown;',
+        '  readonly list: unknown;',
+        '}): null {',
+        '  return null;',
+        '}',
+      ),
+    });
+
+    expect(compiled.refusals).toStrictEqual([]);
+    expect(output(compiled, app, 'components/nested-actions.authority.mts')).toContain(
+      'commands: { publish: publishBoard.bind(null, projectId), more: [withdrawBoard.bind(null, projectId)] }',
+    );
   });
 
   it('compiles a component of no props, and one whose props it renames', async () => {
