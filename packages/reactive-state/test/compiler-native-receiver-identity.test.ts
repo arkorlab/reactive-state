@@ -96,18 +96,24 @@ describe('native receiver identity', () => {
   it.each([
     { use: 'row.refresh();', isolated: false },
     { use: '(row["refresh"])();', isolated: false },
+    { use: '(row as typeof row).refresh<number>();', isolated: false },
+    { use: '(row.refresh<number>)();', isolated: false },
     { use: 'row.refresh?.();', isolated: false },
     { use: 'row.refresh`title`;', isolated: false },
+    { use: '(row.refresh<number>)`title`;', isolated: false },
     { use: 'row.title = "published"; row["title"];', isolated: true },
     { use: 'const refresh = row.refresh; refresh();', isolated: true },
+    { use: 'const refresh = row.refresh<number>; refresh();', isolated: true },
   ])('tracks whether $use hands off the record as a receiver', ({ use, isolated }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'record.ts',
       [
-        'const row = { title: "draft" };',
-        'row.refresh = function () { if (this) this.title = "published"; };',
+        'const row: { title: string; refresh?<T>(data?: unknown): void; decode?: unknown } = { title: "draft" };',
+        'row.refresh = function <T>(this: { title: string } | undefined, _data?: unknown) {',
+        '  if (this) this.title = "published";',
+        '};',
         use,
         'row.decode;',
       ].join('\n'),

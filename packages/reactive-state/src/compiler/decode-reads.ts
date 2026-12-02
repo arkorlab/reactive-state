@@ -13,6 +13,7 @@ import {
   isDeleteExpression,
   isElementAccessExpression,
   isExpression,
+  isExpressionWithTypeArguments,
   isForInStatement,
   isForOfStatement,
   isIdentifier,
@@ -294,7 +295,14 @@ function memberRead(read: Identifier): boolean {
     parent.expression !== at
   )
     return false;
-  const { at: member, parent: use } = useOf(parent);
+  let located = useOf(parent);
+  while (
+    isExpressionWithTypeArguments(located.parent) &&
+    located.parent.expression === located.at
+  ) {
+    located = useOf(located.parent);
+  }
+  const { at: member, parent: use } = located;
   if (
     (isCallExpression(use) && use.expression === member) ||
     (isTaggedTemplateExpression(use) && use.tag === member)
