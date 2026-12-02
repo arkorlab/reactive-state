@@ -34,9 +34,9 @@ function never(): Promise<Result<never>> {
 }
 
 /** A root as the route renders it, with `frame`. */
-function root(frame: Frame): ReactNode {
+function root(frame: Frame, session = ALICE): ReactNode {
   return (
-    <LiveRoot events={EVENTS} frame={frame} session={ALICE} update={never} view={never}>
+    <LiveRoot events={EVENTS} frame={frame} session={session} update={never} view={never}>
       <p>team</p>
     </LiveRoot>
   );
@@ -58,6 +58,35 @@ describe('a root whose own refusal went', () => {
     resetPage();
     forgetSources();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps the current session and its edit when an earlier layout stream ends', async () => {
+    const bob = 'session:bob';
+    render(
+      <>
+        {root(FIRST)}
+        {root(frameAt(2, FIELDS, { rootKey: 'root:bob' }), bob)}
+      </>,
+    );
+    const { store } = pageRuntime();
+    act(() => {
+      store.set({
+        binding: 'binding:title',
+        field: 'todos:t1:title',
+        send: never,
+        session: bob,
+        updaterId: 'set',
+        value: 'draft',
+      });
+      opened[0]?.emit('revoked', { code: 'UNAUTHENTICATED', error: 'Alice’s session ended.' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(store.session).toBe(bob);
+    expect(store.getStatus()).toMatchObject({ pending: 1, revoked: false });
+    expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
   });
 
   it('follows again once the route renders it as it is now, and lets the page go', async () => {

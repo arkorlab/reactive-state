@@ -3,7 +3,9 @@ import {
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
+  isBinaryExpression,
   isComputedPropertyName,
+  isConditionalExpression,
   isElementAccessExpression,
   isGetAccessorDeclaration,
   isIdentifier,
@@ -28,7 +30,7 @@ import { globalPathOf } from './code-globals.ts';
 import { prototypeInitializer } from './exported-prototypes.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
-import { framedNativeConstructor } from './framed-sources.ts';
+import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
 import { initializerOf, takenApartOf } from './framed.ts';
 import { answersOf } from './kept-code.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
@@ -43,6 +45,7 @@ import {
   memberName,
 } from './write-declarations.ts';
 import { afterMember, membersGiven } from './write-members.ts';
+import { nativeBoundPrefixArguments } from './write-prototype-arguments.ts';
 
 /** Native cloning and message transfer lists detach their source-held transferable entries. */
 
@@ -108,7 +111,10 @@ function cloneArguments(
   if (native !== undefined && !native.constructed) return native.args;
   const bound = boundCallOf(call);
   return bound !== undefined && framedNativeConstructor(bound.source, CLONE)
-    ? [...bound.binding.arguments.slice(1), ...call.arguments]
+    ? (nativeBoundPrefixArguments(call, CLONE, 2, bound) ?? [
+        ...bound.binding.arguments.slice(1),
+        ...call.arguments,
+      ])
     : undefined;
 }
 
@@ -479,6 +485,11 @@ function transferTargets(list: Expression): readonly Node[] {
       pending.push(value.expression, ...transferSetInputs(value.expression));
       continue;
     }
+    const choices = transferChoices(value);
+    if (choices !== undefined) {
+      pending.push(...choices);
+      continue;
+    }
     const declared = transferAliases(value);
     if (declared === undefined) {
       targets.push(value);
@@ -487,6 +498,13 @@ function transferTargets(list: Expression): readonly Node[] {
     }
   }
   return targets;
+}
+
+/** A written selection retains the operands that can supply the transferred value. */
+function transferChoices(value: Expression): readonly Expression[] | undefined {
+  return isConditionalExpression(value) || isBinaryExpression(value)
+    ? framedSourceValues(value)
+    : undefined;
 }
 
 /** What a list binding written as an array holds of the calls it meets; an entry's alias holds none. */
@@ -510,7 +528,10 @@ function transferAliases(value: Expression): readonly Expression[] | undefined {
   return values.length > 0 &&
     values.every(
       (each) =>
-        isIdentifier(each) || isArrayLiteralExpression(each) || isObjectLiteralExpression(each),
+        isIdentifier(each) ||
+        isArrayLiteralExpression(each) ||
+        isObjectLiteralExpression(each) ||
+        transferChoices(each) !== undefined,
     )
     ? values
     : undefined;

@@ -366,6 +366,14 @@ interface EntryReading {
   own: boolean;
 }
 
+/** The sources of one own field after the written literal's entries and spreads are applied. */
+export function framedOwnObjectSources(
+  object: ObjectLiteralExpression,
+  key: string,
+): readonly AssignedFrameSource[] {
+  return ownEntries(object, key).values;
+}
+
 /**
  * Literal spreads copy data values; a setter pairs only with a getter on the same receiver. A written
  * `__proto__` sets the literal's prototype rather than an entry: it is no own field to read or copy.

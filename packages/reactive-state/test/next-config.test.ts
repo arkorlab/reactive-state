@@ -87,6 +87,21 @@ describe('withReactiveState', () => {
     expect(rule).toMatchObject({ loaders: [{ options: { root: process.cwd() } }] });
   });
 
+  it('requires cache support for prefetch-generated output even before compilation', () => {
+    expect(() => withReactiveState({}, { prefetch: 'minutes', root: ROOT })).toThrow(
+      'cacheComponents: true',
+    );
+    expect(
+      withReactiveState({ cacheComponents: true }, { prefetch: 'minutes', root: ROOT }),
+    ).toMatchObject({ cacheComponents: true });
+  });
+
+  it('accepts the standalone cache directive flag Next still supports', () => {
+    const legacy = { cacheComponents: false, experimental: { useCache: true } };
+
+    expect(withReactiveState(legacy, { prefetch: 'minutes', root: ROOT })).toMatchObject(legacy);
+  });
+
   it('refuses a config of page extensions other than Next.js’s own, which the compile reads an app directory by, and takes them in any order', () => {
     expect(() => withReactiveState({ pageExtensions: ['page.tsx', 'page.ts'] })).toThrow(
       'The config withReactiveState is given sets `pageExtensions` to ["page.tsx","page.ts"]',
