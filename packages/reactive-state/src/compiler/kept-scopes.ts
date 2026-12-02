@@ -36,7 +36,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { declarationOf, type Declared } from './framed.ts';
+import { declarationOf, type Declared } from './framed-declarations.ts';
 import { startupField } from './kept-fields.ts';
 import { bindingIdentifiers, freeReads, hoistedIn, readsBinding } from './scope.ts';
 import { writtenArgumentBy, writtenCallValues } from './written.ts';
