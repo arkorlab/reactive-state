@@ -7,7 +7,7 @@ import {
   isVariableStatement,
   type Expression,
 } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import { bodyMakerReading } from '../src/compiler/body-makers.ts';
 import { ownCallerBefore } from '../src/compiler/cross-calls.ts';
@@ -38,6 +38,7 @@ describe('written sources of native call arguments', () => {
     );
 
     const invoked = parsed.sourceFile.statements.filter((each) => isExpressionStatement(each));
+
     expect(
       invoked.map((each) => eventGetterReceivers(each.expression).map((node) => node.getText())),
     ).toStrictEqual(Array.from({ length: invoked.length }, () => ['original']));
@@ -56,6 +57,7 @@ describe('written sources of native call arguments', () => {
     );
 
     const invoked = parsed.sourceFile.statements.filter((each) => isExpressionStatement(each));
+
     expect(
       invoked.map((each) => eventGetterReceivers(each.expression).map((node) => node.getText())),
     ).toStrictEqual([['event'], []]);
@@ -77,15 +79,11 @@ describe('written sources of native call arguments', () => {
     );
 
     const [fn, , called] = parsed.sourceFile.statements;
-    if (
-      fn === undefined ||
-      !isFunctionDeclaration(fn) ||
-      called === undefined ||
-      !isExpressionStatement(called) ||
-      !isCallExpression(called.expression)
-    ) {
-      throw new Error('Expected the function declaration and its call.');
-    }
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    assert(
+      called !== undefined && isExpressionStatement(called) && isCallExpression(called.expression),
+    );
+
     expect(ownCallerBefore(fn, called.expression)).toBe(expected);
   });
 
@@ -97,8 +95,7 @@ describe('written sources of native call arguments', () => {
       'const fill = crypto.getRandomValues.bind(...[crypto, destination]); fill();',
     );
     const [call] = parsed.sourceFile.statements.slice(1);
-    if (call === undefined || !isExpressionStatement(call) || !isCallExpression(call.expression))
-      throw new Error('Expected the invocation of the bound function.');
+    assert(call !== undefined && isExpressionStatement(call) && isCallExpression(call.expression));
 
     expect(nativeOutWrites(call.expression)?.map((node) => node.getText())).toStrictEqual([
       'destination',
@@ -127,15 +124,10 @@ describe('written sources of native call arguments', () => {
     const [fn] = parsed.sourceFile.statements;
     const returned =
       fn !== undefined && isFunctionDeclaration(fn) ? fn.body?.statements.at(-1) : undefined;
-    if (
-      returned === undefined ||
-      !isReturnStatement(returned) ||
-      returned.expression === undefined ||
-      !isCallExpression(returned.expression)
-    ) {
-      throw new Error('Expected the returned encoder call.');
-    }
+    assert(returned !== undefined && isReturnStatement(returned));
+    assert(returned.expression !== undefined && isCallExpression(returned.expression));
     const written = nativeOutWrites(returned.expression)?.map((node) => node.getText());
+
     expect(written).toStrictEqual(captured ? ['destination'] : []);
   });
 
@@ -155,11 +147,12 @@ describe('written sources of native call arguments', () => {
     const calls = parsed.sourceFile.statements.flatMap((each) =>
       isExpressionStatement(each) && isCallExpression(each.expression) ? [each.expression] : [],
     );
-    const targets = calls.map((call) =>
-      transferWrites(call)
+    const targets = calls.map((call) => {
+      return transferWrites(call)
         ?.map((node) => node.getText())
-        .toSorted(),
-    );
+        .toSorted((a, b) => a.localeCompare(b));
+    });
+
     expect(targets).toStrictEqual([
       ['first', 'second'],
       ['current', 'entry', 'fallback', 'last'],
@@ -185,6 +178,7 @@ describe('written sources of native call arguments', () => {
         if (initializer === undefined) throw new Error('Expected a written receiver.');
         return receiverSources(initializer, ['promise']).map((node) => node.getText());
       });
+
     expect(received).toStrictEqual([['latest'], ['latest'], ['earlier']]);
   });
 });
@@ -195,8 +189,8 @@ function nativePath(expression: Expression): string | undefined {
   if (path !== undefined) return path.join('.');
   if (!isIdentifier(source)) return undefined;
   return new Map([
-    ['construct', 'Reflect.construct'],
     ['apply', 'Reflect.apply'],
+    ['construct', 'Reflect.construct'],
     ['fetchFromHost', 'fetch'],
   ]).get(source.text);
 }
@@ -224,15 +218,14 @@ describe('imported native call sources', () => {
       'import { fetchFromHost } from "./requests"; Reflect.apply(fetchFromHost, undefined, args);',
     );
     const [, invoked] = parsed.sourceFile.statements;
-    if (
-      invoked === undefined ||
-      !isExpressionStatement(invoked) ||
-      !isCallExpression(invoked.expression)
-    ) {
-      throw new Error('Expected a reflected call.');
-    }
+    assert(
+      invoked !== undefined &&
+        isExpressionStatement(invoked) &&
+        isCallExpression(invoked.expression),
+    );
 
     const inputs = importedFetchArguments(invoked.expression, nativePath);
+
     expect(inputs?.possible.map((each) => each.getText())).toContain('args');
   });
 });

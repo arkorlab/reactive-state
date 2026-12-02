@@ -170,9 +170,9 @@ export function ownCallerBefore(fn: Node, call: CallExpression): boolean {
   const source = unwrapped(callee.expression);
   const binding = declarationOf(name);
   if (
-    source.getSourceFile() !== name.getSourceFile() ||
-    !isIdentifier(source) ||
     binding === undefined ||
+    !isIdentifier(source) ||
+    source.getSourceFile() !== name.getSourceFile() ||
     declarationOf(source) !== binding
   ) {
     return false;

@@ -526,13 +526,14 @@ function transferAliases(value: Expression): readonly Expression[] | undefined {
     ...assigned.map(({ value: given }) => given),
   ].map((each) => unwrapped(each));
   return values.length > 0 &&
-    values.every(
-      (each) =>
+    values.every((each) => {
+      return (
         isIdentifier(each) ||
         isArrayLiteralExpression(each) ||
         isObjectLiteralExpression(each) ||
-        transferChoices(each) !== undefined,
-    )
+        transferChoices(each) !== undefined
+      );
+    })
     ? values
     : undefined;
 }

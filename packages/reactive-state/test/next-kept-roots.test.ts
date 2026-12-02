@@ -330,12 +330,12 @@ describe('a root the deployment’s cache keeps', () => {
 
   describe('renderRoot of a session the entry read', () => {
     it('asks a cached routed render for a complete response', async () => {
-      const shared = vi.fn(() =>
-        Promise.resolve({
+      const shared = vi.fn(() => {
+        return Promise.resolve({
           ok: true,
           value: { kind: 'session', result: { frame: FRAME, status: 'rendered', tree: null } },
-        }),
-      );
+        });
+      });
       hoisted.client['renderShared'] = shared;
 
       await renderRoot({ ...ROSTER, prefetchable: true, route: '/roster', session: ALICE });
