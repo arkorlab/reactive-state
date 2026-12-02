@@ -97,14 +97,15 @@ export function keepSharedTree(child: string, digest: string, tree: Rendered): v
 
 /**
  * The tree of `child`'s rendering `digest`, as the cached component renders it once: kept as the
- * root's render that named it reached its place; refused where none is, which no render of a root
- * that names it leaves.
+ * root's render that named it reached its place. The cache run must reach it within `KEPT_MS`.
  */
 export function keptSharedTree(child: string, digest: string): Rendered {
   const counts = sharedChildCounts();
   counts.renders += 1;
-  const kept = KEPT.get(keyOf(child, digest));
-  if (kept === undefined) {
+  const key = keyOf(child, digest);
+  const kept = KEPT.get(key);
+  if (kept === undefined || performance.now() - kept.at > KEPT_MS) {
+    KEPT.delete(key);
     counts.keptMisses += 1;
     throw new Error(
       `No tree of the shared child ${child} (rendering ${digest}) is kept to render.`,
