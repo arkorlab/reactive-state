@@ -458,6 +458,30 @@ describe('inputs of calls with untraced answers', () => {
     expect(values.some(({ value }) => value.getText() === 'published')).toBe(kept);
   });
 
+  it.each([
+    { declarations: 'const [first, second] = [items, items];', kept: true },
+    { declarations: 'const [first, second] = [items, spare];', kept: false },
+    { declarations: 'const { a: first, b: second } = { a: items, b: items };', kept: true },
+    {
+      declarations:
+        'const pair = { nested: [items, spare] }; const { nested: [first, second] } = pair;',
+      kept: false,
+    },
+    { declarations: 'let first; const second = items; [first] = [items];', kept: true },
+  ])('retains shared collection writes across $declarations', ({ declarations, kept }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'collections.ts',
+      `const items = []; const spare = []; ${declarations} second.push(published); show(first);`,
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+    const values = untracedArguments(last.expression, false).values;
+
+    expect(values.some(({ value }) => value.getText() === 'published')).toBe(kept);
+  });
+
   it('reuses derived mutation inputs for another read of the same declaration', () => {
     using api = openTypeScript();
     using parsed = parseModule(

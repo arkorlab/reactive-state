@@ -220,6 +220,31 @@ describe('a constructor’s assigned fields', () => {
     ]);
   });
 
+  it('distinguishes fixed and exposed spreads before a possible default', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      `class Card {
+        label = 'initial';
+        constructor(...extras: string[]) {
+          ((_first = (this.label = 'skipped'), ..._rest: string[]) => {})
+            (...['provided'] as const, ...extras);
+          const exposed = ['provided'];
+          exposed.length = 0;
+          ((_first = (this.label = 'possible'), ..._rest: string[]) => {})(...exposed, ...extras);
+        }
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual([
+      "'initial'",
+      "'possible'",
+    ]);
+  });
+
   it.each([
     {
       statement: "this.label = (() => { this.label = 'draft'; return 'published'; })();",

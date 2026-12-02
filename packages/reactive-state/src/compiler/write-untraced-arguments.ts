@@ -34,8 +34,15 @@ import { bindingIdentifiers, readsBinding } from './scope.ts';
 import { assignArguments } from './write-assign-members.ts';
 import { branchArms } from './write-branch-arms.ts';
 import { type CallFrame, frameInto, framesKey } from './write-call-frames.ts';
-import { assignedTo, declaringOf, type Imported, type Variable } from './write-declarations.ts';
+import {
+  assignedTo,
+  declaringOf,
+  type Imported,
+  initializedBy,
+  type Variable,
+} from './write-declarations.ts';
 import { formalArguments } from './write-return-arguments.ts';
+import { givenValue } from './write-untraced-answers.ts';
 
 /**
  * What the arguments of a call whose callee has an untraced answer (`untracedAnswer`) may supply
@@ -115,8 +122,8 @@ interface IndexedWrite {
 }
 
 interface MutationIndex {
-  readonly aliases: ReadonlyMap<BindingName, readonly BindingName[]>;
-  readonly writes: ReadonlyMap<BindingName, readonly IndexedWrite[]>;
+  readonly aliases: ReadonlyMap<Node, readonly Node[]>;
+  readonly writes: ReadonlyMap<Node, readonly IndexedWrite[]>;
 }
 
 const PATTERN_NAMES = new WeakMap<BindingName, ReadonlyMap<string, Identifier>>();
@@ -170,30 +177,45 @@ function* runtimeReads(node: Node): Iterable<Identifier> {
 }
 
 /** Link every input binding to the name to which this expression can give its collection. */
-function indexSource(
-  source: Expression,
-  target: BindingName,
-  aliases: Map<BindingName, BindingName[]>,
-): void {
+function indexSource(source: Expression, aliases: Map<Node, Node[]>): void {
   const bindings = new Set(bindingReads(source));
   for (const binding of bindings) {
     const derived = aliases.get(binding);
-    if (derived === undefined) aliases.set(binding, [target]);
-    else derived.push(target);
+    if (derived === undefined) aliases.set(binding, [source]);
+    else derived.push(source);
   }
 }
 
-/** The pattern shares its initializer walk. Later assignments belong to individual bindings. */
-function indexAlias(
+const COLLECTION_SOURCES = new WeakMap<Identifier, readonly Expression[]>();
+
+/** A binding's selected initializer and assignments, keeping an unread source whole. */
+function collectionSources(
   declaration: VariableDeclaration,
-  aliases: Map<BindingName, BindingName[]>,
-): void {
-  const names = bindingIdentifiers(declaration.name);
-  if (!isIdentifier(declaration.name)) aliases.set(declaration.name, [...names]);
-  if (declaration.initializer !== undefined)
-    indexSource(declaration.initializer, declaration.name, aliases);
-  for (const name of names)
-    for (const given of assignedTo(declaration, name)) indexSource(given.value, name, aliases);
+  bound: Identifier,
+): readonly Expression[] {
+  let values = COLLECTION_SOURCES.get(bound);
+  if (values === undefined) {
+    const sources = [initializedBy(declaration, bound), assignedTo(declaration, bound)];
+    const found = new Set<Expression>();
+    for (const givens of sources)
+      for (const given of givens) found.add(givenValue(given) ?? given.value);
+    values = [...found];
+    COLLECTION_SOURCES.set(bound, values);
+  }
+  return values;
+}
+
+/** Each selected input links only its aliases. Scan a shared unread input once for the pattern. */
+function indexAlias(declaration: VariableDeclaration, aliases: Map<Node, Node[]>): void {
+  for (const name of bindingIdentifiers(declaration.name)) {
+    for (const source of collectionSources(declaration, name)) {
+      const targets = aliases.get(source);
+      if (targets === undefined) {
+        aliases.set(source, [name]);
+        indexSource(source, aliases);
+      } else targets.push(name);
+    }
+  }
 }
 
 /** A proven native array method retains only its possible insertion arguments. */
@@ -311,8 +333,8 @@ function memberWriteInputs(node: Node): CollectionWrite | undefined {
 function mutationIndex(scope: Node): MutationIndex {
   const known = MUTATION_INDEX.get(scope);
   if (known !== undefined) return known;
-  const aliases = new Map<BindingName, BindingName[]>();
-  const writes = new Map<BindingName, IndexedWrite[]>();
+  const aliases = new Map<Node, Node[]>();
+  const writes = new Map<Node, IndexedWrite[]>();
   const pending: Node[] = [scope];
   let order = 0;
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
@@ -336,7 +358,7 @@ function mutationIndex(scope: Node): MutationIndex {
 function indexWrite(
   direct: CollectionWrite,
   order: number,
-  writes: Map<BindingName, IndexedWrite[]>,
+  writes: Map<Node, IndexedWrite[]>,
 ): void {
   const entry = { order, values: direct.values };
   const bindings = new Set(bindingReads(direct.receiver));
@@ -351,15 +373,15 @@ function indexWrite(
 function mutatedCollectionInputs(
   variable: Variable,
   bound: Identifier,
-  traced: Map<Node, Set<BindingName>>,
+  traced: Map<Node, Set<Node>>,
 ): readonly Expression[] {
   const scope = isParameterDeclaration(variable) ? variable.parent : variable.getSourceFile();
-  const seen = traced.get(scope) ?? new Set<BindingName>();
+  const seen = traced.get(scope) ?? new Set<Node>();
   if (seen.has(bound)) return [];
   traced.set(scope, seen);
   const { aliases, writes } = mutationIndex(scope);
   const found = new Set<IndexedWrite>();
-  const pending: BindingName[] = [bound];
+  const pending: Node[] = [bound];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (seen.has(each)) continue;
     seen.add(each);
@@ -383,10 +405,7 @@ function chainedCollectionInputs(call: CallExpression): readonly Expression[] {
  * Native collection constructor and mutator inputs that `heldByValue` leaves wrapped; of a branching
  * value, `flag ? new Map(…) : new Map(…)`, those of each arm.
  */
-function collectionInputs(
-  value: Expression,
-  traced: Map<Node, Set<BindingName>>,
-): readonly Expression[] {
+function collectionInputs(value: Expression, traced: Map<Node, Set<Node>>): readonly Expression[] {
   const arms = branchArms(value);
   if (arms !== undefined) return arms;
   if (isNewExpression(value) && framedNativeConstructor(value.expression, COLLECTION_CONSTRUCTORS))
@@ -399,10 +418,8 @@ function collectionInputs(
   if (bound === undefined) return [];
   if (isParameterDeclaration(variable)) return mutatedCollectionInputs(variable, bound, traced);
   if (!isVariableDeclaration(variable)) return [];
-  const initial = variable.initializer === undefined ? [] : [variable.initializer];
   return [
-    ...initial,
-    ...assignedTo(variable, bound).map((each) => each.value),
+    ...collectionSources(variable, bound),
     ...mutatedCollectionInputs(variable, bound, traced),
   ];
 }
@@ -475,7 +492,7 @@ export function untracedArguments(
   const seenValues = new Set<string>();
   const seenFunctions = new Map<Node, Set<string>>();
   const seenImports = new Set<string>();
-  const mutations = new Map<string, Map<Node, Set<BindingName>>>();
+  const mutations = new Map<string, Map<Node, Set<Node>>>();
   const values: UntracedValue[] = [];
   const imports: UntracedImport[] = [];
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
@@ -487,7 +504,7 @@ export function untracedArguments(
     seenValues.add(key);
     values.push({ value: at, frames: item.frames });
     const frame = JSON.stringify(chain);
-    const traced = mutations.get(frame) ?? new Map<Node, Set<BindingName>>();
+    const traced = mutations.get(frame) ?? new Map<Node, Set<Node>>();
     mutations.set(frame, traced);
     pending.push(
       ...collectionInputs(at, traced).map((value) => ({ value, frames: item.frames })),

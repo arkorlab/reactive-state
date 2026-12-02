@@ -11,6 +11,7 @@ import { assert, describe, expect, it } from 'vitest';
 
 import { accessorClassRoots } from '../src/compiler/array-accessor-classes.ts';
 import { accessorHelperDefaults } from '../src/compiler/array-accessor-defaults.ts';
+import { accessorExecutions } from '../src/compiler/array-accessor-execution.ts';
 import {
   seenBoundUse,
   seenContainerUse,
@@ -71,6 +72,29 @@ describe('class definition and helper defaults', () => {
     assert(fn !== undefined && isFunctionDeclaration(fn) && isCallExpression(call));
 
     expect(accessorHelperDefaults(call, fn, false)).toStrictEqual([]);
+  });
+
+  it.each([
+    { call: 'new Box(...args)', runsDefault: true },
+    { call: 'Reflect.construct(Box, args)', runsDefault: true },
+    { call: 'new Box()', runsDefault: false },
+    { call: 'Reflect.construct(Box, [])', runsDefault: false },
+    { call: 'new Box({})', runsDefault: true },
+    { call: 'new Box({ value: "present" })', runsDefault: false },
+  ])('collects possible constructor defaults in $call', ({ call, runsDefault }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'construction.ts',
+      `class Box { constructor({ value = install() }: { value?: string }) {} }
+       declare const args: ConstructorParameters<typeof Box>;
+       ${call}; dispatch();`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+    const names = Array.from(reached.keys(), (invocation) => invocation.expression.getText());
+
+    expect(names.includes('install')).toBe(runsDefault);
   });
 });
 

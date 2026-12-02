@@ -193,10 +193,16 @@ export function assignmentsIn(scope: Node): ReadonlyMap<string, readonly Giving[
   return assignments;
 }
 
+const PLACES = new WeakMap<Node, ReadonlyMap<Node, string>>();
+
 /** The place `element` stands at among the elements of `array`, as text: `'1'` of `[a, element]`. */
 function placeOf(array: ArrayLiteralExpression | ArrayBindingPattern, element: Node): string {
-  const elements: readonly Node[] = array.elements;
-  return String(elements.indexOf(element));
+  let places = PLACES.get(array);
+  if (places === undefined) {
+    places = new Map(array.elements.map((each, index) => [each, String(index)]));
+    PLACES.set(array, places);
+  }
+  return places.get(element) ?? '-1';
 }
 
 /** A selected member of a fresh rest array does not keep its exact source position. */

@@ -492,8 +492,11 @@ function scopeOf(declaration: BindingDeclaration): Node {
 }
 
 /** The value and binding defaults a declaration gives one selected name, loop heads included. */
-export function initializedBy(declaration: Variable, name: string): readonly Given[] {
-  const target = bindingIdentifiers(declaration.name).find((each) => each.text === name);
+export function initializedBy(declaration: Variable, name: string | Identifier): readonly Given[] {
+  const target =
+    typeof name === 'string'
+      ? bindingIdentifiers(declaration.name).find((each) => each.text === name)
+      : name;
   if (target === undefined) {
     return [];
   }

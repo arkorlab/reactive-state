@@ -3,7 +3,11 @@ import { assert, describe, expect, it } from 'vitest';
 
 import { accessorExecutions } from '../src/compiler/array-accessor-execution.ts';
 import { memberEntries } from '../src/compiler/class-member-entries.ts';
-import { hasUnknownMethods, unknownMethod } from '../src/compiler/method-uncertainty.ts';
+import {
+  combinedUncertainty,
+  hasUnknownMethods,
+  unknownMethod,
+} from '../src/compiler/method-uncertainty.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 describe('evaluating member declarations', () => {
@@ -114,6 +118,65 @@ describe('evaluating member declarations', () => {
 
     expect(unknownMethod(methods, 'run')).toBe(unknown);
     expect(unknownMethod(methods, 'keep')).toBe(false);
+    expect(unknownMethod(methods, 'missing')).toBe(false);
     expect(Array.isArray(entry) ? entry.length : undefined).toBe(bodies);
+
+    const combined = new Map(methods);
+    combinedUncertainty(combined, [methods, new Map()]);
+
+    expect(unknownMethod(combined, 'run')).toBe(unknown);
+    expect(unknownMethod(combined, 'missing')).toBe(false);
+  });
+
+  it.each([
+    { entry: 'get run() { return makeRun(); }', wildcard: false },
+    { entry: '[name] = makeRun();', wildcard: true },
+  ])(
+    'widens unrelated names only when the entry key is unknown in $entry',
+    ({ entry, wildcard }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'unknown.ts',
+        [
+          'declare const name: string;',
+          'function makeRun() { return () => "published"; }',
+          `class Card { ${entry} }`,
+        ].join('\n'),
+      );
+      const card = parsed.sourceFile.statements.at(-1);
+      assert(card !== undefined && isClassDeclaration(card));
+      const methods = new Map<string, Node | readonly Node[]>();
+      memberEntries(card, methods, { statics: false, fields: wildcard });
+
+      expect(unknownMethod(methods, 'run')).toBe(true);
+      expect(unknownMethod(methods, 'missing')).toBe(wildcard);
+    },
+  );
+
+  it('clears named uncertainty after a definite field overwrites its inherited value', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'overwrite.ts',
+      [
+        'function makeRun() { return () => "published"; }',
+        'class Base { run = makeRun(); }',
+        'class Card extends Base { run = () => "draft"; }',
+      ].join('\n'),
+    );
+    const base = parsed.sourceFile.statements.at(-2);
+    const card = parsed.sourceFile.statements.at(-1);
+    assert(base !== undefined && isClassDeclaration(base));
+    assert(card !== undefined && isClassDeclaration(card));
+    const methods = new Map<string, Node | readonly Node[]>();
+    memberEntries(base, methods, { statics: false, fields: true });
+
+    expect(unknownMethod(methods, 'run')).toBe(true);
+
+    memberEntries(card, methods, { statics: false, fields: true });
+
+    expect(unknownMethod(methods, 'run')).toBe(false);
+    expect(hasUnknownMethods(methods)).toBe(false);
   });
 });

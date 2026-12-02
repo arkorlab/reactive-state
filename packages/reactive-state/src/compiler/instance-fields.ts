@@ -181,12 +181,11 @@ function ownChildren(node: Node, children: Node[]): void {
 function arrowDefaults(call: CallExpression, arrow: ArrowFunction, children: Node[]): void {
   if (arrow.parameters.every((parameter) => parameter.initializer === undefined)) return;
   const prefix = framedArgumentPrefix(call, call.arguments, arrow.parameters.length);
-  // An exposed spread may retain an original value at an unproved argument position.
-  const spread = prefix.unknown ? call.arguments.findIndex((each) => isSpreadElement(each)) : -1;
+  const knownLength = prefix.knownLength ?? prefix.values.length;
   for (const [index, parameter] of arrow.parameters.entries()) {
     const fallback = parameter.initializer;
     if (fallback === undefined) continue;
-    const argument = spread !== -1 && index >= spread ? undefined : prefix.values[index];
+    const argument = index < knownLength ? prefix.values[index] : undefined;
     if (argument === undefined || omitsAt([constantOrigin(argument) ?? argument], 0))
       children.push(fallback);
   }

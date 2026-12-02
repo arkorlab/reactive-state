@@ -36,6 +36,30 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'function make(seed) { class Box { item = seed; } return new Box(); } return make({}).item;',
+      expected: false,
+    },
+    {
+      body: 'function make(seed) { class Box { constructor() { this.item = seed; } } return new Box(); } return make({}).item;',
+      expected: false,
+    },
+    {
+      body: 'function make(seed) { class Leaf { item = seed; } class Box { child = new Leaf(); } return new Box(); } return make({}).child.item;',
+      expected: false,
+    },
+    {
+      body: 'function make(seed) { class Box { item = seed; } return new Box(); } return make(original).item;',
+      expected: true,
+    },
+    {
+      body: 'function make(seed) { class Box { item = seed; } return new Box(); } return flag ? make(original).item : make({}).item;',
+      expected: true,
+    },
+    {
+      body: 'function make() { class Box { item = original; } return new Box(); } return make().item;',
+      expected: true,
+    },
+    {
       body: 'class Box { item = original; } return new Box().item;',
       expected: true,
     },
@@ -204,6 +228,7 @@ describe('the effective object getter paired with a setter', () => {
     },
     { fields: '[key]: 0, set run(value) {}', unread: false },
     { fields: '...source, set run(value) {}', unread: false },
+    { fields: 'get [key]() {}, run: makeRun(), set run(value) {}', unread: false },
     { fields: 'set run(value) {}', unread: false },
   ])('reads setter uncertainty in $fields', ({ fields, unread }) => {
     using api = openTypeScript();
@@ -266,5 +291,67 @@ describe('object methods copied through constant aliases', () => {
     assert(result !== undefined && isObjectLiteralExpression(result));
 
     expect(unknownMethod(objectMethods(result), 'run')).toBe(opaque);
+  });
+});
+
+describe('callable alternatives of object entries', () => {
+  it.each([
+    {
+      fields: 'run: flag ? function () {} : makeRun()',
+      available: 1,
+      unread: true,
+    },
+    {
+      fields: 'run: flag ? function () {} : externalFactory()',
+      available: 1,
+      unread: true,
+    },
+    {
+      fields: 'run: flag ? function () {} : input',
+      available: 1,
+      unread: true,
+    },
+    {
+      fields: '...{ run: flag ? function () {} : makeRun() }, label() {}',
+      available: 1,
+      unread: true,
+    },
+    {
+      fields: '__proto__: { run: flag ? function () {} : makeRun() }, label() {}',
+      available: 1,
+      unread: true,
+    },
+    {
+      fields: '__proto__: { run: makeRun() }, run() {}',
+      available: 1,
+      unread: false,
+    },
+    {
+      fields: '...{ run: makeRun() }, run: flag ? function () {} : 0',
+      available: 1,
+      unread: false,
+    },
+    { fields: 'run: 0', available: 0, unread: false },
+    { fields: 'run', available: 0, unread: false },
+    { fields: 'get run() { return makeRun(); }', available: 0, unread: true },
+  ])('keeps named uncertainty for $fields', ({ fields, available, unread }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'method-source.ts',
+      `function makeRun() { return function () { this.changed = true; }; }
+      const run = 0;
+      const receiver = { ${fields} };`,
+    );
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(statement !== undefined && isVariableStatement(statement));
+    const object = statement.declarationList.declarations[0]?.initializer;
+    assert(object !== undefined && isObjectLiteralExpression(object));
+
+    const methods = objectMethods(object);
+
+    expect(methods.get('run')).toHaveLength(available);
+    expect(unknownMethod(methods, 'run')).toBe(unread);
+    expect(unknownMethod(methods, 'other')).toBe(false);
   });
 });

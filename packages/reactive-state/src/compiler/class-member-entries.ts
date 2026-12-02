@@ -30,7 +30,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
-import { hasUnknownMethods, knownMethodNames, uncertainMethods } from './method-uncertainty.ts';
+import { knownMethodNames, methodUncertaintyOf, uncertainMethods } from './method-uncertainty.ts';
 
 /**
  * The entries a class's own members give its prototype, its instances or itself, in runtime order,
@@ -49,8 +49,9 @@ type ClassMember =
 interface ClassEntries {
   readonly methods: Map<string, Node | readonly Node[]>;
   readonly known: Set<string>;
+  readonly unread: Set<string>;
   readonly getters: Set<string>;
-  opaque: boolean;
+  wildcard: boolean;
   unreadGetter: boolean;
 }
 
@@ -60,25 +61,27 @@ export function memberEntries(
   methods: Map<string, Node | readonly Node[]>,
   phase: { readonly statics: boolean; readonly fields: boolean },
 ): void {
+  const prior = methodUncertaintyOf(methods);
   const entries: ClassEntries = {
     methods,
     known: new Set(knownMethodNames(methods)),
+    unread: new Set(prior?.unread),
     getters: new Set(),
-    opaque: hasUnknownMethods(methods),
+    wildcard: prior?.known !== undefined,
     unreadGetter: false,
   };
   for (const member of declared.members) {
     if (!inPhase(member, phase)) continue;
     const key = keyOf(member.name);
     if (key === undefined) {
-      entries.opaque = true;
+      entries.wildcard = true;
       entries.unreadGetter ||= isGetAccessorDeclaration(member);
       entries.known.clear();
       continue;
     }
     memberEntry(member, key, entries);
   }
-  if (entries.opaque) uncertainMethods(methods, entries.known);
+  uncertainMethods(methods, entries.wildcard ? entries.known : undefined, entries.unread);
 }
 
 /** Whether `member` gives a runtime entry of the phase read: static or not, fields or not. */
@@ -111,7 +114,7 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
     entries.getters.add(key);
     entries.methods.set(key, []);
     entries.known.delete(key);
-    entries.opaque = true;
+    entries.unread.add(key);
     return;
   }
   entries.getters.delete(key);
@@ -121,10 +124,11 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
       : undefined;
   const opaque = fn?.opaque === true;
   if (opaque) {
-    entries.opaque = true;
     entries.known.delete(key);
+    entries.unread.add(key);
   } else {
     entries.known.add(key);
+    entries.unread.delete(key);
   }
   const value = fn?.value;
   if (value === undefined && !opaque) {

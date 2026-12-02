@@ -518,7 +518,11 @@ function boundedSelection(each: Selected, visited: number): Selection {
  * here answers, which this does not follow (`opaque`): what a call of it runs is then not all among
  * them. The complete mode also records an unresolved terminal value or caller-supplied formal.
  */
-function collectedSources(initial: Selected, mode: SourceMode): FunctionSources {
+function collectedSources(
+  initial: Selected,
+  mode: SourceMode,
+  nonCallable?: (value: Node) => boolean,
+): FunctionSources {
   const pending: Selected[] = [initial];
   const seen = new Map<Node, Set<string>>();
   const functions = new Set<Node>();
@@ -547,7 +551,9 @@ function collectedSources(initial: Selected, mode: SourceMode): FunctionSources 
     const fn = wholeCallable(at, keys);
     if (fn === undefined) {
       const next = valuesOf(at, selection, complete);
-      opaque ||= unresolvedSource(at, mode, next.length + given.length + imported.length);
+      opaque ||=
+        (keys.length > 0 || nonCallable?.(at) !== true) &&
+        unresolvedSource(at, mode, next.length + given.length + imported.length);
       pending.push(...next);
     } else {
       functions.add(fn);
@@ -559,14 +565,16 @@ function collectedSources(initial: Selected, mode: SourceMode): FunctionSources 
 
 /**
  * Source callables and imported callable identities, without reading a function's own data fields,
- * and whether the callee is `opaque` (`collectedSources`).
+ * and whether the callee is `opaque` (`collectedSources`). A reader of possible methods can
+ * recognize non-callable whole values as closed alternatives, including in complete mode.
  */
 export function functionSources(
   value: Node,
   selectionKeys: Keys = [],
   mode: 'possible' | 'complete' = 'possible',
+  nonCallable?: (value: Node) => boolean,
 ): FunctionSources {
-  return collectedSources({ value, keys: selectionKeys, allMembers: false }, mode);
+  return collectedSources({ value, keys: selectionKeys, allMembers: false }, mode, nonCallable);
 }
 
 /**

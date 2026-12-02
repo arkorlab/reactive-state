@@ -97,14 +97,26 @@ function readsOwnBinding(node: Node, fn: Node): boolean {
   return false;
 }
 
+const SELECTION_ROOTS = new WeakMap<Expression, Expression | null>();
+
+/** Multiple names in a pattern share the exposure proof for the same source expression. */
+function selectionRoot(value: Expression): Expression | null {
+  let root = SELECTION_ROOTS.get(value);
+  if (root === undefined) {
+    root = framedQuietSource(value) ?? null;
+    SELECTION_ROOTS.set(value, root);
+  }
+  return root;
+}
+
 /** A written selection reads only fixed members of literals and unexposed aliases. */
-function givenValue({ value, keys, rest }: Given): Expression | undefined {
+export function givenValue({ value, keys, rest }: Given): Expression | undefined {
   if (rest === true) return undefined;
   let selected = value;
   for (const key of keys) {
     if (key === undefined) return undefined;
-    const source = framedQuietSource(selected);
-    if (source === undefined) return undefined;
+    const source = selectionRoot(selected);
+    if (source === null) return undefined;
     const member = literalMember(source, key, undefined, 0);
     if (member === undefined || isUnreadRest(member)) return undefined;
     selected = member;

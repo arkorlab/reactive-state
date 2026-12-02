@@ -21,6 +21,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { accessorPossibleDefaults } from './array-accessor-defaults.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { functionNodes } from './cross-functions.ts';
 import { framedConstructionTargets } from './framed-constructors.ts';
@@ -127,7 +128,9 @@ function constructorRoots(
   source: SourceConstructor,
   given: readonly Expression[] | undefined,
 ): readonly Node[] {
-  const bindings = metadataArguments(source, given ?? [], new Map());
-  const defaults = metadataDefaults(source, bindings);
+  const defaults =
+    given === undefined
+      ? accessorPossibleDefaults(source)
+      : metadataDefaults(source, metadataArguments(source, given, new Map()));
   return source.body === undefined ? defaults : [...defaults, source.body];
 }
