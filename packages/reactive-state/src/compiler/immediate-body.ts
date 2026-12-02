@@ -16,6 +16,7 @@ import {
 
 import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
+import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
 
 interface Prefix {
   readonly roots: readonly Node[];
@@ -90,24 +91,30 @@ function expressionPrefix(root: Expression, possible: 'possible' | undefined): P
 function expressionPrefix(root: Expression, possible: 'possible' | undefined): Prefix | undefined {
   const roots: Expression[] = [];
   const pending = [root];
-  let suspends = false;
+  let awaited: Expression | undefined;
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const expression = unwrapped(next);
     if (isAwaitExpression(expression)) {
-      suspends = true;
+      awaited = expression.expression;
       pending.length = 0;
-      pending.push(expression.expression);
+      pending.push(awaited);
     } else if (
       isBinaryExpression(expression) &&
       expression.operatorToken.kind === SyntaxKind.CommaToken
     ) {
+      if (next === awaited) awaited = expression.right;
       pending.push(expression.right, expression.left);
     } else {
-      if (possible === undefined && hasAwait(expression)) return undefined;
+      // Await reads a possible then getter synchronously after the operand is evaluated.
+      if (
+        possible === undefined &&
+        (hasAwait(expression) || (next === awaited && !isPrimitiveNonObjectLeaf(expression)))
+      )
+        return undefined;
       roots.push(next);
     }
   }
-  return { roots, suspends };
+  return { roots, suspends: awaited !== undefined };
 }
 
 /** Await in another function's code does not suspend the callback being inspected. */
