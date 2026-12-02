@@ -15,6 +15,7 @@ import {
   isExpression,
   isForOfStatement,
   isIdentifier,
+  isNewExpression,
   isObjectLiteralExpression,
   isOmittedExpression,
   isPropertyAccessExpression,
@@ -31,7 +32,6 @@ import { fillMayWriteIndex } from './framed-array-fill-ranges.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { possibleKey } from './framed-mutator-keys.ts';
-import { framedWrittenSource } from './framed-native-evaluation.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { originsOf, sharesOrigin } from './native-proto-aliases.ts';
 import type { ExpressionSelection } from './native-proto-selections.ts';
@@ -321,9 +321,14 @@ function collectArrayMutatorWrites(
   if (!possibleKey(query.head, undefined)) return;
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return;
   const method = frameMemberName(callee);
-  if (method === undefined || !sharesOrigin(callee.expression, query.origins)) return;
+  if (method === undefined) return;
   const items = insertedArrayArguments(call, method);
-  if (items.length === 0 || !nativeArrayMethod(call, callee.expression, method)) return;
+  if (
+    items.length === 0 ||
+    !sharesArrayOrigin(callee.expression, query.origins) ||
+    arrayMethodMayBeOverridden(call, method)
+  )
+    return;
   const index = query.head === undefined ? undefined : Number(query.head);
   if (method === 'fill' && !fillMayWriteIndex(call.arguments, index)) return;
   for (const each of items) {
@@ -333,14 +338,18 @@ function collectArrayMutatorWrites(
   }
 }
 
-/** A whole literal-array source and an unchanged method establish native array semantics. */
-function nativeArrayMethod(call: CallExpression, receiver: Expression, method: string): boolean {
-  const source = framedWrittenSource(receiver);
-  return (
-    source !== undefined &&
-    isArrayLiteralExpression(source) &&
-    !arrayMethodMayBeOverridden(call, method)
-  );
+/** An array allocation may be shared through a local binding or a helper parameter. */
+function sharesArrayOrigin(receiver: Expression, target: ReadonlySet<Node>): boolean {
+  for (const origin of originsOf(receiver)) {
+    if (target.has(origin) && isArrayOrigin(origin)) return true;
+  }
+  return false;
+}
+
+function isArrayOrigin(origin: Node): boolean {
+  if (isArrayLiteralExpression(origin)) return true;
+  if (!isCallExpression(origin) && !isNewExpression(origin)) return false;
+  return nativeCallableSource(unwrapped(origin.expression)).path?.join('.') === 'Array';
 }
 
 function insertedArrayArguments(call: CallExpression, method: string): readonly Expression[] {

@@ -60,11 +60,36 @@ describe('source origins written into a member', () => {
       ),
     ).toStrictEqual(values);
   });
+
+  it.each([
+    { source: 'let holder: string[] = []; holder.push(next);', written: 'next' },
+    { source: 'const holder = new Array<string>(); holder.push(next);', written: 'next' },
+    {
+      source:
+        'const holder: string[] = []; function add(list: string[], value: string) { list.push(value); } add(holder, next);',
+      written: 'value',
+    },
+  ])('follows a written element through $source', ({ source, written }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'array.ts', `${source} holder;`);
+
+    expect(
+      memberWriteSelections(lastValue(parsed.sourceFile), ['0']).map(({ value }) =>
+        value.getText(),
+      ),
+    ).toStrictEqual([written]);
+  });
 });
 
 describe('a source-known own-property reader', () => {
   it.each([
     { source: `const bag = JSON.parse('{"name":"sample"}');`, overrides: false },
+    {
+      source: `const text = \`{"name":"sample"}\`; const bag = JSON.parse(text);`,
+      overrides: false,
+    },
+    { source: `const bag = JSON.parse('{"hasOwnProperty":"sample"}');`, overrides: true },
+    { source: 'const bag = JSON.parse(readText());', overrides: true },
     {
       source: `const bag = JSON.parse('{"name":"sample"}', (_key, value) => value);`,
       overrides: true,

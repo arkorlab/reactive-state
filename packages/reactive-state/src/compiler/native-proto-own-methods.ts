@@ -160,8 +160,7 @@ function constructionOverridesHasOwn(value: NewExpression, pending: Expression[]
 
 function callOverridesHasOwn(value: CallExpression, pending: Expression[]): boolean {
   const path = nativeCallableSource(unwrapped(value.expression)).path?.join('.');
-  if (path === 'JSON.parse')
-    return value.arguments.length > 1 || value.arguments.some((each) => isSpreadElement(each));
+  if (path === 'JSON.parse') return parsedOverridesHasOwn(value);
   if (path === 'Array') return false;
   if (path === 'Object') return objectCallOverridesHasOwn(value, pending);
   if (path === 'Object.create') return objectCreateOverridesHasOwn(value, pending);
@@ -170,6 +169,21 @@ function callOverridesHasOwn(value: CallExpression, pending: Expression[]): bool
   if (returned === undefined || returned.length === 0) return true;
   pending.push(...returned);
   return false;
+}
+
+/** A known JSON container keeps the inherited method unless the parsed keys shadow it. */
+function parsedOverridesHasOwn(value: CallExpression): boolean {
+  const [input] = value.arguments;
+  if (input === undefined || value.arguments.length !== 1 || isSpreadElement(input)) return true;
+  const text = framedWrittenSource(input);
+  if (text === undefined || (!isStringLiteral(text) && !isNoSubstitutionTemplateLiteral(text)))
+    return true;
+  try {
+    const parsed: unknown = JSON.parse(text.text);
+    return typeof parsed !== 'object' || parsed === null || Object.hasOwn(parsed, 'hasOwnProperty');
+  } catch {
+    return true;
+  }
 }
 
 function objectCallOverridesHasOwn(value: CallExpression, pending: Expression[]): boolean {
