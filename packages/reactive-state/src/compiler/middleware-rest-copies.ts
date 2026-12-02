@@ -48,6 +48,35 @@ export function restSourceKey(rest: BindingElement, key: string): string | undef
   return excluded ? undefined : key;
 }
 
+/** A rest selection translates each enclosing array tail before reading the original literal. */
+export function restSourceSelection(
+  rest: BindingElement,
+  selected: readonly string[],
+): { readonly keys: readonly string[]; readonly arrayStart: number } | undefined {
+  const keys = [...selected];
+  let arrayStart = 0;
+  let element = rest;
+  for (;;) {
+    const pattern = element.parent;
+    if (element.dotDotDotToken === undefined) {
+      const key = isArrayBindingPattern(pattern)
+        ? String(pattern.elements.indexOf(element))
+        : takenKey(element);
+      if (key === undefined) return undefined;
+      keys.unshift(key);
+    } else if (keys[0] !== undefined) {
+      const key = restSourceKey(element, keys[0]);
+      if (key === undefined) return undefined;
+      keys[0] = key;
+    } else if (isArrayBindingPattern(pattern)) {
+      arrayStart += pattern.elements.indexOf(element);
+    }
+    const owner = pattern.parent;
+    if (!isBindingElement(owner)) return { keys, arrayStart };
+    element = owner;
+  }
+}
+
 /**
  * Whether a write into what the code selects as `value` reaches what `rest` copies of `collection`:
  * a value within one of its members, but none the pattern takes beside the rest.
@@ -77,7 +106,8 @@ function takenBeside(
     const elements: readonly Node[] = collection.elements;
     const index = elements.indexOf(member);
     const shifted = elements.slice(0, index).some((each) => isSpreadElement(each));
-    return isArrayBindingPattern(pattern) && !shifted && index < pattern.elements.indexOf(rest);
+    const start = restSourceSelection(rest, [])?.arrayStart;
+    return start !== undefined && !shifted && index < start;
   }
   const key =
     isPropertyAssignment(member) || isShorthandPropertyAssignment(member)

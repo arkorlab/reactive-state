@@ -40,7 +40,7 @@ import { writesOf } from './local-writes.ts';
 import { middlewareArrayComparison } from './middleware-array-elements.ts';
 import { middlewareCopiedCollections } from './middleware-enumerations.ts';
 import { middlewareLiteralCollection } from './middleware-literal-containers.ts';
-import { copiedBelow, restElementOf } from './middleware-rest-copies.ts';
+import { copiedBelow, restElementOf, restSourceSelection } from './middleware-rest-copies.ts';
 import {
   middlewareCollectionArgument,
   middlewareHeldArgument,
@@ -50,6 +50,7 @@ import {
   copiedBinding,
   literalSelection,
   selectedValue,
+  unchangedRestSelection,
   unreadReaches,
 } from './middleware-selections.ts';
 import { callbackMutation, serializationMutation } from './middleware-serialization-writes.ts';
@@ -237,8 +238,13 @@ function bindingValues(
   if (initializer === undefined) return [];
   if (isIdentifier(declaration.name)) return [initializer];
   const apart = takenApart(declaration.name, name.text);
+  const rest = restElementOf(name);
+  const location = rest === undefined ? undefined : restSourceSelection(rest, []);
   const values: Expression[] = [];
-  for (const given of [{ value: initializer, keys: apart.keys }, ...apart.defaults]) {
+  for (const given of [
+    { value: initializer, keys: location?.keys ?? apart.keys },
+    ...apart.defaults,
+  ]) {
     const selected = selectedValue(given.value, knownKeys(given.keys));
     if (selected !== undefined) values.push(selected);
     else if (whole) values.push(given.value);
@@ -556,7 +562,8 @@ function primitiveSnapshot(expression: Expression): boolean {
     return false;
   const { value } = selected;
   return (
-    PRIMITIVES.has(value.kind) ||
-    (isIdentifier(value) && value.text === 'undefined' && declarationOf(value) === undefined)
+    (PRIMITIVES.has(value.kind) ||
+      (isIdentifier(value) && value.text === 'undefined' && declarationOf(value) === undefined)) &&
+    unchangedRestSelection(expression, selected.references)
   );
 }

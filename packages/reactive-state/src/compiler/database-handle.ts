@@ -37,6 +37,7 @@ import { literalName, unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
 import { bindingIdentifiers, freeReads } from './scope.ts';
 import { isConstant } from './statements.ts';
+import { memberName } from './write-member-names.ts';
 
 /**
  * The application's database, as a route's judgement reads the code that writes through it: a
@@ -288,7 +289,7 @@ function destructuredTable(element: BindingElement): string | undefined {
     !isIdentifier(name)
   )
     return undefined;
-  return propertyName === undefined || isIdentifier(propertyName) || isStringLiteral(propertyName)
+  return propertyName === undefined || memberName(propertyName) !== undefined
     ? name.text
     : undefined;
 }

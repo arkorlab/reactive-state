@@ -177,7 +177,10 @@ function stringRecord(value: Expression): boolean {
   const builtin = isIdentifier(name)
     ? name.text === 'Record' && localTypeBinding(name) === undefined
     : qualifiedBuiltinName(name) === 'Record';
-  return builtin && type.typeArguments?.[1]?.kind === SyntaxKind.StringKeyword;
+  const [keys, values] = type.typeArguments ?? [];
+  return (
+    builtin && keys?.kind === SyntaxKind.StringKeyword && values?.kind === SyntaxKind.StringKeyword
+  );
 }
 
 /** Whether a spread's source is a native form, or a name that holds one, which `formWords` reads. */

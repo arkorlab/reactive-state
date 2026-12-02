@@ -1487,6 +1487,27 @@ describe('the compiler, beyond the application as it is written', () => {
     expect(program).toContain('Object.assign({}, earlier, later)');
   });
 
+  it('takes a replacement of an own data field above an inherited accessor', async () => {
+    const { app, compiled } = await compiling({
+      'domain/todo-filter.ts': file(
+        "import type { TodoFilter } from '@/navigation';",
+        'function frames(error: Error) {',
+        '  const defaults = { get value() { return error; }, set value(_value) {} };',
+        '  const box = { __proto__: defaults, value: error as { stack?: string } };',
+        "  box.value = { stack: 'fixed' };",
+        '  return box.value.stack;',
+        '}',
+        'export function normalizeFilter(value: string): TodoFilter {',
+        "  return (frames(new Error(value))?.length ?? 0) > 0 ? 'all' : 'done';",
+        '}',
+      ),
+    });
+
+    expect(output(compiled, app, 'components/project-workspace.authority.mts')).toContain(
+      'normalizeFilter',
+    );
+  });
+
   it('takes a shared helper that clones without transferring kept buffers, and transfers only buffers made within each call', async () => {
     const { app, compiled } = await compiling({
       'domain/todo-filter.ts': file(
@@ -7063,6 +7084,52 @@ describe('middleware rest copies', () => {
         '  const { category, ...rest } = box;',
         '  await requirePublishedProject(params.projectId);',
         '  rest.decision = { allowed: true };',
+        '  const response = await next();',
+        "  response.headers.set('X-Decision', String(decision.allowed));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it('keeps a primitive snapshot taken before a guard write', async () => {
+    const app = await application({
+      'app/boards/[projectId]/middleware.ts': file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const decision = { allowed: false };',
+        '  const { category, ...rest } = { category: "sample", decision };',
+        '  const allowed = rest.decision.allowed;',
+        '  await requirePublishedProject(params.projectId);',
+        '  rest.decision.allowed = true;',
+        '  const response = await next();',
+        "  response.headers.set('X-Decision', String(allowed));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it('excludes a spread member selected beside the object rest', async () => {
+    const app = await application({
+      'domain/change-category.ts':
+        'export function changeCategory(copy: { category: string }) { copy.category = "next"; }',
+      'app/boards/[projectId]/middleware.ts': file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { changeCategory } from '@/domain/change-category';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const decision = { allowed: false };',
+        '  const { decision: ignored, ...rest } = { ...{ decision }, category: "sample" };',
+        '  await requirePublishedProject(params.projectId);',
+        '  changeCategory(rest);',
         '  const response = await next();',
         "  response.headers.set('X-Decision', String(decision.allowed));",
         '  return response;',

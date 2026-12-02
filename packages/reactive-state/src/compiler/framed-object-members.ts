@@ -30,6 +30,7 @@ import { framedEntriesCall, framedEntryValues } from './framed-entry-values.ts';
 import { framedMemberAdmitted } from './framed-error-admission.ts';
 import { framedFactoryReturns } from './framed-factory-returns.ts';
 import { framedArgumentPrefix, framedKeyNames, framedPossibleArguments } from './framed-keys.ts';
+import { isPrimitiveNonObjectLeaf } from './written-object-assign-writes.ts';
 
 /** Source-written literal property selections retain their possible Error values. */
 export function framedObjectMember(
@@ -207,13 +208,16 @@ export function framedAssignedMembers(
   return [...values, ...inherited];
 }
 
-/** A copied own entry or an unreadable source may put a different prototype on the target. */
-export function framedCopiesMaySetPrototype(sources: readonly Expression[]): boolean {
-  return sources.some((source) => {
+/** The possible prototypes installed by enumerable own entries from the sources of Object.assign. */
+export function framedCopiedPrototypes(
+  sources: readonly Expression[],
+): readonly AssignedFrameSource[] {
+  return sources.flatMap((source) => {
     const object = unwrapped(source);
-    if (!isObjectLiteralExpression(object)) return true;
-    return ownEntries(object, '__proto__').values.some(
-      ({ value, keys }) => keys.length > 0 || unwrapped(value).kind !== SyntaxKind.NullKeyword,
+    if (isPrimitiveNonObjectLeaf(object)) return [];
+    if (!isObjectLiteralExpression(object)) return [{ value: object, keys: ['__proto__'] }];
+    return ownEntries(object, '__proto__').values.filter(
+      ({ value, keys }) => keys.length > 0 || !isPrimitiveNonObjectLeaf(unwrapped(value)),
     );
   });
 }

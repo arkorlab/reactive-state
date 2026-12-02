@@ -478,6 +478,26 @@ const REFUSED: readonly Refused[] = [
   },
 
   {
+    what: 'rest member snapshot after a guard write',
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst {category,...rest}={category:'sample',decision};\nconst selected=(rest.decision.allowed=params.projectId.length>0);\nconst allowed=rest.decision.allowed;\nawait requirePublishedProject(selected ? params.projectId : '');\nconst response=await next();\nresponse.headers.set('X-Decision',String(allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
+    what: 'nested array rest tracks its original element',
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst skipped={allowed:false};\nconst decision={allowed:false};\nconst [first,...[...rest]]=[skipped,decision];\nawait requirePublishedProject(params.projectId);\nrest[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const decision',
+    reason: 'A collection (`decision`) read by both the guard and the host is mutated',
+  },
+
+  {
     what: 'literal container replacement shared mutation',
     file: 'app/boards/[projectId]/middleware.ts',
     from: 'LITERAL_CONTAINER_MIDDLEWARE',
@@ -570,6 +590,19 @@ const REFUSED: readonly Refused[] = [
     beside: {
       'domain/todo-filter.ts':
         "import type { TodoFilter } from '@/navigation';\nfunction address(error: Error): string {\n  const args: [string] = ['https://example.test/'];\n  let result = '';\n  let count = 0;\n  do {\n    result = (Reflect.construct(URL, args) as URL).href;\n  } while ((args[0] = error as never, count++ < 1));\n  return result;\n}\nexport function normalizeFilter(value: string): TodoFilter { return address(new Error('sample')).length === 0 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }\n",
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'writes an error it did not make as text',
+    to: 'const renderedFilter = effectiveFilter;',
+  },
+
+  {
+    what: 'finite record spread includes extra parameter fields',
+    beside: {
+      'domain/todo-filter.ts':
+        "import type { TodoFilter } from '@/navigation';\nfunction query(input: Record<'page', string>): string { return new URLSearchParams({ ...input }).toString(); }\nexport function normalizeFilter(value: string): TodoFilter {\n  const params = { page: '1', note: new Error('sample') };\n  return query(params).length === 0 ? 'all' : value === 'active' || value === 'done' ? value : 'all';\n}\n",
     },
     file: 'components/project-workspace.reactive.tsx',
     from: 'const renderedFilter = effectiveFilter;',

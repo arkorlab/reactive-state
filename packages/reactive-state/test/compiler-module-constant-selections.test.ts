@@ -22,19 +22,23 @@ describe('top-level constant selections', () => {
     using tables = parseModule(
       api,
       'tables.ts',
-      'const { todos: rows, ...others } = db; export const list = rows; export { others };',
+      "const { todos: rows, ['tasks']: items, [`notes`]: notes, [key]: unknown, ...others } = db; export const list = rows; export { others };",
     );
     using app = parseModule(
       api,
       'app.ts',
-      "import { list, others } from './tables'; const tasks = list; let variable = tasks;",
+      "import { list, others } from './tables'; export const tasks = list; let variable = tasks;",
     );
+    using third = parseModule(api, 'view.ts', "import { tasks } from './app';");
     const reading = {
       handlesOf: () => new Set(['db']),
-      moduleOf: () => tables.sourceFile,
+      moduleOf: (specifier: string) => (specifier === './app' ? app.sourceFile : tables.sourceFile),
     };
 
-    expect(tableNames(tables.sourceFile, reading)).toStrictEqual(new Set(['list', 'rows']));
+    expect(tableNames(tables.sourceFile, reading)).toStrictEqual(
+      new Set(['list', 'rows', 'items', 'notes']),
+    );
     expect(tableNames(app.sourceFile, reading)).toStrictEqual(new Set(['list', 'tasks']));
+    expect(tableNames(third.sourceFile, reading)).toStrictEqual(new Set());
   });
 });

@@ -68,7 +68,41 @@ describe('literal binding getters', () => {
       source: 'const [{ label }] = [{ get label() { return "sample"; } }];',
       what: 'an object binding in an array',
     },
-  ])('includes the selected getter in $what', ({ source }) => {
+    {
+      source: 'const { item: { label } = { get label() { return "default"; } } } = {};',
+      what: 'a default of a missing nested binding',
+    },
+    {
+      source:
+        'const { item: { label } = { get label() { return "default"; } } } = { item: { label: "written" } };',
+      what: 'an unused default of a present nested binding',
+      expected: [],
+    },
+    {
+      source:
+        'const { __proto__: { label } } = { __proto__: { get label() { return "sample"; } } };',
+      what: 'the written prototype selected by a nested binding',
+    },
+    {
+      source:
+        'const { __proto__: { label } } = { ["__proto__"]: { label: "own" }, __proto__: { get label() { return "sample"; } } };',
+      what: 'an own data field hiding the written prototype',
+      expected: [],
+    },
+    {
+      source: 'const [{ label }] = [...[], { get label() { return "sample"; } }];',
+      what: 'a nested binding after an empty spread',
+    },
+    {
+      source: 'const [{ label }] = [...maybeEmpty, { get label() { return "sample"; } }];',
+      what: 'a nested binding after an unknown spread',
+    },
+    {
+      source: 'const [{ label }] = [...[{}], { get label() { return "sample"; } }];',
+      what: 'an unselected element after a known nonempty spread',
+      expected: [],
+    },
+  ])('reads the selected getters of $what', ({ source, expected = ['label'] }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'labels.ts', source);
     const statement = parsed.sourceFile.statements[0];
@@ -80,6 +114,6 @@ describe('literal binding getters', () => {
 
     expect(
       possibleBindingGetters(binding, undefined).map((getter) => getter.name.getText()),
-    ).toStrictEqual(['label']);
+    ).toStrictEqual(expected);
   });
 });

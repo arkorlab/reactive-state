@@ -35,11 +35,11 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { isPrototypeEntry } from './exported-prototypes.ts';
+import { isPrototypeEntry, prototypeInitializer } from './exported-prototypes.ts';
 import { literalKey } from './exported-values.ts';
 import type { Resolve } from './numbers.ts';
 import { possibleLiteralGetter } from './possible-getter-sources.ts';
-import { writtenOf } from './throw-shapes.ts';
+import { primitiveOf, writtenOf } from './throw-shapes.ts';
 import { interveningEvaluation } from './written-evaluation.ts';
 
 /** The source getter a read invokes, where a literal object's last own descriptor proves it. */
@@ -97,17 +97,18 @@ export function possibleBindingGetters(
   const getters = new Set<GetAccessorDeclaration>();
   const pending: BindingRead[] = [{ pattern: node.name, source: node.initializer }];
   const reading = { before, getters, resolve };
+  const visited = new Map<BindingPattern, Set<Expression>>();
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const { pattern } = next;
     const source = writtenOf(next.source, resolve);
-    const firstSpread = isArrayLiteralExpression(source)
-      ? source.elements.findIndex((element) => isSpreadElement(element))
-      : -1;
+    const visitedSources = visited.get(pattern) ?? new Set<Expression>();
+    if (visitedSources.has(source)) continue;
+    visited.set(pattern, visitedSources.add(source));
+    const array = isObjectBindingPattern(pattern) ? undefined : arrayBindingElements(source);
+    const selected = { pattern, source, array };
     for (const [index, element] of bindingReadElements(pattern, before).entries()) {
       if (!isBindingElement(element)) continue;
-      const arrayIndex = firstSpread < 0 || index < firstSpread ? index : undefined;
-      const nested = nestedBinding(element, { pattern, source }, arrayIndex, reading);
-      if (nested !== undefined) pending.push(nested);
+      pending.push(...nestedBindings(element, selected, index, reading));
     }
   }
   return [...getters];
@@ -119,32 +120,60 @@ interface BindingRead {
 }
 
 /** Records this element's getter and continues into any nested literal binding. */
-function nestedBinding(
+function nestedBindings(
   element: BindingElement,
-  { pattern, source }: BindingRead,
-  arrayIndex: number | undefined,
+  { pattern, source, array }: BindingRead & { readonly array: ArrayBindingElements | undefined },
+  index: number,
   reading: {
     readonly before: number;
     readonly getters: Set<GetAccessorDeclaration>;
     readonly resolve: Resolve | undefined;
   },
-): BindingRead | undefined {
+): readonly BindingRead[] {
   const { before, getters, resolve } = reading;
-  if (element.name === undefined) return undefined;
+  if (element.name === undefined) return [];
   if (element.dotDotDotToken !== undefined) {
     if (isObjectBindingPattern(pattern) && isObjectLiteralExpression(source)) {
       for (const getter of copiedGetters(source, resolve)) getters.add(getter);
     }
-    return undefined;
+    return [];
   }
   const name = element.propertyName ?? (isIdentifier(element.name) ? element.name : undefined);
   const key = name === undefined ? undefined : ownKey(name, resolve);
-  const value = isObjectBindingPattern(pattern)
-    ? objectBindingValue(source, key, resolve, getters)
-    : arrayBindingValue(source, arrayIndex);
-  return value === undefined || isIdentifier(element.name) || inside(element.initializer, before)
-    ? undefined
-    : { pattern: element.name, source: value };
+  const object = isObjectBindingPattern(pattern);
+  const field = object ? objectBindingValue(source, key, resolve, getters) : undefined;
+  if (isIdentifier(element.name) || inside(element.initializer, before)) return [];
+  const values = object ? [field] : arrayBindingValues(array, index);
+  return withBindingDefault(values, element.initializer, element.name, resolve);
+}
+
+/** A nested pattern can read its default only after a value that may be undefined. */
+function withBindingDefault(
+  values: readonly (Expression | undefined)[],
+  fallback: Expression | undefined,
+  pattern: BindingPattern,
+  resolve: Resolve | undefined,
+): readonly BindingRead[] {
+  const reads = values.flatMap((source) =>
+    source === undefined || isOmittedExpression(source) ? [] : [{ pattern, source }],
+  );
+  if (fallback !== undefined && values.some((value) => possiblyUndefined(value, resolve))) {
+    reads.push({ pattern, source: fallback });
+  }
+  return reads;
+}
+
+function possiblyUndefined(value: Expression | undefined, resolve: Resolve | undefined): boolean {
+  if (value === undefined || isOmittedExpression(value)) return true;
+  const selected = writtenOf(value, resolve);
+  if (
+    isObjectLiteralExpression(selected) ||
+    isArrayLiteralExpression(selected) ||
+    selected.kind === SyntaxKind.NullKeyword
+  )
+    return false;
+  const primitive = primitiveOf(selected, resolve);
+  return primitive === undefined || primitive === 'nothing';
 }
 
 /** A property Get can invoke a getter; its written data value can supply a nested pattern. */
@@ -165,7 +194,12 @@ function objectBindingValue(
     if (name !== key) continue;
     return literalDataValue(property);
   }
-  return undefined;
+  const prototype = key === '__proto__' ? prototypeInitializer(source) : undefined;
+  if (prototype === undefined) return undefined;
+  const selected = writtenOf(prototype, resolve);
+  return isObjectLiteralExpression(selected) || isArrayLiteralExpression(selected)
+    ? selected
+    : undefined;
 }
 
 /** A data property or shorthand can be the source of a nested pattern. */
@@ -176,11 +210,38 @@ function literalDataValue(property: ObjectLiteralElementLike): Expression | unde
     : undefined;
 }
 
-/** A literal array retains indices until a spread can move its later elements. */
-function arrayBindingValue(source: Expression, index: number | undefined): Expression | undefined {
-  if (index === undefined || !isArrayLiteralExpression(source)) return undefined;
-  const selected = source.elements[index];
-  return selected === undefined || isOmittedExpression(selected) ? undefined : selected;
+interface ArrayBindingElements {
+  readonly elements: readonly Expression[];
+  readonly spreadAt: number | undefined;
+}
+
+/** Expand inline spreads and keep where a spread of unknown length can first shift later items. */
+function arrayBindingElements(source: Expression): ArrayBindingElements | undefined {
+  if (!isArrayLiteralExpression(source)) return undefined;
+  const pending = source.elements.toReversed();
+  const elements: Expression[] = [];
+  let spreadAt: number | undefined;
+  for (let element = pending.pop(); element !== undefined; element = pending.pop()) {
+    if (isSpreadElement(element)) {
+      const spread = writtenOf(element.expression, undefined);
+      if (isArrayLiteralExpression(spread)) pending.push(...spread.elements.toReversed());
+      else spreadAt ??= elements.length;
+    } else {
+      elements.push(element);
+    }
+  }
+  return { elements, spreadAt };
+}
+
+/** An unknown spread may be empty, moving no item past its earliest possible position. */
+function arrayBindingValues(
+  array: ArrayBindingElements | undefined,
+  index: number,
+): readonly (Expression | undefined)[] {
+  const spreadAt = array?.spreadAt;
+  return array === undefined || spreadAt === undefined || index < spreadAt
+    ? [array?.elements[index]]
+    : [undefined, ...array.elements.slice(spreadAt, index + 1)];
 }
 
 /** A written rest copy can invoke the original own getters it copies. */

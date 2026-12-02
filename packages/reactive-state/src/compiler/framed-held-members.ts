@@ -40,7 +40,7 @@ import {
   type MemberWrite,
 } from './framed-member-writes.ts';
 import {
-  framedCopiesMaySetPrototype,
+  framedCopiedPrototypes,
   framedLiteralPrototypes,
   framedObjectSources,
 } from './framed-object-members.ts';
@@ -292,7 +292,8 @@ function deletedPrototypes(
   for (const depth of path.keys()) {
     if (deletes.every((each) => !removesAt(each, path, depth))) continue;
     const prototypes = prototypesAt(initializer, path.slice(0, depth));
-    for (const prototype of prototypes) held.push({ value: prototype, keys: path.slice(depth) });
+    for (const prototype of prototypes)
+      held.push({ value: prototype.value, keys: [...prototype.keys, ...path.slice(depth)] });
   }
   return held;
 }
@@ -306,7 +307,7 @@ function removesAt(change: MemberDelete, path: readonly string[], depth: number)
 }
 
 /** The prototypes of the objects a written initializer holds at a path. */
-function prototypesAt(initializer: Expression, keys: readonly string[]): readonly Expression[] {
+function prototypesAt(initializer: Expression, keys: readonly string[]): readonly Held[] {
   const objects =
     keys.length === 0
       ? [initializer]
@@ -315,13 +316,19 @@ function prototypesAt(initializer: Expression, keys: readonly string[]): readonl
           .map((each) => each.value);
   return objects.flatMap((each) => {
     const object = unwrapped(each);
-    if (isObjectLiteralExpression(object)) return framedLiteralPrototypes(object);
+    const assigned = assignedLiteral(object);
+    const literal = assigned?.target ?? object;
+    if (isObjectLiteralExpression(literal))
+      return [
+        ...framedLiteralPrototypes(literal).map((value) => ({ value, keys: [] })),
+        ...framedCopiedPrototypes(assigned?.sources ?? []),
+      ];
     if (!isCallExpression(object) || globalPathOf(object.expression)?.join('.') !== 'Object.create')
       return [];
     const prototype = object.arguments[0];
     return prototype === undefined || unwrapped(prototype).kind === SyntaxKind.NullKeyword
       ? []
-      : [prototype];
+      : [{ value: prototype, keys: [] }];
   });
 }
 
@@ -449,15 +456,21 @@ function replacesAssigned(
     keys.length === 1 &&
     key !== undefined &&
     key !== '__proto__' &&
-    (defined || (!accessorMayTake(target, key) && !framedCopiesMaySetPrototype(sources)))
+    (defined || !accessorMayTake(target, key, sources))
   );
 }
 
-/** A prototype supplied by the literal may also receive the assignment. */
-function accessorMayTake(value: Expression, key: string): boolean {
+/** A prototype can intercept the assignment only where the target has no own data field. */
+function accessorMayTake(value: Expression, key: string, sources?: readonly Expression[]): boolean {
+  if (framedAccessorTakes(value, key)) return true;
+  if (!isObjectLiteralExpression(value)) return false;
+  const own = value.properties.some(
+    (property) => !isSpreadAssignment(property) && writtenArrayKey(property.name) === key,
+  );
+  if (own) return false;
   return (
-    (isObjectLiteralExpression(value) && framedLiteralPrototypes(value).length > 0) ||
-    framedAccessorTakes(value, key)
+    framedLiteralPrototypes(value).length > 0 ||
+    (sources !== undefined && framedCopiedPrototypes(sources).length > 0)
   );
 }
 
