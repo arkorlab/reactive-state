@@ -23,7 +23,7 @@ const KEPT_MUTATED_SPREAD_CASES = [
       'const args: object[] = [{}]; args[0] = store; Object.assign(...args, { next: () => ++count });',
     kept: true,
     primaryRoot: 'args',
-    argumentRoots: [],
+    argumentRoots: ['store'],
   },
   {
     id: 'pushed-empty-const-spread-object-assign',
@@ -39,7 +39,7 @@ const KEPT_MUTATED_SPREAD_CASES = [
       "const args: unknown[] = [{}, 'next', () => ++count]; args[0] = store; Reflect.set(...args);",
     kept: true,
     primaryRoot: 'args',
-    argumentRoots: ['args'],
+    argumentRoots: ['args', 'store'],
   },
   {
     id: 'slot-mutated-const-spread-reflect-set-receiver',
@@ -63,7 +63,7 @@ const KEPT_MUTATED_SPREAD_CASES = [
       'const inner: object[] = [{}]; inner[0] = store; const args = [...inner] as const; Object.assign(...args, { next: () => ++count });',
     kept: true,
     primaryRoot: 'inner',
-    argumentRoots: [],
+    argumentRoots: ['args', 'store'],
   },
   {
     id: 'aliased-const-mutated-through-alias-spread',
@@ -95,7 +95,7 @@ const KEPT_MUTATED_SPREAD_CASES = [
       'const localTarget: Record<string, () => number> = {}; const args: object[] = [{}]; args[0] = localTarget; Object.assign(...args, { next: () => ++count });',
     kept: false,
     primaryRoot: 'args',
-    argumentRoots: [],
+    argumentRoots: ['localTarget'],
   },
   {
     id: 'unchanged-const-tuple-spread-object-assign-pin',
@@ -110,7 +110,7 @@ const KEPT_MUTATED_SPREAD_CASES = [
       "const head = [store, 'next'] as const; const args = [...head, () => ++count] as const; Reflect.set(...args);",
     kept: true,
     primaryRoot: 'store',
-    argumentRoots: [],
+    argumentRoots: ['args'],
   },
   {
     id: 'inline-tuple-spread-reflect-set-receiver-pin',

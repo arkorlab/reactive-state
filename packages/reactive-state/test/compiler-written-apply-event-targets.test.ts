@@ -15,7 +15,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { argumentChanges } from '../src/compiler/argument-effects.ts';
 import { unwrapped } from '../src/compiler/bounded.ts';
 import { declarationOf, initializerOf } from '../src/compiler/framed.ts';
-import { isKept, rootOf, runsPerCall, targetsOf } from '../src/compiler/kept.ts';
+import { runsPerCall } from '../src/compiler/kept-code.ts';
+import { isKept, rootOf, targetsOf } from '../src/compiler/kept.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { writtenArgumentBy, writtenBy } from '../src/compiler/written.ts';
 
@@ -131,7 +132,7 @@ const KEPT_APPLY_CASES: readonly KeptApplyCase[] = [
     keptRoot: undefined,
   },
   {
-    argumentRoots: ['args'],
+    argumentRoots: ['args', 'localObj'],
     body: "const localObj: Record<string, unknown> = {}; const args = [localObj, 'value', sharedTarget]; Reflect.set.apply(Reflect, args);",
     id: 'three-element-reflect-set-apply-value-slot-not-receiver-pin',
     keptRoot: undefined,

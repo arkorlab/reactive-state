@@ -30,7 +30,7 @@ const KEPT_SPREAD_CASES = [
       "const head = [store, 'next'] as const; const args = [...head, () => ++count] as const; Reflect.set(...args);",
     kept: true,
     primaryRoot: 'store',
-    argumentRoots: [],
+    argumentRoots: ['args'],
   },
   {
     id: 'const-tuple-spread-object-assign',

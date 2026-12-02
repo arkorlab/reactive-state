@@ -1,0 +1,282 @@
+import {
+  type CallExpression,
+  type Expression,
+  isArrayLiteralExpression,
+  isCallExpression,
+  isClassStaticBlockDeclaration,
+  isConstructorDeclaration,
+  isGetAccessorDeclaration,
+  isMethodDeclaration,
+  isPropertyDeclaration,
+  isSetAccessorDeclaration,
+  type Identifier,
+  type Node,
+  SyntaxKind,
+  isExpression,
+  isExpressionWithTypeArguments,
+  isIdentifier,
+  isElementAccessExpression,
+  isNewExpression,
+  isPropertyAccessExpression,
+} from 'typescript/ast';
+
+import { boundCallOf } from './bound-calls.ts';
+import { unwrapped } from './bounded.ts';
+import { useOf } from './code-globals.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { framedPossibleSubclassChain, framedSubclassChain } from './framed-constructors.ts';
+import { unchangedNativeBind } from './framed-native-bind.ts';
+import { framedQuietInputs, framedQuietSource } from './framed-native-evaluation.ts';
+import { framedNativeConstructor } from './framed-sources.ts';
+import { nativeCallableSource } from './native-out-writes.ts';
+import { quietWriterClasses, quietWriterOwner } from './native-writer-subclass-history.ts';
+import { receiverSources } from './receiver-sources.ts';
+import { memberName } from './write-member-names.ts';
+import { nativePairArguments, nativePrefixArguments } from './write-prototype-arguments.ts';
+
+/** Native writer sources whose queued write or close changes the desired size between requests. */
+
+const WRITER_CHANGES: ReadonlySet<string> = new Set(['close', 'write']);
+const WRITER_FACTORIES: ReadonlySet<string> = new Set(['WritableStream.prototype.getWriter']);
+const REFLECT_APPLY: ReadonlySet<string> = new Set(['Reflect.apply']);
+const REFLECT_CONSTRUCT: ReadonlySet<string> = new Set(['Reflect.construct']);
+const WRITABLE_STREAM: ReadonlySet<string> = new Set(['WritableStream']);
+const REFLECTS: ReadonlySet<string> = new Set(['Reflect']);
+const NO_NATIVE_CALLS: ReadonlySet<string> = new Set();
+const WRITABLE_OWNERS: ReadonlySet<string> = new Set([
+  'CompressionStream',
+  'DecompressionStream',
+  'TextDecoderStream',
+  'TextEncoderStream',
+  'TransformStream',
+]);
+
+/** Whether the selected native writer construction supplies a written or closed receiver. */
+export function nativeWriterConstruction(source: Expression, method: string): boolean {
+  return (
+    WRITER_CHANGES.has(method) &&
+    nativeCallableSource(source).path?.join('.') === 'WritableStreamDefaultWriter'
+  );
+}
+
+/** Whether a source-known native writable stream supplies the writer written or closed later. */
+export function nativeWriterFactory(callee: Expression, method: string): boolean {
+  if (!WRITER_CHANGES.has(method)) return false;
+  const source = nativeCallableSource(callee).source;
+  if (
+    (!isPropertyAccessExpression(source) && !isElementAccessExpression(source)) ||
+    frameMemberName(source) !== 'getWriter'
+  )
+    return false;
+  return nativeWritable(source.expression);
+}
+
+/** Fixed native factory invocations supply writers through original call, apply and bound frames. */
+export function nativeWriterInvocation(source: Expression, method: string): boolean {
+  return (
+    WRITER_CHANGES.has(method) &&
+    isCallExpression(source) &&
+    (nativePrefixArguments(source, WRITER_FACTORIES, 0) !== undefined ||
+      aliasedWriterFactory(source))
+  );
+}
+
+/** Intermediate constructor aliases preserve the native factory selected by an original wrapper. */
+function aliasedWriterFactory(call: CallExpression): boolean {
+  const target = wrappedWriterTarget(call);
+  return (
+    target !== undefined && WRITER_FACTORIES.has(nativeCallableSource(target).path?.join('.') ?? '')
+  );
+}
+
+/** Member wrappers, fixed reflected targets and invoked bindings keep their original source nodes. */
+function wrappedWriterTarget(call: CallExpression): Expression | undefined {
+  const callee = unwrapped(call.expression);
+  if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
+    const method = frameMemberName(callee);
+    if (method === 'call' || method === 'apply') return callee.expression;
+  }
+  return nativePrefixArguments(call, REFLECT_APPLY, 1)?.[0] ?? boundCallOf(call)?.source;
+}
+
+/** A native writable construction or a native transform's selected writable supplies its writer. */
+function nativeWritable(expression: Expression): boolean {
+  for (const made of streamSources(expression)) {
+    const constructor = streamConstructor(made);
+    if (constructor !== undefined) {
+      if (
+        nativeWritableTarget(
+          constructor,
+          { created: made, at: expression, owner: expression },
+          WRITABLE_STREAM,
+          'getWriter',
+        )
+      )
+        return true;
+      continue;
+    }
+    if (
+      (!isPropertyAccessExpression(made) && !isElementAccessExpression(made)) ||
+      frameMemberName(made) !== 'writable'
+    )
+      continue;
+    for (const owner of streamSources(made.expression)) {
+      const target = streamConstructor(owner);
+      if (
+        target !== undefined &&
+        nativeWritableTarget(
+          target,
+          { created: owner, at: expression, owner: made.expression },
+          WRITABLE_OWNERS,
+          'writable',
+        )
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
+/** A default native stream subclass preserves the selected inherited writable member. */
+function nativeWritableTarget(
+  target: Expression,
+  context: { readonly created: Expression; readonly at: Expression; readonly owner: Expression },
+  names: ReadonlySet<string>,
+  member: string,
+): boolean {
+  if (names.has(nativeCallableSource(target).path?.join('.') ?? '')) return true;
+  if (boundWritableTarget(target, context, names)) return true;
+  const chain = framedSubclassChain(target, names);
+  const proven =
+    chain !== undefined &&
+    quietStreamCreation(context.created) &&
+    quietWriterClasses(target, chain) &&
+    quietWriterOwner(context.owner, context.created) &&
+    chain.classes.every((declared) =>
+      declared.members.every((value) => ordinaryMember(value, member)),
+    ) &&
+    unchangedNativeBind(target, context.at, new Set([chain.base, 'WritableStream']), quietHeritage);
+  return proven || framedPossibleSubclassChain(target, names) !== undefined;
+}
+
+/** Quiet native bind chains preserve the selected native stream constructor. */
+function boundWritableTarget(
+  target: Expression,
+  context: { readonly created: Expression; readonly at: Expression; readonly owner: Expression },
+  names: ReadonlySet<string>,
+): boolean {
+  if (!quietStreamCreation(context.created) || !quietWriterOwner(context.owner, context.created))
+    return false;
+  let current = target;
+  const seen = new Set<Expression>();
+  const bindings: { readonly source: Expression; readonly binding: CallExpression }[] = [];
+  for (;;) {
+    const source = framedQuietSource(current);
+    if (source === undefined || !isCallExpression(source) || seen.has(source)) return false;
+    seen.add(source);
+    const bound = boundCallOf({ expression: source });
+    if (bound === undefined || !framedQuietInputs(bound.binding.arguments, NO_NATIVE_CALLS))
+      return false;
+    bindings.push(bound);
+    const native = nativeCallableSource(bound.source).path?.join('.');
+    if (native !== undefined && names.has(native)) {
+      const reads = new Set(bindings.map((item) => unwrapped(item.source)).filter(isIdentifier));
+      const quietRead = (name: Identifier) => reads.has(name);
+      return (
+        bindings.every((item) =>
+          unchangedNativeBind(item.source, item.binding, names, quietRead),
+        ) &&
+        unchangedNativeBind(
+          bound.source,
+          context.at,
+          new Set([native, 'WritableStream']),
+          quietRead,
+        )
+      );
+    }
+    current = bound.source;
+  }
+}
+
+/** A default subclass preserves its native receiver only through quiet direct inputs. */
+function quietStreamCreation(created: Expression): boolean {
+  if (isNewExpression(created)) return framedQuietInputs(created.arguments ?? [], NO_NATIVE_CALLS);
+  if (!isCallExpression(created) || created.arguments.length !== 2) return false;
+  const list = created.arguments[1];
+  return (
+    list !== undefined &&
+    isArrayLiteralExpression(unwrapped(list)) &&
+    framedNativeConstructor(created.expression, REFLECT_CONSTRUCT) &&
+    unchangedNativeBind(created.expression, created, REFLECTS) &&
+    framedQuietInputs([list], NO_NATIVE_CALLS)
+  );
+}
+
+/** A class heritage read does not expose the native constructor. */
+function quietHeritage(value: Identifier): boolean {
+  const { at, parent } = useOf(value);
+  return isExpressionWithTypeArguments(parent) && parent.expression === at && isIdentifier(at);
+}
+
+/** An instance override or explicit constructor may replace native stream semantics. */
+function ordinaryMember(value: Node, selected: string): boolean {
+  if (isConstructorDeclaration(value) || isClassStaticBlockDeclaration(value)) return false;
+  if (
+    !isPropertyDeclaration(value) &&
+    !isMethodDeclaration(value) &&
+    !isGetAccessorDeclaration(value) &&
+    !isSetAccessorDeclaration(value)
+  )
+    return true;
+  const name = memberName(value.name);
+  if (name === undefined) return false;
+  if (
+    isPropertyDeclaration(value) &&
+    value.initializer !== undefined &&
+    !framedQuietInputs([value.initializer], NO_NATIVE_CALLS)
+  )
+    return false;
+  return (
+    value.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true ||
+    name !== selected
+  );
+}
+
+/** A native construction keeps its original target through a fixed reflected frame. */
+function streamConstructor(source: Expression): Expression | undefined {
+  if (isNewExpression(source)) return source.expression;
+  return isCallExpression(source) ? nativePairArguments(source, REFLECT_CONSTRUCT)?.[0] : undefined;
+}
+
+/** Original selected values keep lexical member sources while native constructions and calls stay opaque. */
+function streamSources(expression: Expression): readonly Expression[] {
+  const values: Expression[] = [];
+  const pending = [expression];
+  const seen = new Set<Expression>();
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const value = nativeCallableSource(next).source;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    values.push(value);
+    if (isNewExpression(value) || isCallExpression(value)) continue;
+    const path = selectedStreamPath(value);
+    for (const selected of receiverSources(path.root, path.keys)) {
+      if (selected !== value && isExpression(selected)) pending.push(selected);
+    }
+  }
+  return values;
+}
+
+/** Fixed members retain original keys, while an unresolved key keeps possible own receiver values. */
+function selectedStreamPath(expression: Expression): {
+  readonly root: Expression;
+  readonly keys: readonly (string | undefined)[];
+} {
+  const keys: (string | undefined)[] = [];
+  let root = unwrapped(expression);
+  while (isPropertyAccessExpression(root) || isElementAccessExpression(root)) {
+    keys.unshift(frameMemberName(root));
+    root = unwrapped(root.expression);
+  }
+  return { root, keys };
+}

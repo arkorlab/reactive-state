@@ -38,8 +38,9 @@ import {
 } from 'typescript/ast';
 
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
-import { methodsOf, writesThis } from './held-methods.ts';
-import { answersOf, isKept, runsPerCall } from './kept.ts';
+import { type HeldMethods, methodsOf, writesThis } from './held-methods.ts';
+import { answersOf, runsPerCall } from './kept-code.ts';
+import { isKept } from './kept.ts';
 import { constantValue } from './numbers.ts';
 import { platformInitializer } from './platform-inputs.ts';
 import { peelPlatform, platformPathsOf, wrappedBy } from './platform-uses.ts';
@@ -47,7 +48,7 @@ import { readsBinding } from './scope.ts';
 import { methodOf, writtenBy } from './written.ts';
 
 /** The functions that may run when each method name is called: more than one where the code installs several. */
-type MethodTable = ReadonlyMap<string, readonly Node[]>;
+type MethodTable = HeldMethods;
 
 /** Binary operators that evaluate to one of their operand expressions. */
 const VALUE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
