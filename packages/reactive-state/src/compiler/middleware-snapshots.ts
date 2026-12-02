@@ -22,7 +22,7 @@ export function unchangedSnapshotSelection(
   const reads = new Set(references);
   for (const reference of references) {
     const binding = frameDeclarationOf(reference);
-    if (binding === undefined && reference.text === 'undefined') continue;
+    if (binding === undefined && isGlobalUndefined(reference)) continue;
     if (
       binding === undefined ||
       (!isParameterDeclaration(binding) && !isVariableDeclaration(binding))
@@ -35,8 +35,10 @@ export function unchangedSnapshotSelection(
 }
 
 export function primitiveSnapshotValue(value: Expression, kinds: ReadonlySet<SyntaxKind>): boolean {
-  return (
-    kinds.has(value.kind) ||
-    (isIdentifier(value) && value.text === 'undefined' && globalPathOf(value) !== undefined)
-  );
+  return kinds.has(value.kind) || (isIdentifier(value) && isGlobalUndefined(value));
+}
+
+/** Checks whether this identifier names the global `undefined` in its lexical scope. */
+function isGlobalUndefined(value: Identifier): boolean {
+  return value.text === 'undefined' && globalPathOf(value) !== undefined;
 }

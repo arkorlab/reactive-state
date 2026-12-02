@@ -17,7 +17,11 @@ import {
 import { assert, describe, expect, it } from 'vitest';
 
 import { copiedBelow } from '../src/compiler/middleware-rest-copies.ts';
-import { holds, primitiveSnapshotValue } from '../src/compiler/middleware-selections.ts';
+import {
+  holds,
+  primitiveSnapshotValue,
+  unchangedSnapshotSelection,
+} from '../src/compiler/middleware-selections.ts';
 import { callbackMutation } from '../src/compiler/middleware-serialization-writes.ts';
 import { mutatedCollection } from '../src/compiler/middleware-shared-writes.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
@@ -267,6 +271,30 @@ describe('middleware snapshot primitives', () => {
     assert(value !== undefined);
 
     expect(primitiveSnapshotValue(value, new Set([SyntaxKind.FalseKeyword]))).toBe(primitive);
+  });
+});
+
+describe('lexical bindings of a middleware snapshot', () => {
+  it.each([
+    {
+      what: 'an imported alias',
+      source: 'import { supplied as undefined } from "./values.js"; const value = undefined;',
+      unchanged: false,
+    },
+    { what: 'the global value', source: 'const value = undefined;', unchanged: true },
+    {
+      what: 'an unchanged local binding',
+      source: 'const label = "draft"; const value = label;',
+      unchanged: true,
+    },
+  ])('checks $what', ({ source, unchanged }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'snapshot.ts', source);
+    const { sourceFile } = parsed;
+    const value = variableAt(sourceFile, sourceFile.statements.length - 1).initializer;
+    assert(value !== undefined && isIdentifier(value));
+
+    expect(unchangedSnapshotSelection(value, [value])).toBe(unchanged);
   });
 });
 
