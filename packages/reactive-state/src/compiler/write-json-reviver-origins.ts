@@ -1,0 +1,86 @@
+import {
+  type CallExpression,
+  type Expression,
+  isIdentifier,
+  isNoSubstitutionTemplateLiteral,
+  isStringLiteral,
+  type Node,
+} from 'typescript/ast';
+
+import { frameDeclarationOf } from './framed-bindings.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
+import { framedLocalCallable } from './framed-values.ts';
+import { callableAnswers, heldByCall, originQuery, returnedContext } from './write-call-returns.ts';
+import type { HeldImport } from './write-import-origins.ts';
+import {
+  readsReviverParameters,
+  independentReviverAnswers,
+} from './write-json-reviver-defaults.ts';
+import { heldByPluralDescriptorMap } from './write-plural-descriptor-origins.ts';
+import { nativePairArguments } from './write-prototype-arguments.ts';
+
+/** Native JSON root revivers retain possible source-written synchronous return origins. */
+type Scene = Map<Node, Set<string>> & Parameters<typeof returnedContext>[0];
+type Hold = (value: Expression, path: readonly string[], scene: Scene) => readonly HeldImport[];
+const PARSES: ReadonlySet<string> = new Set(['JSON.parse']);
+
+/** Known valid written JSON reaches its reviver without an opaque input conversion. */
+function validJson(input: Expression): boolean {
+  const value = framedQuietSource(input);
+  if (value === undefined || (!isStringLiteral(value) && !isNoSubstitutionTemplateLiteral(value)))
+    return false;
+  try {
+    JSON.parse(value.text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Explicit results retain their source without treating native callback inputs as omitted. */
+function reviverAnswers(callback: Expression, input: Expression): readonly Expression[] {
+  const fn = framedLocalCallable(callback, frameDeclarationOf);
+  if (
+    fn === undefined ||
+    fn.parameters.some(
+      (parameter) => !isIdentifier(parameter.name) || parameter.dotDotDotToken !== undefined,
+    )
+  )
+    return [];
+  if (
+    fn.parameters.some((parameter) => parameter.initializer !== undefined) &&
+    readsReviverParameters(fn.body, fn)
+  )
+    return independentReviverAnswers(fn, input);
+  return callableAnswers(fn);
+}
+
+/** Reviver results retain the old prior once, stop and actual whole-query broadening. */
+export function heldByJsonReviver(
+  call: CallExpression,
+  path: readonly string[],
+  scene: Scene,
+  held: Hold,
+): readonly HeldImport[] {
+  const given = nativePairArguments(call, PARSES);
+  const input = given?.[0];
+  const callback = given?.[1];
+  if (input === undefined || callback === undefined || !validJson(input))
+    return heldByPluralDescriptorMap(call, path, scene, held);
+  const answers = reviverAnswers(callback, input);
+  if (answers.length === 0) return heldByPluralDescriptorMap(call, path, scene, held);
+  const followed = scene.get(call);
+  const stopped =
+    followed?.has(originQuery(path, scene)) === true ||
+    followed?.has(originQuery([], scene)) === true;
+  const prior = heldByCall(call, path, scene, held);
+  if (stopped) return prior;
+  const by = scene.get(call)?.has(originQuery([], scene)) === true ? [] : path;
+  const retained = answers.flatMap((answer) => {
+    return held(answer, by, returnedContext(scene)).map((each): HeldImport => {
+      const origin: HeldImport = { ...each, fromCall: true };
+      return origin;
+    });
+  });
+  return [...prior, ...retained];
+}
