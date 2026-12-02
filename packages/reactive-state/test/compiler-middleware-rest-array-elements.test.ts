@@ -229,6 +229,43 @@ describe('member reads through successive rest copies', () => {
 
     expect(selectedValue(read.expression)?.getText()).toBe("'heading'");
   });
+
+  it.each([
+    {
+      prefix: 'const { __proto__: { ...outer } } = { __proto__: { slots: { card } } };',
+      selection: 'outer.slots',
+      exact: false,
+      what: 'an ambiguous prototype prefix',
+    },
+    {
+      prefix: 'const { ...outer } = { ["__proto__"]: { card }, __proto__: null };',
+      selection: 'outer.__proto__',
+      exact: true,
+      what: 'a proved own prototype-named field',
+    },
+  ])('checks alias retention from $what', ({ prefix, selection, exact }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'rest.ts',
+      `
+      const card = { title: 'draft' };
+      ${prefix}
+      const { ...inner } = ${selection};
+      const label = inner.card;
+      label;
+    `,
+    );
+    const card = parsed.sourceFile.statements[0];
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(card !== undefined && isVariableStatement(card));
+    assert(read !== undefined && isExpressionStatement(read));
+    const original = card.declarationList.declarations[0]?.initializer;
+    assert(original !== undefined);
+
+    expect(selectedValue(read.expression)).toBe(exact ? original : undefined);
+    expect(unreadReaches(read.expression, original)).toBe(!exact);
+  });
 });
 
 describe('written property names in an object rest selection', () => {

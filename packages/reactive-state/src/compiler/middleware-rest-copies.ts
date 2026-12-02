@@ -216,40 +216,52 @@ export function continuedRestRead(
   return rest !== undefined && remaining < rest.remaining ? undefined : rest;
 }
 
-/** Exposed or ambiguous array positions may contain an unwritten identity. */
+/** An unresolved rest member may retain an unproved identity. */
 export const UNREAD_REST = { kind: undefined } as const;
+
+type LiteralMemberSelection = Expression | typeof UNREAD_REST | undefined;
 
 export function isUnreadRest(value: unknown): value is typeof UNREAD_REST {
   return value === UNREAD_REST;
 }
 
-/** A surviving own data value, or an array selection whose rest source remains unknown. */
+/** A surviving own data value, or a selection whose rest source remains unknown. */
 export function literalMember(
   value: Expression,
   name: string,
   rest: RestMemberRead | undefined,
   remaining: number,
-): Expression | typeof UNREAD_REST | undefined {
-  if (isObjectLiteralExpression(value)) {
-    // Combined paths may be reading a copied key before the innermost rest boundary.
-    const copied = rest !== undefined && (rest.element === undefined || remaining < rest.remaining);
-    return literalObjectMember(value, name, copied);
-  }
+): LiteralMemberSelection {
+  if (isObjectLiteralExpression(value))
+    return literalObjectMember(value, name, restKeyPosition(rest, remaining));
   return isArrayLiteralExpression(value) ? restArrayMember(value, name, rest) : undefined;
+}
+
+type RestKeyPosition = 'ordinary' | 'copied' | 'ambiguous';
+
+/** A combined path can encounter an earlier rest boundary before its final one. */
+function restKeyPosition(rest: RestMemberRead | undefined, remaining: number): RestKeyPosition {
+  if (rest === undefined) return 'ordinary';
+  if (remaining < rest.remaining) return 'copied';
+  return rest.element === undefined ? 'ambiguous' : 'ordinary';
 }
 
 function literalObjectMember(
   value: ObjectLiteralExpression,
   name: string,
-  copied: boolean,
-): Expression | undefined {
+  position: RestKeyPosition,
+): LiteralMemberSelection {
+  let unresolved: typeof UNREAD_REST | undefined;
   for (const property of value.properties.toReversed()) {
-    if (copied && isPrototypeEntry(property)) continue;
+    if (position !== 'ordinary' && isPrototypeEntry(property)) {
+      if (position === 'ambiguous' && name === '__proto__') unresolved = UNREAD_REST;
+      continue;
+    }
     const entry = literalProperty(property);
-    if (entry === undefined) return undefined;
+    if (entry === undefined) break;
     if (entry.name === name) return entry.value;
   }
-  return undefined;
+  return unresolved;
 }
 
 /** One explicitly named own data property. */
@@ -272,7 +284,7 @@ function restArrayMember(
   value: ArrayLiteralExpression,
   name: string,
   rest: RestMemberRead | undefined,
-): Expression | typeof UNREAD_REST | undefined {
+): LiteralMemberSelection {
   const index = Number(name);
   if (!Number.isSafeInteger(index) || index < 0 || String(index) !== name) return undefined;
   if (rest !== undefined && (rest.element === undefined || !fixedRestArray(value, rest.element)))
