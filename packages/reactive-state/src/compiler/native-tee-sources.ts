@@ -2,8 +2,10 @@ import {
   type CallExpression,
   type Expression,
   type Identifier,
+  isBindingElement,
   isElementAccessExpression,
   isIdentifier,
+  isObjectBindingPattern,
   isPropertyAccessExpression,
   isCallExpression,
   isVariableDeclaration,
@@ -14,6 +16,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
+import { bindingIdentifiers } from './scope.ts';
 
 /** A fixed branch's tee call, that call's receiver and the const declarations followed to it. */
 interface NativeTeeBranch {
@@ -41,7 +44,7 @@ export function nativeTeeBranch(expression: Expression): NativeTeeBranch | undef
       keys = [key, ...keys];
       value = unwrapped(value.expression);
     } else if (isIdentifier(value)) {
-      const selected = selectedTeeBinding(value);
+      const selected = selectedTeeBinding(value, keys[0]);
       if (selected === undefined) return undefined;
       declarations.push(selected.declaration);
       keys = [...selected.keys, ...keys];
@@ -68,7 +71,10 @@ function teeBranchOf(
 }
 
 /** A whole immutable initializer and its original fixed destructuring keys. */
-function selectedTeeBinding(name: Identifier):
+function selectedTeeBinding(
+  name: Identifier,
+  key: string | undefined,
+):
   | {
       readonly source: Expression;
       readonly keys: readonly string[];
@@ -85,9 +91,35 @@ function selectedTeeBinding(name: Identifier):
     !/^const\b/u.test(statement.declarationList.getText(statement.getSourceFile()))
   )
     return undefined;
+  if (!objectRestKeeps(binding, name.text, key)) return undefined;
   return {
     source: unwrapped(binding.initializer),
     keys: selected?.keys ?? [],
     declaration: binding,
   };
+}
+
+/** A tee branch can survive object rest only when no earlier entry may remove its key. */
+function objectRestKeeps(
+  binding: VariableDeclaration,
+  name: string,
+  key: string | undefined,
+): boolean {
+  const written = bindingIdentifiers(binding.name).find((each) => each.text === name);
+  const rest = written?.parent;
+  if (
+    rest === undefined ||
+    !isBindingElement(rest) ||
+    rest.dotDotDotToken === undefined ||
+    !isObjectBindingPattern(rest.parent)
+  )
+    return true;
+  return (
+    key !== undefined &&
+    rest.parent.elements.every((element) => {
+      if (element === rest) return true;
+      const removed = frameMemberName(element);
+      return removed !== undefined && removed !== key;
+    })
+  );
 }

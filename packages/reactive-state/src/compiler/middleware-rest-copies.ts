@@ -7,6 +7,7 @@ import {
   isArrayLiteralExpression,
   isBindingElement,
   isExpression,
+  isGetAccessorDeclaration,
   isIdentifier,
   isObjectBindingPattern,
   isObjectLiteralExpression,
@@ -21,6 +22,7 @@ import {
   type Node,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
+  type PropertyAssignment,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -28,6 +30,7 @@ import { isPrototypeEntry } from './exported-prototypes.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { constantInitializer } from './framed-native-calls.ts';
+import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
@@ -138,9 +141,14 @@ function fixedArrayAtCapture(
 }
 
 /** A whole const chain is valid only until a use can expose it before this capture. */
-function stableLiteralRoot(capture: Expression, rest: BindingElement): Expression | undefined {
+function stableLiteralRoot(
+  source: Expression,
+  rest: BindingElement,
+  capture = source,
+): Expression | undefined {
   const aliases = new Set<FrameBinding>();
-  let root = unwrapped(capture);
+  const selected = unwrapped(source);
+  let root = selected;
   while (isIdentifier(root)) {
     const binding = frameDeclarationOf(root);
     if (binding === undefined || !isVariableDeclaration(binding) || aliases.has(binding))
@@ -151,7 +159,8 @@ function stableLiteralRoot(capture: Expression, rest: BindingElement): Expressio
     root = unwrapped(initializer);
   }
   return aliases.size === 0 ||
-    (quietRestPattern(rest) && !argumentArrayExposed(capture, aliases, undefined, 'lexical'))
+    (quietRestPattern(rest) &&
+      !argumentArrayExposed(capture, aliases, (name) => name === selected, 'lexical'))
     ? root
     : undefined;
 }
@@ -233,44 +242,93 @@ export function literalMember(
   remaining: number,
 ): LiteralMemberSelection {
   if (isObjectLiteralExpression(value))
-    return literalObjectMember(value, name, restKeyPosition(rest, remaining));
+    return literalObjectMember(value, name, restKeyPosition(rest, remaining), rest?.element);
   return isArrayLiteralExpression(value) ? restArrayMember(value, name, rest) : undefined;
 }
 
-type RestKeyPosition = 'ordinary' | 'copied' | 'ambiguous';
+type RestKeyPosition = 'ordinary' | 'prefix' | 'copied' | 'ambiguous';
 
 /** A combined path can encounter an earlier rest boundary before its final one. */
 function restKeyPosition(rest: RestMemberRead | undefined, remaining: number): RestKeyPosition {
   if (rest === undefined) return 'ordinary';
   if (remaining < rest.remaining) return 'copied';
-  return rest.element === undefined ? 'ambiguous' : 'ordinary';
+  return rest.element === undefined ? 'ambiguous' : 'prefix';
 }
 
 function literalObjectMember(
   value: ObjectLiteralExpression,
   name: string,
   position: RestKeyPosition,
+  rest: BindingElement | undefined,
 ): LiteralMemberSelection {
-  let unresolved: typeof UNREAD_REST | undefined;
+  const prototypePrefix =
+    name === '__proto__' && (position === 'prefix' || position === 'ambiguous');
+  let fallback: LiteralMemberSelection;
   for (const property of value.properties.toReversed()) {
-    if (position !== 'ordinary' && isPrototypeEntry(property)) {
-      if (position === 'ambiguous' && name === '__proto__') unresolved = UNREAD_REST;
+    if (isPrototypeEntry(property)) {
+      fallback = prototypeEntrySelection(property, name, position, rest);
       continue;
     }
-    const entry = literalProperty(property);
-    if (entry === undefined) break;
-    if (entry.name === name) return entry.value;
+    if (prototypePrefix && isSpreadAssignment(property)) return UNREAD_REST;
+    const entry = literalProperty(property, position);
+    if (entry === undefined) return isUnreadRest(fallback) ? fallback : undefined;
+    if (entry.name === undefined || entry.name === name) return entry.value;
   }
-  return unresolved;
+  return fallback;
 }
 
-/** One explicitly named own data property. */
+/** A prototype entry only describes a possible inherited read before a rest copy. */
+function prototypeEntrySelection(
+  property: PropertyAssignment,
+  name: string,
+  position: RestKeyPosition,
+  rest: BindingElement | undefined,
+): LiteralMemberSelection {
+  if (name !== '__proto__') return undefined;
+  if (position === 'ambiguous') return UNREAD_REST;
+  if (position !== 'prefix') return undefined;
+  const holder = property.parent;
+  return isObjectLiteralExpression(holder)
+    ? literalPrototype(property.initializer, holder, rest)
+    : UNREAD_REST;
+}
+
+/** Both the holder and its explicit prototype remain current until the rest binding reads them. */
+function literalPrototype(
+  initializer: Expression,
+  holder: ObjectLiteralExpression,
+  rest: BindingElement | undefined,
+): LiteralMemberSelection {
+  if (rest === undefined) return UNREAD_REST;
+  const capture = restInitializer(rest);
+  if (capture === undefined) return UNREAD_REST;
+  const root = stableLiteralRoot(capture, rest);
+  if (root === undefined || !inlineLiteralAt(holder, root)) return UNREAD_REST;
+  const written = stableLiteralRoot(initializer, rest, capture);
+  return written !== undefined && isObjectLiteralExpression(written) && nativePrototypeRead(written)
+    ? initializer
+    : UNREAD_REST;
+}
+
+/** An own field or an unknown spread may interrupt lookup of the native prototype accessor. */
+function nativePrototypeRead(prototype: ObjectLiteralExpression): boolean {
+  return prototype.properties.every((property) => {
+    if (isSpreadAssignment(property)) return false;
+    const key = memberName(property.name);
+    return key !== undefined && key !== '__proto__';
+  });
+}
+
+/** A literal data value, or the unknown value a copied getter supplies for a possible key. */
 function literalProperty(
   property: ObjectLiteralElementLike,
-): { readonly name: string; readonly value: Expression } | undefined {
+  position: RestKeyPosition,
+):
+  | { readonly name: string | undefined; readonly value: Expression | typeof UNREAD_REST }
+  | undefined {
+  if (position !== 'ordinary' && isGetAccessorDeclaration(property))
+    return { name: memberName(property.name), value: UNREAD_REST };
   if (isPropertyAssignment(property)) {
-    // Ordinary reads retain the existing handling of explicitly written prototype initializers.
-    if (isPrototypeEntry(property) && !isIdentifier(property.name)) return undefined;
     const name = memberName(property.name);
     return name === undefined ? undefined : { name, value: property.initializer };
   }
@@ -300,7 +358,7 @@ function restArrayMember(
 }
 
 /** Fresh nested literals expand in order; aliased sources keep their unknown positions. */
-export function* inlineArrayElements(array: ArrayLiteralExpression): Iterable<Expression> {
+function* inlineArrayElements(array: ArrayLiteralExpression): Iterable<Expression> {
   const pending = [array.elements[Symbol.iterator]()];
   for (let at = pending.at(-1); at !== undefined; at = pending.at(-1)) {
     const next = at.next();
@@ -313,6 +371,65 @@ export function* inlineArrayElements(array: ArrayLiteralExpression): Iterable<Ex
       else yield element;
     }
   }
+}
+
+type HeldArrayMember =
+  | typeof UNREAD_REST
+  | { readonly value: Expression; readonly itself: boolean };
+
+interface RestArrayRead {
+  readonly arrayStart: number;
+  readonly key: string | undefined;
+  readonly rest: BindingElement;
+  readonly selectedValue: (value: Expression) => Expression | undefined;
+}
+
+/** Closed array spreads supply fixed positions relative to the copied tail. */
+export function objectRestArray(
+  array: ArrayLiteralExpression,
+  source: Expression,
+  read: RestArrayRead,
+): readonly HeldArrayMember[] {
+  const { arrayStart, key, rest } = read;
+  const index = key === undefined ? undefined : canonicalArrayIndex(key);
+  if (key !== undefined && index === undefined) return [];
+  if (!fixedRestArray(array, rest, source)) return [UNREAD_REST];
+  const members: HeldArrayMember[] = [];
+  let position: number | undefined = -arrayStart;
+  for (const element of inlineArrayElements(array)) {
+    if (index !== undefined && position !== undefined && position > index) break;
+    if (isSpreadElement(element)) {
+      members.push(restSpreadMember(element.expression, read));
+      position = undefined;
+      continue;
+    }
+    if (index === undefined || position === undefined || position === index)
+      rememberRestArrayMember(members, element, position, read);
+    if (position !== undefined) position += 1;
+  }
+  return members;
+}
+
+function restSpreadMember(source: Expression, read: RestArrayRead): HeldArrayMember {
+  const value = read.selectedValue(source) ?? source;
+  return isArrayLiteralExpression(value) && !fixedRestArray(value, read.rest, source)
+    ? UNREAD_REST
+    : { value, itself: false };
+}
+
+function rememberRestArrayMember(
+  members: HeldArrayMember[],
+  item: Expression,
+  position: number | undefined,
+  read: RestArrayRead,
+): void {
+  if (isOmittedExpression(item)) return;
+  if (
+    position !== undefined &&
+    (position < 0 || restSourceKey(read.rest, String(position), 'possible') === undefined)
+  )
+    return;
+  members.push({ value: read.selectedValue(item) ?? item, itself: true });
 }
 
 /**
@@ -340,16 +457,7 @@ function takenBeside(
   collection: ArrayLiteralExpression | ObjectLiteralExpression,
 ): boolean {
   const pattern = rest.parent;
-  if (isArrayLiteralExpression(collection)) {
-    if (!fixedRestArray(collection, rest)) return false;
-    const elements: readonly Node[] = collection.elements;
-    const index = elements.indexOf(member);
-    if (elements.slice(0, index + 1).some((each) => isSpreadElement(each))) return false;
-    if (isObjectBindingPattern(pattern))
-      return restSourceKey(rest, String(index), 'possible') === undefined;
-    const start = restSourceSelection(rest, [], 'possible')?.arrayStart;
-    return start !== undefined && index < start;
-  }
+  if (isArrayLiteralExpression(collection)) return arrayMemberTakenBeside(rest, member, collection);
   const key =
     isPropertyAssignment(member) || isShorthandPropertyAssignment(member)
       ? memberName(member.name)
@@ -358,6 +466,25 @@ function takenBeside(
     key !== undefined &&
     isObjectBindingPattern(pattern) &&
     restSourceKey(rest, key, 'possible') === undefined
+  );
+}
+
+/** An object pattern applied to an array tail names positions relative to the start of that tail. */
+function arrayMemberTakenBeside(
+  rest: BindingElement,
+  member: Node,
+  collection: ArrayLiteralExpression,
+): boolean {
+  if (!fixedRestArray(collection, rest)) return false;
+  const elements: readonly Node[] = collection.elements;
+  const index = elements.indexOf(member);
+  if (elements.slice(0, index + 1).some((each) => isSpreadElement(each))) return false;
+  const start = restSourceSelection(rest, [], 'possible')?.arrayStart;
+  if (start === undefined) return false;
+  if (index < start) return true;
+  return (
+    isObjectBindingPattern(rest.parent) &&
+    restSourceKey(rest, String(index - start), 'possible') === undefined
   );
 }
 

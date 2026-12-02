@@ -42,6 +42,7 @@ import {
   isVariableDeclarationList,
   isVariableStatement,
   type Node,
+  type SourceFile,
   SyntaxKind,
   type TypeNode,
   type VariableDeclarationList,
@@ -61,6 +62,9 @@ interface Assertion {
   readonly keys: readonly string[];
 }
 type Resolve = (name: Identifier) => Node | undefined;
+
+const FACTORY_WRITES = new WeakMap<SourceFile, ReadonlyMap<string, readonly Identifier[]>>();
+const FACTORY_REDECLARATIONS = new WeakMap<FunctionDeclaration, boolean>();
 
 /** Transparent wrappers retain an assertion's written type before the receiver is unwrapped. */
 export function framedValueShape(node: Expression): {
@@ -184,22 +188,45 @@ function unchangedFactory(
 ): FunctionDeclaration | undefined {
   const name = declared.name?.text;
   if (name === undefined || redeclaredFactory(declared, name)) return undefined;
-  const pending: Node[] = [declared.getSourceFile()];
+  const writes = factoryWrites(declared.getSourceFile()).get(name) ?? [];
+  for (const written of writes) {
+    const target = resolve(written);
+    if (target === declared || (target !== undefined && sameVarBinding(target, declared)))
+      return undefined;
+  }
+  return declared;
+}
+
+/** Record the written syntax once; the caller still resolves each matching lexical binding. */
+function factoryWrites(source: SourceFile): ReadonlyMap<string, readonly Identifier[]> {
+  const cached = FACTORY_WRITES.get(source);
+  if (cached !== undefined) return cached;
+  const writes = new Map<string, Identifier[]>();
+  const pending: Node[] = [source];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isIdentifier(node) && node.text === name && reassignedName(node)) {
-      const target = resolve(node);
-      if (target === declared || (target !== undefined && sameVarBinding(target, declared)))
-        return undefined;
+    if (isIdentifier(node) && reassignedName(node)) {
+      const named = writes.get(node.text) ?? [];
+      named.push(node);
+      writes.set(node.text, named);
     }
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
-  return declared;
+  FACTORY_WRITES.set(source, writes);
+  return writes;
 }
 
 /** Whether a hoisted `var` write or second function implementation replaces `declared`. */
 function redeclaredFactory(declared: FunctionDeclaration, name: string): boolean {
+  const known = FACTORY_REDECLARATIONS.get(declared);
+  if (known !== undefined) return known;
+  const found = hasFactoryRedeclaration(declared, name);
+  FACTORY_REDECLARATIONS.set(declared, found);
+  return found;
+}
+
+function hasFactoryRedeclaration(declared: FunctionDeclaration, name: string): boolean {
   const scope = factoryBindingScope(declared);
   const ownsVar = scope === factoryVarScope(declared);
   const pending: Node[] = [scope];

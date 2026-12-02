@@ -1,6 +1,7 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   type Node,
   isArrayLiteralExpression,
   isCallExpression,
@@ -20,12 +21,18 @@ import { unreferencedLocalFunction } from './framed-function-references.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { receiverSources } from './receiver-sources.ts';
+import { assignedTo } from './write-declarations.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 const FACTORIES: ReadonlySet<string> = new Set(['Promise.withResolvers']);
 const REFLECT_APPLY: ReadonlySet<string> = new Set(['Reflect.apply']);
 const SLOTS = { reflect: 3 } as const;
 type ResolverMember = 'resolve' | 'reject';
+interface SelectionPath {
+  readonly value: Expression;
+  readonly keys: readonly string[];
+}
+
 const CACHE: Record<ResolverMember, WeakMap<CallExpression, readonly Expression[]>> = {
   resolve: new WeakMap(),
   reject: new WeakMap(),
@@ -78,12 +85,20 @@ function selections(
   expression: Expression,
 ): readonly { readonly factory: CallExpression; readonly member: string }[] {
   const found: { factory: CallExpression; member: string }[] = [];
-  const pending: { value: Expression; keys: readonly string[] }[] = [
+  const pending: (SelectionPath | { readonly leave: Expression })[] = [
     { value: expression, keys: [] },
   ];
+  const active = new Map<Expression, number[]>();
   const seen = new Map<Expression, Set<string>>();
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if ('leave' in next) {
+      active.get(next.leave)?.pop();
+      continue;
+    }
     const value = unwrapped(next.value);
+    const lengths = active.get(value) ?? [];
+    const previous = lengths.at(-1);
+    if (previous !== undefined && next.keys.length >= previous) continue;
     const key = JSON.stringify(next.keys);
     const paths = seen.get(value) ?? new Set<string>();
     if (paths.has(key)) continue;
@@ -92,40 +107,45 @@ function selections(
     if (isCallExpression(value)) {
       const selected = selectedFactory(value, next.keys);
       if (selected !== undefined) found.push(selected);
-    } else pending.push(...selectionStep(value, next.keys));
+      continue;
+    }
+    // A return to the same source must consume more of the path on this branch.
+    lengths.push(next.keys.length);
+    active.set(value, lengths);
+    pending.push({ leave: value }, ...selectionStep(value, next.keys));
   }
   return found;
 }
 
 /** Resolve the next source node or retain a written member path. */
-function selectionStep(
-  value: Expression,
-  keys: readonly string[],
-): readonly { value: Expression; keys: readonly string[] }[] {
+function selectionStep(value: Expression, keys: readonly string[]): readonly SelectionPath[] {
   if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
     const member = frameMemberName(value);
     return member === undefined ? [] : [{ value: value.expression, keys: [member, ...keys] }];
   }
   if (isIdentifier(value)) {
-    const binding = frameBindingOf(value);
-    if (
-      binding === undefined ||
-      !isVariableDeclaration(binding.binding) ||
-      binding.binding.initializer === undefined
-    )
-      return [];
-    return [{ value: binding.binding.initializer, keys: [...binding.keys, ...keys] }];
+    const binding = stableResolverBinding(value);
+    return binding === undefined
+      ? []
+      : [{ value: binding.value, keys: [...binding.keys, ...keys] }];
   }
   return (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)) && keys.length > 0
     ? selectedContainer(value, keys)
     : [];
 }
 
+/** A resolver name keeps its initializer only while the binding has no replacement. */
+function stableResolverBinding(name: Identifier): SelectionPath | undefined {
+  const selected = frameBindingOf(name);
+  if (selected === undefined || !isVariableDeclaration(selected.binding)) return undefined;
+  const { binding } = selected;
+  return binding.initializer !== undefined && assignedTo(binding, name).length === 0
+    ? { value: binding.initializer, keys: selected.keys }
+    : undefined;
+}
+
 /** Select one written container member without evaluating it. */
-function selectedContainer(
-  value: Expression,
-  keys: readonly string[],
-): readonly { value: Expression; keys: readonly string[] }[] {
+function selectedContainer(value: Expression, keys: readonly string[]): readonly SelectionPath[] {
   const [member, ...rest] = keys;
   if (member === undefined) return [];
   return receiverSources(value, [member])
@@ -178,7 +198,9 @@ function boundInput(
   let capturedInput: Expression | undefined;
   const seen = new Set<CallExpression>();
   for (;;) {
-    const bound = boundCallOf({ expression: current });
+    const source = unwrapped(current);
+    if (isIdentifier(source) && stableResolverBinding(source) === undefined) return undefined;
+    const bound = boundCallOf({ expression: source });
     if (bound === undefined || seen.has(bound.binding)) return undefined;
     seen.add(bound.binding);
     const captured = framedArgumentPrefix(bound.binding, bound.binding.arguments, 2);
