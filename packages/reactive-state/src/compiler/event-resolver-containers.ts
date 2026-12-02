@@ -19,6 +19,11 @@ import { membersOff } from './write-await-selections.ts';
 
 const INPUT_LIMIT = 2048;
 
+interface ContainerInput {
+  readonly value: Expression;
+  readonly keys: readonly (string | undefined)[];
+}
+
 /** Possible original arguments of each rest slot at reached source calls. */
 export type RestInputs = Map<ParameterDeclaration, Map<string, Set<Expression>>>;
 
@@ -58,9 +63,7 @@ export function resolverContainerReference(
   restInputs: RestInputs,
   original: (value: Expression) => boolean,
 ): boolean {
-  const pending: { value: Expression; keys: readonly (string | undefined)[] }[] = [
-    { value: expression, keys: [] },
-  ];
+  const pending: ContainerInput[] = [{ value: expression, keys: [] }];
   const seen = new Map<Expression, Set<string>>();
   let examined = 0;
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
@@ -70,7 +73,7 @@ export function resolverContainerReference(
     const selected = membersOff(value, []);
     const root = selected.of;
     const keys = [...selected.keys, ...item.keys];
-    if (keys.length === 0 && original(value)) return true;
+    if (keys.length === 0 && (original(value) || (root !== value && original(root)))) return true;
     if (alreadyVisited(seen, value, keys)) continue;
     pending.push(...selectedCandidates(root, keys, inputs, restInputs));
   }
@@ -83,21 +86,28 @@ function selectedCandidates(
   keys: readonly (string | undefined)[],
   inputs: ReadonlyMap<ParameterDeclaration, Set<Expression>>,
   restInputs: RestInputs,
-): readonly { value: Expression; keys: readonly (string | undefined)[] }[] {
-  if (!isIdentifier(root)) return [];
+): readonly ContainerInput[] {
+  if (!isIdentifier(root)) return keys.length === 0 ? [] : projectedInputs(root, keys);
   const selected = frameBindingOf(root);
   if (selected === undefined) return [];
   const wanted = [...selected.keys, ...keys];
   if (isParameterDeclaration(selected.binding))
     return parameterValues(selected.binding, wanted, inputs, restInputs);
   const initial = constantAlias(root);
-  const written = receiverSources(root, wanted)
-    .filter(isExpression)
-    .filter((value) => value !== root);
   return [
     ...(initial === undefined ? [] : [{ value: initial, keys: wanted }]),
-    ...written.map((value) => ({ value, keys: [] })),
+    ...projectedInputs(root, keys),
   ];
+}
+
+/** A literal or lexical holder can supply a source at an already selected member path. */
+function projectedInputs(
+  root: Expression,
+  keys: readonly (string | undefined)[],
+): readonly ContainerInput[] {
+  return receiverSources(root, keys).flatMap((value) =>
+    value !== root && isExpression(value) ? [{ value, keys: [] }] : [],
+  );
 }
 
 /** Visit each original expression and selected path at most once. */
@@ -120,7 +130,7 @@ function parameterValues(
   keys: readonly (string | undefined)[],
   inputs: ReadonlyMap<ParameterDeclaration, Set<Expression>>,
   restInputs: RestInputs,
-): readonly { value: Expression; keys: readonly (string | undefined)[] }[] {
+): readonly ContainerInput[] {
   if (binding.dotDotDotToken !== undefined) {
     if (keys.length === 0) return [];
     const [slot, ...tail] = keys;
@@ -132,12 +142,7 @@ function parameterValues(
         : [...(all.get(slot) ?? [])];
     return sources.map((value) => ({ value, keys: tail }));
   }
-  return [...(inputs.get(binding) ?? [])].flatMap((actual) => {
-    if (keys.length === 0 || isIdentifier(membersOff(actual, []).of))
-      return [{ value: actual, keys }];
-    const selected = receiverSources(actual, keys).filter(isExpression);
-    return selected.map((value) => ({ value, keys: [] }));
-  });
+  return [...(inputs.get(binding) ?? [])].map((value) => ({ value, keys }));
 }
 
 /** Follow only a whole constant alias, never a mutable binding. */

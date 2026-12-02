@@ -184,9 +184,10 @@ function writtenElements(node: Expression): readonly Expression[] | undefined {
   const value = unwrapped(node);
   if (isArrayLiteralExpression(value)) return value.elements;
   if (!isCallExpression(value) && !isNewExpression(value)) return undefined;
-  return globalPathOf(unwrapped(value.expression))?.join('.') === 'Array'
-    ? (value.arguments ?? [])
-    : undefined;
+  if (globalPathOf(unwrapped(value.expression))?.join('.') !== 'Array') return undefined;
+  const args = value.arguments ?? [];
+  const [first] = args;
+  return first !== undefined && args.length === 1 && numericKey(first) ? [] : args;
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   isPropertyAccessExpression,
   isSourceFile,
   isStringLiteral,
+  isVariableDeclaration,
   isVariableStatement,
   type NamedImportBindings,
   type Node,
@@ -22,7 +23,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { ownName } from './database-handle.ts';
-import { importsOf } from './imported-modules.ts';
+import { importsOf, requiredOf } from './imported-modules.ts';
 import { bindingIdentifiers, freeReads } from './scope.ts';
 import { isConstant } from './statements.ts';
 
@@ -110,14 +111,21 @@ function valuesOf(
  * exports as `db`, of `export default database(…)` — none where it declares it otherwise, by a call
  * of another function among them, which may keep what it is handed (`withViewer(database(…), …)`).
  */
-function declarationOf(sourceFile: SourceFile, exported: string): CallExpression | undefined {
+function declarationOf(
+  sourceFile: SourceFile,
+  exported: string,
+): { readonly call: CallExpression; readonly name: string } | undefined {
   const locals = new Set(sourceFile.statements.flatMap((each) => ownName(each, exported)));
   const callees = calleesOf(sourceFile, DATABASE);
   for (const statement of sourceFile.statements) {
     for (const value of valuesOf(statement, exported, locals)) {
       const declared = unwrapped(value);
       if (isCallExpression(declared)) {
-        return calls(declared, callees, DATABASE) ? declared : undefined;
+        if (!calls(declared, callees, DATABASE)) return undefined;
+        const { parent } = value;
+        const name =
+          isVariableDeclaration(parent) && isIdentifier(parent.name) ? parent.name.text : exported;
+        return { call: declared, name };
       }
     }
   }
@@ -256,7 +264,7 @@ function filesAlone(
     isStringLiteral(each.moduleSpecifier) ? [each.moduleSpecifier.text] : [],
   );
   // What else the module imports, exports again or loads: each import of `imports` read once.
-  const rest = importsOf(sourceFile).map((each) => each.specifier);
+  const rest = [...importsOf(sourceFile).map((each) => each.specifier), ...requiredOf(sourceFile)];
   for (const specifier of specifiers) {
     const at = rest.indexOf(specifier);
     if (at !== -1) {
@@ -277,8 +285,9 @@ function filesAlone(
  * names it holds its schema and its seed by, and the modules it imports for those alone.
  */
 export function schemaOf(sourceFile: SourceFile, reading: SchemaReading): Schema {
-  const call = declarationOf(sourceFile, reading.exported);
-  const within = readsWithin(sourceFile, new Set(call?.arguments));
+  const declared = declarationOf(sourceFile, reading.exported);
+  if (declared === undefined) return { files: new Set(), names: new Set() };
+  const within = readsWithin(sourceFile, new Set(declared.call.arguments));
   const exported = new Set(sourceFile.statements.flatMap((statement) => exportedBy(statement)));
   const alone = (name: string): boolean => within.get(name) === true && !exported.has(name);
   const imports = sourceFile.statements.filter((statement): statement is ImportDeclaration => {
@@ -291,9 +300,6 @@ export function schemaOf(sourceFile: SourceFile, reading: SchemaReading): Schema
       names.add(name);
     }
   }
-  // The export itself, which the framework's call declares: `default` of `export default database(…)`.
-  if (call !== undefined) {
-    names.add(reading.exported);
-  }
+  names.add(declared.name);
   return { files: filesAlone(sourceFile, imports, reading.targetOf), names };
 }

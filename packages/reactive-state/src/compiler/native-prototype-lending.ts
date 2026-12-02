@@ -48,6 +48,7 @@ import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { globalPathOf, isErased, patternKey, useOf } from './code-globals.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { possibleKey } from './framed-mutator-keys.ts';
 import { answersOf } from './kept-code.ts';
 import { readsThis } from './native-prototype-defines.ts';
 import { lendsAny, readOnlyUse } from './native-prototype-lent-uses.ts';
@@ -74,7 +75,9 @@ import { memberName } from './write-member-names.ts';
 const ANY = '*';
 
 /** What spells an array index, or its length, which an array holds of its own. */
-export const ARRAY_OWN = /^(?:0|[1-9]\d*|length)$/u;
+export const ARRAY_OWN = {
+  test: (name: string): boolean => name === 'length' || possibleKey(name, undefined),
+};
 
 /** The prototypes of primitives, whose `then` no promise asks: a primitive settles as it is. */
 const PRIMITIVE_PROTOTYPES: ReadonlySet<string> = new Set([
@@ -458,7 +461,7 @@ function memberJudged(
     return;
   }
   if (stored.derived === true) return;
-  if (name === undefined || stored.value === undefined) scan.unread = true;
+  if (name === undefined || name === '__proto__' || stored.value === undefined) scan.unread = true;
   else lend(scan, prototype, name, stored.value);
 }
 
@@ -486,15 +489,15 @@ function storedValue(member: Node): Stored | undefined {
     if (pattern) return {};
     return STORING.has(kind) ? { value: parent.right } : { derived: true };
   }
-  return pattern ? undefined : otherWrite(parent, at);
-}
-
-/** What a loop's head, a count or a delete of `at` stores (`Stored`); nothing of another use. */
-function otherWrite(parent: Node, at: Node): Stored | undefined {
   if (isForOfStatement(parent) || isForInStatement(parent)) {
     const initializer: Node = parent.initializer;
     return initializer === at ? {} : undefined;
   }
+  return pattern ? undefined : otherWrite(parent);
+}
+
+/** What a count or a delete stores (`Stored`); nothing of another use. */
+function otherWrite(parent: Node): Stored | undefined {
   const counted =
     (isPrefixUnaryExpression(parent) || isPostfixUnaryExpression(parent)) &&
     (parent.operator === SyntaxKind.PlusPlusToken ||
@@ -540,7 +543,7 @@ function defined(call: CallExpression, prototype: string, scan: Scan): boolean {
   const native = globalPath(unwrapped(call.expression))?.join('.');
   if (native === undefined || !DEFINERS.has(native)) return false;
   if (call.arguments.some((each) => isSpreadElement(each))) return false;
-  const [, key, value] = call.arguments;
+  const [, key, value, receiver] = call.arguments;
   if (native === 'Object.assign') return assignedFrom(call.arguments.slice(1), prototype, scan);
   if (native === 'Object.defineProperties') {
     const object = key === undefined ? undefined : unwrapped(key);
@@ -553,6 +556,7 @@ function defined(call: CallExpression, prototype: string, scan: Scan): boolean {
   const name = key === undefined ? undefined : constantKey(key);
   if (name === undefined || value === undefined) return false;
   if (native === 'Reflect.set') {
+    if (receiver !== undefined) return false;
     lend(scan, prototype, name, value);
     return true;
   }

@@ -19,6 +19,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
+import { framedAssignedSources } from './framed-writes.ts';
 import { answersOf } from './kept-code.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { membersOff } from './write-await-selections.ts';
@@ -40,7 +41,7 @@ export function objectThisInputs(
     const selected = membersOff(value, []);
     if (selected.of.kind !== SyntaxKind.ThisKeyword || selected.keys.length === 0) continue;
     const candidates = [
-      ...receiverSources(binding, selected.keys).filter(isExpression),
+      ...receiverSources(binding, selected.keys).filter((each) => isExpression(each)),
       ...objectGetterInputs(owner, selected.keys),
     ];
     found.push(...candidates);
@@ -96,6 +97,9 @@ function objectGetterStep(
       declared.initializer !== undefined
     )
       pending.push(declared.initializer);
+    for (const assigned of framedAssignedSources(value)) {
+      if (assigned.keys.length === 0) pending.push(assigned.value);
+    }
     return [];
   }
   if (!isObjectLiteralExpression(value)) return [];
@@ -114,6 +118,8 @@ function getterInputs(
   const key = memberName(property.name);
   if (name !== undefined && key !== undefined && name !== key) return [];
   return answersOf(property).flatMap((answer) =>
-    rest.length === 0 ? [answer] : receiverSources(answer, rest).filter(isExpression),
+    rest.length === 0
+      ? [answer]
+      : receiverSources(answer, rest).filter((each) => isExpression(each)),
   );
 }

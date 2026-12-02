@@ -20,10 +20,12 @@ import {
   isVariableDeclaration,
   type NewExpression,
   type Node,
+  type ObjectLiteralElementLike,
   type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
+import { bodyFactory } from './body-makers.ts';
 import { bodyOwner } from './body-owners.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
@@ -108,16 +110,38 @@ function bodyCaptures(source: SourceFile): readonly Expression[] {
   const pending: Node[] = [...source.statements];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (skips(node) || isTypeOnly(node) || runsPerCall(node)) continue;
-    if (isExpression(node) && capturedValue(node)) {
-      const owner = bodyOwner(node);
-      if (owner !== undefined) captured.push(owner);
-    }
+    const owner =
+      assignedBodyOwner(node) ??
+      (isExpression(node) && capturedValue(node) ? bodyOwner(node) : undefined);
+    if (owner !== undefined) captured.push(owner);
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
   CAPTURES.set(source, captured);
   return captured;
+}
+
+/** A startup assignment pattern may retain the body without writing a member access. */
+function assignedBodyOwner(node: Node): Expression | undefined {
+  if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken)
+    return undefined;
+  const target = unwrapped(node.left);
+  return isObjectLiteralExpression(target) && target.properties.some((member) => holdsBody(member))
+    ? node.right
+    : undefined;
+}
+
+/** A body assigned to a name or member is retained. A nested pattern only reads from it. */
+function holdsBody(member: ObjectLiteralElementLike): boolean {
+  if (isShorthandPropertyAssignment(member)) return member.name.text === 'body';
+  if (!isPropertyAssignment(member) || memberName(member.name) !== 'body') return false;
+  let target = unwrapped(member.initializer);
+  if (isBinaryExpression(target) && target.operatorToken.kind === SyntaxKind.EqualsToken)
+    target = unwrapped(target.left);
+  return (
+    isIdentifier(target) || isPropertyAccessExpression(target) || isElementAccessExpression(target)
+  );
 }
 
 /** Native creations selected by a capture's existing lexical and own-member receiver paths. */
@@ -176,8 +200,9 @@ function literalContainer(value: Node, parent: Node): Expression | undefined {
 
 /** Only the selected native body origin matters; known bodyless constructions have no stream. */
 function mayHaveBody(made: BodyCreation): boolean {
+  if (isCallExpression(made))
+    return bodyFactory(made, (value) => nativeCallableSource(value).path?.join('.'));
   const native = nativeCallableSource(made.expression).path?.join('.');
-  if (isCallExpression(made)) return native === 'Response.json';
   if (native !== 'Request' && native !== 'Response') return false;
   const prefix = framedArgumentPrefix(made, made.arguments ?? []);
   if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return true;
