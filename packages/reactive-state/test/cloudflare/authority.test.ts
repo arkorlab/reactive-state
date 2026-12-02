@@ -2,6 +2,7 @@ import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AuthorityEngine } from '../../src/authority/engine.ts';
+import { SCHEMA_VERSION } from '../../src/authority/schema.ts';
 import { authorityObject } from '../../src/cloudflare/index.ts';
 import { durableObjectSql, StorageFaultError } from '../../src/cloudflare/sql.ts';
 import { EventStreams } from '../../src/cloudflare/stream.ts';
@@ -577,15 +578,21 @@ describe('the object’s storage, as the authority before this one left it', () 
           .value,
         tables: sql
           .exec<{ name: string }>(
-            "SELECT name FROM sqlite_master WHERE name IN ('artifacts', 'ended', 'seeded', 'views') ORDER BY name",
+            "SELECT name FROM sqlite_master WHERE name IN ('artifacts', 'children', 'ended', 'seeded', 'views') ORDER BY name",
           )
           .toArray(),
       };
     });
 
     expect(kept).toStrictEqual({
-      schema: '5',
-      tables: [{ name: 'artifacts' }, { name: 'ended' }, { name: 'seeded' }, { name: 'views' }],
+      schema: String(SCHEMA_VERSION),
+      tables: [
+        { name: 'artifacts' },
+        { name: 'children' },
+        { name: 'ended' },
+        { name: 'seeded' },
+        { name: 'views' },
+      ],
     });
     // P1 as it was left, by title: the to-do it made, t1 retitled, and the seed t2 not made again.
     expect(clientsIn(rendered.tree, 'components/todo-row').map(({ key }) => key)).toStrictEqual([

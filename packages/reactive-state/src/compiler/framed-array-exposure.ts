@@ -28,8 +28,8 @@ interface UseRun {
 const RUNS = new WeakMap<readonly Identifier[], readonly UseRun[]>();
 
 /** The runs of a binding's uses in `root`, in the order of the uses. */
-function useRuns(root: Node, binding: FrameBinding): readonly UseRun[] {
-  const uses = bindingUses(root, binding);
+function useRuns(root: Node, binding: FrameBinding, lexical: boolean): readonly UseRun[] {
+  const uses = bindingUses(root, binding, lexical);
   if (uses.length === 0) return [];
   let runs = RUNS.get(uses);
   if (runs === undefined) {
@@ -78,7 +78,8 @@ function firstWrittenBefore(run: UseRun, pos: number): number {
  * counts where it runs before the read: written before it, but for one in a destructuring pattern
  * whose source holds the read, or in a loop's condition, update or body on the next pass. Where
  * `reached`, one in what a pattern around the read destructures counts too; where false, for a
- * reader whose proof an exposure drops, only a loop body's uses repeat.
+ * reader whose proof an exposure drops, only a loop body's uses repeat. The lexical reach also
+ * counts bindings whose path a projected reader cannot represent.
  *
  * The uses are those `bindingUses` finds, each known to read the alias, taken in runs of one body.
  * Where nothing around the read comes back to it, a use in its own body written after it cannot run
@@ -89,15 +90,17 @@ export function argumentArrayExposed(
   expression: Expression,
   aliases: ReadonlySet<FrameBinding>,
   unchanged?: (name: Identifier) => boolean,
-  reached: boolean | 'loops' = 'loops',
+  reach: boolean | 'loops' | 'lexical' = 'loops',
 ): boolean {
   if (aliases.size === 0) return false;
+  const lexical = reach === 'lexical';
+  const reached = lexical ? true : reach;
   const root = expression.getSourceFile();
   const reader = executionOwner(expression);
   const ordered = !inDestructuring(expression) && !loopAround(expression, reader);
   for (const alias of aliases) {
     const asked = { alias, aliases, expression, ordered, reached, reader, unchanged };
-    for (const run of useRuns(root, alias)) {
+    for (const run of useRuns(root, alias, lexical)) {
       if (runExposes(run, asked)) return true;
     }
   }
