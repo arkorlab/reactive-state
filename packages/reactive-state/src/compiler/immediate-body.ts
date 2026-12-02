@@ -15,7 +15,7 @@ import {
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
-import { unwrapped } from './bounded.ts';
+import { isSignedNumber, unwrapped } from './bounded.ts';
 import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
 
 interface Prefix {
@@ -108,7 +108,10 @@ function expressionPrefix(root: Expression, possible: 'possible' | undefined): P
       // Await reads a possible then getter synchronously after the operand is evaluated.
       if (
         possible === undefined &&
-        (hasAwait(expression) || (next === awaited && !isPrimitiveNonObjectLeaf(expression)))
+        (hasAwait(expression) ||
+          (next === awaited &&
+            !isSignedNumber(expression) &&
+            !isPrimitiveNonObjectLeaf(expression)))
       )
         return undefined;
       roots.push(next);

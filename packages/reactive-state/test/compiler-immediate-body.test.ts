@@ -21,6 +21,7 @@ describe('the definite synchronous callback prefix', () => {
     'before(); (await (prepare(), value), after());',
     'await (await value, 0); after();',
     'await { get then() { return undefined; } }; after();',
+    'await +value; after();',
   ])('requires a proven primitive for the first awaited value: %s', (body) => {
     expect(prefixOf(body)).toBeUndefined();
   });
@@ -30,6 +31,8 @@ describe('the definite synchronous callback prefix', () => {
     { body: 'await (prepare(), 0); after();', prefix: ['prepare()', '0'] },
     { body: 'await (await undefined, after());', prefix: ['undefined'] },
     { body: 'await (void prepare()); after();', prefix: ['(void prepare())'] },
+    { body: 'await -1; after();', prefix: ['-1'] },
+    { body: 'const value = await +(1); after();', prefix: ['+(1)'] },
   ])('keeps the proven prefix of $body', ({ body, prefix }) => {
     expect(prefixOf(body)).toStrictEqual(prefix);
   });
