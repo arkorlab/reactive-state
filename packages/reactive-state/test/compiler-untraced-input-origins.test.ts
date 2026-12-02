@@ -13,6 +13,7 @@ import type { CallFrame } from '../src/compiler/write-call-frames.ts';
 import type { Callees } from '../src/compiler/write-handed-formals.ts';
 import { formalBehind } from '../src/compiler/write-handed-origins.ts';
 import { unmutatedFormal } from '../src/compiler/write-unmutated-formals.ts';
+import { untracedAnswer } from '../src/compiler/write-untraced-answers.ts';
 import { untracedArguments } from '../src/compiler/write-untraced-arguments.ts';
 
 describe('formals of followed calls', () => {
@@ -20,21 +21,66 @@ describe('formals of followed calls', () => {
     ['pop()', false],
     ['shift()', false],
     ['at(0)', true],
+    ['some(showDrafts ? (label) => label === "draft" : () => false)', true],
+    ['some(showDrafts ? (label) => label === "draft" : makeMatch())', false],
+    ['some(showDrafts ? makeMatch() : (label) => label === "draft")', false],
+    ['some(makeMatch())', false],
+    ['some(showDrafts ? (label) => label === "draft" : fallback)', false],
+    ['some(predicates.selected)', false],
+    ['some(defaulted)', false],
+    ['some(predicates.known)', true],
   ])('distinguishes reads and writes in a returned %s', (method, readonly) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'items.ts',
-      `function select(items: string[]) { return items.${method}; }`,
+      [
+        'function select(items: string[], showDrafts: boolean, fallback: (label: string) => boolean, defaulted = () => false) {',
+        '  const predicates = { selected: showDrafts ? (label: string) => label === "draft" : fallback, known: () => false };',
+        `  return items.${method};`,
+        '}',
+        'function makeMatch() { return (label: string) => label === "published"; }',
+        'select(["draft"], false, () => false);',
+      ].join('\n'),
     );
-    const [fn] = parsed.sourceFile.statements;
+    const [fn, , invocation] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));
+    assert(invocation !== undefined && isExpressionStatement(invocation));
+    assert(isCallExpression(invocation.expression));
+    const [actual] = invocation.expression.arguments;
     const [call] = answersOf(fn);
     assert(call !== undefined && isCallExpression(call));
     const member = call.expression;
     assert(isPropertyAccessExpression(member) && isIdentifier(member.expression));
 
-    expect(unmutatedFormal(member.expression, call)).toBe(readonly);
+    expect(unmutatedFormal(member.expression, call, actual)).toBe(readonly);
+  });
+
+  it.each([
+    { actual: 'new Set(["draft"])', readonly: true },
+    { actual: '{ hits: 0, has() { this.hits += 1; return true; } }', readonly: false },
+    { actual: 'options', readonly: false },
+  ])('requires native method evidence for $actual', ({ actual, readonly }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'items.ts',
+      [
+        'function select(items: { has(label: string): boolean }) { return items.has("draft"); }',
+        `select(${actual});`,
+      ].join('\n'),
+    );
+    const [fn, invocation] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    assert(invocation !== undefined && isExpressionStatement(invocation));
+    assert(isCallExpression(invocation.expression));
+    const [value] = invocation.expression.arguments;
+    const [call] = answersOf(fn);
+    assert(call !== undefined && isCallExpression(call));
+    const member = call.expression;
+    assert(isPropertyAccessExpression(member) && isIdentifier(member.expression));
+
+    expect(unmutatedFormal(member.expression, call, value)).toBe(readonly);
   });
 
   it('follows a recursive answer again when its member is read', () => {
@@ -85,6 +131,45 @@ describe('inputs of calls with untraced answers', () => {
     expect(values.map(({ value }) => value.getText())).toContain('published');
   });
 
+  it.each([
+    { source: 'show(new WeakSet([published]));', follows: true },
+    { source: 'class WeakSet {} show(new WeakSet([published]));', follows: false },
+  ])(
+    'selects the native collection input only when unshadowed in $source',
+    ({ source, follows }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(api, 'labels.ts', source);
+      const statement = parsed.sourceFile.statements.at(-1);
+      assert(
+        statement !== undefined &&
+          isExpressionStatement(statement) &&
+          isCallExpression(statement.expression),
+      );
+      const values = untracedArguments(statement.expression, false).values;
+
+      expect(values.some(({ value }) => value.getText() === '[published]')).toBe(follows);
+    },
+  );
+
+  it.each(['...([] as const), published', '...[published], startIndex', '...items, published'])(
+    'keeps the possible fill value from %s',
+    (spread) => {
+      using api = openTypeScript();
+      using parsed = parseModule(api, 'labels.ts', `show([0].fill(${spread}));`);
+      const statement = parsed.sourceFile.statements[0];
+      assert(
+        statement !== undefined &&
+          isExpressionStatement(statement) &&
+          isCallExpression(statement.expression),
+      );
+      const values = untracedArguments(statement.expression, false).values;
+      const text = values.map(({ value }) => value.getText());
+
+      expect(text).toContain('published');
+      expect(text).not.toContain('startIndex');
+    },
+  );
+
   it('reuses derived mutation inputs for another read of the same declaration', () => {
     using api = openTypeScript();
     using parsed = parseModule(
@@ -106,6 +191,68 @@ describe('inputs of calls with untraced answers', () => {
     expect(first.values.map(({ value }) => value.getText())).toContain('published');
     expect(second).toStrictEqual(first);
     expect(traversals).toHaveBeenCalledTimes(collected);
+  });
+
+  it('indexes a chain of collection aliases while retaining its written inputs', () => {
+    using api = openTypeScript();
+    const length = 24;
+    const aliases = Array.from(
+      { length },
+      (_, index) => `const labels${index + 1} = labels${index};`,
+    );
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      [
+        'let labels0 = ["draft"];',
+        ...aliases,
+        `labels${length}.push("published");`,
+        `labels0 = labels${length};`,
+        'labels0[0] = "reviewed";',
+        '{ const labels0 = []; labels0.push("separate"); }',
+        `display(labels${length});`,
+      ].join('\n'),
+    );
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(
+      statement !== undefined &&
+        isExpressionStatement(statement) &&
+        isCallExpression(statement.expression),
+    );
+    const traversals = vi.spyOn(parsed.sourceFile, 'forEachChild');
+    const result = untracedArguments(statement.expression, false);
+    const values = result.values.map(({ value }) => value.getText());
+
+    expect(values).toContain('"published"');
+    expect(values).toContain('"reviewed"');
+    expect(values).not.toContain('"separate"');
+    expect(traversals.mock.calls.length).toBeLessThan(length);
+  });
+
+  it('keeps a derived write on a parameter in its own scope', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      [
+        'const labels: string[] = []; labels.push("outside");',
+        'function render(labels: string[]) {',
+        '  const current = labels; current.push("inside"); display(labels);',
+        '}',
+      ].join('\n'),
+    );
+    const fn = parsed.sourceFile.statements.at(-1);
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const statement = fn.body?.statements.at(-1);
+    assert(
+      statement !== undefined &&
+        isExpressionStatement(statement) &&
+        isCallExpression(statement.expression),
+    );
+
+    const values = untracedArguments(statement.expression, false).values;
+
+    expect(values.map(({ value }) => value.getText())).toStrictEqual(['labels', '"inside"']);
   });
 
   it('follows the same callback body in each frame holding its input', () => {
@@ -149,5 +296,37 @@ describe('inputs of calls with untraced answers', () => {
     const values = untracedArguments(show, false, inner).values;
 
     expect(values.map(({ value }) => value.getText())).toContain('originalLabel');
+  });
+});
+
+describe('an answer reassigned after destructuring', () => {
+  it.each([
+    {
+      what: 'a callback parameter',
+      prefix: '',
+      formals: 'read: (value: string) => string, ',
+      unknown: true,
+    },
+    {
+      what: 'a known helper',
+      prefix: 'function read(value: string) { return value; }',
+      formals: '',
+      unknown: false,
+    },
+  ])('finds whether the new value is from $what', ({ prefix, formals, unknown }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      `${prefix} function render(${formals}label: string) {
+        let [result] = ['draft'];
+        result = read(label);
+        return result;
+      }`,
+    );
+    const fn = parsed.sourceFile.statements.at(-1);
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+
+    expect(untracedAnswer(fn, answersOf(fn))).toBe(unknown);
   });
 });

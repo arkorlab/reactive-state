@@ -127,6 +127,7 @@ interface Entries {
   readonly known: Set<string>;
   readonly getters: Set<string>;
   opaque: boolean;
+  unreadGetter: boolean;
 }
 
 /** Entries a source spread copies, or the uncertainty an opaque value introduces. */
@@ -156,11 +157,18 @@ function ownEntries(property: ObjectLiteralElementLike, key: string, entries: En
     entries.methods.set(key, []);
     entries.known.delete(key);
     entries.opaque = true;
-  } else if (!isSetAccessorDeclaration(property) || !entries.getters.has(key)) {
-    entries.getters.delete(key);
-    entries.methods.set(key, functionsOf(property));
-    entries.known.add(key);
+    return;
   }
+  if (
+    isSetAccessorDeclaration(property) &&
+    (entries.getters.has(key) || (entries.unreadGetter && !entries.known.has(key)))
+  ) {
+    entries.methods.set(key, []);
+    return;
+  }
+  entries.getters.delete(key);
+  entries.methods.set(key, functionsOf(property));
+  entries.known.add(key);
 }
 
 /** Source own entries in runtime order; spreading one copies none of its prototype. */
@@ -173,7 +181,13 @@ function ownObjectMethods(value: ObjectLiteralExpression, seen: Set<Node>): Meth
     uncertainMethods(methods, known);
     return methods;
   }
-  const entries: Entries = { methods, known, getters: new Set(), opaque: false };
+  const entries: Entries = {
+    methods,
+    known,
+    getters: new Set(),
+    opaque: false,
+    unreadGetter: false,
+  };
   const following = new Set([...seen, value]);
   for (const property of value.properties) {
     if (prototypeEntry(property)) continue;
@@ -184,6 +198,7 @@ function ownObjectMethods(value: ObjectLiteralExpression, seen: Set<Node>): Meth
     const key = memberName(property.name);
     if (key === undefined) {
       entries.opaque = true;
+      entries.unreadGetter ||= isGetAccessorDeclaration(property);
       known.clear();
     } else {
       ownEntries(property, key, entries);

@@ -51,6 +51,7 @@ interface ClassEntries {
   readonly known: Set<string>;
   readonly getters: Set<string>;
   opaque: boolean;
+  unreadGetter: boolean;
 }
 
 /** Own prototype entries precede instance fields; a surviving nonfunction also shadows a base. */
@@ -64,12 +65,14 @@ export function memberEntries(
     known: new Set(knownMethodNames(methods)),
     getters: new Set(),
     opaque: hasUnknownMethods(methods),
+    unreadGetter: false,
   };
   for (const member of declared.members) {
     if (!inPhase(member, phase)) continue;
     const key = keyOf(member.name);
     if (key === undefined) {
       entries.opaque = true;
+      entries.unreadGetter ||= isGetAccessorDeclaration(member);
       entries.known.clear();
       continue;
     }
@@ -89,7 +92,7 @@ function inPhase(
       !isGetAccessorDeclaration(member) &&
       !isSetAccessorDeclaration(member)) ||
     isPropertyDeclaration(member) !== phase.fields ||
-    typeOnlyField(member)
+    typeOnlyMember(member)
   ) {
     return false;
   }
@@ -102,7 +105,8 @@ function inPhase(
 function memberEntry(member: ClassMember, key: string, entries: ClassEntries): void {
   if (
     isGetAccessorDeclaration(member) ||
-    (isSetAccessorDeclaration(member) && entries.getters.has(key))
+    (isSetAccessorDeclaration(member) &&
+      (entries.getters.has(key) || (entries.unreadGetter && !entries.known.has(key))))
   ) {
     entries.getters.add(key);
     entries.methods.set(key, []);
@@ -123,10 +127,10 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
   }
 }
 
-/** A declared or abstract field contributes no runtime instance or static entry. */
-function typeOnlyField(member: Node): boolean {
+/** Type-only method signatures, accessors and declared fields emit no runtime entry. */
+function typeOnlyMember(member: ClassMember): boolean {
+  if (!isPropertyDeclaration(member)) return member.body === undefined;
   return (
-    isPropertyDeclaration(member) &&
     member.modifiers?.some(
       (each) => each.kind === SyntaxKind.DeclareKeyword || each.kind === SyntaxKind.AbstractKeyword,
     ) === true

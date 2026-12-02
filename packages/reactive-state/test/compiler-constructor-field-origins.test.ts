@@ -13,6 +13,7 @@ import { memberEntries } from '../src/compiler/class-member-entries.ts';
 import { factoryAnswerSources } from '../src/compiler/factory-answer-sources.ts';
 import { constructorOf, copiedOntoThis, instanceFields } from '../src/compiler/instance-fields.ts';
 import { looseThis } from '../src/compiler/instance-this-reads.ts';
+import { answersOf } from '../src/compiler/kept-code.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 describe('a class’s known member keys', () => {
@@ -67,6 +68,87 @@ describe('a constructor’s assigned fields', () => {
       "{ title: 'last' }",
     ]);
   });
+
+  it('reads an immediately called arrow after its arguments', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      `class Card {
+        declare label: string;
+        constructor() {
+          this.label = 'before';
+          ((_label: string) => {
+            this.label = 'inside';
+            Object.assign(this, { title: 'card' });
+          })(this.label = 'argument');
+          (() => this.label = 'expression')();
+          this.label = 'after';
+        }
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual([
+      "'before'",
+      "'argument'",
+      "'inside'",
+      "{ title: 'card' }",
+      "'expression'",
+      "'after'",
+    ]);
+  });
+
+  it('keeps uncalled and async arrows and other receivers outside constructor fields', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      `class Card {
+        declare label: string;
+        constructor() {
+          const later = () => { this.label = 'later'; };
+          void (async () => { await Promise.resolve(); this.label = 'async'; })();
+          (function (this: { label: string }) { this.label = 'other'; }).call({ label: 'value' });
+          this.label = 'current';
+        }
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual(["'current'"]);
+  });
+
+  it('keeps nested class heritage and keys on the outer receiver in runtime order', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.js',
+      `class Base {}
+       class Card {
+        constructor() {
+          this.label = 'before';
+          class Nested extends (this.label = 'base', Base) {
+            [this.label = 'key']() { this.label = 'method'; }
+            title = (this.label = 'instance');
+            static { this.label = 'class'; }
+          }
+          this.label = 'after';
+        }
+      }`,
+    );
+    const node = parsed.sourceFile.statements.at(-1);
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual([
+      "'before'",
+      "'base'",
+      "'key'",
+      "'after'",
+    ]);
+  });
 });
 
 describe('the lifetime of a method’s receiver', () => {
@@ -74,6 +156,8 @@ describe('the lifetime of a method’s receiver', () => {
     { body: 'this.label;', escapes: false },
     { body: 'throw this;', escapes: true },
     { body: 'throw this.label;', escapes: true },
+    { body: 'return class extends this.Base {};', escapes: true },
+    { body: 'return class { method() { return keep(this.label); } };', escapes: false },
   ])('tracks the receiver in $body', ({ body, escapes }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'throw.ts', `class Card { render() { ${body} } }`);
@@ -87,6 +171,43 @@ describe('the lifetime of a method’s receiver', () => {
 });
 
 describe('a forwarded factory argument awaited after a selected member', () => {
+  it.each([
+    { written: 'source()', invoked: 'relay()', awaited: true },
+    { written: 'value', invoked: 'relay(source().part)', awaited: false },
+    { written: 'value', invoked: 'relay((await source()).part)', awaited: true },
+  ])('keeps the source await for $written in $invoked', ({ written, invoked, awaited }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'factory.ts',
+      [
+        `function relay(value?: unknown) { return ${written}; }`,
+        'function source() { return result(); }',
+        'function result() { return { part: Promise.resolve("ready") }; }',
+        `${invoked};`,
+      ].join('\n'),
+    );
+    const [relay] = parsed.sourceFile.statements;
+    const call = parsed.sourceFile.statements.at(-1);
+    assert(relay !== undefined && isFunctionDeclaration(relay));
+    assert(call !== undefined && isExpressionStatement(call) && isCallExpression(call.expression));
+    const [answer] = answersOf(relay);
+    assert(answer !== undefined);
+    const calls = new Set<string>();
+
+    factoryAnswerSources(
+      { fn: relay, answer, call: call.expression, keys: [], awaitedAt: [0] },
+      (candidate, waited) => {
+        const name = isFunctionDeclaration(candidate) ? candidate.name?.text : undefined;
+        if (name !== 'source' && name !== 'result') return [];
+        calls.add(`${name}:${String(waited)}`);
+        return name === 'source' ? answersOf(candidate) : [];
+      },
+    );
+
+    expect([...calls]).toStrictEqual([`source:${String(awaited)}`, `result:${String(awaited)}`]);
+  });
+
   it('keeps the await on the member of the source factory’s result', () => {
     using api = openTypeScript();
     using parsed = parseModule(

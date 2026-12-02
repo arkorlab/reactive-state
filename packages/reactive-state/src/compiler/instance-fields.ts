@@ -27,6 +27,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { eagerBody } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
@@ -34,13 +35,14 @@ import { globalPathOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
+import { definedExpressions } from './held-class-methods.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
  * The instance fields a source class's own code fills as a `new` of it runs, before any method
  * does: its own initializers; its parameter properties, `constructor(readonly box: Box)`; and what
- * its constructor's own code — none of a function within it, which may run later or never — gives
- * a member of `this`, by `=`, `??=`, `||=` or `&&=`, or copies onto it, `Object.assign(this, …)`.
+ * its constructor gives a member of `this`, by `=`, `??=`, `||=` or `&&=`, or copies onto it,
+ * `Object.assign(this, …)`. A synchronous arrow called in place shares the constructor's `this`.
  * A function a `new` may make instances of — no arrow, no generator, no async function — fills
  * its instance's fields by its own code alike. Each field says which constructor's code fills it,
  * whose formals its value may read; and a class names the source classes its `extends` may be,
@@ -131,13 +133,19 @@ export function directlyIn(node: Node, ctor: ConstructorLike): boolean {
   return true;
 }
 
-/** The nodes of `ctor`'s own code — its body's, none of a function or a class within it — in turn. */
+/** The constructor body's nodes, including called arrows and nested class definition expressions. */
 function ownNodes(body: Block, visit: (node: Node) => void): void {
   const pending: Node[] = [body];
   const children: Node[] = [];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (node !== body && (ownsThis(node) || isArrowFunction(node))) continue;
+    if (isClassDeclaration(node) || isClassExpression(node)) {
+      for (const expression of definedExpressions(node).toReversed()) pending.push(expression);
+      continue;
+    }
+    if (ownsThis(node) || isArrowFunction(node)) continue;
     visit(node);
+    const invoked = eagerBody(node);
+    if (invoked !== undefined && isArrowFunction(invoked.parent)) pending.push(invoked);
     node.forEachChild((child) => {
       children.push(child);
     });

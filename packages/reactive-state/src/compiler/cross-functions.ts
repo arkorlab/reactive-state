@@ -27,6 +27,7 @@ import {
   isMethodDeclaration,
   isNewExpression,
   isObjectLiteralExpression,
+  isParameterDeclaration,
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyAssignment,
@@ -446,7 +447,7 @@ function unfollowedAnswer(node: Node): boolean {
   const callee = calleeOf(node);
   if (callee === undefined || isNewExpression(answerOf(node)) || startsAtPlatform(callee))
     return false;
-  const { functions } = collectedSources({ value: callee, keys: [], allMembers: false }, false);
+  const { functions } = collectedSources({ value: callee, keys: [], allMembers: false }, 'members');
   return functions.some((fn) => answersOf(fn).some((each) => !isNewExpression(unwrapped(each))));
 }
 
@@ -454,6 +455,27 @@ interface FunctionSources {
   readonly functions: readonly Node[];
   readonly imports: readonly { readonly imported: Imported; readonly path: readonly string[] }[];
   readonly opaque: boolean;
+}
+
+type SourceMode = 'members' | 'possible' | 'complete';
+
+/** A value source is unresolved when its call answer, terminal value or potential formal is opaque. */
+function unresolvedSource(value: Node, mode: SourceMode, alternatives: number): boolean {
+  if (mode !== 'members' && unfollowedAnswer(value)) return true;
+  if (mode !== 'complete') return false;
+  const variable = isIdentifier(value) ? declaringOf(value)?.variable : undefined;
+  return alternatives === 0 || (variable !== undefined && isParameterDeclaration(variable));
+}
+
+/** A callable selected as a whole retains its source implementation. */
+function wholeCallable(value: Node, keys: Keys): Node | undefined {
+  if (keys.length > 0) return undefined;
+  return isFunctionDeclaration(value) ||
+    isFunctionExpression(value) ||
+    isArrowFunction(value) ||
+    isMethodDeclaration(value)
+    ? implementedFunction(value)
+    : undefined;
 }
 
 /** What `each` selects: past the bound on the paths one value is visited by, every member of it. */
@@ -467,17 +489,18 @@ function boundedSelection(each: Selected, visited: number): Selection {
 }
 
 /**
- * Source callables and imported callable identities selected from `initial`, and, where `probing`,
+ * Source callables and imported callable identities selected from `initial`, and, outside `members`,
  * whether a value the callee may be, or one it is read off, is what a call of a function written
  * here answers, which this does not follow (`opaque`): what a call of it runs is then not all among
- * them. A callee's own search (`probing` false) does not look for an unfollowed answer.
+ * them. The complete mode also records an unresolved terminal value or caller-supplied formal.
  */
-function collectedSources(initial: Selected, probing: boolean): FunctionSources {
+function collectedSources(initial: Selected, mode: SourceMode): FunctionSources {
   const pending: Selected[] = [initial];
   const seen = new Map<Node, Set<string>>();
   const functions = new Set<Node>();
   const imports: { readonly imported: Imported; readonly path: readonly string[] }[] = [];
   let opaque = false;
+  const complete = mode === 'complete';
   while (pending.length > 0) {
     const each = pending.pop();
     if (each === undefined) break;
@@ -485,23 +508,26 @@ function collectedSources(initial: Selected, probing: boolean): FunctionSources 
     const paths = seen.get(at) ?? new Set<string>();
     const selection = boundedSelection(each, paths.size);
     const { keys } = selection;
+    if (complete && (selection.allMembers || keys.includes(undefined))) {
+      opaque = true;
+      continue;
+    }
     const asked = selectionKey(selection);
     if (paths.has(asked) || paths.has(ALL_MEMBERS)) continue;
     paths.add(asked);
     seen.set(at, paths);
-    imports.push(...callableImports(at, keys));
-    pending.push(...reassignedValues(at, selection), ...assignedMembers(at, selection));
-    if (
-      keys.length === 0 &&
-      (isFunctionDeclaration(at) ||
-        isFunctionExpression(at) ||
-        isArrowFunction(at) ||
-        isMethodDeclaration(at))
-    ) {
-      functions.add(implementedFunction(at));
+    const imported = callableImports(at, keys);
+    const given = [...reassignedValues(at, selection), ...assignedMembers(at, selection)];
+    imports.push(...imported);
+    pending.push(...given);
+    const fn = wholeCallable(at, keys);
+    if (fn === undefined) {
+      const next = valuesOf(at, selection);
+      opaque ||= unresolvedSource(at, mode, next.length + given.length + imported.length);
+      pending.push(...next);
     } else {
-      opaque ||= probing && unfollowedAnswer(at);
-      pending.push(...valuesOf(at, selection));
+      functions.add(fn);
+      opaque ||= complete && isFunctionDeclaration(fn) && fn.body === undefined;
     }
   }
   return { functions: [...functions], imports, opaque };
@@ -511,8 +537,12 @@ function collectedSources(initial: Selected, probing: boolean): FunctionSources 
  * Source callables and imported callable identities, without reading a function's own data fields,
  * and whether the callee is `opaque` (`collectedSources`).
  */
-export function functionSources(value: Node, selectionKeys: Keys = []): FunctionSources {
-  return collectedSources({ value, keys: selectionKeys, allMembers: false }, true);
+export function functionSources(
+  value: Node,
+  selectionKeys: Keys = [],
+  mode: 'possible' | 'complete' = 'possible',
+): FunctionSources {
+  return collectedSources({ value, keys: selectionKeys, allMembers: false }, mode);
 }
 
 /**
@@ -520,7 +550,7 @@ export function functionSources(value: Node, selectionKeys: Keys = []): Function
  * unfollowed answer is not looked for here.
  */
 export function containedFunctionSources(value: Node): Omit<FunctionSources, 'opaque'> {
-  return collectedSources({ value, keys: [], allMembers: true }, false);
+  return collectedSources({ value, keys: [], allMembers: true }, 'members');
 }
 
 /**

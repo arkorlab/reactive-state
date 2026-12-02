@@ -45,6 +45,7 @@ import { globalPathOf } from './code-globals.ts';
 import { functionNodes } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { definedExpressions } from './held-class-methods.ts';
 import { metadataInitializer } from './input-callees.ts';
 import { isTypeOnly } from './scope.ts';
 import { possibleBindingGetters, possibleOwnReadGetter } from './throw-getters.ts';
@@ -366,7 +367,7 @@ function callsOf(owner: Node): readonly ExecutionAnchor[] {
   const found: ExecutionAnchor[] = [];
   const skips = browserOnlyIn(owner.getSourceFile());
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (skips(node) || isTypeOnly(node) || deferred(node)) continue;
+    if (skips(node) || isTypeOnly(node)) continue;
     if (isClassDefinition(node)) {
       found.push(node);
       continue;
@@ -393,8 +394,9 @@ function callsOf(owner: Node): readonly ExecutionAnchor[] {
   return found;
 }
 
-/** Literal branch selection and an unconditional completion retain the direct execution prefix. */
+/** Eager member names, literal branches and the statement prefix that executes in this scope. */
 function executingChildren(node: Node): readonly Node[] | undefined {
+  if (deferred(node)) return definedExpressions(node);
   if (isIfStatement(node)) {
     const children: Node[] = [node.expression];
     const condition = unwrapped(node.expression).kind;

@@ -42,6 +42,7 @@ import { frameMemberName } from './framed-bindings.ts';
 import { readsBinding } from './scope.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
+import { type LeafValues, tracedNativeReceiver } from './write-traced-native-calls.ts';
 
 /**
  * Whether a formal parameter — and every whole `const` alias of it within its declaring function —
@@ -52,6 +53,7 @@ import { membersGiven } from './write-members.ts';
 interface FormalUseContext {
   readonly leaf: Node;
   readonly owner: Node;
+  readonly nativeLeaves?: LeafValues | undefined;
   /** The source callbacks whose parameters are being proven around this use. */
   readonly active?: ReadonlySet<Node>;
   /** The bindings hold values of any kind, whose own methods may act on them: no call is the language's. */
@@ -252,8 +254,9 @@ function safeReaderCallback(
 ): boolean {
   if (argument === undefined) return false;
   const value = unwrapped(argument);
-  const { functions, imports } = functionSources(value);
+  const { functions, imports, opaque } = functionSources(value, [], 'complete');
   return (
+    !opaque &&
     functions.length > 0 &&
     imports.length === 0 &&
     functions.every((fn) => unbindingCallback(fn, limit, active))
@@ -396,7 +399,8 @@ function readonlyMethodCall(
     return false;
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   const method = frameMemberName(member);
-  if (method === undefined) return false;
+  if (method === undefined || context.nativeLeaves === undefined) return false;
+  if (!tracedNativeReceiver(call, member.expression, method, context.nativeLeaves)) return false;
   if (PRIMITIVE_METHODS.has(method)) return true;
   if (LEAF_STRING_METHODS.has(method)) return Object.is(call, context.leaf);
   if (COPY_METHODS.has(method)) return readonlyCopyUse(call, context);
@@ -522,8 +526,18 @@ function allFormalUsesReadonly(bindings: ReadonlySet<Node>, context: FormalUseCo
   return true;
 }
 
+/** Native receiver checks can read the caller's actual from any whole alias of the formal. */
+function actualLeaves(actual: Expression, bindings: ReadonlySet<Node>): LeafValues {
+  const given = [unwrapped(actual)];
+  return (value) => {
+    const at = unwrapped(value);
+    const binding = isIdentifier(at) ? declaringOf(at)?.variable : undefined;
+    return binding !== undefined && bindings.has(binding) ? given : [at];
+  };
+}
+
 /** Whether `name` reads an undefaulted formal parameter that `name`'s function never mutates. */
-export function unmutatedFormal(name: Identifier, leaf: Node): boolean {
+export function unmutatedFormal(name: Identifier, leaf: Node, actual?: Expression): boolean {
   const variable = declaringOf(name)?.variable;
   if (
     variable === undefined ||
@@ -538,5 +552,6 @@ export function unmutatedFormal(name: Identifier, leaf: Node): boolean {
   const owner = variable.parent;
   if (readsOwnArguments(owner)) return false;
   const bindings = formalBindingsIn(variable, owner);
-  return allFormalUsesReadonly(bindings, { leaf, owner });
+  const nativeLeaves = actual === undefined ? undefined : actualLeaves(actual, bindings);
+  return allFormalUsesReadonly(bindings, { leaf, owner, nativeLeaves });
 }

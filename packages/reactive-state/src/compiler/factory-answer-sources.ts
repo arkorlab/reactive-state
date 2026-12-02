@@ -151,7 +151,7 @@ function inputsOf(query: Query): readonly Input[] {
     });
   });
   return [
-    { value: query.answer, keys: query.keys },
+    { value: query.answer, keys: query.keys, awaitedAt: query.awaitedAt },
     ...intermediate,
     ...projectedIntermediate,
     ...projected,
@@ -233,14 +233,13 @@ function nextFor(
   query: Query,
   answers: Answers,
 ): readonly Query[] {
-  const selection = membersOff(value, []);
+  const selection = membersOff(value, input.awaitedAt ?? []);
   if (!isCallExpression(selection.of)) return [];
   const call = selection.of;
   const sources = functionSources(call.expression);
   const awaited =
     selection.awaitedAt.includes(0) ||
-    input.awaited === true ||
-    input.awaitedAt?.includes(0) === true ||
+    (selection.keys.length === 0 && input.awaited === true) ||
     (query.awaited === true &&
       query.keys.length === 0 &&
       input.keys.length === 0 &&
@@ -255,10 +254,7 @@ function nextFor(
         call,
         keys: [...selection.keys, ...input.keys],
         awaited,
-        awaitedAt: [
-          ...selection.awaitedAt,
-          ...(input.awaitedAt ?? []).map((offset) => offset + selection.keys.length),
-        ],
+        awaitedAt: selection.awaitedAt,
         parents: [{ fn: query.fn, call: query.call }, ...(query.parents ?? [])],
       };
     });

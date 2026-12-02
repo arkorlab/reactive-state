@@ -14,6 +14,24 @@ function lastValue(file: SourceFile) {
   return statement.expression;
 }
 
+describe('native readable stream declarations', () => {
+  it.each([
+    { declaration: 'const/* stream */ source = new ReadableStream();', destinations: ['sink'] },
+    {
+      declaration: 'const/* pair */ { readable: source } = new TransformStream();',
+      destinations: ['sink'],
+    },
+    { declaration: 'let source = new ReadableStream(); source = other;', destinations: [] },
+  ])('reads a source from $declaration', ({ declaration, destinations }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'stream.ts', `${declaration} source.pipeTo(sink);`);
+
+    expect(
+      nativePipeWrites(lastValue(parsed.sourceFile)).map((value) => value.getText()),
+    ).toStrictEqual(destinations);
+  });
+});
+
 describe('a native pipe with a positional invocation wrapper', () => {
   it('expands a local tuple factory before selecting the writable member', () => {
     using api = openTypeScript();

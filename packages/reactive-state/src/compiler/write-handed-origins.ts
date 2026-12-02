@@ -106,13 +106,14 @@ export function formalBehind(root: Expression, deep: boolean, callees: Callees):
 /** What the values `start` may be reach, those `own` answers where it is a function's. */
 function traced(start: readonly Source[], own: Node | undefined, callees: Callees): Reached {
   let reached: Reached = 'none';
-  const seen = new Map<Node, boolean>();
+  const shallow = new Set<Node>();
+  const deep = new Set<Node>();
   const pending = [...start];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     const at = unwrapped(each.node);
-    const was = seen.get(at);
-    if (was === true || was === each.deep) continue;
-    seen.set(at, each.deep);
+    const seen = each.deep ? deep : shallow;
+    if (seen.has(at)) continue;
+    seen.add(at);
     const step = stepOf(at, each.deep, own, callees);
     if (step.reached === 'formal') return step.reached;
     if (step.reached === 'own') reached = step.reached;
@@ -246,7 +247,8 @@ function nativeHands(call: CallExpression | NewExpression, path: string, deep: b
 /** What `fn`'s answers — `deep`, what they hold — reach. */
 function answered(fn: Node, deep: boolean, callees: Callees): Reached {
   const active = deep ? ANSWERING.deep : ANSWERING.shallow;
-  if (active.has(fn)) return 'none';
+  // A recursive answer may forward its receiver or arguments without another frame.
+  if (active.has(fn)) return 'own';
   active.add(fn);
   try {
     const answers = answersOf(fn).map((node) => ({ node, deep }));

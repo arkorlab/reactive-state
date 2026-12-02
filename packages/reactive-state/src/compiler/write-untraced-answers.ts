@@ -10,6 +10,7 @@ import {
   isForInStatement,
   isForOfStatement,
   isIdentifier,
+  isParameterDeclaration,
   isPropertyAccessExpression,
   isSourceFile,
   isSpreadElement,
@@ -100,7 +101,7 @@ function localValues(name: Identifier, fn: Node): readonly Expression[] | undefi
   if (variable === undefined || !isVariableDeclaration(variable) || !within(variable, fn))
     return undefined;
   const initial = variable.initializer === undefined ? [] : [variable.initializer];
-  return [...initial, ...assignedTo(variable).map((each) => each.value)];
+  return [...initial, ...assignedTo(variable, name).map((each) => each.value)];
 }
 
 /** Spread element expressions inside `at`, when `at` spreads at least one iterable. */
@@ -156,10 +157,11 @@ function valueStep(at: Expression, walk: ValueWalk): readonly Expression[] | und
   if (!isIdentifier(at) || membersGiven(at).length > 0) return undefined;
   const local = localValues(at, walk.fn);
   if (local !== undefined) return local.length === 0 ? undefined : local;
-  if (walk.formals === undefined || !unmutatedFormal(at, walk.leaf)) {
+  const variable = declaringOf(at)?.variable;
+  if (variable === undefined || walk.formals === undefined || !isParameterDeclaration(variable))
     return undefined;
-  }
-  return givenActual(walk.formals(at));
+  const given = givenActual(walk.formals(at));
+  return given !== undefined && unmutatedFormal(at, walk.leaf, given[0]) ? given : undefined;
 }
 
 /** Possible receiver expressions of `value` without stripping member reads or awaits. */

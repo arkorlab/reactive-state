@@ -13,7 +13,6 @@ import {
   isTypeNode,
   isVariableDeclaration,
   type Node,
-  type ParameterDeclaration,
   SyntaxKind,
   type TaggedTemplateExpression,
   type VariableDeclaration,
@@ -25,10 +24,11 @@ import { frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { handedValues } from './generator-yields.ts';
 import { answersOf } from './kept-code.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { readsBinding } from './scope.ts';
 import { branchArms } from './write-branch-arms.ts';
 import { type CallFrame, frameInto, framesKey } from './write-call-frames.ts';
-import { assignedTo, declaringOf, type Imported } from './write-declarations.ts';
+import { assignedTo, declaringOf, type Imported, type Variable } from './write-declarations.ts';
 import { formalArguments } from './write-return-arguments.ts';
 
 /**
@@ -53,7 +53,13 @@ export interface UntracedArguments {
   readonly imports: readonly UntracedImport[];
 }
 
-const COLLECTION_CONSTRUCTORS: ReadonlySet<string> = new Set(['Map', 'Set', 'WeakMap', 'WeakRef']);
+const COLLECTION_CONSTRUCTORS: ReadonlySet<string> = new Set([
+  'Map',
+  'Set',
+  'WeakMap',
+  'WeakRef',
+  'WeakSet',
+]);
 const COLLECTION_MUTATORS: ReadonlySet<string> = new Set([
   'add',
   'fill',
@@ -69,10 +75,22 @@ const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.QuestionQuestionEqualsToken,
 ]);
 
-const MUTATOR_INPUTS = new WeakMap<
-  ParameterDeclaration | VariableDeclaration,
-  readonly Expression[]
->();
+interface CollectionWrite {
+  readonly receiver: Expression;
+  readonly values: readonly Expression[];
+}
+
+interface IndexedWrite {
+  readonly order: number;
+  readonly values: readonly Expression[];
+}
+
+interface MutationIndex {
+  readonly aliases: ReadonlyMap<Variable, readonly VariableDeclaration[]>;
+  readonly writes: ReadonlyMap<Variable, readonly IndexedWrite[]>;
+}
+
+const MUTATION_INDEX = new WeakMap<Node, MutationIndex>();
 
 /** What a source callable handed inside an argument may answer at the call's await boundary. */
 function callableBodyAnswers(fn: Node, awaited: boolean): readonly Expression[] {
@@ -86,13 +104,12 @@ function callableBodyAnswers(fn: Node, awaited: boolean): readonly Expression[] 
   return !awaited && asyncFn ? [] : answersOf(fn);
 }
 
-/** Whether `node` reads any runtime identifier declared by `bindings`. */
-function readsAnyBinding(node: Node, bindings: ReadonlySet<Node>): boolean {
+/** The lexical variables and parameters an expression may read. */
+function* bindingReads(node: Expression): Iterable<Variable> {
   for (const each of runtimeReads(node)) {
     const declared = declaringOf(each)?.variable;
-    if (declared !== undefined && declared.name !== each && bindings.has(declared)) return true;
+    if (declared !== undefined && declared.name !== each) yield declared;
   }
-  return false;
 }
 
 /** The runtime binding reads in a subtree, in their original syntax order. */
@@ -109,87 +126,108 @@ function* runtimeReads(node: Node): Iterable<Identifier> {
   }
 }
 
-/** Whether `declaration` is initialized or assigned from an expression reading `bindings`. */
-function derivedDeclarationOf(
+/** Indexes a declaration under the bindings its initializer and assignments read. */
+function indexAlias(
   declaration: VariableDeclaration,
-  bindings: ReadonlySet<Node>,
-): boolean {
-  if (declaration.initializer !== undefined && readsAnyBinding(declaration.initializer, bindings)) {
-    return true;
+  aliases: Map<Variable, VariableDeclaration[]>,
+): void {
+  const sources = assignedTo(declaration).map((each) => each.value);
+  if (declaration.initializer !== undefined) sources.push(declaration.initializer);
+  const bindings = new Set<Variable>();
+  for (const source of sources) for (const binding of bindingReads(source)) bindings.add(binding);
+  for (const binding of bindings) {
+    const derived = aliases.get(binding);
+    if (derived === undefined) aliases.set(binding, [declaration]);
+    else derived.push(declaration);
   }
-  return assignedTo(declaration).some((each) => readsAnyBinding(each.value, bindings));
 }
 
-/** `variable` together with local declarations in `scope` derived from `variable`. */
-function derivedBindingsIn(
-  variable: ParameterDeclaration | VariableDeclaration,
-  scope: Node,
-): ReadonlySet<Node> {
-  const bindings = new Set<Node>([variable]);
-  const declarations: VariableDeclaration[] = [];
-  const pending: Node[] = [scope];
-  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeNode(each)) continue;
-    if (isVariableDeclaration(each)) declarations.push(each);
-    each.forEachChild((child) => {
-      pending.push(child);
-    });
-  }
-  let added = true;
-  while (added) {
-    added = false;
-    for (const declaration of declarations) {
-      if (!bindings.has(declaration) && derivedDeclarationOf(declaration, bindings)) {
-        bindings.add(declaration);
-        added = true;
-      }
-    }
-  }
-  return bindings;
-}
-
-/** Arguments passed to mutating collection calls on an expression reading `bindings`. */
-function mutatorCallInputs(
-  call: CallExpression,
-  bindings: ReadonlySet<Node>,
-): readonly Expression[] {
+/** The receiver and the arguments of a mutating collection call. */
+function mutatorCallInputs(call: CallExpression): CollectionWrite | undefined {
   const callee = unwrapped(call.expression);
-  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return [];
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
   const method = frameMemberName(callee);
-  if (method === undefined || !COLLECTION_MUTATORS.has(method)) return [];
-  return readsAnyBinding(callee.expression, bindings)
-    ? call.arguments.map((each) => (isSpreadElement(each) ? each.expression : each))
-    : [];
+  if (method === undefined || !COLLECTION_MUTATORS.has(method) || call.arguments.length === 0)
+    return undefined;
+  return {
+    receiver: callee.expression,
+    values: call.arguments.map((each) => (isSpreadElement(each) ? each.expression : each)),
+  };
 }
 
-/** Right-hand value of a member write whose receiver reads `bindings`. */
-function memberWriteInputs(node: Node, bindings: ReadonlySet<Node>): readonly Expression[] {
-  if (!isBinaryExpression(node) || !MEMBER_WRITE_OPERATORS.has(node.operatorToken.kind)) return [];
+/** The receiver and right-hand value of a member write. */
+function memberWriteInputs(node: Node): CollectionWrite | undefined {
+  if (!isBinaryExpression(node) || !MEMBER_WRITE_OPERATORS.has(node.operatorToken.kind))
+    return undefined;
   const left = unwrapped(node.left);
-  if (!isPropertyAccessExpression(left) && !isElementAccessExpression(left)) return [];
-  return readsAnyBinding(left.expression, bindings) ? [node.right] : [];
+  return isPropertyAccessExpression(left) || isElementAccessExpression(left)
+    ? { receiver: left.expression, values: [node.right] }
+    : undefined;
 }
 
-/** Collection mutator and member-write inputs onto `variable` or its derived aliases in scope. */
-function mutatedCollectionInputs(
-  variable: ParameterDeclaration | VariableDeclaration,
-): readonly Expression[] {
-  const known = MUTATOR_INPUTS.get(variable);
+/** Each scope's alias links and direct writes are read once, independent of the starting binding. */
+function mutationIndex(scope: Node): MutationIndex {
+  const known = MUTATION_INDEX.get(scope);
   if (known !== undefined) return known;
-  const scope = isParameterDeclaration(variable) ? variable.parent : variable.getSourceFile();
-  const bindings = derivedBindingsIn(variable, scope);
-  const found: Expression[] = [];
+  const aliases = new Map<Variable, VariableDeclaration[]>();
+  const writes = new Map<Variable, IndexedWrite[]>();
   const pending: Node[] = [scope];
+  let order = 0;
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (isTypeNode(each)) continue;
-    if (isCallExpression(each)) found.push(...mutatorCallInputs(each, bindings));
-    else found.push(...memberWriteInputs(each, bindings));
+    if (isVariableDeclaration(each)) indexAlias(each, aliases);
+    const direct = isCallExpression(each) ? mutatorCallInputs(each) : memberWriteInputs(each);
+    if (direct !== undefined) {
+      indexWrite(direct, order, writes);
+      order += 1;
+    }
     each.forEachChild((child) => {
       pending.push(child);
     });
   }
-  MUTATOR_INPUTS.set(variable, found);
-  return found;
+  const index = { aliases, writes };
+  MUTATION_INDEX.set(scope, index);
+  return index;
+}
+
+/** Records one write for each binding its receiver reads. */
+function indexWrite(
+  direct: CollectionWrite,
+  order: number,
+  writes: Map<Variable, IndexedWrite[]>,
+): void {
+  const entry = { order, values: direct.values };
+  const bindings = new Set(bindingReads(direct.receiver));
+  for (const binding of bindings) {
+    const listed = writes.get(binding);
+    if (listed === undefined) writes.set(binding, [entry]);
+    else listed.push(entry);
+  }
+}
+
+/** Collection inputs, traversing each reachable alias only once per scope and call frame. */
+function mutatedCollectionInputs(
+  variable: Variable,
+  traced: Map<Node, Set<Variable>>,
+): readonly Expression[] {
+  const scope = isParameterDeclaration(variable) ? variable.parent : variable.getSourceFile();
+  const seen = traced.get(scope) ?? new Set<Variable>();
+  if (seen.has(variable)) return [];
+  traced.set(scope, seen);
+  const { aliases, writes } = mutationIndex(scope);
+  const found = new Set<IndexedWrite>();
+  const pending = [variable];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    if (seen.has(each)) continue;
+    seen.add(each);
+    const ownWrites = writes.get(each);
+    if (ownWrites !== undefined) for (const write of ownWrites) found.add(write);
+    const derived = aliases.get(each);
+    if (derived !== undefined) for (const alias of derived) pending.push(alias);
+  }
+  return [...found]
+    .toSorted((left, right) => left.order - right.order)
+    .flatMap((each) => each.values);
 }
 
 /** A collection chain retains its receiver and the inputs its mutator can store. */
@@ -198,6 +236,9 @@ function chainedCollectionInputs(call: CallExpression): readonly Expression[] {
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return [];
   const method = frameMemberName(callee);
   if (method !== 'set' && method !== 'add' && method !== 'fill') return [];
+  const [first] = call.arguments;
+  if (method === 'fill' && first !== undefined && isSpreadElement(first))
+    return [callee.expression, ...nativeArgumentAt(call, call.arguments, 0)];
   const given = method === 'fill' ? call.arguments.slice(0, 1) : call.arguments;
   return [
     callee.expression,
@@ -209,7 +250,10 @@ function chainedCollectionInputs(call: CallExpression): readonly Expression[] {
  * Native collection constructor and mutator inputs that `heldByValue` leaves wrapped; of a branching
  * value, `flag ? new Map(…) : new Map(…)`, those of each arm.
  */
-function collectionInputs(value: Expression): readonly Expression[] {
+function collectionInputs(
+  value: Expression,
+  traced: Map<Node, Set<Variable>>,
+): readonly Expression[] {
   const arms = branchArms(value);
   if (arms !== undefined) return arms;
   if (isNewExpression(value) && framedNativeConstructor(value.expression, COLLECTION_CONSTRUCTORS))
@@ -218,13 +262,13 @@ function collectionInputs(value: Expression): readonly Expression[] {
   if (!isIdentifier(value)) return [];
   const variable = declaringOf(value)?.variable;
   if (variable === undefined) return [];
-  if (isParameterDeclaration(variable)) return mutatedCollectionInputs(variable);
+  if (isParameterDeclaration(variable)) return mutatedCollectionInputs(variable, traced);
   if (!isVariableDeclaration(variable)) return [];
   const initial = variable.initializer === undefined ? [] : [variable.initializer];
   return [
     ...initial,
     ...assignedTo(variable).map((each) => each.value),
-    ...mutatedCollectionInputs(variable),
+    ...mutatedCollectionInputs(variable, traced),
   ];
 }
 
@@ -296,17 +340,22 @@ export function untracedArguments(
   const seenValues = new Set<string>();
   const seenFunctions = new Map<Node, Set<string>>();
   const seenImports = new Set<string>();
+  const mutations = new Map<string, Map<Node, Set<Variable>>>();
   const values: UntracedValue[] = [];
   const imports: UntracedImport[] = [];
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
     const at = unwrapped(item.value);
     const from = at.getSourceFile().fileName;
-    const key = JSON.stringify([from, at.pos, at.end, framesKey(item.frames)]);
+    const chain = framesKey(item.frames);
+    const key = JSON.stringify([from, at.pos, at.end, chain]);
     if (seenValues.has(key)) continue;
     seenValues.add(key);
     values.push({ value: at, frames: item.frames });
+    const frame = JSON.stringify(chain);
+    const traced = mutations.get(frame) ?? new Map<Node, Set<Variable>>();
+    mutations.set(frame, traced);
     pending.push(
-      ...collectionInputs(at).map((value) => ({ value, frames: item.frames })),
+      ...collectionInputs(at, traced).map((value) => ({ value, frames: item.frames })),
       ...formalInputs(at, item.frames),
     );
     recordCallableSources(at, item.frames, awaited, {

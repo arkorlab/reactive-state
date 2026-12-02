@@ -484,6 +484,19 @@ function tracedReceiverMethod(
   );
 }
 
+/** Whether a method uses a proven native receiver in a caller's actual argument. */
+export function tracedNativeReceiver(
+  call: CallExpression,
+  receiver: Expression,
+  method: string,
+  leaves: LeafValues,
+): boolean {
+  return tracedReceiverMethod(call, receiver, method, {
+    leaves: { own: leaves, relayed: leaves },
+    seen: new Set([call]),
+  });
+}
+
 /** Whether a global native call `call` is traced by the origin readers or returns a primitive. */
 function tracedGlobalCall(
   call: CallExpression,
