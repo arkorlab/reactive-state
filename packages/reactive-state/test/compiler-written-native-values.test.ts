@@ -45,6 +45,27 @@ describe('sources of written native values', () => {
     expect(iteratorHelperSource(target.expression, next)?.index).toBe(index);
   });
 
+  it.each([
+    { setup: 'const saved = Number.MAX_SAFE_INTEGER;', expected: Number.MAX_SAFE_INTEGER },
+    { setup: 'const Number = { MAX_SAFE_INTEGER: 2 };', expected: undefined },
+    { setup: 'Number = replacement;', expected: undefined },
+    { setup: 'globalThis.Number = replacement;', expected: undefined },
+  ])(
+    'uses the named iterator limit only with its original binding after $setup',
+    ({ setup, expected }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'iterator.ts',
+        `${setup} Iterator.from(input).drop(Number.MAX_SAFE_INTEGER).take(1).next();`,
+      );
+      const next = finalExpression(parsed.sourceFile);
+      assert(isCallExpression(next) && isPropertyAccessExpression(next.expression));
+
+      expect(iteratorHelperSource(next.expression.expression, next)?.index).toBe(expected);
+    },
+  );
+
   it('drops native helper evidence after a written prototype replacement', () => {
     using api = openTypeScript();
     using parsed = parseModule(

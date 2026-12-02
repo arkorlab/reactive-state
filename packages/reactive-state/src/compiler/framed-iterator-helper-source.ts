@@ -1,22 +1,27 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   isCallExpression,
   isElementAccessExpression,
   isIdentifier,
   isNumericLiteral,
   isPropertyAccessExpression,
+  type SourceFile,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { globalPathOf } from './code-globals.ts';
+import { GLOBAL_OBJECTS, globalPathOf, unshadowedReads, useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { targetsOf } from './kept.ts';
+import { writtenBy } from './written.ts';
 
 const ITERATOR = new Set(['Array', 'Iterator']);
 const FROM = new Set(['Iterator.from']);
 const LIMIT = 2048;
+const NATIVE_NUMBER = new WeakMap<SourceFile, boolean>();
 interface Step {
   readonly method: string;
   readonly count: number | null;
@@ -54,13 +59,39 @@ function helperStep(call: CallExpression): Step | undefined {
   if (argument === undefined) return undefined;
   const value = unwrapped(argument);
   if (isIdentifier(value)) return { method, count: null, source: member.expression };
-  if (globalPathOf(value)?.join('.') === 'Number.MAX_SAFE_INTEGER')
+  if (readsNativeLimit(value))
     return { method, count: Number.MAX_SAFE_INTEGER, source: member.expression };
   if (!isNumericLiteral(value)) return undefined;
   const count = Number(value.text);
   return Number.isSafeInteger(count) && count >= 0
     ? { method, count, source: member.expression }
     : undefined;
+}
+
+/** A lexical native Number read retains its limit if the source never writes the binding. */
+function readsNativeLimit(value: Expression): boolean {
+  if (
+    (!isPropertyAccessExpression(value) && !isElementAccessExpression(value)) ||
+    globalPathOf(value)?.join('.') !== 'Number.MAX_SAFE_INTEGER'
+  )
+    return false;
+  const file = value.getSourceFile();
+  const known = NATIVE_NUMBER.get(file);
+  if (known !== undefined) return known;
+  const original = [...unshadowedReads(file)].every((name) => !writesNumberBinding(name));
+  NATIVE_NUMBER.set(file, original);
+  return original;
+}
+
+/** Direct Number or global-object member assignments can replace the native binding. */
+function writesNumberBinding(name: Identifier): boolean {
+  const global = GLOBAL_OBJECTS.has(name.text);
+  if (!global && name.text !== 'Number') return false;
+  const { at, parent } = useOf(name);
+  const target = global ? parent : at;
+  if (globalPathOf(target)?.join('.') !== 'Number') return false;
+  const write = writtenBy(useOf(target).parent);
+  return write !== undefined && targetsOf(write).includes(target);
 }
 
 /** Unknown counts retain all source positions; an explicit zero take is always empty. */

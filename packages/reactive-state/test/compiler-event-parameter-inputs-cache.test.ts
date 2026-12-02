@@ -38,14 +38,16 @@ describe('source event parameters and callable bindings', () => {
           .map((actual) => actual.getText())
           .toSorted((first, second) => first.localeCompare(second)),
       ).toStrictEqual(["'left'", "'one'"]);
+
+      const initialScans = walk.mock.contexts.filter((context) => context === source).length;
+
+      expect(initialScans).toBeLessThanOrEqual(FULL_FILE_SCANS);
       expect(
         eventParameterInputs(right)
           .map((actual) => actual.getText())
           .toSorted((first, second) => first.localeCompare(second)),
       ).toStrictEqual(["'right'", "'two'"]);
-      expect(walk.mock.contexts.filter((context) => context === source).length).toBeLessThanOrEqual(
-        FULL_FILE_SCANS,
-      );
+      expect(walk.mock.contexts.filter((context) => context === source)).toHaveLength(initialScans);
     } finally {
       walk.mockRestore();
     }
