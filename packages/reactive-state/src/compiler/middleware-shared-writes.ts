@@ -49,8 +49,9 @@ import {
 import {
   copiedBinding,
   literalSelection,
+  primitiveSnapshotValue,
   selectedValue,
-  unchangedRestSelection,
+  unchangedSnapshotSelection,
   unreadReaches,
 } from './middleware-selections.ts';
 import { callbackMutation, serializationMutation } from './middleware-serialization-writes.ts';
@@ -245,8 +246,13 @@ function bindingValues(
     { value: initializer, keys: location?.keys ?? apart.keys },
     ...apart.defaults,
   ]) {
-    const selected = selectedValue(given.value, knownKeys(given.keys));
-    if (selected !== undefined) values.push(selected);
+    const selected = literalSelection(given.value, knownKeys(given.keys));
+    const stale =
+      whole &&
+      selected !== undefined &&
+      primitiveSnapshotValue(selected.value, PRIMITIVES) &&
+      !unchangedSnapshotSelection(given.value, selected.references);
+    if (selected !== undefined && !stale) values.push(selected.value);
     else if (whole) values.push(given.value);
   }
   return values;
@@ -553,17 +559,12 @@ function sourceFunction(callee: Expression): Answering | undefined {
 /** A literal or selected literal member that is already a primitive when the constant is declared. */
 function primitiveSnapshot(expression: Expression): boolean {
   const selected = literalSelection(expression);
-  if (selected === undefined) return false;
+  if (selected === undefined || !primitiveSnapshotValue(selected.value, PRIMITIVES)) return false;
   if (
     selected.reflected &&
     (!selected.quiet ||
       selected.references.some((reference) => framedQuietSource(reference) === undefined))
   )
     return false;
-  const { value } = selected;
-  return (
-    (PRIMITIVES.has(value.kind) ||
-      (isIdentifier(value) && value.text === 'undefined' && declarationOf(value) === undefined)) &&
-    unchangedRestSelection(expression, selected.references)
-  );
+  return unchangedSnapshotSelection(expression, selected.references);
 }

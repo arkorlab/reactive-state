@@ -7185,6 +7185,39 @@ describe('middleware rest copies', () => {
   });
 });
 
+describe('ordinary middleware primitive snapshots', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each([
+    { property: 'featured', destructured: false },
+    { property: '"featured"', destructured: false },
+    { property: '["featured"]', destructured: false },
+    { property: '["featured"]', destructured: true },
+  ])(
+    'keeps a snapshot of $property taken before a guard write ($destructured destructuring)',
+    async ({ property, destructured }) => {
+      const app = await application({
+        'app/boards/[projectId]/middleware.ts': file(
+          "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+          "import { requirePublishedProject } from '@/publication';",
+          'export default (async ({ params }, next) => {',
+          `  const card = { ${property}: false };`,
+          destructured ? '  const { featured } = card;' : '  const featured = card.featured;',
+          '  const selected = (card.featured = params.projectId.length > 0);',
+          '  await requirePublishedProject(selected ? params.projectId : "");',
+          '  const response = await next();',
+          '  response.headers.set("X-Featured", String(featured));',
+          '  return response;',
+          '}) satisfies RouteMiddleware<{ projectId: string }>;',
+        ),
+      });
+      apps.push(app);
+
+      expect(compile(app).refusals).toStrictEqual([]);
+    },
+  );
+});
+
 describe('borrowed Date parser render admission', () => {
   const { apps, compile } = compilerApplications();
 

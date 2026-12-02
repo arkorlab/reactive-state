@@ -33,7 +33,7 @@ import { unwrapped } from './bounded.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
-import { initializerOf } from './framed.ts';
+import { declarationOf, initializerOf } from './framed.ts';
 import { middlewareArrayElement } from './middleware-array-elements.ts';
 import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
 import { middlewareEnumeration } from './middleware-enumerations.ts';
@@ -80,22 +80,17 @@ export function selectedValue(
   return literalSelection(expression, selectedKeys)?.value;
 }
 
-/** A rest-selected snapshot may use its literal primitive only before the copied value can change. */
-export function unchangedRestSelection(
+/** The literal supplies a primitive snapshot only before its selected value may have changed. */
+export function unchangedSnapshotSelection(
   expression: Expression,
   references: readonly Identifier[],
 ): boolean {
-  if (
-    !references.some((reference) => {
-      const bound = patternSource(reference)?.bound;
-      return bound !== undefined && restElementOf(bound) !== undefined;
-    })
-  )
-    return true;
+  if (references.length === 0) return true;
   const bindings = new Set<FrameBinding>();
   const reads = new Set(references);
   for (const reference of references) {
     const binding = frameDeclarationOf(reference);
+    if (binding === undefined && reference.text === 'undefined') continue;
     if (
       binding === undefined ||
       (!isParameterDeclaration(binding) && !isVariableDeclaration(binding))
@@ -105,6 +100,13 @@ export function unchangedRestSelection(
     for (const declared of bindingIdentifiers(binding.name)) reads.add(declared);
   }
   return !argumentArrayExposed(expression, bindings, (read) => reads.has(read), 'lexical');
+}
+
+export function primitiveSnapshotValue(value: Expression, kinds: ReadonlySet<SyntaxKind>): boolean {
+  return (
+    kinds.has(value.kind) ||
+    (isIdentifier(value) && value.text === 'undefined' && declarationOf(value) === undefined)
+  );
 }
 
 /** A written own data value retains the lexical reads that supply its original collection. */

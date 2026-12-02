@@ -565,6 +565,36 @@ const REFUSED: readonly Refused[] = [
       reason: 'A collection (`card`) read by both the guard and the host is mutated',
     };
   }),
+  ...(
+    [
+      ['featured', false],
+      ['"featured"', false],
+      ['["featured"]', false],
+      ['["featured"]', true],
+    ] as const
+  ).map(([property, destructured]): Refused => {
+    return {
+      what: `stale primitive snapshot after a guard write of ${property}${destructured ? ' (pattern)' : ''}`,
+      file: 'app/boards/[projectId]/middleware.ts',
+      from: 'LITERAL_CONTAINER_MIDDLEWARE',
+      to: [
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        `  const card = { ${property}: false };`,
+        '  const selected = (card.featured = params.projectId.length > 0);',
+        destructured ? '  const { featured } = card;' : '  const featured = card.featured;',
+        '  await requirePublishedProject(selected ? params.projectId : "");',
+        '  const response = await next();',
+        '  response.headers.set("X-Featured", String(featured));',
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ].join('\n'),
+      original: 'LITERAL_CONTAINER_MIDDLEWARE',
+      marker: 'const card',
+      reason: 'A collection (`card`) read by both the guard and the host is mutated',
+    };
+  }),
   {
     what: 'rest member snapshot after a guard write',
     file: 'app/boards/[projectId]/middleware.ts',
