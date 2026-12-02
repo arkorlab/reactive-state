@@ -478,6 +478,33 @@ const REFUSED: readonly Refused[] = [
   },
 
   {
+    what: 'a rest copy may retain a collection beside a computed exclusion',
+    beside: {
+      'domain/change-card.ts':
+        'export function changeCard(copy: Record<string, { title: string }>) { const card = copy[0]; if (card !== undefined) card.title = "updated"; }',
+    },
+    file: 'app/boards/[projectId]/middleware.ts',
+    from: 'LITERAL_CONTAINER_MIDDLEWARE',
+    to: [
+      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+      "import { requirePublishedProject } from '@/publication';",
+      "import { changeCard } from '@/domain/change-card';",
+      'export default (async ({ params }, next) => {',
+      '  const card = { title: "original" };',
+      '  const slots: Record<string, { title: string }> = { ...[card] };',
+      '  const { [params.projectId]: ignored, ...copy } = slots;',
+      '  await requirePublishedProject(params.projectId);',
+      '  changeCard(copy);',
+      '  const response = await next();',
+      '  response.headers.set("X-Card-Title", card.title);',
+      '  return response;',
+      '}) satisfies RouteMiddleware<{ projectId: string }>;',
+    ].join('\n'),
+    original: 'LITERAL_CONTAINER_MIDDLEWARE',
+    marker: 'const card',
+    reason: 'A collection (`card`) read by both the guard and the host is mutated',
+  },
+  {
     what: 'rest member snapshot after a guard write',
     file: 'app/boards/[projectId]/middleware.ts',
     from: 'LITERAL_CONTAINER_MIDDLEWARE',

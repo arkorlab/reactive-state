@@ -225,7 +225,7 @@ function unreadRestMember(
   if (!isIdentifier(name)) return false;
   const rest = restHolder(name);
   if (rest === undefined) return false;
-  const original = restSourceKey(rest.element, key);
+  const original = restSourceKey(rest.element, key, 'possible');
   if (original === undefined || selectedValue(at) !== undefined) return false;
   return reachesHeld(objectRestHeld(rest.value, rest.element, original), collection, false);
 }
@@ -383,7 +383,8 @@ function rememberRestArrayMember(
   rest: BindingElement,
 ): void {
   if (isOmittedExpression(item)) return;
-  if (position !== undefined && restSourceKey(rest, String(position)) === undefined) return;
+  if (position !== undefined && restSourceKey(rest, String(position), 'possible') === undefined)
+    return;
   members.push({ value: selectedValue(item) ?? item, itself: true });
 }
 
@@ -511,7 +512,7 @@ function restHolder(
   if (source === undefined) return undefined;
   const element = restElementOf(source.bound);
   if (element === undefined) return undefined;
-  const location = restSourceSelection(element, []);
+  const location = restSourceSelection(element, [], 'possible');
   if (location === undefined) return undefined;
   const value = selectedValue(source.value, location.keys);
   return value === undefined ? undefined : { value, element };

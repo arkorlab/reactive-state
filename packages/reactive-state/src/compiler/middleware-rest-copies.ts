@@ -30,8 +30,14 @@ export function restElementOf(name: Identifier): BindingElement | undefined {
   return isBindingElement(element) && element.dotDotDotToken !== undefined ? element : undefined;
 }
 
-/** A known member of a rest copy selects the corresponding member of its source. */
-export function restSourceKey(rest: BindingElement, key: string): string | undefined {
+type RestKeyMode = 'exact' | 'possible';
+
+/** Exact reads require a retained key. Possible reads discard only a definite exclusion. */
+export function restSourceKey(
+  rest: BindingElement,
+  key: string,
+  mode: RestKeyMode = 'exact',
+): string | undefined {
   const pattern = rest.parent;
   if (isArrayBindingPattern(pattern)) {
     const index = Number(key);
@@ -43,7 +49,7 @@ export function restSourceKey(rest: BindingElement, key: string): string | undef
   const excluded = pattern.elements.some((element) => {
     if (element === rest) return false;
     const taken = takenKey(element);
-    return taken === undefined || taken === key;
+    return taken === key || (taken === undefined && mode === 'exact');
   });
   return excluded ? undefined : key;
 }
@@ -52,6 +58,7 @@ export function restSourceKey(rest: BindingElement, key: string): string | undef
 export function restSourceSelection(
   rest: BindingElement,
   selected: readonly string[],
+  mode: RestKeyMode = 'exact',
 ): { readonly keys: readonly string[]; readonly arrayStart: number } | undefined {
   const keys = [...selected];
   let arrayStart = 0;
@@ -63,7 +70,7 @@ export function restSourceSelection(
       if (key === undefined) return undefined;
       keys.unshift(key);
     } else if (keys[0] !== undefined) {
-      const key = restSourceKey(element, keys[0]);
+      const key = restSourceKey(element, keys[0], mode);
       if (key === undefined) return undefined;
       keys[0] = key;
     } else if (isArrayBindingPattern(pattern)) {
@@ -85,7 +92,7 @@ function bindingElementKey(element: BindingElement): string | undefined {
 
 /**
  * Whether a write into what the code selects as `value` reaches what `rest` copies of `collection`:
- * a value within one of its members, but none the pattern takes beside the rest.
+ * a value within one of its members that the pattern might retain.
  */
 export function copiedBelow(
   value: Expression | undefined,
@@ -101,7 +108,7 @@ export function copiedBelow(
   return !takenBeside(rest, member, collection);
 }
 
-/** Whether the pattern of `rest` takes `member`, of `collection`, beside the rest it copies into. */
+/** Whether the pattern definitely takes the member beside the rest. */
 function takenBeside(
   rest: BindingElement,
   member: Node,
@@ -111,9 +118,11 @@ function takenBeside(
   if (isArrayLiteralExpression(collection)) {
     const elements: readonly Node[] = collection.elements;
     const index = elements.indexOf(member);
-    const shifted = elements.slice(0, index).some((each) => isSpreadElement(each));
-    const start = restSourceSelection(rest, [])?.arrayStart;
-    return start !== undefined && !shifted && index < start;
+    if (elements.slice(0, index + 1).some((each) => isSpreadElement(each))) return false;
+    if (isObjectBindingPattern(pattern))
+      return restSourceKey(rest, String(index), 'possible') === undefined;
+    const start = restSourceSelection(rest, [], 'possible')?.arrayStart;
+    return start !== undefined && index < start;
   }
   const key =
     isPropertyAssignment(member) || isShorthandPropertyAssignment(member)
@@ -122,7 +131,7 @@ function takenBeside(
   return (
     key !== undefined &&
     isObjectBindingPattern(pattern) &&
-    pattern.elements.some((element) => element !== rest && takenKey(element) === key)
+    restSourceKey(rest, key, 'possible') === undefined
   );
 }
 
