@@ -35,6 +35,11 @@ import { assignArguments } from './write-assign-members.ts';
 import { branchArms } from './write-branch-arms.ts';
 import { type CallFrame, frameInto, framesKey } from './write-call-frames.ts';
 import {
+  type CollectionHelper,
+  collectionHelpers,
+  helperFrame,
+} from './write-collection-helpers.ts';
+import {
   assignedTo,
   declaringOf,
   type Imported,
@@ -121,9 +126,12 @@ interface IndexedWrite {
   readonly values: readonly Expression[];
 }
 
+type MutationTrace = Map<string, Map<Node, Set<Node>>>;
+
 interface MutationIndex {
   readonly aliases: ReadonlyMap<Node, readonly Node[]>;
   readonly writes: ReadonlyMap<Node, readonly IndexedWrite[]>;
+  readonly helpers: ReadonlyMap<Node, readonly CollectionHelper[]>;
 }
 
 const PATTERN_NAMES = new WeakMap<BindingName, ReadonlyMap<string, Identifier>>();
@@ -335,12 +343,15 @@ function mutationIndex(scope: Node): MutationIndex {
   if (known !== undefined) return known;
   const aliases = new Map<Node, Node[]>();
   const writes = new Map<Node, IndexedWrite[]>();
+  const helpers = new Map<Node, CollectionHelper[]>();
   const pending: Node[] = [scope];
   let order = 0;
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (isTypeNode(each)) continue;
     if (isVariableDeclaration(each)) indexAlias(each, aliases);
-    const direct = isCallExpression(each) ? mutatorCallInputs(each) : memberWriteInputs(each);
+    const call = isCallExpression(each) ? each : undefined;
+    const direct = call === undefined ? memberWriteInputs(each) : mutatorCallInputs(call);
+    if (call !== undefined) indexHelpers(call, helpers);
     if (direct !== undefined && direct.values.length > 0) {
       indexWrite(direct, order, writes);
       order += 1;
@@ -349,7 +360,7 @@ function mutationIndex(scope: Node): MutationIndex {
       pending.push(child);
     });
   }
-  const index = { aliases, writes };
+  const index = { aliases, writes, helpers };
   MUTATION_INDEX.set(scope, index);
   return index;
 }
@@ -369,30 +380,74 @@ function indexWrite(
   }
 }
 
-/** Collection inputs, traversing each reachable alias only once per scope and call frame. */
-function mutatedCollectionInputs(
-  variable: Variable,
+/** Match a helper's receiver formal to the lexical binding passed at that call site. */
+function indexHelpers(call: CallExpression, index: Map<Node, CollectionHelper[]>): void {
+  for (const helper of collectionHelpers(call)) {
+    const variable = declaringOf(helper.actual)?.variable;
+    const bound = variable === undefined ? undefined : boundName(variable, helper.actual);
+    if (bound === undefined) continue;
+    const found = index.get(bound);
+    if (found === undefined) index.set(bound, [helper]);
+    else found.push(helper);
+  }
+}
+
+/** One visit per reachable alias in the current lexical scope and invocation. */
+function mutationRoots(
   bound: Identifier,
-  traced: Map<Node, Set<Node>>,
-): readonly Expression[] {
-  const scope = isParameterDeclaration(variable) ? variable.parent : variable.getSourceFile();
-  const seen = traced.get(scope) ?? new Set<Node>();
-  if (seen.has(bound)) return [];
-  traced.set(scope, seen);
-  const { aliases, writes } = mutationIndex(scope);
-  const found = new Set<IndexedWrite>();
+  scope: Node,
+  seen: Set<Node>,
+): { readonly writes: ReadonlySet<IndexedWrite>; readonly helpers: ReadonlySet<CollectionHelper> } {
+  const index = mutationIndex(scope);
+  const writes = new Set<IndexedWrite>();
+  const helpers = new Set<CollectionHelper>();
   const pending: Node[] = [bound];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (seen.has(each)) continue;
     seen.add(each);
-    const ownWrites = writes.get(each);
-    if (ownWrites !== undefined) for (const write of ownWrites) found.add(write);
-    const derived = aliases.get(each);
-    if (derived !== undefined) for (const alias of derived) pending.push(alias);
+    const own = index.writes.get(each);
+    const forwarded = index.helpers.get(each);
+    const derived = index.aliases.get(each);
+    if (own !== undefined) for (const write of own) writes.add(write);
+    if (forwarded !== undefined) for (const helper of forwarded) helpers.add(helper);
+    if (derived !== undefined) pending.push(...derived);
   }
-  return [...found]
-    .toSorted((left, right) => left.order - right.order)
-    .flatMap((each) => each.values);
+  return { writes, helpers };
+}
+
+interface MutationRead {
+  readonly bound: Identifier;
+  readonly scope: Node;
+  readonly frames: CallFrame | undefined;
+}
+
+/** Each collection follows its own caller's writes, with branch-local recursive calls folded. */
+function mutationInputs(read: MutationRead, traced: MutationTrace): readonly UntracedValue[] {
+  const pending = [read];
+  const values: UntracedValue[] = [];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const { bound, scope, frames } = next;
+    const chain = JSON.stringify(framesKey(frames));
+    const scopes = traced.get(chain) ?? new Map<Node, Set<Node>>();
+    const seen = scopes.get(scope) ?? new Set<Node>();
+    if (seen.has(bound)) continue;
+    traced.set(chain, scopes);
+    scopes.set(scope, seen);
+    const roots = mutationRoots(bound, scope, seen);
+    const ordered = [...roots.writes].toSorted((left, right) => left.order - right.order);
+    for (const write of ordered) values.push(...framedValues(write.values, frames));
+    for (const helper of roots.helpers) {
+      const inner = helperFrame(helper, frames);
+      if (inner === undefined)
+        values.push(...framedValues(argumentValues(helper.call.arguments), frames));
+      else pending.push({ bound: helper.formal, scope: helper.fn, frames: inner });
+    }
+  }
+  return values;
+}
+
+function framedValues(values: readonly Expression[], frames?: CallFrame): UntracedValue[] {
+  return values.map((value) => ({ value, frames }));
 }
 
 /** A collection chain retains its receiver and the inputs its mutator can store. */
@@ -405,23 +460,25 @@ function chainedCollectionInputs(call: CallExpression): readonly Expression[] {
  * Native collection constructor and mutator inputs that `heldByValue` leaves wrapped; of a branching
  * value, `flag ? new Map(…) : new Map(…)`, those of each arm.
  */
-function collectionInputs(value: Expression, traced: Map<Node, Set<Node>>): readonly Expression[] {
+function collectionInputs(
+  value: Expression,
+  frames: CallFrame | undefined,
+  traced: MutationTrace,
+): readonly UntracedValue[] {
   const arms = branchArms(value);
-  if (arms !== undefined) return arms;
+  if (arms !== undefined) return framedValues(arms, frames);
   if (isNewExpression(value) && framedNativeConstructor(value.expression, COLLECTION_CONSTRUCTORS))
-    return (value.arguments ?? []).map((each) => (isSpreadElement(each) ? each.expression : each));
-  if (isCallExpression(value)) return chainedCollectionInputs(value);
+    return framedValues(argumentValues(value.arguments ?? []), frames);
+  if (isCallExpression(value)) return framedValues(chainedCollectionInputs(value), frames);
   if (!isIdentifier(value)) return [];
   const variable = declaringOf(value)?.variable;
   if (variable === undefined) return [];
   const bound = boundName(variable, value);
   if (bound === undefined) return [];
-  if (isParameterDeclaration(variable)) return mutatedCollectionInputs(variable, bound, traced);
-  if (!isVariableDeclaration(variable)) return [];
-  return [
-    ...collectionSources(variable, bound),
-    ...mutatedCollectionInputs(variable, bound, traced),
-  ];
+  if (isParameterDeclaration(variable))
+    return mutationInputs({ bound, scope: variable.parent, frames }, traced);
+  const writes = mutationInputs({ bound, scope: variable.getSourceFile(), frames }, traced);
+  return [...framedValues(collectionSources(variable, bound), frames), ...writes];
 }
 
 /** What a single formal identifier read inside an argument stands for in `frames`. */
@@ -488,11 +545,11 @@ export function untracedArguments(
   awaited: boolean,
   frames?: CallFrame,
 ): UntracedArguments {
-  const pending: UntracedValue[] = handedValues(call).map((value) => ({ value, frames }));
+  const pending = framedValues(handedValues(call), frames);
   const seenValues = new Set<string>();
   const seenFunctions = new Map<Node, Set<string>>();
   const seenImports = new Set<string>();
-  const mutations = new Map<string, Map<Node, Set<Node>>>();
+  const mutations: MutationTrace = new Map();
   const values: UntracedValue[] = [];
   const imports: UntracedImport[] = [];
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
@@ -503,13 +560,7 @@ export function untracedArguments(
     if (seenValues.has(key)) continue;
     seenValues.add(key);
     values.push({ value: at, frames: item.frames });
-    const frame = JSON.stringify(chain);
-    const traced = mutations.get(frame) ?? new Map<Node, Set<Node>>();
-    mutations.set(frame, traced);
-    pending.push(
-      ...collectionInputs(at, traced).map((value) => ({ value, frames: item.frames })),
-      ...formalInputs(at, item.frames),
-    );
+    pending.push(...collectionInputs(at, item.frames, mutations), ...formalInputs(at, item.frames));
     recordCallableSources(at, item.frames, awaited, {
       pending,
       imports,

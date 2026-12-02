@@ -21,6 +21,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { functionNodes } from './cross-functions.ts';
 import { framedConstructionTargets } from './framed-constructors.ts';
@@ -128,10 +129,9 @@ function constructorRoots(
 ): readonly Node[] {
   const values = given.values.slice(0, given.knownLength ?? given.values.length);
   const unknownFrom = given.unknown ? values.length : undefined;
-  const defaults = metadataDefaults(
-    source,
-    metadataArguments(source, values, new Map()),
+  const defaults = metadataDefaults(source, metadataArguments(source, values, new Map()), {
     unknownFrom,
-  );
+    provesMembers: accessorLiteralArgument,
+  });
   return source.body === undefined ? defaults : [...defaults, source.body];
 }

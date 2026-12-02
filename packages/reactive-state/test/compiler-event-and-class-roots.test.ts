@@ -104,17 +104,25 @@ describe('class definition and helper defaults', () => {
     { call: 'new Box(...exposed, ...args)', expected: ['install', 'later'] },
     { call: 'new Box(undefined, ...args)', expected: [] },
     { call: 'new Rest({ value: "set" }, ...args)', expected: ['later'] },
+    { call: 'new Box(changed, ...args)', expected: ['install', 'later'] },
+    { call: 'new Box(pending, "set", (delete pending.value, "set"))', expected: ['install'] },
+    { call: 'new Rest(changed, ...args)', expected: ['install', 'later'] },
+    { call: 'new Box({ value: "set" }, supplied, ...args)', expected: [] },
   ])('uses fixed constructor inputs before a possible suffix in $call', ({ call, expected }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'construction.ts',
       `type Value = { value?: string };
-       class Box { constructor({ value = install() }: Value, tail = later()) {} }
+       class Box { constructor({ value = install() }: Value, tail = later(), ...rest: string[]) {} }
        class Rest { constructor(...[{ value = install() } = {}, tail = later()]: [Value?, string?]) {} }
        declare const args: ConstructorParameters<typeof Box>;
        const exposed = [{ value: 'set' }];
        exposed.length = 0;
+       const changed: Value = { value: 'set' };
+       delete changed.value;
+       const pending: Value = { value: 'set' };
+       const supplied = 'set';
        ${call}; dispatch();`,
     );
     const point = lastNode(parsed.sourceFile, 'dispatch()');

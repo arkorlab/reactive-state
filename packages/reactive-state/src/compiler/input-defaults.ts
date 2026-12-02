@@ -35,9 +35,14 @@ interface Selection {
   readonly present?: boolean;
   readonly entries?: readonly Expression[];
   readonly unknownTail?: boolean;
+  readonly unknownMembers?: boolean;
   readonly template?: boolean;
 }
-interface Reading {
+interface DefaultOptions {
+  readonly unknownFrom?: number | undefined;
+  readonly provesMembers?: ((value: Expression) => boolean) | undefined;
+}
+interface Reading extends DefaultOptions {
   readonly bindings: MetadataSource['bindings'];
   readonly found: Expression[];
 }
@@ -48,13 +53,13 @@ const PRESENT: Selection = { present: true, unknown: true, value: undefined };
 export function metadataDefaults(
   fn: { readonly parameters: readonly ParameterDeclaration[] },
   bindings: MetadataSource['bindings'],
-  unknownFrom?: number,
+  options: DefaultOptions = {},
 ): Expression[] {
   const found: Expression[] = [];
-  const reading: Reading = { bindings, found };
+  const reading: Reading = { ...options, bindings, found };
   for (const [index, parameter] of metadataParameters(fn).entries()) {
     const selectedValue = withDefault(
-      parameterSelection(parameter, bindings, index, unknownFrom),
+      parameterSelection(parameter, index, reading),
       parameter.initializer,
       reading,
     );
@@ -68,10 +73,10 @@ export function metadataDefaults(
 /** A parameter's pre-default selection, keeping present rest and template string arrays. */
 function parameterSelection(
   parameter: ParameterDeclaration,
-  bindings: MetadataSource['bindings'],
   index: number,
-  unknownFrom: number | undefined,
+  reading: Reading,
 ): Selection {
+  const { bindings, unknownFrom } = reading;
   const array = presentParameterArray(bindings, parameter);
   if (array !== undefined) {
     const { entries: items, template } = array;
@@ -92,7 +97,7 @@ function parameterSelection(
   ) {
     return { unknown: false, value: undefined };
   }
-  return defaultValue(actual, bindings);
+  return defaultValue(actual, reading);
 }
 
 /** A pattern's selected fields or entries, stopping before nested nullish destructuring throws. */
@@ -100,7 +105,7 @@ function bindingDefaults(binding: BindingName, actual: Selection, reading: Readi
   if (isIdentifier(binding)) {
     return true;
   }
-  if (nullishSelection(actual, reading.bindings)) {
+  if (nullishSelection(actual, reading)) {
     return false;
   }
   for (const [index, element] of binding.elements.entries()) {
@@ -112,8 +117,8 @@ function bindingDefaults(binding: BindingName, actual: Selection, reading: Readi
       : propertyName(element.propertyName ?? element.name);
     const value =
       element.dotDotDotToken === undefined
-        ? selectedDefault(actual, key, reading.bindings)
-        : restSelection(actual, index, reading.bindings);
+        ? selectedDefault(actual, key, reading)
+        : restSelection(actual, index, reading);
     if (!bindingDefaults(element.name, withDefault(value, element.initializer, reading), reading)) {
       return false;
     }
@@ -122,14 +127,14 @@ function bindingDefaults(binding: BindingName, actual: Selection, reading: Readi
 }
 
 /** A known nullish value throws before its pattern can initialize any binding. */
-function nullishSelection(actual: Selection, bindings: MetadataSource['bindings']): boolean {
+function nullishSelection(actual: Selection, reading: Reading): boolean {
   if (actual.unknown || actual.entries !== undefined) {
     return false;
   }
-  if (actual.value === undefined || omittedArgument(actual.value, bindings)) {
+  if (actual.value === undefined || omittedArgument(actual.value, reading.bindings)) {
     return true;
   }
-  const value = defaultValue(actual.value, bindings);
+  const value = defaultValue(actual.value, reading);
   return !value.unknown && value.value?.kind === SyntaxKind.NullKeyword;
 }
 
@@ -161,7 +166,7 @@ function withDefault(
     }
     return initializer === undefined
       ? { unknown: false, value: undefined }
-      : defaultValue(initializer, reading.bindings);
+      : defaultValue(initializer, reading);
   }
   if (initializer === undefined || definedSelection(value, reading.bindings)) {
     return value;
@@ -171,15 +176,13 @@ function withDefault(
 }
 
 /** A known own selection, or a present language-inherited member whose value is not interpreted. */
-function selectedDefault(
-  actual: Selection,
-  key: string | undefined,
-  bindings: MetadataSource['bindings'],
-): Selection {
+function selectedDefault(actual: Selection, key: string | undefined, reading: Reading): Selection {
   if (key === undefined || actual.unknown) {
     return UNKNOWN;
   }
-  const value = actual.value === undefined ? undefined : defaultValue(actual.value, bindings).value;
+  const source = memberSource(actual, reading);
+  if (source.unknownMembers === true) return UNKNOWN;
+  const { value } = source;
   const array =
     actual.entries ??
     (value !== undefined && isArrayLiteralExpression(value) ? value.elements : undefined);
@@ -200,6 +203,15 @@ function selectedDefault(
     return PRESENT;
   }
   return picked;
+}
+
+/** A selected binding's container may be known while its mutable members are unproved. */
+function memberSource(actual: Selection, reading: Reading): Selection {
+  return actual.unknownMembers === true ||
+    actual.entries !== undefined ||
+    actual.value === undefined
+    ? actual
+    : defaultValue(actual.value, reading);
 }
 
 /** An indexed or inherited property read from a known array or template strings list. */
@@ -228,15 +240,13 @@ function arraySelection(actual: Selection, array: readonly Expression[], key: st
 }
 
 /** Rest arrays retain their known entries for nested patterns without pretending entries are fresh. */
-function restSelection(
-  actual: Selection,
-  index: number,
-  bindings: MetadataSource['bindings'],
-): Selection {
+function restSelection(actual: Selection, index: number, reading: Reading): Selection {
   if (actual.unknown) {
     return UNKNOWN;
   }
-  const value = actual.value === undefined ? undefined : defaultValue(actual.value, bindings).value;
+  const source = memberSource(actual, reading);
+  if (source.unknownMembers === true) return UNKNOWN;
+  const { value } = source;
   const entries =
     actual.entries ??
     (value !== undefined && isArrayLiteralExpression(value) ? value.elements : undefined);
@@ -251,7 +261,7 @@ function restSelection(
 }
 
 /** An actual value through constant and parameter aliases, leaving fresh rest shapes unknown. */
-function defaultValue(node: Expression, bindings: MetadataSource['bindings']): Selection {
+function defaultValue(node: Expression, { bindings, provesMembers }: Reading): Selection {
   const seen = new Set<Expression>();
   let value = unwrapped(node);
   while (isIdentifier(value)) {
@@ -270,7 +280,11 @@ function defaultValue(node: Expression, bindings: MetadataSource['bindings']): S
     }
     value = unwrapped(next);
   }
-  return { unknown: false, value };
+  const unknownMembers =
+    provesMembers !== undefined &&
+    (isArrayLiteralExpression(value) || isObjectLiteralExpression(value)) &&
+    !provesMembers(node);
+  return { unknown: false, value, unknownMembers };
 }
 
 /** A binding member named without evaluating application code. */

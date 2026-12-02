@@ -38,7 +38,7 @@ export function accessorHelperDefaults(
     prefix === undefined ||
     prefix.unknown ||
     (prefix.alternatives?.length ?? 0) > 0 ||
-    prefix.values.some((value) => !literalArgument(value))
+    prefix.values.some((value) => !accessorLiteralArgument(value))
       ? possibleDefaults(source)
       : metadataDefaults(source, metadataArguments(source, prefix.values, new Map()));
   return roots.filter((root) => {
@@ -66,14 +66,22 @@ function possibleDefaults(source: Answering): readonly Expression[] {
   return roots;
 }
 
+/** A proved literal's inner values need no second syntax walk when a pattern selects them. */
+const LITERAL_ARGUMENTS = new WeakSet<Expression>();
+
 /** A source-written literal tree contains no opaque actual value that may instead be undefined. */
-function literalArgument(argument: Expression): boolean {
+export function accessorLiteralArgument(argument: Expression): boolean {
   const pending: Expression[] = [argument];
-  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
-    const parts = literalParts(unwrapped(value));
+  const literals: Expression[] = [];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    const value = unwrapped(each);
+    if (LITERAL_ARGUMENTS.has(value)) continue;
+    const parts = literalParts(value);
     if (parts === undefined) return false;
+    literals.push(value);
     pending.push(...parts);
   }
+  for (const literal of literals) LITERAL_ARGUMENTS.add(literal);
   return true;
 }
 

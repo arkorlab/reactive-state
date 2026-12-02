@@ -36,6 +36,62 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { constructor(item = original) { this.item = item; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor({ item = original } = {}) { this.item = item; } } return new Box({}).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor(item = original) { this.item = item; } } return new Box({}).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor({ item = original }) { this.item = item; } } return new Box({ item: {} }).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor(item = original) { this.item = item; } } return flag ? new Box().item : new Box({}).item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { constructor(item) { this.item = item; } } class Child extends Parent { constructor() { super(original); } } return new Child().item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { constructor(item) { this.item = item; } } class Child extends Parent { constructor() { super({}); } } return new Child().item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { constructor(item = original) { this.item = item; } } class Child extends Parent { constructor() { super({}); } } return new Child().item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { constructor(item = original) { this.item = item; } } class Child extends Parent {} return new Child().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor({ item = original }) { this.item = item; } } return new Box(...[{ item: {} }]).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor(item = original) { this.item = item; } } class Holder { child = new Box(); } return flag ? new Box({}).item : new Holder().child;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { constructor(item) { this.item = item; } } class Child extends Parent { constructor(item = original) { super(item); } } return new Child().item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { constructor(item) { this.item = item; } } class Child extends Parent { constructor(item) { item = original; super(item); } } return new Child({}).item;',
+      expected: true,
+    },
+    {
+      body: 'function make(seed) { class Parent { constructor(item) { this.item = item; } } class Child extends Parent { constructor() { super(seed); } } return new Child(); } return make({}).item;',
+      expected: false,
+    },
+    {
       body: 'function make(seed) { class Box { item = seed; } return new Box(); } return make({}).item;',
       expected: false,
     },
