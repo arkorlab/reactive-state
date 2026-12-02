@@ -1,14 +1,17 @@
 import {
   type Node,
   type SourceFile,
+  isAssignmentOperator,
   isBinaryExpression,
   isDeleteExpression,
   isElementAccessExpression,
   isPostfixUnaryExpression,
   isPrefixUnaryExpression,
   isPropertyAccessExpression,
+  SyntaxKind,
 } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
 import { declaredName } from './cross-declarations.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { isScript } from './typescript.ts';
@@ -120,15 +123,21 @@ function overlaps(written: readonly (string | undefined)[], input: readonly stri
 
 /** Assignment, update and deletion retain their written final member beside the existing receiver path. */
 export function objectInputWrittenKey(node: Node): string | undefined {
-  const target = isBinaryExpression(node) ? node.left : operandOf(node);
-  return target !== undefined &&
-    (isPropertyAccessExpression(target) || isElementAccessExpression(target))
+  const written = writtenOperand(node);
+  if (written === undefined) return undefined;
+  const target = unwrapped(written);
+  return isPropertyAccessExpression(target) || isElementAccessExpression(target)
     ? frameMemberName(target)
     : undefined;
 }
 
-/** Other mutating calls may write an arbitrary member of the existing selected receiver. */
-function operandOf(node: Node): Node | undefined {
+/** Only operators that change their operand can replace an input member. */
+function writtenOperand(node: Node) {
+  if (isBinaryExpression(node))
+    return isAssignmentOperator(node.operatorToken.kind) ? node.left : undefined;
   if (isDeleteExpression(node)) return node.expression;
-  return isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node) ? node.operand : undefined;
+  return (isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node)) &&
+    (node.operator === SyntaxKind.PlusPlusToken || node.operator === SyntaxKind.MinusMinusToken)
+    ? node.operand
+    : undefined;
 }

@@ -236,7 +236,8 @@ function stepAliasSelection(initial: AliasSelection, walk: AliasWalk): void {
     return;
   }
   if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-    if (current.keys.length === 0 && isElementAccessExpression(value)) walk.accesses.add(value);
+    if ((widened || current.keys.length === 0) && isElementAccessExpression(value))
+      walk.accesses.add(value);
     const key = frameMemberName(value);
     const nextKeys = widened ? [undefined] : [key, ...current.keys];
     walk.pending.push({ value: value.expression, keys: nextKeys, widened });
@@ -327,9 +328,9 @@ function stepIdentifierAlias(
   const declared = frameDeclarationOf(name);
   if (declared === undefined) return;
   if (widened || keys.length === 0) {
-    walk.origins.add(declared);
+    if (declared.name !== undefined && isIdentifier(declared.name)) walk.origins.add(declared);
     if (widened || walk.includeContained)
-      walk.pending.push(...containedMemberWrites(name.getSourceFile(), declared));
+      walk.pending.push(...containedMemberWrites(name, declared));
   }
   for (const assigned of framedAssignedSources(name)) {
     const nextKeys = widened ? [undefined] : [...assigned.keys, ...keys];
@@ -425,11 +426,13 @@ function toIndexedAssignment(node: Node): IndexedAssignment | undefined {
 }
 
 function containedMemberWrites(
-  file: SourceFile,
+  holder: Identifier,
   holderDecl: FrameDeclaration,
 ): readonly ExpressionSelection[] {
-  return indexedAssignmentsOf(file)
-    .filter((each) => each.rootDecl === holderDecl)
+  return indexedAssignmentsOf(holder.getSourceFile())
+    .filter(
+      (each) => each.rootDecl === holderDecl && memberChainRoot(each.target)?.text === holder.text,
+    )
     .map((each) => ({ value: each.rhs, keys: [] }));
 }
 

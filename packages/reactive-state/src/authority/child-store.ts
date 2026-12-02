@@ -78,7 +78,7 @@ export class ChildStore {
         this.#clock(),
       );
       this.#sql.run(
-        'DELETE FROM children WHERE key IN (SELECT key FROM children ORDER BY given DESC, key LIMIT -1 OFFSET ?)',
+        'DELETE FROM children WHERE key IN (SELECT key FROM children ORDER BY given DESC, generation DESC LIMIT -1 OFFSET ?)',
         MOST_KEPT,
       );
       return generation;

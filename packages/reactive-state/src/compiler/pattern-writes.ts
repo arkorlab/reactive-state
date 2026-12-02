@@ -174,17 +174,12 @@ function flagsOf(pattern: Expression): string | null | undefined {
   return null;
 }
 
-/**
- * Flags when `value` is not a literal or `RegExp(...)` construction: none of what is no pattern, and
- * of what an imported module holds (`box.pattern`), none either — the cross-module reading finds
- * the pattern where its module makes it, and its flags and index effects (`native-regexp-indices.ts`),
- * as it finds those of a pattern the application's other modules write. Null of what is neither.
- */
+/** Flags when `value` is neither a literal nor a RegExp construction. Imports may be stateful. */
 function unconstructedFlags(value: Expression, copied: boolean): string | null | undefined {
   if (copied) {
     return primitivePatternSource(value) ? '' : null;
   }
-  return nonPatternValue(value) || heldByImport(value) ? undefined : null;
+  return nonPatternValue(value) ? undefined : null;
 }
 
 /** Whether `value` is an imported name, or a member of one, which no declaration around it gives. */

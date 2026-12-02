@@ -16,6 +16,7 @@ import {
   isClassStaticBlockDeclaration,
   isExportDeclaration,
   isExpression,
+  isExternalModule,
   isFunctionDeclaration,
   isFunctionExpression,
   isFunctionLikeDeclaration,
@@ -159,6 +160,14 @@ function runtimeParameterIndex(binding: ParameterDeclaration): number | undefine
   const runtime = fn.parameters.filter(
     (each) => !(isIdentifier(each.name) && each.name.text === 'this'),
   );
+  const { name } = binding;
+  if (
+    !isIdentifier(name) ||
+    runtime.some(
+      (each) => each !== binding && isIdentifier(each.name) && each.name.text === name.text,
+    )
+  )
+    return undefined;
   const index = runtime.indexOf(binding);
   return index === -1 ? undefined : index;
 }
@@ -200,6 +209,7 @@ function declarationCallsOf(
     hasExportModifier(fn) ||
     assignedTo(fn).length > 0 ||
     hasFunctionRedeclaration(fn, fn.name.text) ||
+    !closedDeclarationScope(fn) ||
     !(isSourceFile(fn.parent) || isBlock(fn.parent))
   )
     return undefined;
@@ -289,8 +299,15 @@ function localConstantInitializer(
     isVariableDeclarationList(parent.parent) &&
     isBlockScoped(parent.parent) &&
     assignedTo(parent).length === 0 &&
-    !hasExportModifier(parent.parent.parent)
+    !hasExportModifier(parent.parent.parent) &&
+    (!isVariableStatement(parent.parent.parent) || closedDeclarationScope(parent.parent.parent))
   );
+}
+
+/** Declarations at the file level of a script may be reached from other scripts. */
+function closedDeclarationScope(declaration: Node): boolean {
+  const { parent } = declaration;
+  return !isSourceFile(parent) || isExternalModule(parent);
 }
 
 /** Whether `node` carries an `export` or `default` modifier. */
