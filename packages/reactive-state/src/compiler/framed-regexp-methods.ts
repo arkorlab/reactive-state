@@ -12,6 +12,7 @@ import {
   isNewExpression,
   isPropertyAccessExpression,
   isReturnStatement,
+  isSpreadElement,
   isVariableDeclaration,
   isVariableStatement,
   type Node,
@@ -23,8 +24,9 @@ import { useOf } from './code-globals.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf, frameMemberName, frameTypeOf } from './framed-bindings.ts';
-import { framedNativeConstructor } from './framed-sources.ts';
+import { constantInitializer, framedNativeConstructor } from './framed-sources.ts';
 import { namesLocalMemberType } from './local-type-reading.ts';
+import { constantValue } from './numbers.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 
 /** Known native pattern receivers and closed source-written own methods. */
@@ -101,10 +103,25 @@ function patternSource(expression: Expression): Expression | undefined {
     value = unwrapped(binding.initializer);
   }
   return value.kind === SyntaxKind.RegularExpressionLiteral ||
-    ((isNewExpression(value) || isCallExpression(value)) &&
-      framedNativeConstructor(value.expression, PATTERN))
+    (isNewExpression(value) && framedNativeConstructor(value.expression, PATTERN)) ||
+    (isCallExpression(value) && freshPatternCall(value))
     ? value
     : undefined;
+}
+
+/** A native call makes a new pattern when its source cannot be an existing pattern, or its flags are supplied. */
+function freshPatternCall(call: CallExpression): boolean {
+  if (
+    !framedNativeConstructor(call.expression, PATTERN) ||
+    call.arguments.some((value) => isSpreadElement(value))
+  )
+    return false;
+  const [source, flags] = call.arguments;
+  return (
+    source === undefined ||
+    constantValue(source, constantInitializer) !== undefined ||
+    (flags !== undefined && constantValue(flags, constantInitializer) !== undefined)
+  );
 }
 
 /** Earlier reads and references in other execution owners invalidate a closed own-method proof. */

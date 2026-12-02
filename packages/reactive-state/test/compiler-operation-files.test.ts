@@ -8,8 +8,11 @@ import { pathToFileURL } from 'node:url';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { GENERATED } from '../src/compiler/app-route.ts';
 import { type Compiled, compileApp, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+import { Modules } from '../src/compiler/modules.ts';
 import { relativeWindowsPath } from '../src/compiler/operation-modules.ts';
+import { OPERATION_STUB_PROLOGUE } from '../src/compiler/output-paths.ts';
 import {
   application,
   type Application,
@@ -277,6 +280,25 @@ describe('a module of server operations registered by its file’s name', () => 
       expect(checked.status).toBe(0);
     },
   );
+
+  it('consistently skips a generated operation stub and records its raw resolution', async () => {
+    const app = await application({});
+    apps.push(app);
+    const importer = path.join(app.src, 'app', 'page.tsx');
+    const specifier = '../../.reactive/actions/audit.operations';
+    const stub = path.join(app.out, AUDIT);
+    await mkdir(path.dirname(stub), { recursive: true });
+    await writeFile(stub, file(GENERATED, OPERATION_STUB_PROLOGUE));
+
+    using modules = new Modules(api, app.src, app.out);
+    expect([
+      modules.resolve(specifier, importer),
+      modules.resolve(specifier, importer),
+    ]).toStrictEqual([undefined, undefined]);
+    expect(modules.resolutions()).toStrictEqual([
+      { importer, specifier, file: realpathSync(stub) },
+    ]);
+  });
 
   it('moves the build’s id where it changes, or a module only it imports does, and says it read both', async () => {
     const { app, compiled: first } = await compiledWith({

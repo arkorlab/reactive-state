@@ -50,6 +50,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { type BorrowedCall, borrowedCallsOf } from './cross-calls.ts';
 import type { FrameBinding } from './framed-bindings.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
 import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { readsBinding } from './scope.ts';
 import type { Keys } from './write-declarations.ts';
@@ -173,11 +174,11 @@ export function isCallable(node: Node): node is Callable {
   );
 }
 
-/** A callable's parameter list, which the AST API may omit where it is empty (`AGENTS.md`). */
+/** A callable's parameter list, including an empty list. */
 export function listedParameters(node: {
-  readonly parameters?: readonly ParameterDeclaration[];
+  readonly parameters: readonly ParameterDeclaration[];
 }): readonly ParameterDeclaration[] {
-  return node.parameters ?? [];
+  return node.parameters;
 }
 
 /** A function's formals, but TypeScript's `this`, which no actual takes. */
@@ -332,14 +333,10 @@ function borrowedInvocations(
   const member = isPropertyAccessExpression(callee) || isElementAccessExpression(callee);
   const replaced = member && method !== undefined && callees.replacedOn(callee.expression, method);
   if (checked && !reflected && replaced) return [unreadInvocation(call)];
-  const spreads = call.arguments.some((argument) => isSpreadElement(argument));
   // What `bind` makes runs nothing where no code may call it: `void keep.bind(box)`.
   const idle = method === 'bind' && neverRun(call) ? true : undefined;
-  let actuals: readonly Actual[];
-  if (spreads) actuals = listed(call.arguments);
-  else if (reflected) actuals = listed(call.arguments.slice(2));
-  else if (method === 'apply') actuals = listed(call.arguments.slice(1));
-  else actuals = positional(call.arguments.slice(1));
+  const given = borrowedActuals(call, reflected ? 2 : 1);
+  const actuals = reflected || method === 'apply' ? listed(given) : positional(given);
   return sources.map(({ source, keys, receiver }) => {
     return {
       callee: source,
@@ -349,6 +346,34 @@ function borrowedInvocations(
       idle,
     };
   });
+}
+
+/** Known wrapper slots are consumed before formals take the remainder, including a spread's tail. */
+function borrowedActuals(call: CallExpression, offset: number): readonly Expression[] {
+  const { arguments: given } = call;
+  if (!given.some((argument) => isSpreadElement(argument))) return given.slice(offset);
+  const prefix = framedArgumentPrefix(call, given, Infinity);
+  if (!prefix.unknown && prefix.alternatives === undefined) return prefix.values.slice(offset);
+  return possibleBorrowedActuals(call, offset);
+}
+
+/** Counts known wrapper slots without dropping a spread that may also supply actuals. */
+function possibleBorrowedActuals(call: CallExpression, offset: number): readonly Expression[] {
+  const { arguments: given } = call;
+  let remaining = offset;
+  for (const [index, argument] of given.entries()) {
+    if (remaining === 0) return given.slice(index);
+    if (!isSpreadElement(argument)) {
+      remaining -= 1;
+      continue;
+    }
+    const spread = framedArgumentPrefix(call, [argument], Infinity);
+    if (spread.unknown || spread.alternatives !== undefined) return given.slice(index);
+    if (spread.values.length > remaining)
+      return [...spread.values.slice(remaining), ...given.slice(index + 1)];
+    remaining -= spread.values.length;
+  }
+  return [];
 }
 
 /**

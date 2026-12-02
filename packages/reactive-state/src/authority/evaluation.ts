@@ -44,7 +44,7 @@ export function timeoutOf(milliseconds: number | undefined): number {
  */
 export class Call {
   readonly #what: string;
-  readonly #timer: ReturnType<typeof setTimeout> | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   readonly #enclosing: Call | undefined;
   /** What ends each run under way when the call's time is up. */
   readonly #running = new Set<(error: Error) => void>();
@@ -96,13 +96,28 @@ export class Call {
           new Error(`${what} did not settle within ${String(timeoutMs)} ms: ${consequence}`),
         );
       };
-      const remaining = this.deadline - performance.now();
-      if (remaining <= 0) expire();
-      else this.#timer = setTimeout(expire, remaining);
+      if (deadline === undefined) this.#timer = setTimeout(expire, timeoutMs);
+      else this.#armDeadline(expire);
     } else if (enclosing.#timedOut === undefined) {
       enclosing.#running.add(this.#expire);
     } else {
       this.#expire(enclosing.#timedOut);
+    }
+  }
+
+  /** A farther deadline keeps its time through as many timer intervals as it needs. */
+  #armDeadline(expire: () => void): void {
+    const remaining = this.deadline - performance.now();
+    if (remaining <= 0) {
+      expire();
+      return;
+    }
+    if (remaining > LONGEST_TIMER_MS) {
+      this.#timer = setTimeout(() => {
+        this.#armDeadline(expire);
+      }, LONGEST_TIMER_MS);
+    } else {
+      this.#timer = setTimeout(expire, Math.ceil(remaining));
     }
   }
 
