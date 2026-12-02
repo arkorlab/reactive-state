@@ -194,6 +194,9 @@ describe('withReactiveState', () => {
       expect(() => withReactiveState({ cacheComponents: false }, { root })).toThrow(
         'generated a cached shared child',
       );
+      expect(withReactiveState({ cacheComponents: false }, { root, share: false })).toMatchObject({
+        cacheComponents: false,
+      });
       expect(withReactiveState(legacy, { root })).toMatchObject(legacy);
     } finally {
       rmSync(root, { force: true, recursive: true });
