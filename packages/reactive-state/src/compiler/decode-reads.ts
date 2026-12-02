@@ -43,7 +43,8 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf, KEY_READERS, useOf } from './code-globals.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
-import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { constantKey, frameBindingOf, frameMemberName } from './framed-bindings.ts';
+import { framedPatternDefaults } from './framed-pattern-defaults.ts';
 import { framedPropertyNames } from './framed-symbol-keys.ts';
 import { declarationOf } from './framed.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
@@ -102,12 +103,25 @@ function patternReadOf(node: Node): Node | undefined {
  * (`decodeReadOf`), `TextDecoder.prototype[key]`, `Reflect.get(TextDecoder.prototype, key)`.
  */
 export function prototypeDecode(source: Expression): boolean {
-  const read = decodeReadOf(declaredValue(source));
+  const value = declaredValue(source);
+  const read = isIdentifier(value) ? destructuredDecodeSource(value) : decodeReadOf(value);
   return (
     read !== undefined &&
     isExpression(read) &&
     nativeCallableSource(read).path?.join('.') === 'TextDecoder.prototype'
   );
+}
+
+/** A stable binding can take `decode` directly from its written receiver. */
+function destructuredDecodeSource(name: Identifier): Expression | undefined {
+  const selected = frameBindingOf(name);
+  if (selected?.keys.length !== 1 || selected.keys[0] !== 'decode') return undefined;
+  const { binding } = selected;
+  return isVariableDeclaration(binding) &&
+    keptConstant(binding) &&
+    framedPatternDefaults(name, binding)?.length === 0
+    ? binding.initializer
+    : undefined;
 }
 
 /** What `value` is declared of, through the constants it is declared by, in turn. */

@@ -1,5 +1,7 @@
 import {
+  type BindingElement,
   type Identifier,
+  type VariableDeclaration,
   isBindingElement,
   isCallExpression,
   isClassDeclaration,
@@ -14,6 +16,7 @@ import {
   isIdentifier,
   isModuleDeclaration,
   isNamedExports,
+  isObjectBindingPattern,
   isParameterDeclaration,
   isPropertyAccessExpression,
   isVariableDeclaration,
@@ -26,7 +29,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { KEY_READERS } from './code-globals.ts';
+import { GLOBAL_OBJECTS, KEY_READERS, patternKey } from './code-globals.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { isBlockScoped, readsBinding } from './scope.ts';
 import { assignedTo, declaringOf, type Imported, readsGlobal } from './write-declarations.ts';
@@ -58,9 +61,6 @@ const PROTOTYPES: ReadonlySet<string> = new Set(['Array.prototype', 'Object.prot
 
 /** The constructors whose `prototype` those are. */
 const CONSTRUCTORS: ReadonlySet<string> = new Set(['Array', 'Object']);
-
-/** The objects whose members are the globals. */
-const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(['global', 'globalThis', 'self', 'window']);
 
 /** The globals and builtin namespaces whose members reach code or native module loaders. */
 const HOLDERS: ReadonlySet<string> = new Set([...GLOBAL_OBJECTS, 'module', 'process']);
@@ -161,8 +161,7 @@ function normalizedPath(root: readonly string[], names: readonly string[]): read
 export function globalPath(node: Node): readonly string[] | undefined {
   const chain = memberChain(node);
   if (chain === undefined || !isIdentifier(chain.root)) return undefined;
-  const held = heldHolderRoot(chain.root);
-  const root = directRoot(chain.root) ?? (held === undefined ? undefined : [held]);
+  const root = directRoot(chain.root) ?? heldHolderPath(chain.root);
   return root === undefined ? undefined : normalizedPath(root, chain.names);
 }
 
@@ -233,8 +232,8 @@ export function globalReference(path: readonly string[]): Reference | undefined 
   return path.length > 2 ? 'prototype' : 'inherited';
 }
 
-/** The holder name an unexported, unassigned block-scoped constant holds whole. */
-function heldHolderRoot(name: Identifier): string | undefined {
+/** A stable whole binding or named object-pattern member selected from a known holder. */
+function heldHolderPath(name: Identifier): readonly string[] | undefined {
   if (!readsBinding(name)) return undefined;
   const variable = declaringOf(name)?.variable;
   if (
@@ -243,15 +242,19 @@ function heldHolderRoot(name: Identifier): string | undefined {
     name.parent === variable ||
     !isVariableDeclarationList(variable.parent) ||
     !isBlockScoped(variable.parent) ||
-    assignedTo(variable).length > 0
+    variable.initializer === undefined
   )
     return undefined;
-  return variable.initializer === undefined ? undefined : directHolderName(variable.initializer);
+  const holder = directHolderName(variable.initializer);
+  if (holder === undefined) return undefined;
+  if (isIdentifier(variable.name)) return assignedTo(variable).length === 0 ? [holder] : undefined;
+  const key = boundElementKey(variable, name);
+  return key === undefined ? undefined : normalizedPath([holder], [key]);
 }
 
 /**
  * Whether `at` is what a block-scoped constant holds whole, never assigned nor exported: the
- * holder is judged where the constant is read (`heldHolderRoot`), which an export moves out.
+ * holder is judged where the constant is read (`heldHolderPath`), which an export moves out.
  */
 export function heldWhole(parent: Node, at: Node): boolean {
   if (
@@ -268,6 +271,35 @@ export function heldWhole(parent: Node, at: Node): boolean {
   return (
     !isVariableStatement(statement) ||
     statement.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) !== true
+  );
+}
+
+/** Fixed object-pattern key for an unassigned identifier binding `read` inside `variable`. */
+export function boundElementKey(
+  variable: VariableDeclaration,
+  read: Identifier,
+): string | undefined {
+  if (!isObjectBindingPattern(variable.name)) return undefined;
+  for (const element of variable.name.elements) {
+    if (element.name === undefined || !isIdentifier(element.name)) continue;
+    if (element.name.text !== read.text) continue;
+    if (!unassignedPatternElement(variable, element) || element.name === read) return undefined;
+    return patternKey(element);
+  }
+  return undefined;
+}
+
+/** Whether `element` binds an identifier without rest, default, or reassignment in `variable`. */
+export function unassignedPatternElement(
+  variable: VariableDeclaration,
+  element: BindingElement,
+): boolean {
+  return (
+    element.dotDotDotToken === undefined &&
+    element.initializer === undefined &&
+    element.name !== undefined &&
+    isIdentifier(element.name) &&
+    assignedTo(variable, element.name).length === 0
   );
 }
 
@@ -291,7 +323,7 @@ function localExportNames(statement: Statement): readonly string[] {
 }
 
 /** Local names runtime exports hand out of `source`. */
-function exportedNames(source: SourceFile): ReadonlySet<string> {
+export function exportedNames(source: SourceFile): ReadonlySet<string> {
   let names = EXPORTED.get(source);
   if (names === undefined) {
     names = new Set(source.statements.flatMap((statement) => localExportNames(statement)));

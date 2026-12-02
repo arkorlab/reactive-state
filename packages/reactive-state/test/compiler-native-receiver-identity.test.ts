@@ -75,4 +75,21 @@ describe('native receiver identity', () => {
       false,
     ]);
   });
+
+  it.each([
+    { setup: 'const { decode: saved } = TextDecoder.prototype;', native: true },
+    {
+      setup: 'const prototype = TextDecoder.prototype; const { ["decode"]: saved } = prototype;',
+      native: true,
+    },
+    { setup: 'let { decode: saved } = TextDecoder.prototype;', native: false },
+    { setup: 'const { constructor: saved } = TextDecoder.prototype;', native: false },
+  ])('checks decoder identity after $setup', ({ setup, native }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'decoder.ts', `${setup} const alias = saved; alias;`);
+    const read = parsed.sourceFile.statements.at(-1);
+    assert(read !== undefined && isExpressionStatement(read));
+
+    expect(prototypeDecode(read.expression)).toBe(native);
+  });
 });

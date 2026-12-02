@@ -11,6 +11,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isComputedPropertyName,
   isConditionalExpression,
   isConstructorDeclaration,
   isElementAccessExpression,
@@ -509,6 +510,14 @@ function madeByBind(callee: Expression): Expression {
   return constantOrigin(callee) ?? unwrapped(callee);
 }
 
+/** A bind consumes one receiver even when a spread also supplies the first bound arguments. */
+function boundActuals(made: CallExpression, own: readonly Expression[]): readonly Actual[] {
+  const given = borrowedActuals(made, 1);
+  return given.some((each) => isSpreadElement(each))
+    ? listed([...given, ...own])
+    : [...positional(given), ...positional(own, given.length)];
+}
+
 /**
  * A call of what a native `bind` made, `remember.bind(undefined, id)(holder)`, or of a name that
  * holds it: the function bound, handed the bound arguments first, then the call's; past a bound
@@ -522,10 +531,7 @@ function boundInvocation(call: CallExpression, callees: Callees): Invocation | u
   // A `bind` code may have given the function made what it answers: it may be any function.
   if (callees.replacedOn(method.expression, 'bind')) return unreadInvocation(call);
   const resolved = callees.functionsOf(method.expression, []);
-  const given = made.arguments.slice(1);
-  const actuals = given.some((each) => isSpreadElement(each))
-    ? listed([...given, ...call.arguments])
-    : [...positional(given), ...positional(call.arguments, given.length)];
+  const actuals = boundActuals(made, call.arguments);
   return { callee: method.expression, resolved, actuals, receiver: unspread(made.arguments[0]) };
 }
 
@@ -543,11 +549,7 @@ function boundConstruction(node: NewExpression, callees: Callees): Invocation | 
   if (callees.replacedOn(method.expression, 'bind')) return undefined;
   const resolved = constructed(method.expression, callees);
   if (resolved.functions.length === 0 && !resolved.unread) return undefined;
-  const given = made.arguments.slice(1);
-  const own = node.arguments ?? [];
-  const actuals = given.some((each) => isSpreadElement(each))
-    ? listed([...given, ...own])
-    : [...positional(given), ...positional(own, given.length)];
+  const actuals = boundActuals(made, node.arguments ?? []);
   return { callee: method.expression, resolved, actuals };
 }
 
@@ -584,8 +586,13 @@ export function argumentsReads(fn: Callable): readonly Identifier[] {
       found.push(node);
       return;
     }
-    // A function of its own, but an arrow, has `arguments` of its own.
-    if (isCallable(node) && !isArrowFunction(node)) return;
+    // A nested function owns its body's arguments. A computed name evaluates in the outer scope.
+    if (isCallable(node) && !isArrowFunction(node)) {
+      node.forEachChild((child) => {
+        if (isComputedPropertyName(child)) visit(child);
+      });
+      return;
+    }
     node.forEachChild(visit);
   };
   for (const formal of fn.parameters) formal.forEachChild(visit);
