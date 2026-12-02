@@ -18,6 +18,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedCallsOf } from './cross-calls.ts';
 import { functionSources } from './cross-functions.ts';
@@ -25,11 +26,7 @@ import { frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { branchArms } from './write-branch-arms.ts';
 
-/**
- * Whether a call within a function is already followed by `heldByCall` or by a native origin
- * reader on a syntax-proven native receiver, or computes only a primitive value.
- */
-
+/** The source values a given origin reader can follow. */
 export type LeafValues = (value: Expression) => readonly Expression[];
 
 interface ArrayLeaves {
@@ -37,6 +34,12 @@ interface ArrayLeaves {
   readonly own: LeafValues;
 }
 
+interface TraceContext {
+  readonly leaves: ArrayLeaves;
+  readonly seen: ReadonlySet<Node>;
+}
+
+const TRACE_DEPTH = 32;
 const PROMISES: ReadonlySet<string> = new Set(['Promise']);
 const PROMISE_FACTORIES: ReadonlySet<string> = new Set([
   'Promise.all',
@@ -48,12 +51,6 @@ const PROMISE_FACTORIES: ReadonlySet<string> = new Set([
 ]);
 const PROMISE_CONTINUATIONS: ReadonlySet<string> = new Set(['catch', 'finally', 'then']);
 const ARRAY_CONSTRUCTORS: ReadonlySet<string> = new Set(['Array']);
-const ARRAY_FACTORIES: ReadonlySet<string> = new Set([
-  'Array.of',
-  'Object.entries',
-  'Object.keys',
-  'Object.values',
-]);
 const ARRAY_COPY_METHODS: ReadonlySet<string> = new Set([
   'concat',
   'filter',
@@ -171,7 +168,8 @@ function tracedCallback(argument: Expression | undefined, sourceOnly = false): b
   const at = unwrapped(argument);
   if (at.kind === SyntaxKind.NullKeyword || globalPathOf(at)?.join('.') === 'undefined')
     return true;
-  const { functions, imports } = functionSources(at);
+  const { functions, imports, opaque } = functionSources(at);
+  if (opaque) return false;
   return sourceOnly
     ? functions.length > 0 && imports.length === 0
     : functions.length > 0 || imports.length > 0;
@@ -202,13 +200,65 @@ function tracedContinuation(call: CallExpression, method: string): boolean {
   );
 }
 
+/** Native containers preserve input origins only where the reader can follow those values. */
+function tracedPayload(value: Expression, leaves: LeafValues, seen: ReadonlySet<Node>): boolean {
+  if (seen.size >= TRACE_DEPTH) return false;
+  const own = { own: leaves, relayed: leaves };
+  return everyLeaf(value, seen, leaves, (at, next) => {
+    if (isCallExpression(at)) return tracedCallAt(at, own, next);
+    if (isArrayLiteralExpression(at)) return tracedElements(at.elements, own, next);
+    if (isNewExpression(at) && framedNativeConstructor(at.expression, ARRAY_CONSTRUCTORS))
+      return tracedArrayArguments(at.arguments, own, next);
+    return true;
+  });
+}
+
+/** A single settlement value or a written array of settlement inputs keeps its origins. */
+function promiseFactoryInputs(
+  call: CallExpression,
+  global: string,
+  leaves: LeafValues,
+  seen: ReadonlySet<Node>,
+): boolean {
+  if (!spreadFree(call.arguments)) return false;
+  const [source] = call.arguments;
+  if (global === 'Promise.resolve' || global === 'Promise.reject')
+    return source === undefined || tracedPayload(source, leaves, seen);
+  return source !== undefined && provenArray(source, { own: leaves, relayed: leaves }, seen);
+}
+
+/** Known array factories keep only the inputs that can supply a result element. */
+function arrayFactoryInputs(
+  call: CallExpression,
+  global: string | undefined,
+  leaves: LeafValues,
+  seen: ReadonlySet<Node>,
+): boolean | undefined {
+  const source = call.arguments[0];
+  const own = { own: leaves, relayed: leaves };
+  if (global === 'Array' || global === 'Array.of')
+    return tracedArrayArguments(call.arguments, own, seen);
+  if (global === 'Object.keys') return true;
+  if (global === 'Object.entries' || global === 'Object.values')
+    return source !== undefined && !isSpreadElement(source) && tracedPayload(source, leaves, seen);
+  if (global !== 'Array.from') return undefined;
+  return (
+    spreadFree(call.arguments) &&
+    source !== undefined &&
+    provenArray(source, own, seen) &&
+    tracedCallback(call.arguments[1], true)
+  );
+}
+
 /** Whether `at` is a call expression producing a native Promise whose inputs are traced. */
 function promiseCallLeaf(at: CallExpression, leaves: LeafValues, seen: ReadonlySet<Node>): boolean {
   const callee = unwrapped(at.expression);
   const global = globalPathOf(callee)?.join('.');
-  if (global !== undefined && PROMISE_FACTORIES.has(global)) return true;
+  if (global !== undefined && PROMISE_FACTORIES.has(global))
+    return promiseFactoryInputs(at, global, leaves, seen);
   if (global === 'Promise.try') return tracedCallback(at.arguments[0]);
-  const { functions, imports } = functionSources(callee);
+  const { functions, imports, opaque } = functionSources(callee);
+  if (opaque) return false;
   if (functions.length > 0 && imports.length === 0)
     return functions.every((each) => asyncNonGenerator(each));
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
@@ -222,11 +272,7 @@ function promiseCallLeaf(at: CallExpression, leaves: LeafValues, seen: ReadonlyS
 }
 
 /** Whether `value` is a syntax-proven native Promise whose settlement inputs are traced. */
-function provenPromise(
-  value: Expression,
-  leaves: LeafValues,
-  seen: ReadonlySet<Node> = new Set(),
-): boolean {
+function provenPromise(value: Expression, leaves: LeafValues, seen: ReadonlySet<Node>): boolean {
   return everyLeaf(value, seen, leaves, (at, next) => {
     if (isNewExpression(at))
       return framedNativeConstructor(at.expression, PROMISES) && tracedCallback(at.arguments?.[0]);
@@ -250,16 +296,9 @@ function arrayCallLeaf(at: CallExpression, leaves: ArrayLeaves, seen: ReadonlySe
   if (!spreadFree(at.arguments)) return false;
   const callee = unwrapped(at.expression);
   const global = globalPathOf(callee)?.join('.');
+  const factory = arrayFactoryInputs(at, global, leaves.own, seen);
+  if (factory !== undefined) return factory;
   const ownOnly: ArrayLeaves = { relayed: leaves.own, own: leaves.own };
-  if (global === 'Array.from') {
-    const source = at.arguments[0];
-    return (
-      source !== undefined &&
-      provenArray(source, ownOnly, seen) &&
-      tracedCallback(at.arguments[1], true)
-    );
-  }
-  if (global === 'Array' || (global !== undefined && ARRAY_FACTORIES.has(global))) return true;
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
   const method = frameMemberName(callee);
   if (method === undefined || !provenArray(callee.expression, leaves, seen)) return false;
@@ -288,20 +327,38 @@ function provenSpread(
   );
 }
 
-/** Whether `value` is a syntax-proven native Array whose elements are traced. */
-function provenArray(
-  value: Expression,
+/** A written array entry retains its value or the input of its source-known spread. */
+function tracedElements(
+  entries: readonly Expression[],
   leaves: ArrayLeaves,
-  seen: ReadonlySet<Node> = new Set(),
+  seen: ReadonlySet<Node>,
 ): boolean {
+  return entries.every((each) => {
+    if (isOmittedExpression(each)) return true;
+    return isSpreadElement(each)
+      ? provenSpread(each, leaves, seen)
+      : tracedPayload(each, leaves.own, seen);
+  });
+}
+
+/** The fixed inputs of Array or Array.of can become its elements. */
+function tracedArrayArguments(
+  args: readonly Expression[] | undefined,
+  leaves: ArrayLeaves,
+  seen: ReadonlySet<Node>,
+): boolean {
+  return spreadFree(args) && tracedElements(args ?? [], leaves, seen);
+}
+
+/** Whether `value` is a syntax-proven native Array whose elements are traced. */
+function provenArray(value: Expression, leaves: ArrayLeaves, seen: ReadonlySet<Node>): boolean {
   return everyLeaf(value, seen, leaves.relayed, (at, next) => {
-    if (isArrayLiteralExpression(at)) {
-      return at.elements.every(
-        (each) => !isSpreadElement(each) || provenSpread(each, leaves, next),
-      );
-    }
+    if (isArrayLiteralExpression(at)) return tracedElements(at.elements, leaves, next);
     if (isNewExpression(at)) {
-      return framedNativeConstructor(at.expression, ARRAY_CONSTRUCTORS) && spreadFree(at.arguments);
+      return (
+        framedNativeConstructor(at.expression, ARRAY_CONSTRUCTORS) &&
+        tracedArrayArguments(at.arguments, leaves, next)
+      );
     }
     return isCallExpression(at) && arrayCallLeaf(at, leaves, next);
   });
@@ -330,11 +387,7 @@ function literalMapEntries(argument: Expression | undefined): boolean {
 }
 
 /** Whether `value` is a syntax-proven native Map or WeakMap whose entries `heldByMapGet` reads. */
-function provenMap(
-  value: Expression,
-  leaves: LeafValues,
-  seen: ReadonlySet<Node> = new Set(),
-): boolean {
+function provenMap(value: Expression, leaves: LeafValues, seen: ReadonlySet<Node>): boolean {
   return everyLeaf(value, seen, leaves, (at, next) => {
     if (isCallExpression(at)) {
       const callee = unwrapped(at.expression);
@@ -364,11 +417,7 @@ function literalSetItems(argument: Expression | undefined): boolean {
 }
 
 /** Whether `value` is a syntax-proven native Set whose entries the Set readers trace. */
-function provenSet(
-  value: Expression,
-  leaves: LeafValues,
-  seen: ReadonlySet<Node> = new Set(),
-): boolean {
+function provenSet(value: Expression, leaves: LeafValues, seen: ReadonlySet<Node>): boolean {
   return everyLeaf(value, seen, leaves, (at, next) => {
     if (isCallExpression(at)) {
       const callee = unwrapped(at.expression);
@@ -392,17 +441,17 @@ function tracedArrayMethod(
   call: CallExpression,
   receiver: Expression,
   method: string,
-  leaves: ArrayLeaves,
+  { leaves, seen }: TraceContext,
 ): boolean {
   if (!spreadFree(call.arguments)) return false;
   const ownOnly: ArrayLeaves = { relayed: leaves.own, own: leaves.own };
   if (ARRAY_CALLBACK_METHODS.has(method)) {
-    return tracedCallback(call.arguments[0], true) && provenArray(receiver, ownOnly);
+    return tracedCallback(call.arguments[0], true) && provenArray(receiver, ownOnly, seen);
   }
-  if (ARRAY_OWN_COPY_METHODS.has(method)) return provenArray(receiver, ownOnly);
-  if (!provenArray(receiver, leaves)) return false;
+  if (ARRAY_OWN_COPY_METHODS.has(method)) return provenArray(receiver, ownOnly, seen);
+  if (!provenArray(receiver, leaves, seen)) return false;
   if (ARRAY_PRIMITIVE_METHODS.has(method) || ARRAY_ELEMENT_METHODS.has(method)) return true;
-  if (method === 'concat') return call.arguments.every((each) => provenArray(each, leaves));
+  if (method === 'concat') return call.arguments.every((each) => provenArray(each, leaves, seen));
   return ARRAY_COPY_METHODS.has(method);
 }
 
@@ -411,66 +460,81 @@ function tracedReceiverMethod(
   call: CallExpression,
   receiver: Expression,
   method: string,
-  leaves: ArrayLeaves,
+  context: TraceContext,
 ): boolean {
+  const { leaves, seen } = context;
   if (
     PRIMITIVE_METHODS.has(method) &&
-    everyLeaf(receiver, new Set(), leaves.relayed, (at) => primitiveLeaf(at))
+    everyLeaf(receiver, seen, leaves.relayed, (at) => primitiveLeaf(at))
   )
     return true;
   if (PROMISE_CONTINUATIONS.has(method))
-    return tracedContinuation(call, method) && provenPromise(receiver, leaves.own);
-  if (tracedArrayMethod(call, receiver, method, leaves)) return true;
+    return tracedContinuation(call, method) && provenPromise(receiver, leaves.own, seen);
+  if (tracedArrayMethod(call, receiver, method, context)) return true;
   if (
     (method === 'get' || MAP_PRIMITIVE_METHODS.has(method)) &&
     spreadFree(call.arguments) &&
-    provenMap(receiver, leaves.relayed)
+    provenMap(receiver, leaves.relayed, seen)
   )
     return true;
   return (
     (SET_VALUE_METHODS.has(method) || SET_PRIMITIVE_METHODS.has(method)) &&
     spreadFree(call.arguments) &&
-    provenSet(receiver, leaves.own)
+    provenSet(receiver, leaves.own, seen)
   );
 }
 
 /** Whether a global native call `call` is traced by the origin readers or returns a primitive. */
-function tracedGlobalCall(call: CallExpression, global: string, ownLeaves: LeafValues): boolean {
-  if (global === 'Reflect.apply' || global.endsWith('.call') || global.endsWith('.apply')) {
+function tracedGlobalCall(
+  call: CallExpression,
+  global: string,
+  ownLeaves: LeafValues,
+  seen: ReadonlySet<Node>,
+): boolean {
+  if (
+    global === 'Reflect.apply' ||
+    global === 'Reflect.construct' ||
+    global.endsWith('.call') ||
+    global.endsWith('.apply')
+  ) {
     return false;
   }
   if (global === 'Promise.try') return tracedCallback(call.arguments[0]);
-  if (global !== 'Array.from') return true;
-  const source = call.arguments[0];
-  const ownOnly: ArrayLeaves = { relayed: ownLeaves, own: ownLeaves };
-  return (
-    spreadFree(call.arguments) &&
-    source !== undefined &&
-    provenArray(source, ownOnly) &&
-    tracedCallback(call.arguments[1], true)
-  );
+  if (PROMISE_FACTORIES.has(global)) return promiseFactoryInputs(call, global, ownLeaves, seen);
+  return arrayFactoryInputs(call, global, ownLeaves, seen) ?? true;
 }
 
-/** Whether `call` is followed by `heldByCall` or by a native origin reader on a proven receiver. */
+/**
+ * Whether `heldByCall` or a native origin reader can follow this result on its proven receiver, or
+ * the call computes only a primitive value.
+ */
 export function tracedCall(
   call: CallExpression,
   ownLeaves: LeafValues,
   relayedLeaves: LeafValues = ownLeaves,
 ): boolean {
+  return tracedCallAt(call, { own: ownLeaves, relayed: relayedLeaves }, new Set([call]));
+}
+
+function tracedCallAt(call: CallExpression, leaves: ArrayLeaves, seen: ReadonlySet<Node>): boolean {
   const callee = unwrapped(call.expression);
-  const { functions, imports } = functionSources(callee);
+  const { functions, imports, opaque } = functionSources(callee);
+  if (opaque) return false;
   if (functions.length > 0 || imports.length > 0) return true;
   const borrowed = borrowedCallsOf(call);
   if (borrowed.length > 0) {
     return borrowed.every(({ source, sourceKeys }) => {
       const resolved = functionSources(source, sourceKeys);
-      return resolved.functions.length > 0 || resolved.imports.length > 0;
+      return !resolved.opaque && (resolved.functions.length > 0 || resolved.imports.length > 0);
     });
   }
-  const global = globalPathOf(callee)?.join('.');
-  if (global !== undefined) return tracedGlobalCall(call, global, ownLeaves);
+  const path = globalPathOf(callee);
+  const root = path?.[0];
+  if (path !== undefined && root !== undefined && (BUILT_INS.has(root) || PLATFORM_ALIKE.has(root)))
+    return tracedGlobalCall(call, path.join('.'), leaves.own, seen);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
   const method = frameMemberName(callee);
-  const leaves: ArrayLeaves = { relayed: relayedLeaves, own: ownLeaves };
-  return method !== undefined && tracedReceiverMethod(call, callee.expression, method, leaves);
+  return (
+    method !== undefined && tracedReceiverMethod(call, callee.expression, method, { leaves, seen })
+  );
 }
