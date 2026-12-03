@@ -6,6 +6,7 @@ import {
   type PropertyAccessExpression,
   isArrayLiteralExpression,
   isArrowFunction,
+  isBinaryExpression,
   isBlock,
   isCallExpression,
   isClassDeclaration,
@@ -320,10 +321,24 @@ function callbackDefaultPrefix(
   const defaults: Expression[] = [];
   for (const { initializer } of parameters) {
     if (initializer === undefined) continue;
-    defaults.push(initializer);
-    if (defaultAlwaysThrows(initializer)) break;
+    if (defaultPrefix(initializer, defaults)) break;
   }
   return defaults;
+}
+
+/** Comma operands run from left to right, and an abrupt operand skips the remaining defaults. */
+function defaultPrefix(initializer: Expression, effects: Expression[]): boolean {
+  const pending = [initializer];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    const value = unwrapped(each);
+    if (isBinaryExpression(value) && value.operatorToken.kind === SyntaxKind.CommaToken) {
+      pending.push(value.right, value.left);
+      continue;
+    }
+    effects.push(each);
+    if (defaultAlwaysThrows(value)) return true;
+  }
+  return false;
 }
 
 function outsideCallbackDefaults(defaults: readonly Expression[] | undefined, node: Node): boolean {
@@ -334,8 +349,7 @@ function outsideCallbackDefaults(defaults: readonly Expression[] | undefined, no
 }
 
 /** A source-known synchronous throw prevents evaluation of the following defaults. */
-function defaultAlwaysThrows(initializer: Expression): boolean {
-  const call = unwrapped(initializer);
+function defaultAlwaysThrows(call: Expression): boolean {
   if (!isCallExpression(call) || call.questionDotToken !== undefined) return false;
   const fn = framedLocalCallable(call.expression, frameDeclarationOf);
   if (fn?.body === undefined || answersLater(fn) || !isBlock(fn.body)) return false;

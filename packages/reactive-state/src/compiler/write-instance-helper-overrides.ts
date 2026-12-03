@@ -41,6 +41,7 @@ import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
 import { outermost } from './framed-written-targets.ts';
 import { sameNode } from './write-handed-formals.ts';
 import { referencesOf } from './write-handed-references.ts';
+import type { InstanceHelper } from './write-instance-helper-inputs.ts';
 import { ownNodes } from './write-instance-walk.ts';
 
 /** The class identity stays in its lexical hierarchy until the one direct construction. */
@@ -291,10 +292,12 @@ export function privateFieldMethods(
   {
     key,
     call,
+    current,
     ownReceiver,
   }: {
     readonly key: string;
     readonly call: CallExpression;
+    readonly current: InstanceHelper | undefined;
     readonly ownReceiver: (value: Expression) => boolean;
   },
   initial: readonly Node[],
@@ -302,12 +305,13 @@ export function privateFieldMethods(
   const { body, keys, calls } = privateWrites(declared);
   const writes = keys.get(key);
   if (body === undefined || writes === undefined) return initial;
-  const inside = body.pos <= call.pos && call.end <= body.end;
+  const entry = privateEntryCall(call, current, calls);
+  const inside = body.pos <= entry.pos && entry.end <= body.end;
   const found = new Set(initial);
-  const callOrder = calls.get(call);
+  const callOrder = calls.get(entry);
   for (const { assignment, receiver, callable, known, order } of writes) {
-    const later = callOrder === undefined ? assignment.end > call.pos : order > callOrder;
-    if (inside && later && !repeatedFrameRead(assignment, call, body, body)) continue;
+    const later = callOrder === undefined ? assignment.end > entry.pos : order > callOrder;
+    if (inside && later && !repeatedFrameRead(assignment, entry, body, body)) continue;
     if (!ownReceiver(receiver)) continue;
     const statement = outermost(assignment).parent;
     if (known && inside && isExpressionStatement(statement) && statement.parent === body)
@@ -315,4 +319,16 @@ export function privateFieldMethods(
     if (callable !== undefined) found.add(callable);
   }
   return [...found];
+}
+
+/** A private call in a source helper observes its constructor entry's execution position. */
+function privateEntryCall(
+  call: CallExpression,
+  current: InstanceHelper | undefined,
+  calls: ReadonlyMap<CallExpression, number>,
+): CallExpression {
+  if (calls.has(call)) return call;
+  for (let frame = current; frame !== undefined; frame = frame.caller)
+    if (isCallExpression(frame.site) && calls.has(frame.site)) return frame.site;
+  return call;
 }

@@ -45,6 +45,7 @@ import { patternMemberWrites } from './framed-pattern-members.ts';
 import { patternSourceValues, selectedValues } from './framed-selected-sources.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { mutatorCallInputs } from './write-collection-mutators.ts';
+import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import {
   helperAt,
   helperFieldValues,
@@ -305,23 +306,27 @@ export function invokedMethodFields(
   call: CallExpression,
   seen: Set<Node>,
   options?: {
-    readonly receiver: ClassLikeDeclaration;
-    readonly dataKeys: ReadonlySet<string | undefined>;
+    readonly receiver?: ClassLikeDeclaration | undefined;
+    readonly dataKeys?: ReadonlySet<string | undefined> | undefined;
+    readonly inputs?: ConstructorInputs | undefined;
   },
 ): readonly InstanceField[] {
+  const { receiver, dataKeys, inputs = writtenInputs(call) } = options ?? {};
   const following =
-    options === undefined
+    receiver === undefined
       ? undefined
       : instanceHelperSites(
-          options.receiver,
+          receiver,
           (value, frame) => receiverPath(value, frame)?.length === 0,
           undefined,
-          options,
+          { receiver, ...(dataKeys !== undefined && { dataKeys }) },
         );
   const context: FieldContext = { fields: [], owner: undefined, following };
   const visit = (node: Node, current?: InstanceHelper): readonly InstanceHelper[] | undefined =>
     framedPossibleBranch(node) ? visitFieldOperation(node, current, context) : undefined;
-  for (const helper of helperAt(method, call, seen)) {
+  const invocation = { inputs, foreignThis: false };
+  const helpers = helperAt(method, call, seen, { caller: undefined, invocation });
+  for (const helper of helpers) {
     for (const roots of [helper.defaults, helper.roots])
       for (const root of roots) ownNodes(root, visit, helper, following !== undefined);
   }

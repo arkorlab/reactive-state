@@ -14,6 +14,7 @@ import {
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSpreadElement,
+  isVariableDeclaration,
   type Node,
   type ParameterDeclaration,
 } from 'typescript/ast';
@@ -26,6 +27,7 @@ import { functionSources } from './cross-functions.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { nativeInvokers } from './framed-factory-calls.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedHeldVariable, framedMemberWritesOf } from './framed-member-writes.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { instanceMethods } from './held-class-methods.ts';
@@ -207,7 +209,7 @@ function boundHelperSource(binding: CallExpression): BoundHelper | undefined {
   while (isCallExpression(at)) {
     const next = boundCallOf({ expression: at });
     if (next === undefined || bindings.has(next.binding)) return undefined;
-    if (!nativeInvokers(next.source, frameDeclarationOf)) return undefined;
+    if (!nativeHelperBinder(next.source)) return undefined;
     bindings.add(next.binding);
     target = unwrapped(next.source);
     at = constantOrigin(target) ?? target;
@@ -216,6 +218,28 @@ function boundHelperSource(binding: CallExpression): BoundHelper | undefined {
   return functions.length === 0
     ? undefined
     : { functions, captured: capturedInputs([...bindings].toReversed()) };
+}
+
+/** A written function-valued member can have its own binder independently of the holder's. */
+function nativeHelperBinder(target: Expression): boolean {
+  if (!nativeInvokers(target, frameDeclarationOf)) return false;
+  const value = constantOrigin(target) ?? unwrapped(target);
+  if (!isPropertyAccessExpression(value) && !isElementAccessExpression(value)) return true;
+  const selected = helperTarget(value);
+  if (selected === undefined) return false;
+  const { value: holder, keys } = selected;
+  if (!isIdentifier(holder)) return isObjectLiteralExpression(holder);
+  const binding = frameDeclarationOf(holder);
+  if (binding === undefined || !isVariableDeclaration(binding)) return false;
+  const writes = framedMemberWritesOf(holder.getSourceFile(), framedHeldVariable(binding));
+  return !writes.some(({ path }) => {
+    if (path.length !== keys.length + 1) return false;
+    const binder = path.at(-1);
+    return (
+      binder?.includes('bind') !== false &&
+      keys.every((key, index) => key === undefined || path[index]?.includes(key) !== false)
+    );
+  });
 }
 
 function joinedHelperInputs(

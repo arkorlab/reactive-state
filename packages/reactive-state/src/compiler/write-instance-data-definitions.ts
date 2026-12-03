@@ -29,7 +29,17 @@ import { definesOwnData, nativeMemberDefinitions } from './write-members.ts';
 import { directPropertyDeletions } from './write-property-deletions.ts';
 import type { ReflectedSetterSite } from './write-reflect-members.ts';
 
-export type OwnData = 'absent' | 'possible' | 'data' | 'readonly';
+export interface OwnData {
+  readonly absent: boolean;
+  readonly writable: boolean;
+}
+
+export const OWN_DATA = {
+  absent: { absent: true, writable: false },
+  possible: { absent: true, writable: true },
+  data: { absent: false, writable: true },
+  readonly: { absent: false, writable: false },
+} as const satisfies Readonly<Record<string, OwnData>>;
 type Effect = 'remove' | 'possible-removal' | 'change' | 'data' | 'readonly' | 'preserve';
 type Frame = InstanceHelper | undefined;
 type Assignment = Expression | ReflectedSetterSite;
@@ -100,8 +110,8 @@ export function instanceDataDefinitions(
       const unknown = effects.get(undefined);
       const initial: OwnData =
         initialDataKeys?.has(key) === true || initialDataKeys?.has(undefined) === true
-          ? 'possible'
-          : 'absent';
+          ? OWN_DATA.possible
+          : OWN_DATA.absent;
       if (named === undefined && unknown === undefined) return initial;
       const installed = declaredData();
       const preserve = named?.findLast(({ effect }) => effect === 'preserve');
@@ -111,7 +121,10 @@ export function instanceDataDefinitions(
         ...assignmentsBefore(assignments.get(key), preserve),
         ...assignmentsBefore(assignments.get(undefined), preserve),
       ].toSorted((a, b) => a.order - b.order);
-      return ownState(installed === 'absent' ? initial : installed, changes, site, { frame, key });
+      return ownState(installed === OWN_DATA.absent ? initial : installed, changes, site, {
+        frame,
+        key,
+      });
     },
   };
 }
@@ -142,20 +155,19 @@ function ownState(
 ): OwnData {
   const points = executionPoints(site, frame);
   let state = initial;
-  let possibleWrite = false;
+  let withAssignments = initial;
   for (const change of changes) {
     const { written, read } = commonExecution(change, points);
     if (otherBranch(written, read)) continue;
     if (!('effect' in change)) {
-      possibleWrite = true;
+      if (withAssignments.absent) withAssignments = OWN_DATA.possible;
       continue;
     }
     const { effect } = change;
     const definite =
       change.key === key && written === change.site && inEarlierStatement(written, read);
-    if (effect === 'remove' && definite) possibleWrite = false;
-    if (effect === 'preserve' && state === 'absent' && possibleWrite) state = 'possible';
-    state = afterEffect(state, effect, definite);
+    withAssignments = afterEffect(withAssignments, effect, definite);
+    state = effect === 'preserve' ? withAssignments : afterEffect(state, effect, definite);
   }
   return state;
 }
@@ -257,18 +269,10 @@ function otherBranch(change: Node, read: Node): boolean {
 }
 
 function afterEffect(state: OwnData, effect: Effect, definite: boolean): OwnData {
-  if (effect === 'remove' && definite) return 'absent';
-  if (effect === 'remove' || effect === 'possible-removal')
-    return state === 'absent' ? state : 'possible';
-  if (effect === 'change') return 'possible';
-  if (effect === 'preserve') return existingWritability(state, definite);
-  if (definite) return effect;
-  return state === 'data' || state === 'readonly' ? 'data' : 'possible';
-}
-
-/** A definition without writable preserves existing data, or installs read-only data if fresh. */
-function existingWritability(state: OwnData, definite: boolean): OwnData {
-  if (!definite) return state === 'absent' ? 'possible' : state;
-  if (state === 'absent') return 'readonly';
-  return state === 'possible' ? 'data' : state;
+  if (effect === 'remove' && definite) return OWN_DATA.absent;
+  if (effect === 'remove' || effect === 'possible-removal') return { ...state, absent: true };
+  if (effect === 'change') return OWN_DATA.possible;
+  if (effect === 'preserve') return definite ? { ...state, absent: false } : state;
+  if (definite) return OWN_DATA[effect];
+  return { ...state, writable: state.writable || effect === 'data' };
 }

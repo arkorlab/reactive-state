@@ -36,10 +36,11 @@ interface ReflectedMember {
   readonly value: Expression;
 }
 
-/** The native operation and selected key of a reflected write on its own lookup receiver. */
+/** A reflected write on the instance can select its setter on a distinct lookup object. */
 export interface ReflectedSetterSite {
   readonly operation: CallExpression;
   readonly key: string | undefined;
+  readonly lookup?: Expression;
 }
 
 interface ReflectedFieldWrite {
@@ -134,7 +135,7 @@ export function reflectedSetMembers(call: CallExpression): readonly ReflectedMem
   return targetBlocksData(source, key) ? [] : [{ target, lookup: source, key, value }];
 }
 
-/** Reflected writes use the receiver's field path and only dispatch its setter on the same lookup object. */
+/** Reflected writes keep the field path and the lookup object for root setter dispatch. */
 export function reflectedInstanceFieldWrites(
   call: CallExpression,
   receiverPath: (receiver: Expression) => readonly (string | undefined)[] | undefined,
@@ -142,10 +143,9 @@ export function reflectedInstanceFieldWrites(
   return reflectedSetMembers(call).flatMap(({ target: receiver, lookup, key, value }) => {
     const path = receiverPath(receiver);
     if (path === undefined) return [];
+    const receiverLookup = receiverPath(lookup)?.length === 0;
     const target =
-      path.length === 0 && receiverPath(lookup)?.length === 0
-        ? { operation: call, key }
-        : undefined;
+      path.length === 0 ? { operation: call, key, ...(!receiverLookup && { lookup }) } : undefined;
     return [{ keys: [...path, key], value, ...(target !== undefined && { target }) }];
   });
 }

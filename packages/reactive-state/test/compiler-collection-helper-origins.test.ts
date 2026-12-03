@@ -159,6 +159,40 @@ describe('collection writes through a source helper', () => {
       absent: ['original'],
     },
     {
+      what: 'an unchanged binder on a source member helper',
+      helper: 'const tools = { populate(list: string[]) { list.push(original); } };',
+      calls: 'const run = tools.populate.bind(null, items); run();',
+    },
+    {
+      what: 'a replacement binder on a source member helper',
+      helper: 'const tools = { populate(list: string[]) { list.push(original); } };',
+      calls: 'tools.populate.bind = () => () => {}; tools.populate.bind(null, items)();',
+      retained: [],
+      absent: ['original'],
+    },
+    {
+      what: 'an own member binder replaced through another name for its holder',
+      helper: 'const tools = { populate(list: string[]) { list.push(original); } };',
+      calls: `const other = tools;
+        Object.defineProperty(other.populate, 'bind', { value: () => () => {} });
+        const run = tools.populate['bind'](null, items); run();`,
+      retained: [],
+      absent: ['original'],
+    },
+    {
+      what: 'an alias retains the replacement binder already installed on its source member',
+      helper: 'const tools = { populate(list: string[]) { list.push(original); } };',
+      calls: `tools.populate.bind = () => () => {};
+        const populate = tools.populate; populate.bind(null, items)();`,
+      retained: [],
+      absent: ['original'],
+    },
+    {
+      what: 'a replacement binder on an unrelated member does not obscure the selected helper',
+      helper: `const tools = { populate(list: string[]) { list.push(original); }, other() {} };`,
+      calls: 'tools.other.bind = () => () => {}; tools.populate.bind(null, items)();',
+    },
+    {
       what: 'positional values through helper apply',
       helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
       calls: 'populate.apply(null, [items, original]); populate.apply(null, [sibling, separate]);',

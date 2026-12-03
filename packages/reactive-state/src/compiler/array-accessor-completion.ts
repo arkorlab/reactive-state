@@ -1,6 +1,7 @@
 import {
   type BreakOrContinueStatement,
   type CatchClause,
+  type CaseOrDefaultClause,
   type DoStatement,
   type Expression,
   type IfStatement,
@@ -9,8 +10,10 @@ import {
   isBlock,
   isBreakOrContinueStatement,
   isBreakStatement,
+  isCaseBlock,
   isCaseClause,
   isComputedPropertyName,
+  isDefaultClause,
   isDoStatement,
   isEmptyStatement,
   isExpressionStatement,
@@ -27,14 +30,17 @@ import {
   isNumericLiteral,
   isObjectLiteralExpression,
   isOmittedExpression,
+  isPrefixUnaryExpression,
   isPropertyAssignment,
   isReturnStatement,
   isSetAccessorDeclaration,
   isSpreadAssignment,
+  isSourceFile,
   isStringLiteral,
   isSwitchStatement,
   isThrowStatement,
   isTryStatement,
+  isVariableDeclaration,
   isVariableStatement,
   isVoidExpression,
   isWhileStatement,
@@ -48,6 +54,8 @@ import {
 
 import { isSignedNumber, unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { executionOwner } from './framed-array-mutations.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedCondition } from './framed-sources.ts';
 import { jumpTarget, loopBody } from './framed-writes.ts';
 import { constantValue } from './numbers.ts';
@@ -162,9 +170,24 @@ function conditionalFlow(node: IfStatement, protectedCode: boolean): Completion 
   let flow = no;
   if (taken === true) flow = yes;
   else if (taken === undefined) flow = alternatives(yes, no);
-  return protectedCode && taken === undefined && accessorExpressionMayThrow(node.expression)
-    ? alternatives(flow, THROWN)
-    : flow;
+  return protectedCode && conditionMayThrow(node.expression) ? alternatives(flow, THROWN) : flow;
+}
+
+/** Knowing the result of a successful test does not establish that a captured name is initialized. */
+function conditionMayThrow(expression: Expression): boolean {
+  let value = unwrapped(expression);
+  while (isPrefixUnaryExpression(value) && value.operator === SyntaxKind.ExclamationToken)
+    value = unwrapped(value.operand);
+  if (!isIdentifier(value)) return accessorExpressionMayThrow(value);
+  const binding = frameDeclarationOf(value);
+  if (binding === undefined || !isVariableDeclaration(binding) || binding.end > value.pos)
+    return true;
+  const statement = binding.parent.parent;
+  return (
+    !isVariableStatement(statement) ||
+    (!isBlock(statement.parent) && !isSourceFile(statement.parent)) ||
+    executionOwner(binding) !== executionOwner(value)
+  );
 }
 
 /** A destructuring catch binding can fail before the catch block starts. */
@@ -317,6 +340,26 @@ function switchSelection(node: SwitchStatement): SwitchSelection {
   const selection = { selectors, entries, misses: !matched && fallback === undefined, testsThrow };
   SWITCH_SELECTIONS.set(node, selection);
   return selection;
+}
+
+/**
+ * A later switch entry can jump over an earlier lexical declaration. Reaching the read by
+ * falling through that declaration is safe when the selector admits no intervening entry.
+ */
+export function switchMaySkipBinding(declaration: CaseOrDefaultClause, read: Node): boolean {
+  const block = declaration.parent;
+  if (!isCaseBlock(block) || !isSwitchStatement(block.parent)) return true;
+  let clause = read;
+  while (clause.parent !== block) {
+    if (isSourceFile(clause)) return true;
+    clause = clause.parent;
+  }
+  if (!isCaseClause(clause) && !isDefaultClause(clause)) return true;
+  if (isCaseClause(clause) && read.end <= clause.expression.end) return true;
+  if (clause === declaration) return false;
+  for (const entry of switchSelection(block.parent).entries)
+    if (declaration.end <= entry.pos && entry.pos <= clause.pos) return true;
+  return false;
 }
 
 /** Each possible case entry can fall through into the suffix following that case. */

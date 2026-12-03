@@ -20,7 +20,11 @@ import { instanceHomeOf } from './class-instance-home.ts';
 import { instanceFieldBodies, keyOf } from './class-member-entries.ts';
 import { privateSelector } from './class-private-names.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
-import { instanceDataDefinitions, type OwnData } from './write-instance-data-definitions.ts';
+import {
+  instanceDataDefinitions,
+  type OwnData,
+  OWN_DATA,
+} from './write-instance-data-definitions.ts';
 import {
   type FollowedSetters,
   helperAt,
@@ -43,6 +47,7 @@ import {
   namedPrototypeSetter,
   prototypeChoices,
   prototypeSetterChoices,
+  reflectedPrototypeSetters,
   type SetterLookup,
 } from './write-instance-prototype-entries.ts';
 import { passedInstanceCall } from './write-instance-receiver-paths.ts';
@@ -305,16 +310,21 @@ function publicSelectors(root: ClassLikeDeclaration): readonly Selector[] {
   return keys;
 }
 
+interface MethodUse {
+  readonly call: CallExpression;
+  readonly current: InstanceHelper | undefined;
+}
+
 function targetMethods(
   target: PropertyAccessExpression | ElementAccessExpression,
-  call: CallExpression,
+  use: MethodUse,
   ownReceiver: OwnReceiver,
   { root, phase, before }: ReceiverPhase,
 ): Bodies {
   const receiver = target.expression;
   if (isPropertyAccessExpression(target) && isPrivateIdentifier(target.name))
-    return ownReceiver(receiver)
-      ? privateInstanceMethods(target.name, call, ownReceiver, { root, phase, before })
+    return ownReceiver(receiver, use.current)
+      ? privateInstanceMethods(target.name, use, ownReceiver, { root, phase, before })
       : [];
   const key = frameMemberName(target);
   if (receiver.kind === SyntaxKind.SuperKeyword) {
@@ -324,12 +334,12 @@ function targetMethods(
       ? publicSelectors(home.owner).flatMap((name) => superMethods(home.owner, name))
       : superMethods(home.owner, key);
   }
-  if (!ownReceiver(receiver)) return [];
+  if (!ownReceiver(receiver, use.current)) return [];
   const keys = key === undefined ? publicSelectors(root) : [key];
   return keys.flatMap((name) => {
     const override =
       before === undefined && name !== undefined
-        ? constructorHelperOverride(phase, name, root, call)
+        ? constructorHelperOverride(phase, name, root, use.call)
         : undefined;
     return override ?? helperMethods(root, name, phase, before);
   });
@@ -393,11 +403,11 @@ function receiverSetters(
     return { bodies, handled: false };
   }
   const own = priorData(site, key);
-  if (own === 'data' || own === 'readonly') return { bodies: [], handled: own === 'readonly' };
+  if (!own.absent) return { bodies: [], handled: !own.writable };
   const found = lookupSetter(context, key);
   return {
     bodies: [...found.bodies],
-    handled: own === 'absent' && !found.other && found.withoutData,
+    handled: !own.writable && !found.other && found.withoutData,
   };
 }
 
@@ -442,16 +452,15 @@ export function instanceHelperSites(
     },
     calls(call, current) {
       const target = unwrapped(call.expression);
-      const own = (value: Expression): boolean => ownReceiver(value, current);
       const methods =
         isPropertyAccessExpression(target) || isElementAccessExpression(target)
-          ? targetMethods(target, call, own, context)
+          ? targetMethods(target, { call, current }, ownReceiver, context)
           : [];
       const passed = methods.length === 0 ? passedInstanceCall(call, current) : undefined;
-      if (repeats.entered(call, passed?.fn, current)) return [];
       const values = passed === undefined ? methods : [passed.fn];
+      if (repeats.entered(call, values.length === 1 ? values[0] : undefined, current)) return [];
       if (values.length === 0) return [];
-      const scope = current?.setter ?? (passed === undefined ? undefined : current);
+      const scope = current?.setter ?? current;
       const frames =
         seen.get(call) ?? new Map<SetterInput | InstanceHelper | undefined, Set<Node>>();
       const followed = frames.get(scope) ?? new Set<Node>();
@@ -464,8 +473,8 @@ export function instanceHelperSites(
       const priorData = (site: Expression, key: string): OwnData => {
         return definitions.before(site, caller, key, () => {
           const prior = lookupSetter(context, key);
-          if (!prior.ownData) return 'absent';
-          return prior.withoutData ? 'possible' : 'data';
+          if (!prior.ownData) return OWN_DATA.absent;
+          return prior.withoutData ? OWN_DATA.possible : OWN_DATA.data;
         });
       };
       const { bodies, handled } =
@@ -476,7 +485,8 @@ export function instanceHelperSites(
               context,
               priorData,
             )
-          : receiverSetters(target.operation, target.key, context, priorData);
+          : (reflectedPrototypeSetters(target.lookup, target.key) ??
+            receiverSetters(target.operation, target.key, context, priorData));
       if (bodies.length === 0) return { helpers: [], handled };
       const site = 'kind' in target ? target : target.operation;
       const followed =
@@ -509,7 +519,7 @@ function brandedIn(phase: ClassLikeDeclaration): ReadonlySet<ClassLikeDeclaratio
 
 function privateInstanceMethods(
   name: PrivateIdentifier,
-  call: CallExpression,
+  use: MethodUse,
   ownReceiver: OwnReceiver,
   { phase, before }: ReceiverPhase,
 ): Bodies {
@@ -519,7 +529,8 @@ function privateInstanceMethods(
   const installed = ownFieldAt(owner, key, owner === phase ? before : undefined);
   if (installed === undefined) return namedPrototypeBodies(owner, key) ?? [];
   if (owner === phase && before !== undefined) return installed.bodies;
-  const read = { key, call, ownReceiver };
+  // Each replacement expression uses the enclosing constructor's receiver.
+  const read = { key, ...use, ownReceiver };
   const inherited = privateFieldMethods(owner, read, installed.bodies);
   return owner === phase || before !== undefined
     ? inherited

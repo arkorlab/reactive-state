@@ -11,6 +11,7 @@ import {
 import { assert, describe, expect, it } from 'vitest';
 
 import { accessorClassRoots } from '../src/compiler/array-accessor-classes.ts';
+import { accessorExecutionChildren } from '../src/compiler/array-accessor-control.ts';
 import { accessorHelperDefaults } from '../src/compiler/array-accessor-defaults.ts';
 import { accessorExecutions } from '../src/compiler/array-accessor-execution.ts';
 import { keyOf as prototypeKey } from '../src/compiler/class-member-entries.ts';
@@ -44,6 +45,24 @@ function followed(): Followed {
 }
 
 describe('class definition and helper defaults', () => {
+  it.each([
+    { parameters: 'a = (b, install()), b = 0', operand: 'b', mayThrow: true },
+    { parameters: 'a = 0, b = (a, install())', operand: 'a', mayThrow: false },
+  ])(
+    'checks a comma operand at its parameter initialization point in $parameters',
+    ({ parameters, operand, mayThrow }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(api, 'parameter-comma.ts', `function setup(${parameters}) {}`);
+      const comma = lastNode(parsed.sourceFile, `${operand}, install()`);
+      const after: boolean[] = [];
+      accessorExecutionChildren(comma, (child, _certain, afterPossibleThrow) => {
+        if (isCallExpression(child)) after.push(afterPossibleThrow === true);
+      });
+
+      expect(after).toStrictEqual([mayThrow]);
+    },
+  );
+
   it.each([
     { setup: 'function tag() { install(); } tag``;', expected: ['install'], complete: true },
     { setup: 'function run() { try { return; } finally {} skipped(); } run();', expected: [] },
@@ -1235,6 +1254,36 @@ describe('failure while evaluating an invocation target or template substitution
       setup:
         'function run(value = (() => { try { for (ready; install(); ) { break; } } catch {} })(), ready = 1) {} run(); dispatch();',
       complete: false,
+    },
+    {
+      setup:
+        'try { switch (1) { case 0: const ready = 1; break; case 1: for (ready; install();) break; } } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'try { switch (0) { case 0: const ready = 1; case 1: for (ready; install();) break; } } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'try { switch (1) { case 0: var ready = 1; break; case 1: for (ready; install();) break; } } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'const resource = {}; try { for (using handle = resource; install();) break; } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'const resource = {}; try { for (await using handle = resource; install();) break; } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'const resource = null; try { for (using handle = resource; install();) break; } catch {} dispatch();',
+      complete: true,
     },
     {
       setup: 'try { for (; install(); ) { break; } } catch {} dispatch();',

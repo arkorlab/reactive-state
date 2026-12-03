@@ -42,6 +42,7 @@ import {
   isTryStatement,
   isVariableDeclaration,
   isVariableDeclarationList,
+  isVariableStatement,
   isVoidExpression,
   isWhileStatement,
   type Node,
@@ -57,6 +58,7 @@ import {
   type AccessorVisit,
   accessorStatements,
   accessorSwitchChildren,
+  switchMaySkipBinding,
   accessorTryChildren,
 } from './array-accessor-completion.ts';
 import { unwrapped } from './bounded.ts';
@@ -68,6 +70,7 @@ import { constantInitializer, constantOrigin, framedCondition } from './framed-s
 import { definedExpressions } from './held-class-methods.ts';
 import { metadataCallee } from './input-callees.ts';
 import { isBlockScoped } from './scope.ts';
+import { disposes } from './write-handed-syntax.ts';
 
 /** A known condition selects its arm. Either possible arm of an unknown condition can be skipped. */
 function branches(
@@ -115,12 +118,7 @@ function binaryChildren(node: BinaryExpression, visit: AccessorVisit): void {
 }
 
 function binaryOperandMayThrow(first: Expression, kind: SyntaxKind, pattern: boolean): boolean {
-  if (kind === SyntaxKind.CommaToken) {
-    const value = unwrapped(first);
-    return isIdentifier(value) && frameDeclarationOf(value) !== undefined
-      ? targetInDeadZone(value)
-      : accessorExpressionMayThrow(value);
-  }
+  if (kind === SyntaxKind.CommaToken) return initializerMayThrow(first);
   return !pattern && kind === SyntaxKind.EqualsToken
     ? referenceMayThrow(first)
     : accessorTargetMayThrow(first);
@@ -218,13 +216,21 @@ function targetMayThrow(value: Expression): boolean {
 
 /** Plain name reads retain their existing proof unless a local lexical binding is still initializing. */
 function targetInDeadZone(name: Identifier, declared = frameDeclarationOf(name)): boolean {
-  if (declared === undefined || declared.end <= name.pos) return false;
+  if (declared === undefined) return false;
   const lexical =
-    isClassDeclaration(declared) ||
-    (isVariableDeclaration(declared) &&
-      isVariableDeclarationList(declared.parent) &&
-      isBlockScoped(declared.parent));
-  return lexical && executionOwner(declared) === executionOwner(name);
+    isVariableDeclaration(declared) &&
+    isVariableDeclarationList(declared.parent) &&
+    isBlockScoped(declared.parent);
+  if (!lexical && !isClassDeclaration(declared)) return false;
+  if (declared.end > name.pos) return executionOwner(declared) === executionOwner(name);
+  const statement = lexical ? declared.parent.parent : declared;
+  if (!isVariableStatement(statement) && !isClassDeclaration(statement)) return false;
+  const clause = statement.parent;
+  return (
+    (isCaseClause(clause) || isDefaultClause(clause)) &&
+    executionOwner(declared) === executionOwner(name) &&
+    switchMaySkipBinding(clause, name)
+  );
 }
 
 /** A literal's own member can be read directly after its immutable receiver is initialized. */
@@ -344,8 +350,10 @@ function orderedChildren(node: Node, visit: AccessorVisit): boolean {
   return false;
 }
 
-function declarationMayThrow({ name, initializer }: VariableDeclaration): boolean {
-  return !isIdentifier(name) || initializerMayThrow(initializer);
+function declarationMayThrow(declaration: VariableDeclaration): boolean {
+  const { name, initializer } = declaration;
+  if (!isIdentifier(name) || initializerMayThrow(initializer)) return true;
+  return initializer !== undefined && disposes(declaration) && nullish(initializer) !== true;
 }
 
 /** A read in the declaration's own execution scope can establish that the binding is initialized. */

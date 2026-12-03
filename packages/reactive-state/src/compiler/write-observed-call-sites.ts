@@ -3,10 +3,12 @@ import {
   type Expression,
   isArrowFunction,
   isCallExpression,
+  isElementAccessExpression,
   isExpressionStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
+  isPropertyAccessExpression,
   isVariableDeclaration,
   isVariableStatement,
   type Node,
@@ -14,11 +16,12 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { executionOwner } from './framed-array-mutations.ts';
-import { frameDeclarationOf } from './framed-bindings.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
-import { constantInitializer } from './framed-sources.ts';
+import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { framedLocalCallable } from './framed-values.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 import { useOf } from './uses.ts';
@@ -111,7 +114,24 @@ function recordInvoked(call: CallExpression, found: Map<Node, Node[]>): void {
   if (!framedPossibleBranch(call)) return;
   const fn = framedLocalCallable(call.expression, frameDeclarationOf);
   if (fn !== undefined && runsOnCall(fn)) record(found, fn, call);
+  const resumed = resumedGenerator(call);
+  if (resumed !== undefined) record(found, resumed, call);
   for (const callback of possibleCallbacks(call)) record(found, callback, call);
+}
+
+/** Only `.next()` on a known generator iterator records a possible body execution. */
+function resumedGenerator(call: CallExpression): Node | undefined {
+  const target = unwrapped(call.expression);
+  if (
+    (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) ||
+    frameMemberName(target) !== 'next'
+  )
+    return undefined;
+  const acquired = constantOrigin(target.expression);
+  if (acquired === undefined || !isCallExpression(acquired)) return undefined;
+  const fn = framedLocalCallable(acquired.expression, frameDeclarationOf);
+  if (fn === undefined || runsOnCall(fn)) return undefined;
+  return fn;
 }
 
 function recordEscape(value: Expression, found: Map<Node, Node[]>): void {

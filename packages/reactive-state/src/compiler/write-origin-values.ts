@@ -22,11 +22,14 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
+import { ANY_FIELD } from './framed-pattern-members.ts';
+import { selectedValues } from './framed-selected-sources.ts';
 import { metadataParameters } from './input-bindings.ts';
+import { bindingProjection } from './input-selections.ts';
 import type { Constructible, InstanceField } from './instance-fields.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { takenApart } from './write-binding-paths.ts';
-import { bindingDefaultOrigins } from './write-constructor-inputs.ts';
+import { bindingDefaultOrigins, type ConstructorInputs } from './write-constructor-inputs.ts';
 import { assignedTo, type Given, type Variable } from './write-declarations.ts';
 import type { Invocation } from './write-handed-formals.ts';
 import type { SetterInput } from './write-instance-helper-inputs.ts';
@@ -141,7 +144,9 @@ export function setterInputSources(
   const setter = owner;
   if (setter === undefined) return undefined;
   const actuals =
-    setter.helper === undefined ? [setter.value] : helperActuals(setter.helper, parameter, deep);
+    setter.helper === undefined
+      ? [setter.value]
+      : helperActuals(setter.helper, parameter, { name, deep });
   const sources: Source[] = actuals.map((value) => {
     return {
       ...elementSource(value, deep || !isIdentifier(parameter.name) || isSpreadElement(value)),
@@ -156,19 +161,55 @@ export function setterInputSources(
   return sources;
 }
 
-/** Read proved positions, leaving arguments after an unknown spread possible. */
+interface HelperRead {
+  readonly name: string;
+  readonly deep: boolean;
+}
+
+/** A rest parameter's array is fresh, while a binding taken from it can be an actual argument. */
 function helperActuals(
   { declaration, inputs }: NonNullable<SetterInput['helper']>,
   parameter: ParameterDeclaration,
-  deep: boolean,
+  read: HelperRead,
 ): readonly Expression[] {
   const index = metadataParameters(declaration).indexOf(parameter);
-  const rest = parameter.dotDotDotToken !== undefined;
-  if (index === -1 || (rest && !deep)) return [];
-  const { given, site, unknownFrom } = inputs;
+  if (index === -1) return [];
+  if (parameter.dotDotDotToken === undefined) return argumentValues(inputs, index, false);
+  if (isIdentifier(parameter.name)) return read.deep ? argumentValues(inputs, index, true) : [];
+  return destructuredRestValues(inputs, parameter.name, index, read);
+}
+
+/** Map the first binding key into the actual argument list, then select within that value. */
+function destructuredRestValues(
+  inputs: ConstructorInputs,
+  binding: ParameterDeclaration['name'],
+  start: number,
+  { name, deep }: HelperRead,
+): readonly Expression[] {
+  const projection = bindingProjection(binding, name, []);
+  if (projection === undefined) return argumentValues(inputs, start, true);
+  if (!deep && projection.fresh) return [];
+  const [position, ...path] = projection.steps;
+  const offset = Number(position?.key);
+  if (!Number.isSafeInteger(offset) || offset < 0 || String(offset) !== position?.key)
+    return argumentValues(inputs, start, true);
+  const values = argumentValues(inputs, start + offset, projection.fresh && path.length === 0);
+  if (path.length === 0 || projection.fresh) return values;
+  const keys = path.map(({ key }) => key ?? ANY_FIELD);
+  return values.flatMap((value) =>
+    selectedValues(value, keys, inputs.site).map((entry) => entry.value),
+  );
+}
+
+/** Read proved positions, leaving arguments after an unknown spread possible. */
+function argumentValues(
+  { given, site, unknownFrom, supplied }: ConstructorInputs,
+  index: number,
+  rest: boolean,
+): readonly Expression[] {
   const fixed = rest ? given.slice(index) : given.slice(index, index + 1);
   if (unknownFrom === undefined || (!rest && index < unknownFrom)) return fixed;
-  const args = inputs.supplied ?? site.arguments ?? [];
+  const args = supplied ?? site.arguments ?? [];
   const prefix = framedArgumentPrefix(site, args, Infinity);
   return [
     ...fixed,

@@ -1559,6 +1559,49 @@ describe('constructor helper implementations selected at runtime', () => {
       expected: [],
     },
     {
+      what: 'an earlier helper reaches the private field before its replacement',
+      source: `class Box { #run = () => { this.item = earlier; };
+        invoke() { this.#run(); }
+        constructor() { this.invoke(); ${replace} }
+      }`,
+      expected: ['earlier'],
+    },
+    {
+      what: 'a nested helper reaches the private field after its replacement',
+      source: `class Box { #run = () => { this.item = earlier; };
+        invoke() { this.relay(); }
+        relay() { this.#run(); }
+        constructor() { ${replace} this.invoke(); }
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a private replacement reaches an ordinary source helper given the receiver',
+      source: `class Box { #run = () => { this.item = earlier; };
+        constructor() {
+          function invoke(target) { target.#run(); }
+          ${replace} invoke(this);
+        }
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a repeated constructor helper can reach a later private replacement',
+      source: `class Box { #run = () => { this.item = earlier; };
+        invoke() { this.#run(); }
+        constructor() { for (const pass of [1, 2]) { this.invoke(); ${replace} } }
+      }`,
+      expected: ['earlier', 'original'],
+    },
+    {
+      what: 'a singleton constructor helper reaches only the initial private field',
+      source: `class Box { #run = () => { this.item = earlier; };
+        invoke() { this.#run(); }
+        constructor() { for (const pass of [1]) { this.invoke(); ${replace} } }
+      }`,
+      expected: ['earlier'],
+    },
+    {
       what: 'a computed prototype method can override a named inherited helper',
       source: `class Parent { make() {} } class Box extends Parent {
         [selector]() { this.item = original; }
@@ -1820,6 +1863,38 @@ describe('own data definitions before constructor setter dispatch', () => {
       ],
     },
     {
+      what: 'an omitted writable stays read-only after a conditional readonly definition',
+      body: `if (flag) {
+        Object.defineProperty(this, 'item', { value: 0, writable: false, configurable: true });
+      }
+      Object.defineProperty(this, 'item', { value: 1 });
+      this.item = original;`,
+      expected: [
+        ['item', '0'],
+        ['item', '1'],
+      ],
+    },
+    {
+      what: 'an omitted writable retains possible writes after a conditional writable definition',
+      body: `if (flag) { ${define('this', "'item'")} }
+        Object.defineProperty(this, 'item', { value: 1 });
+        this.item = original;`,
+      expected: [
+        ['item', '{}'],
+        ['item', '1'],
+        ['item', 'original'],
+      ],
+    },
+    {
+      what: 'a conditional readonly definition permits only the remaining setter path',
+      body: `if (flag) { Object.defineProperty(this, 'item', { value: 0, writable: false }); }
+        this.item = original;`,
+      expected: [
+        ['item', '0'],
+        ['payload', 'captured'],
+      ],
+    },
+    {
       what: 'an unresolved definition key retains both kinds of write',
       body: `${define('this', 'key')} this.item = original;`,
       expected: [
@@ -2043,6 +2118,32 @@ describe('reflected instance assignments during construction', () => {
       expected: [[['item'], 'original']],
     },
     {
+      what: 'an explicit class prototype setter runs on the actual instance',
+      setup: 'class Source { set item(input) { this.saved = input; } }',
+      write: "Reflect.set(Source.prototype, 'item', original, this);",
+      expected: [[['saved'], 'original']],
+    },
+    {
+      what: 'an aliased source prototype keeps an inherited setter',
+      setup: `class Base { set item(input) { this.saved = input; } }
+        class Source extends Base {} const prototype = Source.prototype;`,
+      write: "Reflect.set(prototype, 'item', original, this);",
+      expected: [[['saved'], 'original']],
+    },
+    {
+      what: 'a getter-only explicit prototype blocks a reflected write',
+      setup: 'class Source { get item() { return {}; } }',
+      write: "Reflect.set(Source.prototype, 'item', original, this);",
+      expected: [],
+    },
+    {
+      what: 'a writable prototype method still permits a data write on the actual instance',
+      setup: `class Base { set item(input) { this.saved = input; } }
+        class Source extends Base { item() {} }`,
+      write: "Reflect.set(Source.prototype, 'item', original, this);",
+      expected: [[['item'], 'original']],
+    },
+    {
       what: 'a reflected assignment on the constructor receiver',
       write: "Reflect.set(this, 'item', original);",
       expected: [[['item'], 'original']],
@@ -2102,14 +2203,14 @@ describe('reflected instance assignments during construction', () => {
         [['saved', 'item'], 'original'],
       ],
     },
-  ])('$what', ({ write, setter = '', expected }) => {
+  ])('$what', ({ write, setter = '', setup = '', expected }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'reflect-set-fields.ts',
-      `class Box { constructor(original, key) { ${write} } ${setter} }`,
+      `${setup} class Box { constructor(original, key) { ${write} } ${setter} }`,
     );
-    const [node] = parsed.sourceFile.statements;
+    const node = parsed.sourceFile.statements.at(-1);
     assert(node !== undefined && isClassDeclaration(node));
     const found = instanceFields(node)?.map(({ keys, value }) => [keys, value.getText()]);
 

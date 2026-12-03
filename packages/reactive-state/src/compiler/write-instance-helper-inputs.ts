@@ -52,6 +52,12 @@ export interface SetterInput {
   readonly helper?: { readonly declaration: Helper; readonly inputs: ConstructorInputs };
 }
 
+/** One receiver that can land at an otherwise unresolved position. */
+export interface PossibleHelperReceiver {
+  readonly position: number;
+  readonly value: Expression;
+}
+
 export interface InstanceHelper {
   readonly fn: Helper;
   readonly site: Expression;
@@ -59,6 +65,7 @@ export interface InstanceHelper {
   readonly foreignThis?: boolean;
   readonly roots: readonly Node[];
   readonly inputs: Pick<ConstructorInputs, 'given' | 'unknownFrom'>;
+  readonly possibleReceiver?: PossibleHelperReceiver;
   readonly defaults: readonly Expression[];
   readonly caller: InstanceHelper | undefined;
   readonly setter?: SetterInput;
@@ -104,7 +111,11 @@ export function helperAt(
   context?: {
     readonly caller: InstanceHelper | undefined;
     readonly invocation?:
-      | { readonly inputs: ConstructorInputs; readonly foreignThis: boolean }
+      | {
+          readonly inputs: ConstructorInputs;
+          readonly foreignThis: boolean;
+          readonly possibleReceivers?: readonly PossibleHelperReceiver[];
+        }
       | undefined;
   },
 ): readonly InstanceHelper[] {
@@ -127,7 +138,10 @@ export function helperAt(
     ...(outer !== undefined && { outer }),
     helper: { declaration: fn, inputs },
   };
-  return [{ ...helper, setter }];
+  const receivers = invocation?.possibleReceivers;
+  return receivers === undefined
+    ? [{ ...helper, setter }]
+    : receivers.map((possibleReceiver) => ({ ...helper, possibleReceiver, setter: { ...setter } }));
 }
 
 export type FollowedSetters = Map<Node, Map<Expression, Set<SetterInput | undefined>>>;

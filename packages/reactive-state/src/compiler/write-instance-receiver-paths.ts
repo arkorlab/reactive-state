@@ -19,7 +19,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { isAnswering } from './answers.ts';
+import { type Answering, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
@@ -31,6 +31,7 @@ import { constantInitializer } from './framed-sources.ts';
 import { framedLocalCallable } from './framed-values.ts';
 import { definedExpressions } from './held-class-methods.ts';
 import { metadataParameters } from './input-bindings.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { assignedTo } from './write-declarations.ts';
 import {
@@ -38,7 +39,7 @@ import {
   detachedReceiver,
   type ReceiverCapture,
 } from './write-instance-captures.ts';
-import type { InstanceHelper } from './write-instance-helper-inputs.ts';
+import type { InstanceHelper, PossibleHelperReceiver } from './write-instance-helper-inputs.ts';
 
 type Frame = InstanceHelper | undefined;
 
@@ -140,7 +141,11 @@ function receiverArgument(name: Identifier, context: Frame): ReceiverArgument | 
     return undefined;
   for (let frame: Frame = context; frame !== undefined; frame = frame.caller) {
     if (declared.parent !== frame.fn) continue;
-    const value = frame.inputs.given[metadataParameters(frame.fn).indexOf(declared)];
+    const position = metadataParameters(frame.fn).indexOf(declared);
+    const value =
+      frame.possibleReceiver?.position === position
+        ? frame.possibleReceiver.value
+        : frame.inputs.given[position];
     if (
       value === undefined ||
       (assignedTo(declared, name).length > 0 &&
@@ -162,13 +167,12 @@ interface PassedCall {
   readonly fn: Node;
   readonly foreignThis: boolean;
   readonly inputs: ConstructorInputs;
+  readonly possibleReceivers?: readonly PossibleHelperReceiver[];
 }
 
-/** Follow a source invocation only when a fixed argument carries part of this receiver. */
+/** A source helper can capture the receiver lexically or receive it in an argument. */
 export function passedInstanceCall(call: CallExpression, frame: Frame): PassedCall | undefined {
   const immediate = isArrowFunction(unwrapped(call.expression));
-  if (!immediate && call.arguments.length === 0 && !isCallExpression(unwrapped(call.expression)))
-    return undefined;
   const source = framedFactoryCall(
     call,
     (target) => framedLocalCallable(target, frameDeclarationOf),
@@ -181,13 +185,42 @@ export function passedInstanceCall(call: CallExpression, frame: Frame): PassedCa
   const ownThis = isArrowFunction(source.fn)
     ? capturesReceiver(source.fn, call, frame)
     : bound !== undefined && receiverPath(bound, frame)?.length === 0;
+  const possibleReceivers = suppliedReceivers(source.fn, inputs, frame);
   if (
     !immediate &&
     !ownThis &&
+    possibleReceivers.length === 0 &&
     inputs.given.every((actual) => receiverPath(actual, frame) === undefined)
   )
     return undefined;
-  return { fn: source.fn, foreignThis: !ownThis, inputs };
+  return {
+    fn: source.fn,
+    foreignThis: !ownThis,
+    inputs,
+    ...(possibleReceivers.length > 0 && { possibleReceivers }),
+  };
+}
+
+/** Keep possible receiver paths separate while the ordinary payload positions remain uncertain. */
+function suppliedReceivers(
+  fn: Answering,
+  { site, supplied, unknownFrom }: ConstructorInputs,
+  frame: Frame,
+): readonly PossibleHelperReceiver[] {
+  if (supplied === undefined || unknownFrom === undefined) return [];
+  const receivers: PossibleHelperReceiver[] = [];
+  for (const [position, parameter] of metadataParameters(fn).entries()) {
+    if (
+      position < unknownFrom ||
+      parameter.dotDotDotToken !== undefined ||
+      !isIdentifier(parameter.name)
+    )
+      continue;
+    const possible = new Set(nativeArgumentAt(site, supplied, position));
+    for (const value of possible)
+      if (receiverPath(value, frame) !== undefined) receivers.push({ position, value });
+  }
+  return receivers;
 }
 
 /** A normalized call, apply or immediate bind supplies an explicit method receiver. */

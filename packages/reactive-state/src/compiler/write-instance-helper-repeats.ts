@@ -34,7 +34,10 @@ function simpleBody(fn: Node): boolean {
   const known = SIMPLE.get(fn);
   if (known !== undefined) return known;
   const simple =
-    (isArrowFunction(fn) || isFunctionExpression(fn) || isFunctionDeclaration(fn)) &&
+    (isArrowFunction(fn) ||
+      isFunctionExpression(fn) ||
+      isFunctionDeclaration(fn) ||
+      isMethodDeclaration(fn)) &&
     fn.body !== undefined &&
     isBlock(fn.body) &&
     fn.parameters.every((parameter) => {
@@ -63,17 +66,23 @@ function simpleArgument(value: Expression): boolean {
 
 function simpleOperation(value: Expression): boolean {
   if (isCallExpression(value))
-    return (
-      isIdentifier(unwrapped(value.expression)) && value.arguments.every((at) => simpleArgument(at))
-    );
+    return simpleCallee(value.expression) && value.arguments.every((at) => simpleArgument(at));
   if (!isBinaryExpression(value) || value.operatorToken.kind !== SyntaxKind.EqualsToken)
     return false;
   const left = unwrapped(value.left);
   return (
     isPropertyAccessExpression(left) &&
-    isIdentifier(left.expression) &&
+    (isIdentifier(left.expression) || left.expression.kind === SyntaxKind.ThisKeyword) &&
     left.name.text !== '__proto__' &&
     simpleArgument(value.right)
+  );
+}
+
+function simpleCallee(expression: Expression): boolean {
+  const target = unwrapped(expression);
+  return (
+    isIdentifier(target) ||
+    (isPropertyAccessExpression(target) && target.expression.kind === SyntaxKind.ThisKeyword)
   );
 }
 
@@ -176,8 +185,8 @@ export function repeatedInstanceCalls(
       previous.set(caller, { call, fn });
       return (
         prior?.fn === fn &&
-        isIdentifier(unwrapped(call.expression)) &&
-        isIdentifier(unwrapped(prior.call.expression)) &&
+        simpleCallee(call.expression) &&
+        simpleCallee(prior.call.expression) &&
         adjacent(prior.call, call) &&
         sameArguments(prior.call, call)
       );
