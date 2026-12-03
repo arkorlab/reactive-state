@@ -206,11 +206,14 @@ function stepOf(
   if (isIdentifier(at)) return namedStep(at, deep, field, trace);
   const lookup = instanceGetterRead(at, trace.proof.callees, receiver, trace.answer);
   if (
-    lookup?.getters.some(
-      (fn) => answered(fn, deep, trace, { receiver: lookup.receiver }) === 'formal',
-    ) === true
+    lookup !== undefined &&
+    (lookup.unread ||
+      lookup.getters.some(
+        (fn) => answered(fn, deep, trace, { receiver: lookup.receiver }) === 'formal',
+      ))
   )
     return FORMAL;
+  if (lookup?.lexicalSuper === true) return NONE;
   if (isInstanceRead(receiver) && getterOwnsThis(at, trace.answer))
     return onTo([{ node: receiver.expression, deep }]);
   const statics = staticReadSources(at, deep, receiver);

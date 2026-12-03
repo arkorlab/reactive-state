@@ -17,6 +17,32 @@ describe('collection writes through a source helper', () => {
       calls: 'populate(items);',
     },
     {
+      what: 'a captured value written by a local member helper',
+      helper: 'const tools = { populate(list: string[]) { list.push(original); } };',
+      calls: 'tools.populate(items);',
+    },
+    {
+      what: 'the correct member helper actual across distinct collections',
+      helper: `const tools = { helpers: { populate(list: string[], payload: string) { list.push(payload); } } };`,
+      calls: `const key = 'populate';
+        tools.helpers[key](items, original); tools.helpers[key](sibling, separate);`,
+    },
+    {
+      what: 'a source class static member helper',
+      helper: 'class Tools { static populate(list: string[]) { list.push(original); } }',
+      calls: 'Tools.populate(items);',
+    },
+    {
+      what: 'the selected member beside an unused collection helper',
+      helper: `const tools = {
+         populate(list: string[]) { list.push(original); },
+         leave(list: string[]) { return list.length; },
+       };`,
+      calls: 'tools.leave(items); tools.populate(sibling);',
+      retained: [],
+      absent: ['original'],
+    },
+    {
       what: 'an actual on this collection’s call frame',
       helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
       calls: 'populate(items, original); populate(sibling, separate);',

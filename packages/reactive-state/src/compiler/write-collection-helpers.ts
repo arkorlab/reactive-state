@@ -4,9 +4,14 @@ import {
   type Identifier,
   isArrowFunction,
   isCallExpression,
+  isClassExpression,
+  isElementAccessExpression,
   isGetAccessorDeclaration,
   isIdentifier,
+  isNewExpression,
+  isObjectLiteralExpression,
   isParameterDeclaration,
+  isPropertyAccessExpression,
   isSpreadElement,
   type Node,
   type ParameterDeclaration,
@@ -15,6 +20,7 @@ import {
 import { isAnswering, parametersOf } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { functionNodes } from './cross-functions.ts';
+import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { definedArgument, type MetadataSource } from './input-bindings.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
@@ -70,14 +76,12 @@ function helperArguments(call: CallExpression): HelperArguments {
 }
 
 function helperLinks(call: CallExpression): readonly CollectionHelper[] {
-  const callee = unwrapped(call.expression);
-  if (!isIdentifier(callee)) return [];
-  const declared = declaringOf(callee);
-  if (declared?.own === undefined && declared?.variable?.initializer === undefined) return [];
+  const target = helperTarget(unwrapped(call.expression));
+  if (target === undefined) return [];
   const given = helperArguments(call).fixed.map((argument) => unwrapped(argument));
   if (given.every((argument) => !isIdentifier(argument))) return [];
   const links: CollectionHelper[] = [];
-  for (const fn of functionNodes(callee)) {
+  for (const fn of functionNodes(target.value, target.keys)) {
     if (
       !isAnswering(fn) ||
       fn.body === undefined ||
@@ -98,6 +102,28 @@ function helperLinks(call: CallExpression): readonly CollectionHelper[] {
     }
   }
   return links;
+}
+
+/** Ordinary member calls keep the written key and select only source-known holder bodies. */
+function helperTarget(
+  callee: Expression,
+): { readonly value: Expression; readonly keys: readonly string[] } | undefined {
+  if (isIdentifier(callee)) return localHolder(callee) ? { value: callee, keys: [] } : undefined;
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
+  const key = frameMemberName(callee);
+  return key !== undefined && localHolder(callee.expression)
+    ? { value: callee.expression, keys: [key] }
+    : undefined;
+}
+
+/** Exclude ambient native members before asking the source callable resolver. */
+function localHolder(expression: Expression): boolean {
+  let at = unwrapped(expression);
+  while (isPropertyAccessExpression(at) || isElementAccessExpression(at) || isNewExpression(at))
+    at = unwrapped(at.expression);
+  if (!isIdentifier(at)) return isObjectLiteralExpression(at) || isClassExpression(at);
+  const declared = declaringOf(at);
+  return declared?.own !== undefined || declared?.variable?.initializer !== undefined;
 }
 
 /** Each frame keeps the listed actuals at this site, including payloads in other formals. */

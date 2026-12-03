@@ -2003,6 +2003,78 @@ describe('getter answers on the receiver actually read', () => {
       expected: true,
     },
     {
+      what: 'a superclass getter returning a captured input',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { get item() { return super.item; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'a superclass getter using the derived instance receiver',
+      program:
+        'class Parent { get item() { return this.value; } get value() { return {}; } } class Box extends Parent { get item() { return super.item; } get value() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'a superclass getter using a fresh override',
+      program:
+        'class Parent { get item() { return this.value; } get value() { return original; } } class Box extends Parent { get item() { return super.item; } get value() { return {}; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      what: 'a superclass getter despite an instance field of that name',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; get result() { return super.item; } } return new Box().result;',
+      expected: true,
+    },
+    {
+      what: 'a superclass method hiding a farther getter',
+      program:
+        'class Grand { get item() { return original; } } class Parent extends Grand { item() {} } class Box extends Parent { get result() { return super.item; } } return new Box().result;',
+      expected: false,
+    },
+    {
+      what: 'a superclass getter called from a lexical arrow',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { get result() { const pick = () => super["item"]; return pick(); } } return new Box().result;',
+      expected: true,
+    },
+    {
+      what: 'a lexical arrow delegating to a fresh superclass getter',
+      program:
+        'class Parent { get item() { return {}; } } class Box extends Parent { get result() { const pick = () => super.item; return pick(); } } return new Box().result;',
+      expected: false,
+    },
+    {
+      what: 'a superclass getter chosen from the declaration rather than the derived prototype',
+      program:
+        'class Grand { get item() { return {}; } } class Parent extends Grand { get result() { return super.item; } } class Box extends Parent { get item() { return original; } } return new Box().result;',
+      expected: false,
+    },
+    {
+      what: 'a possible getter from an opaque superclass',
+      program:
+        'class Box extends selectedBase() { get result() { return super.item; } } return new Box().result;',
+      expected: true,
+    },
+    {
+      what: 'a possible getter from an opaque ancestor beyond a source parent',
+      program:
+        'class Parent extends selectedBase() {} class Box extends Parent { get result() { return super.item; } } return new Box().result;',
+      expected: true,
+    },
+    {
+      what: 'a known fresh superclass getter before an opaque ancestor',
+      program:
+        'class Parent extends selectedBase() { get item() { return {}; } } class Box extends Parent { get result() { return super.item; } } return new Box().result;',
+      expected: false,
+    },
+    {
+      what: 'a superclass getter on the prototype of an alternate Reflect target',
+      program:
+        'class Parent { get item() { return this.value; } get value() { return {}; } } class View extends Parent { get item() { return super.item; } get value() { return original; } } class Box {} return Reflect.construct(Box, [], View).item;',
+      expected: true,
+    },
+    {
       what: 'the same inherited static getter reached on a second class',
       program:
         'class Base { static get value() { const pick = () => this.slot; return pick(); } } class B extends Base { static slot = original; } class A extends Base { static get slot() { return B.value; } } return A.value;',
