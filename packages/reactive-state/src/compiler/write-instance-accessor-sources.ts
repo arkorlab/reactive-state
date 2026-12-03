@@ -298,7 +298,7 @@ export function getterReceiverSources(
   if (!member && !deep) return sources;
   const key = member ? frameMemberName(at) : undefined;
   const { observation } = receiver;
-  sources.push(...observedMethodFields(receiver.holder, observation, deep, key));
+  sources.push(...observedMethodFields(receiver.site, observation, deep, key));
   for (const write of observedMemberValues(receiver, key)) {
     if (!deep && write.path.length > 1) continue;
     if (deep || write.rest !== true)

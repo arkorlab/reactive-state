@@ -1,4 +1,4 @@
-import { type Expression, type Identifier, type Node } from 'typescript/ast';
+import { type CallExpression, type Expression, type Identifier, type Node } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
 import { metadataDefaults } from './input-defaults.ts';
@@ -13,6 +13,7 @@ import type { UntracedValue } from './write-untraced-arguments.ts';
 export interface IndexedWrite {
   readonly order: number;
   readonly values: readonly Expression[];
+  readonly mutator?: CallExpression;
 }
 
 export interface MutationIndex {
@@ -84,6 +85,19 @@ function mutationRoots(
     if (derived !== undefined) pending.push(...derived);
   }
   return { writes, helpers };
+}
+
+/** The direct writes of a binding or a collection alias that an observation may see. */
+export function directMutationValues(
+  bound: Identifier,
+  index: MutationIndex,
+  select: (call: CallExpression, values: readonly Expression[]) => readonly Expression[],
+): readonly Expression[] {
+  const { writes } = mutationRoots(bound, index, new Set());
+  const values: Expression[] = [];
+  for (const { mutator, values: written } of writes)
+    if (mutator !== undefined) values.push(...select(mutator, written));
+  return values;
 }
 
 function seenIn(scope: Node, scopes: SeenScopes): Set<Node> {

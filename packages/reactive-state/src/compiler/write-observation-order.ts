@@ -29,7 +29,7 @@ export function observationPrecedesWrite(read: Node, write: Node, lifetime: Node
 
 function operandPrecedes(read: Node, write: Node, statement: Node): boolean {
   if (write.pos <= read.pos && read.end <= write.end)
-    return isCallExpression(write) || isNewExpression(write);
+    return isCallExpression(write) || isNewExpression(write) || assignmentOperation(write);
   if (read.end > write.pos) return false;
   const before = new Map<Node, Node>();
   for (let child = read; child !== statement; child = child.parent) before.set(child.parent, child);
@@ -38,6 +38,12 @@ function operandPrecedes(read: Node, write: Node, statement: Node): boolean {
     if (left !== undefined) return orderedOperands(child.parent, left);
   }
   return false;
+}
+
+function assignmentOperation(node: Node): boolean {
+  if (!isBinaryExpression(node)) return false;
+  const { kind } = node.operatorToken;
+  return kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment;
 }
 
 /** Only parents that evaluate these operands in written order establish a same-statement prefix. */

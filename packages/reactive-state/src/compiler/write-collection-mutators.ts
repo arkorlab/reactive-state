@@ -20,8 +20,10 @@ import { globalPathOf } from './code-globals.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
+import { mutatorInvocation } from './framed-mutator-calls.ts';
 import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arguments.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
+import { methodMayBeOverridden } from './framed-overridden-methods.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
 import { assignArguments } from './write-assign-members.ts';
@@ -43,6 +45,7 @@ const COLLECTION_MUTATORS: ReadonlySet<string> = new Set([
   'splice',
   'unshift',
 ]);
+const ARRAY_MUTATORS: ReadonlySet<string> = new Set(['fill', 'push', 'splice', 'unshift']);
 const BORROWED_MAP_SETTERS = new Set(['Map.prototype.set', 'WeakMap.prototype.set']);
 const BORROWED_SINGLE_VALUE = new Set([
   'Array.prototype.fill',
@@ -165,6 +168,12 @@ function unreadSpliceTail(
 }
 
 /** A proven native array method retains only its possible insertion arguments. */
+function nativeArrayInputs(call: CallExpression, method: string): readonly Expression[] {
+  if (method === 'fill') return insertedAt(call, call.arguments, 0);
+  if (method === 'splice') return spliceInsertions(call, call.arguments);
+  return insertedArguments(call.arguments);
+}
+
 function collectionMethodInputs(
   call: CallExpression,
   receiver: Expression,
@@ -174,9 +183,7 @@ function collectionMethodInputs(
     (method === 'fill' || method === 'splice') &&
     framedWrittenArray(receiver, true) !== undefined
   ) {
-    return method === 'fill'
-      ? insertedAt(call, call.arguments, 0)
-      : spliceInsertions(call, call.arguments);
+    return nativeArrayInputs(call, method);
   }
   return insertedArguments(call.arguments);
 }
@@ -333,6 +340,25 @@ export function mutatorCallInputs(call: CallExpression): CollectionCall | undefi
   const result = collectionCallInputs(call);
   MUTATOR_INPUTS.set(call, result ?? null);
   return result;
+}
+
+/** Native borrowing supplies a known mutator; a direct method needs its own receiver proof. */
+export function nativeMutationValues(
+  call: CallExpression,
+  indexed: readonly Expression[],
+): readonly Expression[] {
+  const mutation = mutatorCallInputs(call);
+  if (mutation === undefined || mutation.copiesMembers === true) return [];
+  const { directMethod, receivers } = mutation;
+  if (directMethod === undefined) return indexed;
+  const [receiver] = receivers;
+  if (receiver !== undefined && framedWrittenArray(receiver) !== undefined) {
+    return ARRAY_MUTATORS.has(directMethod) &&
+      !methodMayBeOverridden(call.getSourceFile(), directMethod, mutatorInvocation)
+      ? nativeArrayInputs(call, directMethod)
+      : [];
+  }
+  return boundInputsOf(unwrapped(call.expression)) === undefined ? [] : indexed;
 }
 
 function collectionCallInputs(call: CallExpression): CollectionCall | undefined {

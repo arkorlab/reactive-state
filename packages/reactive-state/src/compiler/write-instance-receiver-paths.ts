@@ -47,22 +47,32 @@ type Frame = InstanceHelper | undefined;
 export function receiverPath(
   expression: Expression,
   frame?: InstanceHelper,
+  observed?: (receiver: Expression) => boolean,
 ): readonly (string | undefined)[] | undefined {
   const keys: (string | undefined)[] = [];
   let origin = expression;
   let context = frame;
   for (;;) {
-    const part = receiverBase(origin);
+    const part = receiverBase(origin, observed);
     if (part === undefined) return undefined;
     keys.push(...part.keys);
-    if (part.base.kind === SyntaxKind.ThisKeyword)
-      return context?.foreignThis === true ? undefined : keys.toReversed();
+    if (isOwnReceiver(part.base, context, observed)) return keys.toReversed();
     const supplied = isIdentifier(part.base) ? receiverArgument(part.base, context) : undefined;
     if (supplied === undefined) return undefined;
     if (detachedArgument(part, origin, supplied)) return undefined;
     origin = supplied.value;
     context = supplied.caller;
   }
+}
+
+function isOwnReceiver(
+  receiver: Expression,
+  frame: Frame,
+  observed: ((receiver: Expression) => boolean) | undefined,
+): boolean {
+  return receiver.kind === SyntaxKind.ThisKeyword
+    ? frame?.foreignThis !== true
+    : observed?.(receiver) === true;
 }
 
 interface ReceiverBase {
@@ -72,12 +82,15 @@ interface ReceiverBase {
 }
 
 /** Peel one lexical path before crossing into a caller's actual argument. */
-function receiverBase(origin: Expression): ReceiverBase | undefined {
+function receiverBase(
+  origin: Expression,
+  observed?: (receiver: Expression) => boolean,
+): ReceiverBase | undefined {
   const keys: (string | undefined)[] = [];
   const seen = new Set<Expression>();
   const captures: ReceiverCapture[] = [];
   let value = unwrapped(origin);
-  while (value.kind !== SyntaxKind.ThisKeyword) {
+  while (value.kind !== SyntaxKind.ThisKeyword && observed?.(value) !== true) {
     if (seen.has(value)) return undefined;
     seen.add(value);
     if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {

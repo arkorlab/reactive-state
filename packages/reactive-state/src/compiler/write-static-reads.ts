@@ -16,6 +16,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { keyOf, ownsThis } from './class-member-entries.ts';
+import { framedWrittenArray } from './framed-array-factories.ts';
 import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { basesOf } from './instance-fields.ts';
@@ -127,10 +128,12 @@ export function staticReadSources(
 ): readonly Source[] | undefined {
   const actual = isInstanceReceiver(receiver) ? undefined : receiver;
   if (isPropertyAccessExpression(at) || isElementAccessExpression(at)) {
+    const key = frameMemberName(at);
+    if (key === 'length' && framedWrittenArray(at.expression) !== undefined) return [];
     return (
       selectedStaticRead(at, deep, actual) ?? [
         { node: at.expression, deep: true },
-        ...observedMethodFields(at.expression, at, deep, frameMemberName(at)),
+        ...observedMethodFields(at.expression, at, deep, key),
       ]
     );
   }

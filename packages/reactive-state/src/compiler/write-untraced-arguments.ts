@@ -23,10 +23,14 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { containedFunctionSources } from './cross-functions.ts';
+import { executionOwner } from './framed-array-mutations.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
+import { framedPossibleBranch } from './framed-branches.ts';
+import { framedHeldVariable } from './framed-member-writes.ts';
 import { patternMemberWrites } from './framed-pattern-members.ts';
 import { patternSourceValues } from './framed-selected-sources.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { repeatedFrameRead } from './framed-writes.ts';
 import { handedValues } from './generator-yields.ts';
 import { answersOf } from './kept-code.ts';
 import { argumentValues } from './native-call-arguments.ts';
@@ -39,6 +43,7 @@ import {
   framedFormalValues,
 } from './write-collection-helpers.ts';
 import {
+  directMutationValues,
   framedValues,
   type IndexedWrite,
   type MutationIndex,
@@ -46,7 +51,7 @@ import {
   mutationInputs,
   mutationTrace,
 } from './write-collection-mutation-reads.ts';
-import { mutatorCallInputs } from './write-collection-mutators.ts';
+import { mutatorCallInputs, nativeMutationValues } from './write-collection-mutators.ts';
 import {
   assignedTo,
   declaringOf,
@@ -95,6 +100,7 @@ const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
 interface CollectionWrite {
   readonly receivers: readonly Expression[];
   readonly values: readonly Expression[];
+  readonly mutator?: CallExpression;
 }
 
 const PATTERN_NAMES = new WeakMap<BindingName, ReadonlyMap<string, Identifier>>();
@@ -192,7 +198,7 @@ function indexAlias(declaration: VariableDeclaration, aliases: Map<Node, Node[]>
 function collectionWriteInputs(node: Node): readonly CollectionWrite[] {
   if (isCallExpression(node)) {
     const mutation = mutatorCallInputs(node);
-    return mutation === undefined ? [] : [mutation];
+    return mutation === undefined ? [] : [{ ...mutation, mutator: node }];
   }
   if (isForOfStatement(node)) return patternWriteInputs(node);
   if (!isBinaryExpression(node) || !MEMBER_WRITE_OPERATORS.has(node.operatorToken.kind)) return [];
@@ -246,7 +252,8 @@ function indexWrite(
   writes: Map<Node, IndexedWrite[]>,
 ): void {
   if (direct.values.length === 0) return;
-  const entry = { order, values: direct.values };
+  const { values, mutator } = direct;
+  const entry = { order, values, ...(mutator !== undefined && { mutator }) };
   const bindings = new Set<Identifier>();
   for (const receiver of direct.receivers)
     for (const binding of bindingReads(receiver)) bindings.add(binding);
@@ -255,6 +262,23 @@ function indexWrite(
     if (listed === undefined) writes.set(binding, [entry]);
     else listed.push(entry);
   }
+}
+
+/** A direct deep read retains native collection writes reached through its lexical aliases. */
+export function observedCollectionValues(read: Identifier): readonly Expression[] {
+  const variable = declaringOf(read)?.variable;
+  if (variable === undefined || !isVariableDeclaration(variable)) return [];
+  const holder = framedHeldVariable(variable);
+  const bound = boundName(holder, read);
+  if (bound === undefined) return [];
+  const owner = executionOwner(read);
+  return directMutationValues(bound, mutationIndex(variable.getSourceFile()), (call, indexed) => {
+    const reachable =
+      executionOwner(call) === owner &&
+      (call.end <= read.pos || repeatedFrameRead(call, read, holder, owner)) &&
+      framedPossibleBranch(call);
+    return reachable ? nativeMutationValues(call, indexed) : [];
+  });
 }
 
 /** Match a helper's receiver formal to the lexical binding passed at that call site. */

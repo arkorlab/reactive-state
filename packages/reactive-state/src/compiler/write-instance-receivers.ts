@@ -10,11 +10,15 @@ import {
   isClassDeclaration,
   isClassExpression,
   isConditionalExpression,
+  isElementAccessExpression,
   isExpression,
   isIdentifier,
   isNewExpression,
+  isNumericLiteral,
   isObjectLiteralExpression,
+  isPropertyAccessExpression,
   isSpreadElement,
+  isStringLiteral,
   type NewExpression,
   type Node,
   SyntaxKind,
@@ -28,8 +32,9 @@ import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin, framedCondition, framedSourceValues } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
 import { selectedValue } from './middleware-selections.ts';
+import { useOf } from './uses.ts';
 import type { Callees } from './write-handed-formals.ts';
-import type { InstanceReceiver } from './write-origin-values.ts';
+import type { InstanceRead, InstanceReceiver } from './write-origin-values.ts';
 
 export type InstanceConstruction = NewExpression | CallExpression;
 
@@ -47,6 +52,7 @@ const LOGICAL_RECEIVERS: ReadonlySet<SyntaxKind> = new Set([
 ]);
 const FACTORY_RETURNS = new WeakMap<CallExpression, readonly Expression[] | null>();
 const OBSERVED = new WeakMap<Expression, WeakMap<InstanceConstruction, InstanceReceiver>>();
+const ALLOCATIONS = new WeakMap<Expression, readonly NewExpression[]>();
 
 /** Repeated getter answers at the same observation and construction share their recursion and result caches. */
 export function observedInstance(
@@ -64,18 +70,21 @@ export function observedInstance(
 }
 
 /** Native Reflect calls have an exact target and optional newTarget slot here. */
-function directConstruction(holder: Expression, callees: Callees): holder is InstanceConstruction {
+function directConstruction(holder: Expression, callees?: Callees): holder is InstanceConstruction {
   return (
     isNewExpression(holder) ||
     (isCallExpression(holder) &&
-      callees.nativePathOf(holder.expression) === 'Reflect.construct' &&
+      callees?.nativePathOf(holder.expression) === 'Reflect.construct' &&
       holder.arguments.length <= MAX_REFLECT_ARGUMENTS &&
       holder.arguments.every((argument) => !isSpreadElement(argument)))
   );
 }
 
 /** Preserve each construction site reached through an explicit receiver choice or a local factory. */
-export function constructionReceivers(holder: Expression, callees: Callees): ConstructionReceivers {
+export function constructionReceivers(
+  holder: Expression,
+  callees?: Callees,
+): ConstructionReceivers {
   if (directConstruction(holder, callees)) return { sites: [holder], unread: false, other: false };
   if (!isCallExpression(holder) && !isIdentifier(holder) && !receiverChoice(holder))
     return { sites: [], unread: false, other: true };
@@ -94,10 +103,46 @@ export function constructionReceivers(holder: Expression, callees: Callees): Con
   return { sites: [...sites], unread, other: other || unread || sites.size === 0 };
 }
 
+/** Resolve direct allocations at this use of the binding, including its possible prior assignments. */
+export function observedAllocations(holder: Expression | undefined): readonly NewExpression[] {
+  if (holder === undefined) return [];
+  const known = ALLOCATIONS.get(holder);
+  if (known !== undefined) return known;
+  const source = constantOrigin(holder) ?? unwrapped(holder);
+  const allocations = constructionReceivers(source).sites.filter((site) => isNewExpression(site));
+  ALLOCATIONS.set(holder, allocations);
+  return allocations;
+}
+
+/** In a direct wrapper call, adjacent reads of one name select the same allocation. */
+export function sameWrappedReceiver(member: Expression, receiver: Expression | undefined): boolean {
+  if (receiver === undefined || !plainMember(member)) return false;
+  const holder = unwrapped(member.expression);
+  const actual = unwrapped(receiver);
+  if (!isIdentifier(holder) || !isIdentifier(actual) || holder.text !== actual.text) return false;
+  const { at, parent } = useOf(actual);
+  if (!isCallExpression(parent)) return false;
+  const selected = useOf(member).at;
+  if (Object.is(parent.arguments[1], at)) return Object.is(parent.arguments[0], selected);
+  const wrapper = unwrapped(parent.expression);
+  return (
+    Object.is(parent.arguments[0], at) &&
+    plainMember(wrapper) &&
+    Object.is(wrapper.expression, selected)
+  );
+}
+
+function plainMember(node: Expression): node is InstanceRead {
+  if (isPropertyAccessExpression(node)) return true;
+  if (!isElementAccessExpression(node)) return false;
+  const key = unwrapped(node.argumentExpression);
+  return isStringLiteral(key) || isNumericLiteral(key);
+}
+
 /** Collect a concrete construction or report a viable receiver from any other source. */
 function visitReceiver(
   node: Node,
-  callees: Callees,
+  callees: Callees | undefined,
   sites: Set<InstanceConstruction>,
   pending: Node[],
 ): 'unread' | 'other' | undefined {
@@ -109,7 +154,8 @@ function visitReceiver(
   }
   if (receiverChoice(value)) return addReceiverChoices(value, callees, pending);
   if (isIdentifier(value)) return addBindingReceivers(value, pending);
-  if (isCallExpression(value)) return addFactoryCandidates(value, pending) ? 'unread' : undefined;
+  if (isCallExpression(value))
+    return callees === undefined || addFactoryCandidates(value, pending) ? 'unread' : undefined;
   return closedOtherValue(value) ? 'other' : 'unread';
 }
 
@@ -149,7 +195,7 @@ function receiverChoice(value: Expression): value is BinaryExpression | Conditio
 /** Truthy object choices and quiet primitives keep skipped receiver branches out of the walk. */
 function addReceiverChoices(
   value: BinaryExpression | ConditionalExpression,
-  callees: Callees,
+  callees: Callees | undefined,
   pending: Node[],
 ): 'other' | undefined {
   if (isConditionalExpression(value)) {

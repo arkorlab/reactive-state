@@ -172,6 +172,11 @@ function ownState(
   return state;
 }
 
+/** Receiver expressions whose native property effects may precede an observed setter. */
+export function propertyEffectReceivers(node: Node): readonly Expression[] {
+  return propertyEffects(node).map(({ receiver }) => receiver);
+}
+
 function propertyEffects(node: Node): readonly PropertyEffect[] {
   const removals = directPropertyDeletions(node);
   if (removals !== undefined && removals.length > 0) {

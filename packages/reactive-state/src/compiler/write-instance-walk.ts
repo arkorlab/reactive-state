@@ -35,6 +35,17 @@ interface Visit {
 
 type VisitNode = (node: Node, helper?: InstanceHelper) => readonly InstanceHelper[] | undefined;
 
+/** Follow the present defaults and body roots in invocation order. */
+export function ownHelperRoots(
+  helpers: readonly InstanceHelper[],
+  visit: VisitNode,
+  frameArrows: boolean,
+): void {
+  for (const helper of helpers)
+    for (const roots of [helper.defaults, helper.roots])
+      for (const root of roots) ownNodes(root, visit, helper, frameArrows);
+}
+
 /** Calls and writes run after their operands, including any synchronous arrow body on the way. */
 export function ownNodes(
   root: Node,

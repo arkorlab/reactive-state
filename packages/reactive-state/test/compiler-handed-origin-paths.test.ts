@@ -42,6 +42,84 @@ const CALLEES: Callees = {
   nativeOpen: () => false,
 };
 
+describe('native collection mutations retained by direct origin reads', () => {
+  it.each([
+    {
+      body: 'const items = []; items.push(original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; const alias = items; alias.push(original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; const alias = items; items.push(original); return alias[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; Array.prototype.push.call(items, original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; items.push(original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = []; items.push(original); return items;',
+      expected: false,
+    },
+    {
+      body: 'const items = []; items.push(original); return items.length;',
+      expected: false,
+    },
+    {
+      body: 'const items = []; const before = items[0]; items.push(original); return before;',
+      expected: false,
+    },
+    {
+      body: 'const items = []; const sibling = []; sibling.push(original); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'const items = [{}]; items.fill({}, original); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'const items = []; items.push = () => 0; items.push(original); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'const items = []; function deferred() { items.push(original); } return items[0];',
+      expected: false,
+    },
+    {
+      body: 'const items = []; if (false) items.push(original); return items[0];',
+      expected: false,
+    },
+    {
+      body: `const items = [];
+        for (let index = 0; index < 2; index += 1) {
+          const before = items[0]; items.push(original); if (index) return before;
+        }`,
+      expected: true,
+    },
+  ])('traces $body', ({ body, deep = false, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'direct-collection-origins.ts',
+      `function outer(original) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
+  });
+});
+
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
@@ -2714,6 +2792,69 @@ describe('bound methods writing to an observed instance', () => {
 
   it.each([
     {
+      what: 'an ordinary method writing on a mutable receiver',
+      source: `${setup} let box = new Box(); box.setItem({}, original); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'one of two possible instances reached by a mutable receiver',
+      source: `${pair} let target = box; if (flag) target = other;
+        target.setItem({}, original); return other.item;`,
+      expected: true,
+    },
+    {
+      what: 'the fresh method of an alternative receiver on a direct call',
+      source: `${holder} class Fresh { item = {}; setItem() { this.item = {}; } }
+        const fresh = new Fresh(); let target = box; if (flag) target = fresh;
+        target.setItem({}, original); return fresh.item;`,
+      expected: false,
+    },
+    {
+      what: 'a getter reading the method write on its own alternative receiver',
+      source: `class Reads { item = {}; initialize() {} get result() { return this.item; } }
+        class Writes { item = {}; initialize() { this.item = original; } get result() { return {}; } }
+        let target = new Reads(); if (flag) target = new Writes();
+        target.initialize(); return target.result;`,
+      expected: false,
+    },
+    {
+      what: 'the fresh method of an alternative receiver passed to its own call wrapper',
+      source: `${holder} class Fresh { item = {}; setItem() { this.item = {}; } }
+        const fresh = new Fresh(); let target = box; if (flag) target = fresh;
+        target.setItem.call(target, {}, original); return fresh.item;`,
+      expected: false,
+    },
+    {
+      what: 'a fresh replacement read after calling the earlier receiver',
+      source: `${setup} let box = new Box(); box.setItem({}, original);
+        box = new Box(); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'the source method selected on a mutable binding and borrowed by another receiver',
+      source: `${setup} let from = new Box(); let to = new Box();
+        from.setItem.call(to, {}, original); return to.item;`,
+      expected: true,
+    },
+    {
+      what: 'the source receiver of an ordinary method borrowed by a different mutable binding',
+      source: `${setup} let from = new Box(); let to = new Box();
+        from.setItem.call(to, {}, original); return from.item;`,
+      expected: false,
+    },
+    {
+      what: 'a bound receiver captured before its mutable binding changes',
+      source: `${setup} let box = new Box(); const old = box;
+        const run = box.setItem.bind(box, {}, original); box = new Box(); run(); return old.item;`,
+      expected: true,
+    },
+    {
+      what: 'a mutable receiver read before invoking its method',
+      source: `${setup} let box = new Box(); const before = box.item;
+        box.setItem({}, original); return before;`,
+      expected: false,
+    },
+    {
       what: 'a bound instance method that captures its original input',
       source:
         'class Box { item = {}; initialize() { this.item = original; } } const box = new Box(); const initialize = box.initialize.bind(box); initialize(); return box.item;',
@@ -4643,6 +4784,104 @@ describe('origins of selected helper arguments', () => {
         ${invoke}
         return box.item;
       }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
+  });
+});
+
+describe('setter writes after instance construction', () => {
+  const setup = 'class Box { payload = {}; set item(value) { this.payload = original; } }';
+  const box = 'const box = new Box();';
+
+  it.each([
+    {
+      what: 'a direct assignment invoking an instance setter',
+      source: `${setup} ${box} box.item = {}; return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a written setter input stored in a fresh wrapper',
+      source: `class Box { set item(input) { this.payload = { entry: input }; } }
+        ${box} box.item = original; return box.payload;`,
+      deep: true,
+      expected: true,
+    },
+    {
+      what: 'a fresh setter input stays fresh when wrapped',
+      source: `class Box { set item(input) { this.payload = { entry: input }; } }
+        ${box} box.item = {}; return box.payload;`,
+      deep: true,
+      expected: false,
+    },
+    {
+      what: 'an earlier snapshot cannot observe a later setter write',
+      source: `${setup} ${box} const before = box.payload; box.item = {}; return before;`,
+      expected: false,
+    },
+    {
+      what: 'a read within the assignment right precedes setter dispatch',
+      source: `${setup} ${box} let before; box.item = (before = box.payload); return before;`,
+      expected: false,
+    },
+    {
+      what: 'a setter on a different allocation',
+      source: `${setup} ${box} const other = new Box(); other.item = {}; return box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'an inherited setter selected through a constant alias',
+      source: `${setup} class Child extends Box {} const child = new Child();
+        const alias = child;
+        alias.item = {};
+        return child.payload;`,
+      expected: true,
+    },
+    {
+      what: 'an initialized data field shadowing an inherited setter',
+      source: `${setup} class Child extends Box { item = {}; } const child = new Child();
+        child.item = {}; return child.payload;`,
+      expected: false,
+    },
+    {
+      what: 'an own descriptor installed before the assignment blocking the setter',
+      source: `${setup} ${box}
+        Object.defineProperty(box, 'item', { value: {}, writable: true, configurable: true });
+        box.item = {}; return box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'deletion of an own descriptor restoring the inherited setter',
+      source: `${setup} ${box}
+        Object.defineProperty(box, 'item', { value: {}, writable: true, configurable: true });
+        delete box.item;
+        box.item = {}; return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a setter invoked only when a local helper is called',
+      source: `${setup} ${box}
+        function initialize() { box.item = {}; }
+        initialize(); return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'an assignment in an uncalled local helper',
+      source: `${setup} ${box}
+        function initialize() { box.item = {}; }
+        return box.payload;`,
+      expected: false,
+    },
+  ])('traces $what', ({ source, deep = false, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'observed-setter-origins.ts',
+      `export function outer(original) { ${source} }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));

@@ -24,6 +24,7 @@ import { observedWholeMethodFields } from './write-observed-method-fields.ts';
 import { type Source, assignedOrigins, elementSource } from './write-origin-values.ts';
 import type { Reached } from './write-recursive-answers.ts';
 import { givenValue } from './write-untraced-answers.ts';
+import { observedCollectionValues } from './write-untraced-arguments.ts';
 
 /** Ordered binding elements preserve object rest and distinguish array iteration from property lookup. */
 function bindingPath(declaration: VariableDeclaration, name: string): BindingElement[] {
@@ -152,6 +153,7 @@ export function withMemberSources(
   if (deep) {
     for (const given of membersGiven(at)) sources.push({ node: given.value, deep: true });
     sources.push(...observedWholeMethodFields(at));
+    for (const value of observedCollectionValues(at)) sources.push(elementSource(value));
   }
   return { sources, reached };
 }

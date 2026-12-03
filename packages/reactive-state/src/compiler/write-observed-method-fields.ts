@@ -4,10 +4,12 @@ import {
   type Expression,
   type Identifier,
   isArrowFunction,
+  isBinaryExpression,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
-  isNewExpression,
+  isDeleteExpression,
+  isForOfStatement,
   isObjectLiteralExpression,
   isVariableDeclaration,
   isVoidExpression,
@@ -27,19 +29,27 @@ import { frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { constantOrigin } from './framed-sources.ts';
+import { framedWrittenTargets } from './framed-written-targets.ts';
 import { instanceMethods } from './held-class-methods.ts';
 import {
   basesOf,
   type Constructible,
+  type FieldContext,
   type InstanceField,
   instanceFields,
   invokedMethodFields,
+  visitFieldOperation,
 } from './instance-fields.ts';
 import { sourceKeepsNativeBind } from './native-bind-sight.ts';
 import { isTypeOnly } from './scope.ts';
 import { useOf } from './uses.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { type CapturedInputs, capturedInputs, forwardedCall } from './write-forwarded-inputs.ts';
+import { propertyEffectReceivers } from './write-instance-data-definitions.ts';
+import { instanceHelperSites } from './write-instance-helpers.ts';
+import { receiverPath } from './write-instance-receiver-paths.ts';
+import { observedAllocations, sameWrappedReceiver } from './write-instance-receivers.ts';
+import { ownHelperRoots } from './write-instance-walk.ts';
 import { observationPrecedesWrite } from './write-observation-order.ts';
 import { observedCallSites } from './write-observed-call-sites.ts';
 import { elementSource, isInstanceRead, type Source } from './write-origin-values.ts';
@@ -58,6 +68,7 @@ interface ReceiverCall {
 
 interface SelectedMethod {
   readonly allocation: NewExpression;
+  readonly member: Expression;
   readonly methods: readonly Node[];
 }
 
@@ -71,7 +82,12 @@ interface ObservedSite {
   readonly order: DeletionOrder;
 }
 
-const CALLS = new WeakMap<SourceFile, ReadonlyMap<NewExpression, readonly ReceiverCall[]>>();
+interface ReceiverOperations {
+  readonly calls: ReadonlyMap<NewExpression, readonly ReceiverCall[]>;
+  readonly properties: ReadonlyMap<NewExpression, ReadonlySet<Node>>;
+}
+
+const OPERATIONS = new WeakMap<SourceFile, ReceiverOperations>();
 const EFFECTS = new WeakMap<NewExpression, readonly ObservedField[]>();
 const METHODS = new WeakMap<NewExpression, ReadonlyMap<string, readonly Node[]>>();
 const BOUND_METHODS = new WeakMap<CallExpression, BoundMethod | null>();
@@ -87,27 +103,29 @@ export function observedMethodFields(
   deep: boolean,
   key?: string,
 ): readonly Source[] {
-  const allocation = constantOrigin(holder);
-  if (allocation === undefined || !isNewExpression(allocation)) return [];
+  const allocations = observedAllocations(holder);
+  if (allocations.length === 0) return [];
   const at = statementSequencePoint(read);
-  const sources: Source[] = [];
-  for (const { sites, field } of methodFields(allocation)) {
-    const [first] = field.keys;
-    if (key !== undefined && first !== undefined && first !== key) continue;
-    if (!deep && field.keys.length > 1) continue;
-    if (
-      sites.every(({ site, order }) => {
-        const canPrecede = deletionMayPrecede(order, at, allocation);
-        return !canPrecede || observationPrecedesWrite(read, site, allocation);
-      })
-    )
-      continue;
-    sources.push({
-      ...elementSource(field.value, deep),
-      ...(field.setter !== undefined && { setter: field.setter }),
-    });
-  }
-  return sources;
+  return allocations.flatMap((allocation) => {
+    const sources: Source[] = [];
+    for (const { sites, field } of methodFields(allocation)) {
+      const [first] = field.keys;
+      if (key !== undefined && first !== undefined && first !== key) continue;
+      if (!deep && field.keys.length > 1) continue;
+      if (
+        sites.every(({ site, order }) => {
+          const canPrecede = deletionMayPrecede(order, at, allocation);
+          return !canPrecede || observationPrecedesWrite(read, site, allocation);
+        })
+      )
+        continue;
+      sources.push({
+        ...elementSource(field.value, deep),
+        ...(field.setter !== undefined && { setter: field.setter }),
+      });
+    }
+    return sources;
+  });
 }
 
 /** A fallback that reads a member's holder uses the selected writes from the original access. */
@@ -118,30 +136,54 @@ export function observedWholeMethodFields(name: Identifier): readonly Source[] {
   return observedMethodFields(name, name, true);
 }
 
-/** Ordinary constant aliases share one allocation and never collect writes to another instance. */
-function callsByReceiver(source: SourceFile): ReadonlyMap<NewExpression, readonly ReceiverCall[]> {
-  const known = CALLS.get(source);
+/** Index source invocations and own property operations once per source. */
+function operationsByReceiver(source: SourceFile): ReceiverOperations {
+  const known = OPERATIONS.get(source);
   if (known !== undefined) return known;
   const calls = new Map<NewExpression, ReceiverCall[]>();
+  const properties = new Map<NewExpression, Set<Node>>();
   const browserOnly = browserOnlyIn(source);
   const pending: Node[] = [source];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (browserOnly(each) || isTypeOnly(each)) continue;
     if (isCallExpression(each)) recordCall(each, calls);
+    recordPropertyOperation(each, properties);
     each.forEachChild((child) => {
       pending.push(child);
     });
   }
-  CALLS.set(source, calls);
-  return calls;
+  const operations = { calls, properties };
+  OPERATIONS.set(source, operations);
+  return operations;
+}
+
+function recordPropertyOperation(node: Node, properties: Map<NewExpression, Set<Node>>): void {
+  let receivers: readonly Expression[];
+  if (isBinaryExpression(node) || isForOfStatement(node)) {
+    receivers = framedWrittenTargets(node)
+      .filter(isInstanceRead)
+      .map((target) => target.expression);
+  } else if (isCallExpression(node) || isDeleteExpression(node)) {
+    receivers = propertyEffectReceivers(node);
+  } else {
+    return;
+  }
+  if (receivers.length === 0 || !framedPossibleBranch(node)) return;
+  for (const receiver of receivers) {
+    for (const allocation of observedAllocations(receiver)) {
+      const operations = properties.get(allocation) ?? new Set<Node>();
+      properties.set(allocation, operations.add(node));
+    }
+  }
 }
 
 function recordCall(call: CallExpression, calls: Map<NewExpression, ReceiverCall[]>): void {
   if (!framedPossibleBranch(call)) return;
   const target = unwrapped(call.expression);
-  const direct = sourceMethod(target);
-  if (direct !== undefined) {
-    recordReceiverCall(calls, direct.allocation, { call, methods: direct.methods });
+  const direct = sourceMethods(target);
+  if (direct.length > 0) {
+    for (const { allocation, methods } of direct)
+      recordReceiverCall(calls, allocation, { call, methods });
     return;
   }
   const bound = boundMethod(target);
@@ -150,19 +192,19 @@ function recordCall(call: CallExpression, calls: Map<NewExpression, ReceiverCall
   if (wrapped !== undefined) recordBorrowedCall(call, wrapped, calls);
 }
 
-function allocationOf(holder: Expression | undefined): NewExpression | undefined {
-  const value = holder === undefined ? undefined : constantOrigin(holder);
-  return value !== undefined && isNewExpression(value) ? value : undefined;
-}
-
-function sourceMethod(target: Expression | undefined): SelectedMethod | undefined {
-  if (!isInstanceRead(target)) return undefined;
+function sourceMethods(target: Expression | undefined): readonly SelectedMethod[] {
+  if (!isInstanceRead(target)) return [];
   const key = frameMemberName(target);
-  const allocation = allocationOf(target.expression);
-  if (key === undefined || allocation === undefined) return undefined;
-  const methods = METHODS.get(allocation) ?? instanceMethods(allocation) ?? NO_METHODS;
-  METHODS.set(allocation, methods);
-  return { allocation, methods: methods.get(key) ?? [] };
+  if (key === undefined) return [];
+  const selected: SelectedMethod[] = [];
+  for (const allocation of observedAllocations(target.expression)) {
+    const table = METHODS.get(allocation) ?? instanceMethods(allocation) ?? NO_METHODS;
+    METHODS.set(allocation, table);
+    const methods = table.get(key);
+    if (methods !== undefined && methods.length > 0)
+      selected.push({ allocation, member: target, methods });
+  }
+  return selected;
 }
 
 function recordReceiverCall(
@@ -177,13 +219,13 @@ function recordReceiverCall(
 }
 
 interface BorrowedMethod {
-  readonly selected: SelectedMethod;
+  readonly selected: readonly SelectedMethod[];
   readonly receiver: Expression | undefined;
   readonly inputs: ConstructorInputs;
 }
 
 interface BoundMethod {
-  readonly selected: SelectedMethod;
+  readonly selected: readonly SelectedMethod[];
   readonly receiver: Expression | undefined;
   readonly captured: CapturedInputs;
 }
@@ -191,26 +233,25 @@ interface BoundMethod {
 /** The source supplies the function and only the wrapper supplies a dynamic receiver. */
 function recordBorrowedCall(
   call: CallExpression,
-  { selected: { allocation, methods }, receiver, inputs }: BorrowedMethod,
+  { selected, receiver, inputs }: BorrowedMethod,
   calls: Map<NewExpression, ReceiverCall[]>,
 ): void {
-  const actual = allocationOf(receiver);
-  if (actual === allocation) {
-    recordReceiverCall(calls, allocation, { call, methods, inputs });
-    return;
+  const dynamic = new Set<Node>();
+  for (const { allocation, member, methods } of selected) {
+    if (sameWrappedReceiver(member, receiver)) {
+      recordReceiverCall(calls, allocation, { call, methods, inputs });
+      continue;
+    }
+    const arrows: Node[] = [];
+    for (const method of methods) {
+      if (isArrowFunction(method)) arrows.push(method);
+      else dynamic.add(method);
+    }
+    recordReceiverCall(calls, allocation, { call, methods: arrows, inputs });
   }
-  recordReceiverCall(calls, allocation, {
-    call,
-    methods: methods.filter((method) => isArrowFunction(method)),
-    inputs,
-  });
-  if (actual !== undefined) {
-    recordReceiverCall(calls, actual, {
-      call,
-      methods: methods.filter((method) => !isArrowFunction(method)),
-      inputs,
-    });
-  }
+  const methods = [...dynamic];
+  for (const actual of observedAllocations(receiver))
+    recordReceiverCall(calls, actual, { call, methods, inputs });
 }
 
 function borrowedMethod(call: CallExpression, target: Expression): BorrowedMethod | undefined {
@@ -238,13 +279,8 @@ function borrowedFrom(
 ): BorrowedMethod | undefined {
   const bound = boundMethod(source);
   if (bound !== undefined) return applyBound(bound, inputs());
-  const selected = borrowedSource(source);
-  return selected === undefined ? undefined : { selected, receiver, inputs: inputs() };
-}
-
-function borrowedSource(source: Expression): SelectedMethod | undefined {
-  const selected = sourceMethod(constantOrigin(source));
-  return selected?.methods.length === 0 ? undefined : selected;
+  const selected = sourceMethods(constantOrigin(source));
+  return selected.length === 0 ? undefined : { selected, receiver, inputs: inputs() };
 }
 
 function boundMethod(source: Expression): BoundMethod | undefined {
@@ -269,8 +305,8 @@ function boundSource(binding: CallExpression): BoundMethod | undefined {
     if (resolved === undefined) return undefined;
     target = resolved;
   }
-  const selected = borrowedSource(target);
-  if (selected === undefined || !sourceKeepsNativeBind(binding)) return undefined;
+  const selected = sourceMethods(target);
+  if (selected.length === 0 || !sourceKeepsNativeBind(binding)) return undefined;
   const ordered = [...seen].toReversed();
   const [first] = ordered;
   if (first === undefined) return undefined;
@@ -359,22 +395,68 @@ function appliedInputs(call: CallExpression, list: Expression | undefined): Cons
 function methodFields(allocation: NewExpression): readonly ObservedField[] {
   const known = EFFECTS.get(allocation);
   if (known !== undefined) return known;
-  const calls = callsByReceiver(allocation.getSourceFile()).get(allocation) ?? [];
-  const receiver = calls.length === 0 ? undefined : methodReceiver(allocation);
+  const { calls, properties } = operationsByReceiver(allocation.getSourceFile());
+  const invoked = calls.get(allocation) ?? [];
+  const writes = properties.get(allocation);
+  const receiver =
+    writes === undefined && invoked.length === 0 ? undefined : methodReceiver(allocation);
   const dataKeys = receiver === undefined ? undefined : observedOwnData(receiver);
   const found: ObservedField[] = [];
-  for (const { call, methods, inputs } of calls) {
-    const sites = observedCallSites(call, allocation);
+  for (const { call, methods, inputs } of invoked) {
+    const sites = observationSites(call, allocation);
     if (sites.length === 0) continue;
-    const observations = sites.map((site) => {
-      const order = statementSequencePoint(site) ?? null;
-      return { site, order };
-    });
     const fields = selectedMethodFields(call, methods, { receiver, dataKeys, inputs });
-    for (const field of fields) found.push({ sites: observations, field });
+    for (const field of fields) found.push({ sites, field });
   }
+  if (writes !== undefined && receiver !== undefined)
+    observedSetterFields(allocation, writes, { receiver, dataKeys }, found);
   EFFECTS.set(allocation, found);
   return found;
+}
+
+function observationSites(operation: Node, allocation: NewExpression): readonly ObservedSite[] {
+  return observedCallSites(operation, allocation).map((site) => {
+    const order = statementSequencePoint(site) ?? null;
+    return { site, order };
+  });
+}
+
+/** Own descriptor effects establish which setter can run on each observed assignment. */
+function observedSetterFields(
+  allocation: NewExpression,
+  operations: ReadonlySet<Node>,
+  {
+    receiver,
+    dataKeys,
+  }: {
+    readonly receiver: ClassLikeDeclaration;
+    readonly dataKeys: ReadonlySet<string | undefined> | undefined;
+  },
+  found: ObservedField[],
+): void {
+  const observed = (value: Expression): boolean => observedAllocations(value).includes(allocation);
+  const following = instanceHelperSites(
+    receiver,
+    (value, frame) =>
+      frame === undefined ? observed(value) : receiverPath(value, frame, observed)?.length === 0,
+    undefined,
+    { receiver, ...(dataKeys !== undefined && { dataKeys }) },
+  );
+  const ordered = [...operations].toSorted((left, right) => left.end - right.end);
+  for (const operation of ordered) {
+    const sites = observationSites(operation, allocation);
+    if (sites.length === 0) continue;
+    const context: FieldContext = { fields: [], owner: undefined, following, observed };
+    const helpers = visitFieldOperation(operation, undefined, context);
+    context.fields.length = 0;
+    ownHelperRoots(
+      helpers,
+      (node, frame) =>
+        framedPossibleBranch(node) ? visitFieldOperation(node, frame, context) : undefined,
+      true,
+    );
+    for (const field of context.fields) found.push({ sites, field });
+  }
 }
 
 function selectedMethodFields(

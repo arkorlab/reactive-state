@@ -58,7 +58,7 @@ import {
   type InstanceSetterSite,
 } from './write-instance-helpers.ts';
 import { receiverPath } from './write-instance-receiver-paths.ts';
-import { ownNodes } from './write-instance-walk.ts';
+import { ownHelperRoots, ownNodes } from './write-instance-walk.ts';
 import { memberName } from './write-member-names.ts';
 import { nativeMemberDefinitions } from './write-members.ts';
 import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
@@ -326,22 +326,21 @@ export function invokedMethodFields(
     framedPossibleBranch(node) ? visitFieldOperation(node, current, context) : undefined;
   const invocation = { inputs, foreignThis: false };
   const helpers = helperAt(method, call, seen, { caller: undefined, invocation });
-  for (const helper of helpers) {
-    for (const roots of [helper.defaults, helper.roots])
-      for (const root of roots) ownNodes(root, visit, helper, following !== undefined);
-  }
+  ownHelperRoots(helpers, visit, following !== undefined);
   return context.fields;
 }
 
-function visitFieldOperation(
+export function visitFieldOperation(
   node: Node,
   helper: InstanceHelper | undefined,
   context: FieldContext,
 ): readonly InstanceHelper[] {
-  const { owner, following } = context;
+  const { owner, following, observed } = context;
   following?.observe(node, helper);
+  const pathOf = (value: Expression): ReturnType<typeof receiverPath> =>
+    receiverPath(value, helper, observed);
   return [
-    ...directFieldWrites(node, owner, (value) => receiverPath(value, helper)).flatMap((field) =>
+    ...directFieldWrites(node, owner, pathOf).flatMap((field) =>
       followField(field, helper, context),
     ),
     ...(isCallExpression(node) ? (following?.calls(node, helper) ?? []) : []),
@@ -352,7 +351,8 @@ interface FieldWrite extends InstanceField {
   readonly target?: InstanceSetterSite;
 }
 
-interface FieldContext {
+export interface FieldContext {
+  readonly observed?: (value: Expression) => boolean;
   readonly owner: ConstructorLike | undefined;
   readonly fields: InstanceField[];
   readonly following: InstanceHelperSites | undefined;
