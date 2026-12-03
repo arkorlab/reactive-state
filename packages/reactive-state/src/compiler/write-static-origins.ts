@@ -47,6 +47,7 @@ import {
 } from './write-property-deletions.ts';
 import { staticWriteInputs } from './write-static-inputs.ts';
 import { type CalledStaticWrite, calledStaticWrites } from './write-static-method-writes.ts';
+import { consumedStaticInput } from './write-static-setters.ts';
 import { staticOwner } from './write-statics.ts';
 
 type Key = string | undefined;
@@ -237,7 +238,7 @@ function retainInvoked(
   context.sensitive = true;
   const { read, sequence } = context;
   for (const { write, sites } of writes) {
-    if (!deep && write.path.length > 1) continue;
+    if ((!deep && write.path.length > 1) || consumedStaticInput(owner, write)) continue;
     const reached = sites.some(({ node, order }) => {
       return (
         deletionMayPrecede(order, sequence, owner) &&
@@ -376,6 +377,7 @@ function recordWrites(owner: ClassLikeDeclaration, origin: ClassOrigins): void {
     if (name !== undefined) given.push(...membersGiven(name));
   }
   for (const write of given) {
+    if (consumedStaticInput(owner, write)) continue;
     const index = write.path.length > 1 ? origin.descendants : origin.values;
     for (const { value, keys } of staticWriteInputs(write))
       record(index, write.path[0], value, keys.length > 0);

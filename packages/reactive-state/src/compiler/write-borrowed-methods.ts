@@ -18,6 +18,7 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { sourceKeepsNativeBind } from './native-bind-sight.ts';
+import { hasOwnBorrowedWrapper } from './write-borrowed-wrapper.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { type CapturedInputs, capturedInputs, forwardedCall } from './write-forwarded-inputs.ts';
 import { spreadElements } from './write-spread-elements.ts';
@@ -75,6 +76,7 @@ function borrowedMethod<T>(
   if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return undefined;
   const name = frameMemberName(target);
   if (name !== 'call' && name !== 'apply') return undefined;
+  if (hasOwnBorrowedWrapper(target.expression, name, target)) return undefined;
   const supplied = wrapperArguments(call, WRAPPER[name]);
   if (supplied === undefined) return undefined;
   const [receiver, list] = supplied;

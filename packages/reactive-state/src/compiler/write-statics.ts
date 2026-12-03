@@ -14,6 +14,7 @@ import {
   isSourceFile,
   type MethodDeclaration,
   type Node,
+  type SetAccessorDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -39,8 +40,18 @@ export function staticName(member: Node): string | undefined {
 
 /** A static method's lexical `this` is supplied by the actual member call. */
 export function staticThisMethod(value: Expression): MethodDeclaration | undefined {
+  const owner = staticThisBody(value);
+  return owner !== undefined && isMethodDeclaration(owner) ? owner : undefined;
+}
+
+export type StaticBody = MethodDeclaration | SetAccessorDeclaration;
+
+/** An assignment can enter a static setter with the assigned class as its receiver. */
+export function staticThisBody(value: Expression): StaticBody | undefined {
   const owner = thisOwner(value);
-  return owner !== undefined && isMethodDeclaration(owner) && isStaticClassMember(owner)
+  return owner !== undefined &&
+    (isMethodDeclaration(owner) || isSetAccessorDeclaration(owner)) &&
+    isStaticClassMember(owner)
     ? owner
     : undefined;
 }

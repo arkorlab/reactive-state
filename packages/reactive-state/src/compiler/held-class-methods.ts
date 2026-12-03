@@ -57,6 +57,7 @@ import { receiverOf } from './this-aliases.ts';
  */
 export function instanceMethods(
   value: Expression,
+  visibility?: 'public',
 ): ReadonlyMap<string, readonly Node[]> | undefined {
   if (isObjectLiteralExpression(value)) {
     return objectMethods(value);
@@ -71,7 +72,7 @@ export function instanceMethods(
   }
   const replacement = returnedObject(declaredClass);
   return replacement === undefined
-    ? memberMethods(declaredClass, false)
+    ? memberMethods(declaredClass, false, visibility)
     : objectMethods(replacement);
 }
 
@@ -82,19 +83,21 @@ export function instanceMethods(
 export function memberMethods(
   declared: ClassLikeDeclaration,
   statics: boolean,
+  visibility?: 'public',
 ): ReadonlyMap<string, readonly Node[]> {
   const methods = new Map<string, readonly Node[]>();
+  const publicOnly = visibility === 'public';
   const classes = baseClasses(declared);
   for (const each of classes) {
-    memberEntries(each, methods, { statics, fields: false });
+    memberEntries(each, methods, { statics, fields: false, publicOnly });
     if (statics) {
-      memberEntries(each, methods, { statics, fields: true });
+      memberEntries(each, methods, { statics, fields: true, publicOnly });
     }
   }
   if (!statics) {
     for (const each of classes) {
-      memberEntries(each, methods, { statics, fields: true });
-      constructorCallables(each, methods);
+      memberEntries(each, methods, { statics, fields: true, publicOnly });
+      constructorCallables(each, methods, publicOnly);
     }
   }
   return methods;
@@ -119,6 +122,7 @@ function prototypeMethods(declared: ClassLikeDeclaration): ReadonlyMap<string, r
 function constructorCallables(
   declared: ClassLikeDeclaration,
   methods: Map<string, readonly Node[]>,
+  publicOnly: boolean,
 ): void {
   const constructor = declared.members.find(
     (member): member is ConstructorDeclaration =>
@@ -129,7 +133,7 @@ function constructorCallables(
       return;
     }
     if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken) {
-      const key = installedKey(unwrapped(node.left));
+      const key = installedKey(unwrapped(node.left), publicOnly);
       const value = unwrapped(node.right);
       if (key !== undefined && (isArrowFunction(value) || isFunctionExpression(value))) {
         methods.set(key, [...(methods.get(key) ?? []), value]);
@@ -141,16 +145,16 @@ function constructorCallables(
 }
 
 /** The member `this.name` or `this['name']` names, as text. */
-function installedKey(target: Expression): string | undefined {
+function installedKey(target: Expression, publicOnly: boolean): string | undefined {
   if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) {
     return undefined;
   }
   if (target.expression.kind !== SyntaxKind.ThisKeyword) {
     return undefined;
   }
-  return isPropertyAccessExpression(target)
-    ? keyOf(target.name)
-    : literalKey(unwrapped(target.argumentExpression));
+  if (isPropertyAccessExpression(target))
+    return publicOnly && isPrivateIdentifier(target.name) ? undefined : keyOf(target.name);
+  return literalKey(unwrapped(target.argumentExpression));
 }
 
 /** A static string, template or numeric property key as its runtime property name. */
@@ -510,7 +514,7 @@ function inlineClass(value: Expression): ClassLikeDeclaration | undefined {
 function memberEntries(
   declared: ClassLikeDeclaration,
   methods: Map<string, readonly Node[]>,
-  phase: { readonly statics: boolean; readonly fields: boolean },
+  phase: { readonly statics: boolean; readonly fields: boolean; readonly publicOnly?: boolean },
 ): void {
   for (const member of declared.members) {
     if (
@@ -519,6 +523,7 @@ function memberEntries(
         !isGetAccessorDeclaration(member) &&
         !isSetAccessorDeclaration(member)) ||
       isPropertyDeclaration(member) !== phase.fields ||
+      (phase.publicOnly === true && isPrivateIdentifier(member.name)) ||
       typeOnlyField(member)
     ) {
       continue;

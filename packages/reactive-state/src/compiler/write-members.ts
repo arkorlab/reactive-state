@@ -1,4 +1,5 @@
 import {
+  type BinaryExpression,
   type CallExpression,
   type ClassLikeDeclaration,
   type Expression,
@@ -18,7 +19,7 @@ import {
   isSpreadElement,
   isVariableDeclaration,
   isVariableDeclarationList,
-  type MethodDeclaration,
+  isSetAccessorDeclaration,
   type Node,
   type SourceFile,
   SyntaxKind,
@@ -41,13 +42,13 @@ import { declaringOf, type Given, type Keys, memberName } from './write-declarat
 import { memberPatternTargets } from './write-member-patterns.ts';
 import { prototypeArguments } from './write-prototype-arguments.ts';
 import { reflectedSetMembers } from './write-reflect-members.ts';
-import { staticOwner, staticThisMethod } from './write-statics.ts';
+import { type StaticBody, staticOwner, staticThisBody } from './write-statics.ts';
 import { includesApplication } from './written-evaluation.ts';
 
 /** A member the code assigns a value to, from its root outward: `current` of `holders.current = box`. */
 export interface MemberGiven extends Given {
   readonly path: Keys;
-  /** The executed assignment site of a receiver-relative source method write. */
+  /** The executed assignment site, before any descriptor or pattern projection. */
   readonly writtenAt?: Node;
   /** A native own-property definition, including data properties named `__proto__`. */
   readonly defined?: true;
@@ -64,12 +65,14 @@ interface Giving extends MemberGiven {
   readonly root: Identifier;
 }
 
-type StaticReceiver = ClassLikeDeclaration | MethodDeclaration;
+type StaticReceiver = ClassLikeDeclaration | StaticBody;
+
+export type StaticSite = BinaryExpression | CallExpression;
 
 interface MemberIndex {
   readonly named: ReadonlyMap<string, readonly Giving[]>;
   readonly statics: ReadonlyMap<StaticReceiver, readonly MemberGiven[]>;
-  readonly calls: readonly CallExpression[];
+  readonly calls: readonly StaticSite[];
   /** What a global's function sets as the prototype of a root: `Object.setPrototypeOf(local, base)`. */
   readonly prototypes: ReadonlyMap<string, readonly Giving[]>;
 }
@@ -140,7 +143,7 @@ const MEMBERS = new WeakMap<SourceFile, MemberIndex>();
 function staticRoot(at: Expression): StaticReceiver | undefined {
   if (at.kind === SyntaxKind.SuperKeyword) return staticOwner(at);
   if (at.kind !== SyntaxKind.ThisKeyword) return undefined;
-  const method = staticThisMethod(at);
+  const method = staticThisBody(at);
   if (method === undefined) return staticOwner(at);
   return executionOwner(at) === method && framedPossibleBranch(at) ? method : undefined;
 }
@@ -201,11 +204,17 @@ function membersIn(sourceFile: SourceFile): MemberIndex {
     const found = new Map<string, Giving[]>();
     const statics = new Map<StaticReceiver, MemberGiven[]>();
     const prototypes = new Map<string, Giving[]>();
-    const calls: CallExpression[] = [];
+    const calls: StaticSite[] = [];
     const skips = browserOnlyIn(sourceFile);
     const visit = (node: Node): void => {
       if (skips(node)) return;
-      if (isCallExpression(node)) calls.push(node);
+      if (
+        isCallExpression(node) ||
+        (isBinaryExpression(node) &&
+          givesValue(node.operatorToken.kind) &&
+          !assignmentPatternDefault(node))
+      )
+        calls.push(node);
       recordDefinedMembers(node, found, statics);
       const set = isCallExpression(node) ? prototypeSet(node) : undefined;
       if (set !== undefined)
@@ -237,13 +246,12 @@ function recordMemberAssignments(
     const { root, path } = member;
     if (isIdentifier(root)) {
       const given = named.get(root.text) ?? [];
-      given.push(...values.map((value) => ({ ...value, path, root })));
+      given.push(...values.map((value) => ({ ...value, path, root, writtenAt: node })));
       named.set(root.text, given);
       continue;
     }
     const given = statics.get(root) ?? [];
-    const site = isMethodDeclaration(root) ? { writtenAt: node } : {};
-    given.push(...values.map((value) => ({ ...value, ...site, path })));
+    given.push(...values.map((value) => ({ ...value, writtenAt: node, path })));
     statics.set(root, given);
   }
 }
@@ -483,12 +491,13 @@ export function staticMembersGiven(
 
 /** Source calls and the receiver-relative method writes available to those calls. */
 export function staticMethodWrites(file: SourceFile): {
-  readonly calls: readonly CallExpression[];
-  readonly methods: ReadonlyMap<MethodDeclaration, readonly MemberGiven[]>;
+  readonly calls: readonly StaticSite[];
+  readonly methods: ReadonlyMap<StaticBody, readonly MemberGiven[]>;
 } {
   const { calls, statics } = membersIn(file);
-  const methods = new Map<MethodDeclaration, readonly MemberGiven[]>();
-  for (const [owner, writes] of statics) if (isMethodDeclaration(owner)) methods.set(owner, writes);
+  const methods = new Map<StaticBody, readonly MemberGiven[]>();
+  for (const [owner, writes] of statics)
+    if (isMethodDeclaration(owner) || isSetAccessorDeclaration(owner)) methods.set(owner, writes);
   return { calls, methods };
 }
 

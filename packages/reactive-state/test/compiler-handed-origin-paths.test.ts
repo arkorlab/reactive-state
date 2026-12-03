@@ -43,6 +43,93 @@ const CALLEES: Callees = {
   nativeOpen: () => false,
 };
 
+describe('detached and replaced wrappers of static methods', () => {
+  const writing = 'class Box { static item = {}; static install() { this.item = original; } }';
+  const nested = `class Box { static item = {}; static install() { this.item = original; }
+    static setup() { Box.install(); } }`;
+
+  it.each([
+    {
+      what: 'runs explicit writes through a detached static method',
+      body: `${nested} const setup = Box.setup; setup(); return Box.item;`,
+    },
+    {
+      what: 'follows a chain of constant detached aliases',
+      body: `${nested} const setup = Box.setup; const run = setup; run(); return Box.item;`,
+    },
+    {
+      what: 'does not invent this for a detached static method',
+      body: `${writing} const run = Box.install; run(); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'keeps a detached local function of the same name separate',
+      body: `${nested} const setup = Box.setup; { const setup = () => {}; setup(); } return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'does not invoke the method through a definite own call wrapper',
+      body: `${writing} Box.install.call = () => {}; Box.install.call(Box); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'does not invoke the method through a definite own apply wrapper',
+      body: `${writing} Box.install['apply'] = () => {}; Box.install.apply(Box, []); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'does not invoke a method through a proved own wrapper on an alias',
+      body: `${writing} const install = Box.install; install.call = () => {}; install.call(Box); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'retains a native wrapper before the replacement',
+      body: `${writing} Box.install.call(Box); Box.install.call = () => {}; return Box.item;`,
+    },
+    {
+      what: 'retains native dispatch when replacement is conditional',
+      body: `${writing} if (flag) Box.install.call = () => {}; Box.install.call(Box); return Box.item;`,
+    },
+    {
+      what: 'retains native dispatch after deletion of the wrapper',
+      body: `${writing} Box.install.call = () => {}; delete Box.install.call; Box.install.call(Box); return Box.item;`,
+    },
+    {
+      what: 'retains native dispatch after a captured alias deletes the wrapper',
+      body: `${writing} const install = Box.install; Box.install.call = () => {};
+        delete install.call; Box.install.call(Box); return Box.item;`,
+    },
+    {
+      what: 'retains native dispatch after a class binding changes',
+      body: `class Box { static install() {} } Box.install.call = () => {};
+        class Other { static item = {}; static install() { this.item = original; } }
+        Box = Other; Box.install.call(Box); return Other.item;`,
+    },
+    {
+      what: 'keeps Reflect.apply independent of the method own wrapper',
+      body: `${writing} Box.install.apply = () => {}; Reflect.apply(Box.install, Box, []); return Box.item;`,
+    },
+    {
+      what: 'keeps a wrapper replacement on an unrelated method separate',
+      body: `${writing} class Other { static install() {} } Other.install.call = () => {};
+        Box.install.call(Box); return Box.item;`,
+    },
+  ])('$what', ({ body, expected = true }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'static-detached-and-wrapper-writes.ts',
+      `export function outer(original) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('writes through an invoked static method receiver', () => {
   const box = 'class Box { static item = {}; static initialize() { this.item = original; } }';
   const supplied =
@@ -327,6 +414,180 @@ describe('writes reached through nested static methods', () => {
       api,
       'nested-static-method-writes.ts',
       `export function outer(original) { ${source} ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('writes through an invoked static setter', () => {
+  const captured =
+    'class Box { static payload = {}; static set item(value) { this.payload = original; } }';
+  const passed =
+    'class Box { static payload = {}; static set item(value) { this.payload = value; } }';
+
+  it.each([
+    {
+      what: 'retains a captured write from a direct assignment',
+      body: `${captured} Box.item = {}; return Box.payload;`,
+    },
+    {
+      what: 'retains the input handed to the setter',
+      body: `${passed} Box.item = original; return Box.payload;`,
+    },
+    {
+      what: 'retains a static setter paired with a getter',
+      body: `class Box { static payload = {}; static set item(value) { this.payload = value; }
+        static get item() { return this.payload; } } Box.item = original; return Box.payload;`,
+    },
+    {
+      what: 'keeps a fresh setter input separate',
+      body: `${passed} Box.item = {}; return Box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'attributes the write to the actual subclass',
+      body: `${captured} class Child extends Box {} Child.item = {}; return Child.payload;`,
+    },
+    {
+      what: 'keeps the declaring class separate from the subclass write',
+      body: `${captured} class Child extends Box {} Child.item = {}; return Box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'uses the overriding static setter on the subclass',
+      body: `${captured} class Child extends Box { static set item(value) {} } Child.item = {}; return Child.payload;`,
+      expected: false,
+    },
+    {
+      what: 'keeps a declared data field ahead of an inherited setter',
+      body: `${captured} class Child extends Box { static item = {}; } Child.item = {}; return Child.payload;`,
+      expected: false,
+    },
+    {
+      what: 'keeps a declared getter ahead of an inherited setter',
+      body: `${captured} class Child extends Box { static get item() { return {}; } } Child.item = {}; return Child.payload;`,
+      expected: false,
+    },
+    {
+      what: 'keeps an uncalled static setter deferred',
+      body: `${captured} return Box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'keeps a snapshot before assignment separate',
+      body: `${captured} const snapshot = Box.payload; Box.item = {}; return snapshot;`,
+      expected: false,
+    },
+    {
+      what: 'follows a setter called from a reached method',
+      body: `class Box { static payload = {}; static set item(v) { this.payload = v; }
+        static run(v) { this.item = v; } } Box.run(original); return Box.payload;`,
+    },
+    {
+      what: 'runs a setter even when the argument forwarded to it was omitted',
+      body: `class Box { static payload = {}; static set item(v) { this.payload = original; }
+        static run(v) { this.item = v; } } Box.run(); return Box.payload;`,
+    },
+    {
+      what: 'keeps an omitted forwarded setter input separate',
+      body: `class Box { static payload = {}; static set item(v) { this.payload = v; }
+        static run(v) { this.item = v; } } Box.run(); return Box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'runs a nested call from a setter',
+      body: `class Box { static payload = {}; static install(v) { this.payload = v; }
+        static set item(v) { this.install(v); } } Box.item = original; return Box.payload;`,
+    },
+    {
+      what: 'uses the receiver passed to Reflect.set',
+      body: `${passed} class Other { static payload = {}; }
+        Reflect.set(Box, 'item', original, Other); return Other.payload;`,
+    },
+    {
+      what: 'follows a setter entered by Object.assign',
+      body: `${passed} Object.assign(Box, { item: original }); return Box.payload;`,
+    },
+    {
+      what: 'keeps an own-property definition out of setter dispatch',
+      body: `${captured} Object.defineProperty(Box, 'item', { value: original }); return Box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'keeps the ignored input out of a setter-only read',
+      body: `${captured} Box.item = original; return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'keeps a data write made after deleting a static accessor',
+      body: `${captured} delete Box.item; Box.item = original; return Box.item;`,
+    },
+    {
+      what: 'keeps a data write after replacing an accessor',
+      body: `${captured} Object.defineProperty(Box, 'item', { value: {}, writable: true }); Box.item = original; return Box.item;`,
+    },
+    {
+      what: 'still follows ordinary static data storage',
+      body: 'class Box { static payload = {}; } Box.payload = original; return Box.payload;',
+    },
+  ])('$what', ({ body, expected = true }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'static-setter-writes.ts',
+      `export function outer(original) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('invocation inputs for nested static writes', () => {
+  const argumentDefault = `class Box { static item = {};
+    static install() { this.item = original; }
+    static setup(input = Box.install()) {} }`;
+  const memberDefault = `class Box { static item = {};
+    static install() { this.item = original; }
+    static setup({ input = this.install() }) {} }`;
+  const forwarded = `class Box { static item = {};
+    static setup(input) { this.install(input); }
+    static install(input) { this.item = input; } }`;
+  const forwardedDefault = `class Box { static item = {};
+    static setup(input, selected = input) { const alias = selected; this.install(alias); }
+    static install(input) { this.commit(input); }
+    static commit(input) { this.item = input; } }`;
+
+  it.each([
+    ['an omitted parameter default', argumentDefault, 'Box.setup()', true],
+    ['a supplied argument bypassing the default', argumentDefault, 'Box.setup({})', false],
+    ['a normalized omitted apply argument', argumentDefault, 'Box.setup.apply(Box, [])', true],
+    ['a normalized supplied call argument', argumentDefault, 'Box.setup.call(Box, {})', false],
+    ['an omitted object binding property', memberDefault, 'Box.setup({})', true],
+    ['a supplied object binding property', memberDefault, 'Box.setup({ input: {} })', false],
+    ['a forwarded input', forwarded, 'Box.setup(original)', true],
+    ['a fresh forwarded input', forwarded, 'Box.setup({})', false],
+    [
+      'a captured actual through a forwarded default',
+      forwardedDefault,
+      'Box.setup(original)',
+      true,
+    ],
+    ['a fresh actual through a forwarded default', forwardedDefault, 'Box.setup({})', false],
+  ])('traces %s', (_what, declaration, invoke, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'nested-static-inputs.ts',
+      `export function outer(original) { ${declaration} ${invoke}; return Box.item; }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));
@@ -3169,6 +3430,122 @@ describe('origin writes from methods called on an existing instance', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
+  });
+});
+
+describe('writes through instance methods selected by a runtime key', () => {
+  const setup = 'class Box { item = {}; initialize() { this.item = original; } }';
+  const withArgument = 'class Box { item = {}; initialize(value) { this.item = value; } }';
+
+  it.each([
+    {
+      what: 'a source method selected by an unread key',
+      source: `${setup} const box = new Box(); box[action](); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a finite key choice that can select the writing method',
+      source: `${setup} const box = new Box(); box[flag ? 'initialize' : 'other'](); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a finite key choice that selects only other methods',
+      source: `${setup} const box = new Box(); box[flag ? 'audit' : 'other'](); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a supplied argument used by the selected method',
+      source: `${withArgument} const box = new Box(); box[action](original); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'an unused argument beside the selected method input',
+      source: `${withArgument} const box = new Box(); box[action]({}, original); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a default argument used by the selected method',
+      source: `class Box { item = {}; initialize(value = original) { this.item = value; } }
+        const box = new Box(); box[action](); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a public own arrow field on the receiver',
+      source: `class Box { item = {}; initialize = () => { this.item = original; }; }
+        const box = new Box(); box[action](); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a public inherited method on the receiver',
+      source: `${setup} class Child extends Box {} const child = new Child(); child[action](); return child.item;`,
+      expected: true,
+    },
+    {
+      what: 'an override that shadows the writing base method',
+      source: `${setup} class Child extends Box { initialize = () => {}; }
+        const child = new Child(); child[action](); return child.item;`,
+      expected: false,
+    },
+    {
+      what: 'a lexical private method unavailable to a property key',
+      source: `class Box { item = {}; #initialize() { this.item = original; } }
+        const box = new Box(); box[action](); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a lexical private callable installed during construction',
+      source: `class Box {
+          item = {}; #initialize;
+          constructor() { this.#initialize = () => { this.item = original; }; }
+        } const box = new Box(); box[action](); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a public string key starting with the private syntax prefix',
+      source: `class Box { item = {}; ['#initialize']() { this.item = original; } }
+        const box = new Box(); box[action](); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a runtime selection on another allocation',
+      source: `${setup} const box = new Box(); const other = new Box(); other[action](); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a read of an unrelated field',
+      source: `${setup} const box = new Box(); box[action](); return box.audit;`,
+      expected: false,
+    },
+    {
+      what: 'an observation before the selected invocation',
+      source: `${setup} const box = new Box(); const value = box.item; box[action](); return value;`,
+      expected: false,
+    },
+    {
+      what: 'a borrowed selection with the supplied receiver and argument',
+      source: `${withArgument} const source = new Box(); const other = new Box();
+        Reflect.apply(source[action], other, [original]); return other.item;`,
+      expected: true,
+    },
+    {
+      what: 'a borrowed selection that leaves its lookup allocation unchanged',
+      source: `${withArgument} const source = new Box(); const other = new Box();
+        Reflect.apply(source[action], other, [original]); return source.item;`,
+      expected: false,
+    },
+  ])('traces $what', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'runtime-instance-method.ts',
+      `export function outer(original, action, flag) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
   });
 });
 

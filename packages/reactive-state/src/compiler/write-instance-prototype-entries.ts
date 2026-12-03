@@ -154,27 +154,25 @@ interface SetterIndex {
 }
 
 const SETTERS = new WeakMap<ClassLikeDeclaration, SetterIndex>();
+const STATIC_SETTERS = new WeakMap<ClassLikeDeclaration, SetterIndex>();
 const DATA_METHOD: Bodies = [];
 const AUTO_ACCESSOR: Bodies = [];
 /** This accessor blocks a raw write without invoking a source setter. */
 export const GETTER_ONLY: Bodies = [];
 type SetterEntry = PrototypeMember | PropertyDeclaration;
 
-function runtimeSetterEntry(member: ClassElement): member is SetterEntry {
+function runtimeSetterEntry(member: ClassElement, statics: boolean): member is SetterEntry {
   if (!isPrototypeMember(member) && !isPropertyDeclaration(member)) return false;
   const modifiers = member.modifiers;
   if (
-    modifiers?.some(({ kind }) => {
-      return (
-        kind === SyntaxKind.StaticKeyword ||
-        kind === SyntaxKind.DeclareKeyword ||
-        kind === SyntaxKind.AbstractKeyword
-      );
-    }) === true
+    (modifiers?.some(({ kind }) => kind === SyntaxKind.StaticKeyword) === true) !== statics ||
+    modifiers?.some(
+      ({ kind }) => kind === SyntaxKind.DeclareKeyword || kind === SyntaxKind.AbstractKeyword,
+    ) === true
   )
     return false;
   return isPropertyDeclaration(member)
-    ? modifiers?.some(({ kind }) => kind === SyntaxKind.AccessorKeyword) === true
+    ? statics || modifiers?.some(({ kind }) => kind === SyntaxKind.AccessorKeyword) === true
     : member.body !== undefined;
 }
 
@@ -199,8 +197,9 @@ function rememberSetter(member: SetterEntry, index: SetterIndex): void {
 }
 
 /** A getter pairs with a preceding setter. Data methods and auto-accessors replace it. */
-function indexSetters(declared: ClassLikeDeclaration): SetterIndex {
-  const cached = SETTERS.get(declared);
+function indexSetters(declared: ClassLikeDeclaration, statics = false): SetterIndex {
+  const cache = statics ? STATIC_SETTERS : SETTERS;
+  const cached = cache.get(declared);
   if (cached !== undefined) return cached;
   const result: SetterIndex = {
     named: new Map(),
@@ -208,9 +207,15 @@ function indexSetters(declared: ClassLikeDeclaration): SetterIndex {
     computed: [],
     choices: new Map(),
   };
-  for (const member of declared.members)
-    if (runtimeSetterEntry(member)) rememberSetter(member, result);
-  SETTERS.set(declared, result);
+  const fields: PropertyDeclaration[] = [];
+  for (const member of declared.members) {
+    if (!runtimeSetterEntry(member, statics)) continue;
+    if (statics && isPropertyDeclaration(member)) fields.push(member);
+    else rememberSetter(member, result);
+  }
+  // Static fields install after the class has installed its methods and accessors.
+  for (const field of fields) rememberSetter(field, result);
+  cache.set(declared, result);
   return result;
 }
 
@@ -218,7 +223,11 @@ export function prototypeSetterChoices(
   declared: ClassLikeDeclaration,
   key: Selector,
 ): readonly (Bodies | undefined)[] {
-  const { named, positions, computed, choices } = indexSetters(declared);
+  return setterChoices(indexSetters(declared), key);
+}
+
+function setterChoices(index: SetterIndex, key: Selector): readonly (Bodies | undefined)[] {
+  const { named, positions, computed, choices } = index;
   const cached = choices.get(key);
   if (cached !== undefined) return cached;
   const exact = key === undefined ? undefined : named.get(key);
@@ -270,10 +279,22 @@ export function reflectedPrototypeSetters(
   return inheritedSetters({ classes, other: unresolved || classes.length !== values.length }, key);
 }
 
+const STATIC_LOOKUPS = new WeakMap<ClassLikeDeclaration, Map<Selector, SetterLookup>>();
+
+/** Select the setter on the class used for lookup, which can differ from the receiver. */
+export function staticSetters(declared: ClassLikeDeclaration, key: Selector): SetterLookup {
+  const cache = STATIC_LOOKUPS.get(declared) ?? new Map<Selector, SetterLookup>();
+  const result =
+    cache.get(key) ?? inheritedSetters({ classes: [declared], other: false }, key, new Set(), true);
+  STATIC_LOOKUPS.set(declared, cache.set(key, result));
+  return result;
+}
+
 function inheritedSetters(
   start: HelperBases,
   key: Selector,
   seen = new Set<ClassLikeDeclaration>(),
+  statics = false,
 ): SetterLookup {
   const pending = [...start.classes];
   const bodies = new Set<Node>();
@@ -282,7 +303,8 @@ function inheritedSetters(
   for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
     if (seen.has(declared)) continue;
     seen.add(declared);
-    for (const choice of prototypeSetterChoices(declared, key)) {
+    const choices = setterChoices(indexSetters(declared, statics), key);
+    for (const choice of choices) {
       if (choice === undefined) {
         const bases = helperBases(declared);
         other ||= bases.other || bases.classes.length === 0;

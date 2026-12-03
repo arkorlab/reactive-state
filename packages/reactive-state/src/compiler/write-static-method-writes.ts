@@ -3,14 +3,17 @@ import {
   type ClassLikeDeclaration,
   type Expression,
   isArrowFunction,
+  isCallExpression,
   isClassDeclaration,
   isClassExpression,
   isElementAccessExpression,
   isFunctionDeclaration,
   isFunctionExpression,
+  isIdentifier,
   isMethodDeclaration,
   isPrivateIdentifier,
   isPropertyAccessExpression,
+  isSetAccessorDeclaration,
   isSourceFile,
   type MethodDeclaration,
   type Node,
@@ -34,12 +37,17 @@ import { borrowedMethodReader } from './write-borrowed-methods.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { staticOrPrototypeMethods } from './write-deletion-calls.ts';
 import { isStatic } from './write-handed-classes.ts';
-import { helperAt } from './write-instance-helper-inputs.ts';
-import { type MemberGiven, staticMethodWrites } from './write-members.ts';
+import { helperAt, type InstanceHelper } from './write-instance-helper-inputs.ts';
+import { type MemberGiven, type StaticSite, staticMethodWrites } from './write-members.ts';
 import { observedCallSites } from './write-observed-call-sites.ts';
 import { type DeletionOrder, statementSequencePoint } from './write-property-deletions.ts';
-import { staticWriteInputs } from './write-static-inputs.ts';
-import { staticOwner, staticThisMethod } from './write-statics.ts';
+import { staticDefaultAt, staticWriteInputs } from './write-static-inputs.ts';
+import {
+  type StaticReceiver,
+  type StaticReceivers,
+  staticSetterWork,
+} from './write-static-setters.ts';
+import { type StaticBody, staticOwner, staticThisBody } from './write-statics.ts';
 
 type Key = string | undefined;
 
@@ -49,21 +57,21 @@ export interface CalledStaticWrite {
 }
 
 type ClassWrites = Map<Key, CalledStaticWrite[]>;
+interface NestedSite {
+  readonly site: StaticSite;
+  /** Empty for a call reachable from the body irrespective of omitted arguments. */
+  readonly defaults: readonly Expression[];
+}
+
 type FileWrites = ReadonlyMap<ClassLikeDeclaration, ClassWrites>;
 interface MethodIndex {
   readonly names: ReadonlySet<string>;
-  readonly active: ReadonlyMap<MethodDeclaration, readonly MemberGiven[]>;
-  readonly nested: ReadonlyMap<MethodDeclaration, readonly CallExpression[]>;
-  readonly relative: WeakMap<ClassLikeDeclaration, WeakMap<MethodDeclaration, StaticCallResolver>>;
+  readonly setterNames: ReadonlySet<string | undefined>;
+  readonly active: ReadonlyMap<StaticBody, readonly MemberGiven[]>;
+  readonly nested: ReadonlyMap<StaticBody, readonly NestedSite[]>;
+  readonly relative: WeakMap<ClassLikeDeclaration, WeakMap<StaticBody, StaticCallResolver>>;
   readonly unresolved: WeakMap<ClassLikeDeclaration, readonly MethodDeclaration[]>;
 }
-
-interface StaticReceiver {
-  readonly owner: ClassLikeDeclaration;
-  readonly lookup: ClassLikeDeclaration;
-}
-
-type StaticReceivers = (value: Expression | undefined) => readonly StaticReceiver[];
 
 interface StaticInvocation {
   readonly owner: ClassLikeDeclaration | undefined;
@@ -91,30 +99,23 @@ function collectWrites(file: SourceFile): FileWrites {
   const { calls, methods } = staticMethodWrites(file);
   const found = new Map<ClassLikeDeclaration, ClassWrites>();
   if (methods.size === 0) return found;
-  const active = new Map<MethodDeclaration, readonly MemberGiven[]>();
-  const prefixes = new Map<MethodDeclaration, ReadonlySet<Node>>();
-  const names = new Set<string>();
+  const active = new Map<StaticBody, readonly MemberGiven[]>();
+  const prefixes = new Map<StaticBody, ReadonlySet<Node>>();
   for (const [method, writes] of methods) {
-    const name = keyOf(method.name);
     const prefix = methodPrefix(method, prefixes);
-    if (name === undefined || prefix === undefined) continue;
-    const reached = writes.filter(({ value, writtenAt, definedAt }) =>
-      inPrefix(writtenAt ?? definedAt ?? value, prefix),
-    );
+    if (prefix === undefined) continue;
+    const reached = writes.filter(({ value, writtenAt, definedAt }) => {
+      const site = writtenAt ?? definedAt ?? value;
+      return inPrefix(site, prefix) || staticDefaultAt(site, method) !== undefined;
+    });
     if (reached.length === 0) continue;
-    names.add(name);
     active.set(method, reached);
   }
   if (active.size === 0) return found;
   const { top, nested } = callLocations(calls, prefixes);
-  for (const method of nested.keys()) {
-    const name = keyOf(method.name);
-    if (name === undefined) continue;
-    names.add(name);
-    if (!active.has(method)) active.set(method, []);
-  }
+  for (const method of nested.keys()) if (!active.has(method)) active.set(method, []);
   const indexed: MethodIndex = {
-    names,
+    ...activeNames(active),
     active,
     nested,
     relative: new WeakMap(),
@@ -125,16 +126,29 @@ function collectWrites(file: SourceFile): FileWrites {
   return found;
 }
 
+function activeNames(
+  active: ReadonlyMap<StaticBody, readonly MemberGiven[]>,
+): Pick<MethodIndex, 'names' | 'setterNames'> {
+  const names = new Set<string>();
+  const setterNames = new Set<string | undefined>();
+  for (const method of active.keys()) {
+    const name = keyOf(method.name);
+    if (isSetAccessorDeclaration(method)) setterNames.add(name);
+    else if (name !== undefined) names.add(name);
+  }
+  return { names, setterNames };
+}
+
 /** A method's synchronous call sites must be reached from an invocation of that method. */
 function callLocations(
-  calls: readonly CallExpression[],
-  prefixes: Map<MethodDeclaration, ReadonlySet<Node>>,
+  calls: readonly StaticSite[],
+  prefixes: Map<StaticBody, ReadonlySet<Node>>,
 ): {
-  top: readonly CallExpression[];
-  nested: ReadonlyMap<MethodDeclaration, readonly CallExpression[]>;
+  top: readonly StaticSite[];
+  nested: ReadonlyMap<StaticBody, readonly NestedSite[]>;
 } {
-  const top: CallExpression[] = [];
-  const nested = new Map<MethodDeclaration, CallExpression[]>();
+  const top: StaticSite[] = [];
+  const nested = new Map<StaticBody, NestedSite[]>();
   for (const call of calls) {
     const method = enclosingStaticMethod(call);
     if (method === undefined) {
@@ -143,29 +157,39 @@ function callLocations(
     }
     const prefix = methodPrefix(method, prefixes);
     if (prefix === undefined || method.body === undefined || !framedPossibleBranch(call)) continue;
-    const reached = observedCallSites(call, method.body).some(
-      (site) => executionOwner(site) === method && inPrefix(site, prefix),
+    const projections = observedCallSites(call, method.body).filter(
+      (site) => executionOwner(site) === method,
     );
-    if (!reached) continue;
+    const fromBody = projections.some((site) => inPrefix(site, prefix));
+    const defaults = fromBody
+      ? []
+      : projections.flatMap((site) => staticDefaultAt(site, method) ?? []);
+    if (!fromBody && defaults.length === 0) continue;
     const found = nested.get(method) ?? [];
-    found.push(call);
+    found.push({ site: call, defaults });
     nested.set(method, found);
   }
   return { top, nested };
 }
 
-function enclosingStaticMethod(call: CallExpression): MethodDeclaration | undefined {
+function enclosingStaticMethod(call: StaticSite): StaticBody | undefined {
   let scope = executionOwner(call);
   while (isArrowFunction(scope) || isFunctionDeclaration(scope) || isFunctionExpression(scope))
     scope = executionOwner(scope);
-  return isMethodDeclaration(scope) && isStatic(scope) ? scope : undefined;
+  return (isMethodDeclaration(scope) || isSetAccessorDeclaration(scope)) && isStatic(scope)
+    ? scope
+    : undefined;
 }
 
 function methodPrefix(
-  method: MethodDeclaration,
-  known: Map<MethodDeclaration, ReadonlySet<Node>>,
+  method: StaticBody,
+  known: Map<StaticBody, ReadonlySet<Node>>,
 ): ReadonlySet<Node> | undefined {
-  if (method.body === undefined || method.asteriskToken !== undefined) return undefined;
+  if (
+    method.body === undefined ||
+    (isMethodDeclaration(method) && method.asteriskToken !== undefined)
+  )
+    return undefined;
   const prefix = known.get(method) ?? new Set(immediateBody(method.body, 'possible'));
   known.set(method, prefix);
   return prefix;
@@ -177,56 +201,70 @@ function inPrefix(node: Node, prefix: ReadonlySet<Node>): boolean {
 }
 
 function indexCall(
-  call: CallExpression,
+  call: StaticSite,
   indexed: MethodIndex,
   resolver: StaticCallResolver,
   found: Map<ClassLikeDeclaration, ClassWrites>,
 ): void {
-  const pending = staticInvocations(call, indexed, resolver).flatMap((invocation) =>
-    workAt(call, invocation),
-  );
-  const expanded = new Map<ClassLikeDeclaration | undefined, Set<MethodDeclaration>>();
+  const pending = workAt(call, indexed, resolver);
+  const expanded = new Map<ClassLikeDeclaration | undefined, Set<StaticBody>>();
   for (let work = pending.pop(); work !== undefined; work = pending.pop()) {
     const { owner, method } = work;
     appendInvocationWrites(call, work, indexed, found);
-    const seen = expanded.get(owner) ?? new Set<MethodDeclaration>();
+    const seen = expanded.get(owner) ?? new Set<StaticBody>();
     if (seen.has(method)) continue;
     expanded.set(owner, seen.add(method));
     const nested = indexed.nested.get(method);
     if (nested === undefined) continue;
     const relative = owner === undefined ? resolver : relativeResolver(indexed, owner, method);
-    for (const site of nested)
-      for (const invocation of staticInvocations(site, indexed, relative))
-        pending.push(...workAt(site, invocation));
+    const { frame } = work;
+    for (const { site, defaults } of nested) {
+      if (defaults.length === 0 || defaults.some((value) => frame.defaults.includes(value)))
+        pending.push(...workAt(site, indexed, relative, frame));
+    }
   }
 }
 
 interface StaticWork {
-  readonly call: CallExpression;
   readonly owner: ClassLikeDeclaration | undefined;
-  readonly method: MethodDeclaration;
-  readonly inputs: ConstructorInputs;
+  readonly method: StaticBody;
+  readonly frame: InstanceHelper;
 }
 
-function workAt(call: CallExpression, invocation: StaticInvocation): readonly StaticWork[] {
-  const { owner, inputs } = invocation;
-  return invocation.methods.flatMap((method) =>
-    isMethodDeclaration(method) ? [{ call, owner, method, inputs }] : [],
-  );
+function workAt(
+  site: StaticSite,
+  indexed: MethodIndex,
+  resolver: StaticCallResolver,
+  caller?: InstanceHelper,
+): StaticWork[] {
+  if (!framedPossibleBranch(site)) return [];
+  const work: StaticWork[] = [
+    ...staticSetterWork(site, resolver.receivers, indexed.setterNames, caller),
+  ];
+  if (!isCallExpression(site)) return work;
+  const invocations = staticInvocations(site, indexed, resolver);
+  for (const { owner, methods, inputs } of invocations) {
+    for (const method of methods) {
+      if (!isMethodDeclaration(method)) continue;
+      const invocation = { inputs, foreignThis: false };
+      const frames = helperAt(method, site, new Set(), { caller, invocation });
+      for (const frame of frames) work.push({ owner, method, frame });
+    }
+  }
+  return work;
 }
 
 function relativeResolver(
   indexed: MethodIndex,
   owner: ClassLikeDeclaration,
-  method: MethodDeclaration,
+  method: StaticBody,
 ): StaticCallResolver {
-  const cached =
-    indexed.relative.get(owner) ?? new WeakMap<MethodDeclaration, StaticCallResolver>();
+  const cached = indexed.relative.get(owner) ?? new WeakMap<StaticBody, StaticCallResolver>();
   const resolver =
     cached.get(method) ??
     staticCallResolver(indexed, (value) => {
       const receiver = value === undefined ? undefined : unwrapped(value);
-      return receiver?.kind === SyntaxKind.ThisKeyword && staticThisMethod(receiver) === method
+      return receiver?.kind === SyntaxKind.ThisKeyword && staticThisBody(receiver) === method
         ? [{ owner, lookup: owner }]
         : staticReceivers(value);
     });
@@ -246,12 +284,16 @@ function staticInvocations(
   indexed: MethodIndex,
   { receivers, borrowed }: StaticCallResolver,
 ): readonly StaticInvocation[] {
-  if (!framedPossibleBranch(call)) return [];
   const target = unwrapped(call.expression);
-  const direct = selectedStaticMethods(target, indexed, receivers);
+  const detached = isIdentifier(target);
+  const source = detached ? constantOrigin(target) : target;
+  const direct = selectedStaticMethods(source, indexed, receivers);
   if (direct.length > 0) {
     const inputs = writtenInputs(call);
-    return direct.map((selected) => ({ ...selected, inputs }));
+    return direct.map((selected) => {
+      const owner = detached ? undefined : selected.owner;
+      return { ...selected, owner, inputs };
+    });
   }
   const wrapped = borrowed(call, target);
   if (wrapped === undefined) return escapedStaticInvocation(call, target, indexed, receivers);
@@ -325,13 +367,17 @@ function staticReceivers(target: Expression | undefined): readonly StaticReceive
 }
 
 function appendInvocationWrites(
-  root: CallExpression,
-  { owner, method, call, inputs }: StaticWork,
+  root: StaticSite,
+  { owner, method, frame }: StaticWork,
   { active }: MethodIndex,
   found: Map<ClassLikeDeclaration, ClassWrites>,
 ): void {
   if (owner === undefined) return;
-  const writes = instantiatedWrites(method, { call, inputs }, active);
+  const writes = (active.get(method) ?? []).flatMap((write) => {
+    const condition = staticDefaultAt(write.writtenAt ?? write.definedAt ?? write.value, method);
+    if (condition !== undefined && !frame.defaults.includes(condition)) return [];
+    return staticWriteInputs(write, frame, frame.site);
+  });
   if (writes.length === 0) return;
   const sites = observedCallSites(root, owner).map((node) => {
     const order = statementSequencePoint(node) ?? null;
@@ -366,19 +412,4 @@ function unresolvedCallees(
   const found = [...methods];
   unresolved.set(owner, found);
   return found;
-}
-
-/** A direct method formal takes the input from this invocation, with the shared default proof. */
-function instantiatedWrites(
-  fn: Node,
-  { call, inputs }: { readonly call: CallExpression; readonly inputs: ConstructorInputs },
-  active: ReadonlyMap<MethodDeclaration, readonly MemberGiven[]>,
-): readonly MemberGiven[] {
-  if (!isMethodDeclaration(fn)) return [];
-  const writes = active.get(fn) ?? [];
-  if (writes.length === 0) return writes;
-  if (fn.parameters.length === 0) return writes.flatMap((write) => staticWriteInputs(write));
-  const invocation = { inputs, foreignThis: false };
-  const [frame] = helperAt(fn, call, new Set(), { caller: undefined, invocation });
-  return writes.flatMap((write) => staticWriteInputs(write, frame, call));
 }

@@ -10,6 +10,8 @@ import {
   isClassExpression,
   isDeleteExpression,
   isForOfStatement,
+  isPrivateIdentifier,
+  isPropertyAccessExpression,
   isVariableDeclaration,
   type NewExpression,
   type Node,
@@ -19,8 +21,8 @@ import {
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { candidatesOf } from './class-candidates.ts';
-import { frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
+import { framedMemberNames } from './framed-keys.ts';
 import { framedWrittenTargets } from './framed-written-targets.ts';
 import { instanceMethods } from './held-class-methods.ts';
 import {
@@ -93,6 +95,7 @@ const OPERATIONS = new WeakMap<SourceFile, ReceiverOperations>();
 const EFFECTS = new WeakMap<ObservedAllocation, readonly ObservedField[]>();
 const METHODS = new WeakMap<NewExpression, ReadonlyMap<string, readonly Node[]>>();
 const NO_METHODS: ReadonlyMap<string, readonly Node[]> = new Map();
+const UNKNOWN_METHODS = new WeakMap<ReadonlyMap<string, readonly Node[]>, readonly Node[]>();
 const borrowedInvocation = borrowedMethodReader(sourceMethods);
 
 /** Source-method writes on this allocation which may precede the selected observation. */
@@ -194,18 +197,34 @@ function recordCall(call: CallExpression, calls: Map<ObservedAllocation, Receive
 }
 
 function sourceMethods(target: Expression | undefined): readonly SelectedMethod[] {
-  if (!isInstanceRead(target)) return [];
-  const key = frameMemberName(target);
-  if (key === undefined) return [];
+  if (
+    !isInstanceRead(target) ||
+    (isPropertyAccessExpression(target) && isPrivateIdentifier(target.name))
+  )
+    return [];
+  const keys = framedMemberNames(target);
   const selected: SelectedMethod[] = [];
   for (const allocation of observedAllocations(target.expression)) {
-    const table = METHODS.get(allocation.site) ?? instanceMethods(allocation.site) ?? NO_METHODS;
+    const table =
+      METHODS.get(allocation.site) ?? instanceMethods(allocation.site, 'public') ?? NO_METHODS;
     METHODS.set(allocation.site, table);
-    const methods = table.get(key);
-    if (methods !== undefined && methods.length > 0)
-      selected.push({ allocation, member: target, methods });
+    const methods = selectedPublicMethods(table, keys);
+    if (methods.length > 0) selected.push({ allocation, member: target, methods });
   }
   return selected;
+}
+
+/** An unread property key can reach any surviving public callable of this allocation. */
+function selectedPublicMethods(
+  table: ReadonlyMap<string, readonly Node[]>,
+  keys: readonly string[] | undefined,
+): readonly Node[] {
+  if (keys !== undefined) return keys.flatMap((key) => table.get(key) ?? []);
+  const known = UNKNOWN_METHODS.get(table);
+  if (known !== undefined) return known;
+  const methods = [...table.values()].flat();
+  UNKNOWN_METHODS.set(table, methods);
+  return methods;
 }
 
 function recordReceiverCall(
