@@ -8,7 +8,6 @@ import {
   isIdentifier,
   isParameterDeclaration,
   isPropertyDeclaration,
-  isVariableDeclaration,
   type Node,
   type ParameterDeclaration,
   type PropertyDeclaration,
@@ -29,7 +28,6 @@ import {
   isConstructible,
   superCalls,
 } from './instance-fields.ts';
-import { useOf } from './uses.ts';
 import {
   applicableParameterDefaults,
   constructionInputs,
@@ -40,7 +38,8 @@ import { assignedTo, type Keys, memberName } from './write-declarations.ts';
 import { type Callees, invocationsOf } from './write-handed-formals.ts';
 import { getterOwnsThis } from './write-instance-getter-dispatch.ts';
 import { type GetterRead, prototypeGetters } from './write-instance-getter-reads.ts';
-import { type MemberGiven, membersGiven } from './write-members.ts';
+import { membersGiven } from './write-members.ts';
+import { observedMemberValues } from './write-observed-member-writes.ts';
 import { observedMethodFields } from './write-observed-method-fields.ts';
 import {
   elementSource,
@@ -49,7 +48,6 @@ import {
   type InstanceReceiver,
   type Source,
 } from './write-origin-values.ts';
-import { deletionMayPrecede, statementSequencePoint } from './write-property-deletions.ts';
 
 interface AccessorRead {
   readonly member: PropertyDeclaration;
@@ -82,10 +80,11 @@ const MAX_VISITS = 32;
 /** A lexical auto-accessor reads one allocated backing slot of this construction. */
 function instanceAccessorSources(
   member: PropertyDeclaration,
-  { site, holder }: InstanceReceiver,
+  receiver: InstanceReceiver,
   deep: boolean,
   callees: Callees,
 ): AccessorSources {
+  const { site } = receiver;
   const found: AccessorSources = { sources: [], unread: false };
   const key = memberName(member.name);
   const invocation = invocationsOf(site, callees)[0];
@@ -98,7 +97,7 @@ function instanceAccessorSources(
     const writes = mayWriteSlot(actual, alternate, member, key);
     const read = { member, key, deep, writes };
     if (!constructionSources({ made: actual, actual, inputs }, read, found)) continue;
-    if (writes) aliasSources(holder, read, found);
+    if (writes) aliasSources(receiver, read, found);
   }
   found.unread ||= roots.size === 0;
   return found;
@@ -127,12 +126,13 @@ function readsKey(path: Keys, defined: true | undefined, { key, deep }: Accessor
   return path.length <= 1 ? defined !== true : deep;
 }
 
-function aliasSources(expression: Expression, read: AccessorRead, found: AccessorSources): void {
-  const alias = unwrapped(expression);
-  if (!isIdentifier(alias)) return;
-  for (const { path, value, defined } of membersGiven(alias)) {
+function aliasSources(
+  receiver: InstanceReceiver,
+  read: AccessorRead,
+  found: AccessorSources,
+): void {
+  for (const { path, value, defined } of observedMemberValues(receiver, read.key))
     if (readsKey(path, defined, read)) found.sources.push(elementSource(value, read.deep));
-  }
 }
 
 /** The class which owns the slot must occur on the constructor chain that ran. */
@@ -283,13 +283,6 @@ export function instanceGetterOrigins(
   return { reached: 'none', sources };
 }
 
-interface ObservedWrites {
-  readonly all: readonly MemberGiven[];
-  readonly byKey: ReadonlyMap<string | undefined, readonly MemberGiven[]>;
-}
-
-const WRITES = new WeakMap<InstanceReceiver, ObservedWrites>();
-
 /** Reads of this retain the selected construction, plus writes that can reach this observation. */
 export function getterReceiverSources(
   at: Expression,
@@ -306,39 +299,10 @@ export function getterReceiverSources(
   const key = member ? frameMemberName(at) : undefined;
   const { observation } = receiver;
   sources.push(...observedMethodFields(receiver.holder, observation, deep, key));
-  const { all, byKey } = observedWrites(receiver);
-  const writes =
-    key === undefined ? all : [...(byKey.get(key) ?? []), ...(byKey.get(undefined) ?? [])];
-  for (const write of writes) {
+  for (const write of observedMemberValues(receiver, key)) {
     if (!deep && write.path.length > 1) continue;
     if (deep || write.rest !== true)
       sources.push(elementSource(write.value, deep || write.keys.length > 0));
   }
   return sources;
-}
-
-function observedWrites(receiver: InstanceReceiver): ObservedWrites {
-  const known = WRITES.get(receiver);
-  if (known !== undefined) return known;
-  const { site, observation } = receiver;
-  const at = statementSequencePoint(observation);
-  const alias = unwrapped(receiver.holder);
-  const writes = new Set(isIdentifier(alias) ? membersGiven(alias) : []);
-  const { parent } = useOf(site);
-  if (isVariableDeclaration(parent) && isIdentifier(parent.name))
-    for (const given of membersGiven(parent.name)) writes.add(given);
-  const all: MemberGiven[] = [];
-  const byKey = new Map<string | undefined, MemberGiven[]>();
-  for (const write of writes) {
-    const position = statementSequencePoint(write.definedAt ?? write.copiedAt ?? write.value);
-    if (!deletionMayPrecede(position ?? null, at, site)) continue;
-    all.push(write);
-    const key = write.path[0];
-    const entries = byKey.get(key) ?? [];
-    entries.push(write);
-    byKey.set(key, entries);
-  }
-  const found = { all, byKey };
-  WRITES.set(receiver, found);
-  return found;
 }

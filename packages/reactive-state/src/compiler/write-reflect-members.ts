@@ -31,8 +31,21 @@ const SLOTS = { receiver: 3, count: 4 } as const;
 
 interface ReflectedMember {
   readonly target: Expression;
+  readonly lookup: Expression;
   readonly key: string | undefined;
   readonly value: Expression;
+}
+
+/** The native operation and selected key of a reflected write on its own lookup receiver. */
+export interface ReflectedSetterSite {
+  readonly operation: CallExpression;
+  readonly key: string | undefined;
+}
+
+interface ReflectedFieldWrite {
+  readonly keys: readonly (string | undefined)[];
+  readonly value: Expression;
+  readonly target?: ReflectedSetterSite;
 }
 
 /** Fixed native wrapper frames keep receiver omission distinct from an explicit undefined. */
@@ -118,7 +131,23 @@ export function reflectedSetMembers(call: CallExpression): readonly ReflectedMem
     return [];
   if (framedQuietPrimitive(target)) return [];
   const key = literalKey(selected);
-  return targetBlocksData(source, key) ? [] : [{ target, key, value }];
+  return targetBlocksData(source, key) ? [] : [{ target, lookup: source, key, value }];
+}
+
+/** Reflected writes use the receiver's field path and only dispatch its setter on the same lookup object. */
+export function reflectedInstanceFieldWrites(
+  call: CallExpression,
+  receiverPath: (receiver: Expression) => readonly (string | undefined)[] | undefined,
+): readonly ReflectedFieldWrite[] {
+  return reflectedSetMembers(call).flatMap(({ target: receiver, lookup, key, value }) => {
+    const path = receiverPath(receiver);
+    if (path === undefined) return [];
+    const target =
+      path.length === 0 && receiverPath(lookup)?.length === 0
+        ? { operation: call, key }
+        : undefined;
+    return [{ keys: [...path, key], value, ...(target !== undefined && { target }) }];
+  });
 }
 
 /** Literal keys stay precise without following calls or mutable key expressions. */

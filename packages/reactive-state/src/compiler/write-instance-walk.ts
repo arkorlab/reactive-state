@@ -36,15 +36,17 @@ interface Visit {
 type VisitNode = (node: Node, helper?: InstanceHelper) => readonly InstanceHelper[] | undefined;
 
 /** Calls and writes run after their operands, including any synchronous arrow body on the way. */
-export function ownNodes(root: Node, visit: VisitNode): void {
-  const pending: Visit[] = [{ node: root, after: false }];
+export function ownNodes(root: Node, visit: VisitNode, initial?: InstanceHelper): void {
+  const pending: Visit[] = [];
+  const reuse = initial !== undefined;
+  queueRoot(root, initial, pending, reuse);
   const children: Node[] = [];
   const unusedDefaults = new Set<Node>();
   for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
     const { node } = step;
     if (unusedDefaults.has(node)) continue;
     if (step.after) {
-      completeVisit(step, visit, pending);
+      completeVisit(step, visit, pending, reuse);
       continue;
     }
     if (isForOfStatement(node)) {
@@ -75,13 +77,48 @@ function visitIteration(node: ForOfStatement, step: Visit, pending: Visit[]): vo
 }
 
 /** Run the selected receiver helpers after evaluating the operation’s operands. */
-function completeVisit({ node, helper }: Visit, visit: VisitNode, pending: Visit[]): void {
+function completeVisit(
+  { node, helper }: Visit,
+  visit: VisitNode,
+  pending: Visit[],
+  reuse: boolean,
+): void {
   const helpers = visit(node, helper)?.toReversed();
   if (helpers === undefined) return;
   for (const next of helpers) {
     const roots = [...next.defaults, ...next.roots].toReversed();
-    for (const root of roots) pending.push({ node: root, after: false, helper: next });
+    for (const root of roots) queueRoot(root, next, pending, reuse);
   }
+}
+
+/** Post-construction calls reuse their method's local operation order across receivers and arguments. */
+const ROOT_OPERATIONS = new WeakMap<Node, readonly Node[]>();
+
+function queueRoot(
+  node: Node,
+  helper: InstanceHelper | undefined,
+  pending: Visit[],
+  reuse: boolean,
+): void {
+  const scope = helper === undefined ? {} : { helper };
+  if (!reuse) {
+    pending.push({ node, after: false, ...scope });
+    return;
+  }
+  for (const operation of ownOperations(node))
+    pending.push({ node: operation, after: true, ...scope });
+}
+
+function ownOperations(root: Node): readonly Node[] {
+  const known = ROOT_OPERATIONS.get(root);
+  if (known !== undefined) return known;
+  const operations: Node[] = [];
+  ownNodes(root, (node): undefined => {
+    operations.push(node);
+  });
+  operations.reverse();
+  ROOT_OPERATIONS.set(root, operations);
+  return operations;
 }
 
 /** On the enclosing receiver, only a nested class's definition expressions execute here. */

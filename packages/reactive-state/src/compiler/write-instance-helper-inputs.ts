@@ -5,13 +5,18 @@ import {
   type FunctionDeclaration,
   type FunctionExpression,
   type Identifier,
+  isArrayLiteralExpression,
   isArrowFunction,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
   isMethodDeclaration,
   isParameterDeclaration,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
   isSetAccessorDeclaration,
+  isShorthandPropertyAssignment,
+  isSpreadElement,
   type MethodDeclaration,
   type Node,
   type ParameterDeclaration,
@@ -26,6 +31,7 @@ import { constantInitializer } from './framed-sources.ts';
 import { immediateBody } from './immediate-body.ts';
 import { metadataArguments, metadataParameters } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
+import { literalPropertyName } from './input-selections.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { assignedTo } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
@@ -40,7 +46,10 @@ type Helper =
 export interface SetterInput {
   readonly declaration: SetAccessorDeclaration;
   readonly value: Expression;
+  readonly defaults: ReadonlySet<Expression>;
   readonly outer?: SetterInput;
+  /** A regular helper invoked in the setter's execution retains its own argument positions. */
+  readonly helper?: { readonly declaration: Helper; readonly inputs: ConstructorInputs };
 }
 
 export interface InstanceHelper {
@@ -93,9 +102,20 @@ export function helperAt(
   seen: Set<Node>,
 ): readonly InstanceHelper[] {
   if (seen.has(fn) || !usableHelper(fn) || fn.body === undefined) return [];
+  const outer = caller?.setter;
+  if (outer !== undefined && activeHelper(caller, call, fn)) return [];
   seen.add(fn);
   const inputs = writtenInputs(call);
-  return [helperWork(fn, fn.body, { site: call, inputs, caller })];
+  const helper = helperWork(fn, fn.body, { site: call, inputs, caller });
+  if (outer === undefined) return [helper];
+  const setter: SetterInput = {
+    declaration: outer.declaration,
+    value: call,
+    defaults: new Set(helper.defaults),
+    outer,
+    helper: { declaration: fn, inputs },
+  };
+  return [{ ...helper, setter }];
 }
 
 export type FollowedSetters = Map<Node, Map<Expression, Set<SetterInput | undefined>>>;
@@ -106,9 +126,9 @@ interface SetterWrite {
   readonly caller: InstanceHelper | undefined;
 }
 
-function activeSetter({ caller, target }: SetterWrite, fn: Node): boolean {
+function activeHelper(caller: InstanceHelper | undefined, site: Expression, fn: Node): boolean {
   for (let frame = caller; frame !== undefined; frame = frame.caller)
-    if (frame.site === target && frame.fn === fn) return true;
+    if (frame.site === site && frame.fn === fn) return true;
   return false;
 }
 
@@ -117,7 +137,12 @@ export function setterAt(
   write: SetterWrite,
   followed: FollowedSetters,
 ): readonly InstanceHelper[] {
-  if (!isSetAccessorDeclaration(fn) || fn.body === undefined || activeSetter(write, fn)) return [];
+  if (
+    !isSetAccessorDeclaration(fn) ||
+    fn.body === undefined ||
+    activeHelper(write.caller, write.target, fn)
+  )
+    return [];
   const {
     target,
     source: { value, setter: outer },
@@ -127,10 +152,14 @@ export function setterAt(
   const scopes = values.get(value) ?? new Set<SetterInput | undefined>();
   if (scopes.has(outer)) return [];
   followed.set(fn, values.set(value, scopes.add(outer)));
-  const setter = { declaration: fn, value, ...(outer !== undefined && { outer }) };
-  return [
-    { ...helperWork(fn, fn.body, { site: target, inputs: { given: [value] }, caller }), setter },
-  ];
+  const helper = helperWork(fn, fn.body, { site: target, inputs: { given: [value] }, caller });
+  const setter = {
+    declaration: fn,
+    value,
+    defaults: new Set(helper.defaults),
+    ...(outer !== undefined && { outer }),
+  };
+  return [{ ...helper, setter }];
 }
 
 function helperWork(
@@ -142,9 +171,22 @@ function helperWork(
   const bindings = metadataArguments(fn, inputs.given, new Map());
   const defaults = metadataDefaults(fn, bindings, {
     unknownFrom: inputs.unknownFrom,
-    provesMembers: accessorLiteralArgument,
+    provesMembers: isSetAccessorDeclaration(fn) ? setterArgumentMembers : accessorLiteralArgument,
   });
   return { ...context, fn, roots: helperRoots(fn, body), defaults };
+}
+
+/** Fresh written member names are fixed even where a sibling's actual value is opaque. */
+function setterArgumentMembers(value: Expression): boolean {
+  const argument = unwrapped(value);
+  if (isArrayLiteralExpression(argument))
+    return !argument.elements.some((element) => isSpreadElement(element));
+  if (!isObjectLiteralExpression(argument)) return accessorLiteralArgument(value);
+  return argument.properties.every((property) => {
+    if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) return false;
+    const key = literalPropertyName(property.name);
+    return key !== undefined && key !== '__proto__';
+  });
 }
 
 /** The original value assigned by a helper, with a direct unchanged formal projected at the call. */

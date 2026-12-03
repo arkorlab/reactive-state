@@ -5,24 +5,21 @@ import {
   SyntaxKind,
   isArrowFunction,
   type GetAccessorDeclaration,
-  type Identifier,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
-  isIdentifier,
   isGetAccessorDeclaration,
   isSetAccessorDeclaration,
   isMethodDeclaration,
   isPropertyDeclaration,
-  isVariableDeclaration,
 } from 'typescript/ast';
 
-import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { keyOf, thisOwner } from './class-member-entries.ts';
 import { basesOf, constructorOf, instanceFields } from './instance-fields.ts';
 import { answersOf } from './kept-code.ts';
-import { membersGiven, prototypesGiven } from './write-members.ts';
+import { membersGiven } from './write-members.ts';
+import { observedMemberChanged } from './write-observed-member-writes.ts';
 import type { InstanceReceiver } from './write-origin-values.ts';
 
 const DATA_KEYS = new WeakMap<ClassLikeDeclaration, ReadonlySet<string | undefined>>();
@@ -48,9 +45,10 @@ export function getterScope(
 export function onlyInstanceGetter(
   key: string | undefined,
   getters: readonly GetAccessorDeclaration[],
-  { site, holder }: InstanceReceiver,
+  receiver: InstanceReceiver,
 ): boolean {
   if (key === undefined || getters.every((getter) => keyOf(getter.name) !== key)) return false;
+  const { site } = receiver;
   const target = isCallExpression(site) ? site.arguments[0] : site.expression;
   if (target === undefined || (isCallExpression(site) && site.arguments[2] !== undefined))
     return false;
@@ -58,23 +56,9 @@ export function onlyInstanceGetter(
   const [actual] = values;
   if (unresolved || actual === undefined || values.length !== 1) return false;
   if (!isClassDeclaration(actual) && !isClassExpression(actual)) return false;
-  const alias = unwrapped(holder);
-  if (isIdentifier(alias) && changesMember(alias, key)) return false;
-  const local = site.parent;
-  if (isVariableDeclaration(local) && isIdentifier(local.name) && changesMember(local.name, key))
-    return false;
+  if (observedMemberChanged(receiver, key)) return false;
   const keys = possibleDataKeys(actual);
   return !keys.has(undefined) && !keys.has(key);
-}
-
-function changesMember(alias: Identifier, key: string): boolean {
-  return (
-    prototypesGiven(alias).length > 0 ||
-    membersGiven(alias).some(({ path }) => {
-      const [first] = path;
-      return first === key || first === undefined;
-    })
-  );
 }
 
 /** Each construction class indexes possible own data and prototype changes once for every getter key. */

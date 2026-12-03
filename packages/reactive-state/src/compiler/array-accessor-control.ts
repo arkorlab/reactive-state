@@ -97,11 +97,7 @@ function binaryChildren(node: BinaryExpression, visit: AccessorVisit): void {
       (isArrayLiteralExpression(node.left) || isObjectLiteralExpression(node.left));
     const [first, next] = pattern ? [node.right, node.left] : [node.left, node.right];
     visit(first, true);
-    const mayThrow =
-      !pattern && kind === SyntaxKind.EqualsToken
-        ? referenceMayThrow(first)
-        : accessorTargetMayThrow(first);
-    visit(next, true, mayThrow);
+    visit(next, true, binaryOperandMayThrow(first, kind, pattern));
     return;
   }
   let take: boolean | undefined;
@@ -112,6 +108,18 @@ function binaryChildren(node: BinaryExpression, visit: AccessorVisit): void {
   }
   visit(node.left, true);
   if (take !== false) visit(node.right, take === true);
+}
+
+function binaryOperandMayThrow(first: Expression, kind: SyntaxKind, pattern: boolean): boolean {
+  if (kind === SyntaxKind.CommaToken) {
+    const value = unwrapped(first);
+    return isIdentifier(value) && frameDeclarationOf(value) !== undefined
+      ? targetInDeadZone(value)
+      : accessorExpressionMayThrow(value);
+  }
+  return !pattern && kind === SyntaxKind.EqualsToken
+    ? referenceMayThrow(first)
+    : accessorTargetMayThrow(first);
 }
 
 /** Forming a simple assignment reference evaluates its receiver and key before the right operand. */

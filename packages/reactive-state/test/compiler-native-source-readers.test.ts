@@ -110,6 +110,20 @@ describe('native pipe destinations across repeated bindings', () => {
       expected: ['entries', 'sink'],
     },
     {
+      what: 'a written destination after an unread spread before another bind',
+      source: `const pipe = ReadableStream.prototype.pipeTo.bind(stream, ...entries, sink);
+        const again = pipe.bind(ignoredReceiver, ignoredValue);
+        again();`,
+      expected: ['entries', 'sink'],
+    },
+    {
+      what: 'a written destination after an unread spread before an opaque apply',
+      source: `const pipe = ReadableStream.prototype.pipeTo.bind(stream, ...entries, sink);
+        const again = pipe.bind(ignoredReceiver);
+        again.apply(ignoredReceiver, ignoredList);`,
+      expected: ['entries', 'sink'],
+    },
+    {
       what: 'a source-written method with the same name',
       source: `const local = { pipeTo(value) {} };
         const pipe = local.pipeTo.bind(stream, sink);
@@ -124,6 +138,21 @@ describe('native pipe destinations across repeated bindings', () => {
     expect(
       nativePipeWrites(lastValue(parsed.sourceFile)).map((value) => value.getText()),
     ).toStrictEqual(expected);
+  });
+
+  it('skips later arguments when a nested spread literal supplies a destination', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'rebound-pipe-literal.ts',
+      `const pipe = ReadableStream.prototype.pipeTo.bind(...[stream, ...entries, sink]);
+        const again = pipe.bind(ignoredReceiver, ignoredValue);
+        again();`,
+    );
+    const writes = nativePipeWrites(lastValue(parsed.sourceFile)).map((value) => value.getText());
+
+    expect(writes).toContain('sink');
+    expect(writes).not.toContain('ignoredValue');
   });
 });
 

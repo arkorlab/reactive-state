@@ -3,6 +3,9 @@ import {
   type ClassLikeDeclaration,
   type GetAccessorDeclaration,
   isGetAccessorDeclaration,
+  isClassDeclaration,
+  isClassExpression,
+  isExpressionWithTypeArguments,
   isMethodDeclaration,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
@@ -13,8 +16,39 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { candidatesOf } from './class-candidates.ts';
 import { keyOf, memberEntries } from './class-member-entries.ts';
 import { methodUncertaintyOf } from './method-uncertainty.ts';
+
+interface HelperBases {
+  readonly classes: readonly ClassLikeDeclaration[];
+  readonly other: boolean;
+}
+
+const HELPER_BASES = new WeakMap<ClassLikeDeclaration, HelperBases>();
+
+/** Every source base of this class, with any unread ancestry left possible. */
+export function helperBases(declared: ClassLikeDeclaration): HelperBases {
+  const known = HELPER_BASES.get(declared);
+  if (known !== undefined) return known;
+  const clause = declared.heritageClauses?.find(({ token }) => token === SyntaxKind.ExtendsKeyword);
+  const [base] = clause?.types ?? [];
+  const candidates =
+    base !== undefined && isExpressionWithTypeArguments(base)
+      ? candidatesOf(base.expression)
+      : undefined;
+  const classes =
+    candidates?.values.filter((value) => isClassDeclaration(value) || isClassExpression(value)) ??
+    [];
+  const other =
+    base !== undefined &&
+    (candidates === undefined ||
+      candidates.unresolved ||
+      classes.length !== candidates.values.length);
+  const result = { classes, other };
+  HELPER_BASES.set(declared, result);
+  return result;
+}
 
 type Bodies = readonly Node[];
 type Selector = string | undefined;
@@ -22,7 +56,7 @@ type PrototypeMember = MethodDeclaration | GetAccessorDeclaration | SetAccessorD
 
 interface PrototypeEntries {
   readonly named: ReadonlyMap<string, Bodies>;
-  readonly computed: Bodies;
+  readonly computed: readonly PrototypeMember[];
   readonly positions: ReadonlyMap<string, number>;
   readonly known: ReadonlySet<string> | undefined;
   readonly choices: Map<Selector, readonly (Bodies | undefined)[]>;
@@ -43,7 +77,7 @@ function ownPrototypeEntries(declared: ClassLikeDeclaration): PrototypeEntries {
   const cached = OWN_METHODS.get(declared);
   if (cached !== undefined) return cached;
   const methods = new Map<string, Node | Bodies>();
-  const computed: Node[] = [];
+  const computed: PrototypeMember[] = [];
   const positions = new Map<string, number>();
   for (const member of declared.members) {
     if (!isPrototypeMember(member)) continue;
@@ -54,7 +88,7 @@ function ownPrototypeEntries(declared: ClassLikeDeclaration): PrototypeEntries {
     if (key !== undefined) {
       methods.set(key, declared);
       if (runtime) positions.set(key, member.pos);
-    } else if (runtime && isMethodDeclaration(member)) computed.push(member);
+    } else if (runtime) computed.push(member);
   }
   const selectors = [...methods.keys()];
   memberEntries(declared, methods, { statics: false, fields: false });
@@ -85,10 +119,12 @@ export function prototypeChoices(
   const exact = key === undefined ? undefined : named.get(key);
   const position = key === undefined ? undefined : positions.get(key);
   const available = position === undefined ? computed : computed.filter((fn) => fn.pos > position);
-  const selected =
-    available.length > 0 && (key === undefined || known?.has(key) === false)
-      ? [exact, available]
-      : [exact];
+  const selected: (Bodies | undefined)[] = [exact];
+  if (available.length > 0 && (key === undefined || known?.has(key) === false)) {
+    const methods = available.filter((member) => isMethodDeclaration(member));
+    if (methods.length > 0) selected.push(methods);
+    if (methods.length < available.length) selected.push([]);
+  }
   choices.set(key, selected);
   return selected;
 }
@@ -139,7 +175,7 @@ function rememberSetter(member: SetterEntry, index: SetterIndex): void {
   const key = keyOf(member.name);
   const bodies = isSetAccessorDeclaration(member) ? [member] : NO_SETTER;
   if (key === undefined) {
-    if (!isGetAccessorDeclaration(member)) index.computed.push({ member, bodies });
+    index.computed.push({ member, bodies });
   } else if (isGetAccessorDeclaration(member)) {
     if (!index.named.has(key)) index.named.set(key, NO_SETTER);
   } else {
@@ -175,7 +211,12 @@ export function prototypeSetterChoices(
   const cutoff = key === undefined ? -1 : (positions.get(key) ?? -1);
   const result = [
     exact,
-    ...computed.filter(({ member }) => member.pos > cutoff).map(({ bodies }) => bodies),
+    ...computed
+      .filter(
+        ({ member }) =>
+          member.pos > cutoff && (!isGetAccessorDeclaration(member) || (exact?.length ?? 0) === 0),
+      )
+      .map(({ bodies }) => bodies),
   ];
   choices.set(key, result);
   return result;

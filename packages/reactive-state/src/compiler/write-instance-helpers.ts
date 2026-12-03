@@ -3,11 +3,8 @@ import {
   type ClassLikeDeclaration,
   type ElementAccessExpression,
   type Expression,
-  isClassDeclaration,
-  isClassExpression,
   isComputedPropertyName,
   isElementAccessExpression,
-  isExpressionWithTypeArguments,
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyDeclaration,
@@ -19,7 +16,6 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { candidatesOf } from './class-candidates.ts';
 import { instanceHomeOf } from './class-instance-home.ts';
 import { instanceFieldBodies, keyOf } from './class-member-entries.ts';
 import { privateSelector } from './class-private-names.ts';
@@ -38,12 +34,14 @@ import {
   privateFieldMethods,
 } from './write-instance-helper-overrides.ts';
 import {
+  helperBases,
   isPrototypeMember,
   namedPrototypeBodies,
   namedPrototypeSetter,
   prototypeChoices,
   prototypeSetterChoices,
 } from './write-instance-prototype-entries.ts';
+import type { ReflectedSetterSite } from './write-reflect-members.ts';
 
 type OwnReceiver = (value: Expression) => boolean;
 
@@ -121,36 +119,6 @@ function possibleComputedFields(
   }
 }
 
-interface HelperBases {
-  readonly classes: readonly ClassLikeDeclaration[];
-  readonly other: boolean;
-}
-
-const HELPER_BASES = new WeakMap<ClassLikeDeclaration, HelperBases>();
-
-/** Every source base of this class, with any unread ancestry left possible. */
-function helperBases(declared: ClassLikeDeclaration): HelperBases {
-  const known = HELPER_BASES.get(declared);
-  if (known !== undefined) return known;
-  const clause = declared.heritageClauses?.find(({ token }) => token === SyntaxKind.ExtendsKeyword);
-  const [base] = clause?.types ?? [];
-  const candidates =
-    base !== undefined && isExpressionWithTypeArguments(base)
-      ? candidatesOf(base.expression)
-      : undefined;
-  const classes =
-    candidates?.values.filter((value) => isClassDeclaration(value) || isClassExpression(value)) ??
-    [];
-  const other =
-    base !== undefined &&
-    (candidates === undefined ||
-      candidates.unresolved ||
-      classes.length !== candidates.values.length);
-  const result = { classes, other };
-  HELPER_BASES.set(declared, result);
-  return result;
-}
-
 interface Selection {
   readonly declared: ClassLikeDeclaration;
   readonly prototype: Bodies | undefined;
@@ -160,6 +128,8 @@ interface Selection {
 interface Lookup {
   readonly bodies: Set<Node>;
   other: boolean;
+  ownData: boolean;
+  withoutData: boolean;
 }
 
 type Dispatch = 'method' | 'setter';
@@ -176,6 +146,7 @@ function inheritedPrototypes(
   const { classes, other } = helperBases(declared);
   return choices.flatMap((nearest) => {
     if (installed && (other || classes.length === 0)) {
+      found.withoutData = true;
       found.other ||= other || nearest === undefined || nearest.length === 0;
       if (nearest !== undefined) for (const fn of nearest) found.bodies.add(fn);
     }
@@ -211,8 +182,15 @@ function installedField(
   if (!installed && declared !== phase) return undefined;
   const point = declared === phase ? before : undefined;
   if (dispatch === 'setter') {
-    found.other ||= installedDataField(declared, undefined, point);
-    return key !== undefined && installedDataField(declared, key, point) ? [] : undefined;
+    if (key !== undefined && installedDataField(declared, key, point)) {
+      found.ownData = true;
+      return [];
+    }
+    if (installedDataField(declared, undefined, point)) {
+      found.ownData = true;
+      found.other = true;
+    }
+    return undefined;
   }
   const override =
     installed && key !== undefined ? constructorHelperOverride(declared, key, root) : undefined;
@@ -228,7 +206,7 @@ function inheritedBodies(
   key: Selector,
 ): Lookup {
   const { root, phase, dispatch } = context;
-  const found: Lookup = { bodies: new Set(), other: false };
+  const found: Lookup = { bodies: new Set(), other: false, ownData: false, withoutData: false };
   const entering = new Map<ClassLikeDeclaration, Set<Bodies | undefined>>();
   const active = new Map<ClassLikeDeclaration, Set<Bodies | undefined>>();
   const pending: Selection[] = [{ declared: root, prototype: undefined, installed: false }];
@@ -407,7 +385,12 @@ function targetSetters(
   const key = frameMemberName(target);
   if (receiver.kind === SyntaxKind.SuperKeyword) {
     const home = instanceHomeOf(receiver);
-    return home === undefined ? NO_SETTERS : lexicalSetters(home.owner, key);
+    if (home === undefined) return NO_SETTERS;
+    if (key !== undefined) return lexicalSetters(home.owner, key);
+    const bodies = publicSelectors(home.owner).flatMap(
+      (name) => lexicalSetters(home.owner, name).bodies,
+    );
+    return { bodies, handled: false };
   }
   if (!ownReceiver(receiver)) return NO_SETTERS;
   if (isPropertyAccessExpression(target) && isPrivateIdentifier(target.name)) {
@@ -416,12 +399,21 @@ function targetSetters(
     const bodies = namedPrototypeSetter(selected.owner, selected.key) ?? [];
     return { bodies, handled: bodies.length > 0 };
   }
+  return receiverSetters(target, key, context, priorData);
+}
+
+function receiverSetters(
+  site: Expression,
+  key: Selector,
+  context: ReceiverPhase,
+  priorData: (site: Expression, key: string) => OwnData,
+): SetterLookup {
   if (key === undefined) {
     const names = publicSelectors(context.root);
     const bodies = names.flatMap((name) => [...lookupSetter(context, name).bodies]);
     return { bodies, handled: false };
   }
-  const own = priorData(target, key);
+  const own = priorData(site, key);
   if (own === 'data' || own === 'readonly') return { bodies: [], handled: own === 'readonly' };
   const found = lookupSetter(context, key);
   return {
@@ -429,6 +421,9 @@ function targetSetters(
     handled: own === 'absent' && !found.other && found.bodies.size > 0,
   };
 }
+
+/** A same-receiver Reflect.set has a native call site in place of a member assignment target. */
+export type InstanceSetterSite = Expression | ReflectedSetterSite;
 
 interface SelectedSetters {
   readonly helpers: readonly InstanceHelper[];
@@ -439,7 +434,7 @@ export interface InstanceHelperSites {
   observe(node: Node, current: InstanceHelper | undefined): void;
   calls(call: CallExpression, current: InstanceHelper | undefined): readonly InstanceHelper[];
   setters(
-    target: Expression,
+    target: InstanceSetterSite,
     source: HelperFieldSource,
     current: InstanceHelper | undefined,
   ): SelectedSetters;
@@ -450,12 +445,12 @@ export function instanceHelperSites(
   declared: ClassLikeDeclaration,
   ownReceiver: OwnReceiver,
   beforeField?: PropertyDeclaration,
-  receiverClass = declared,
+  options?: { readonly receiver: ClassLikeDeclaration; readonly dataKeys?: ReadonlySet<Selector> },
 ): InstanceHelperSites {
-  const seen = new Map<CallExpression, Set<Node>>();
+  const seen = new Map<CallExpression, Map<SetterInput | undefined, Set<Node>>>();
   const seenSetters = new WeakMap<Expression, FollowedSetters>();
-  const definitions = instanceDataDefinitions(ownReceiver);
-  const context = { root: receiverClass, phase: declared, before: beforeField };
+  const definitions = instanceDataDefinitions(ownReceiver, options?.dataKeys);
+  const context = { root: options?.receiver ?? declared, phase: declared, before: beforeField };
   return {
     observe(node, current) {
       definitions.observe(node, current);
@@ -465,23 +460,31 @@ export function instanceHelperSites(
       if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return [];
       const values = targetMethods(target, call, ownReceiver, context);
       if (values.length === 0) return [];
-      const followed = seen.get(call) ?? new Set<Node>();
-      seen.set(call, followed);
+      const scope = current?.setter;
+      const frames = seen.get(call) ?? new Map<SetterInput | undefined, Set<Node>>();
+      const followed = frames.get(scope) ?? new Set<Node>();
+      seen.set(call, frames.set(scope, followed));
       return values.flatMap((fn) => helperAt(fn, call, current, followed));
     },
     setters(target, source, caller) {
-      const { bodies, handled } = targetSetters(
-        unwrapped(target),
-        ownReceiver,
-        context,
-        (site, key) => definitions.before(site, caller, key),
-      );
+      const priorData = (site: Expression, key: string): OwnData => {
+        return definitions.before(site, caller, key, () => {
+          const prior = lookupSetter(context, key);
+          if (!prior.ownData) return 'absent';
+          return prior.withoutData ? 'possible' : 'data';
+        });
+      };
+      const { bodies, handled } =
+        'kind' in target
+          ? targetSetters(unwrapped(target), ownReceiver, context, priorData)
+          : receiverSetters(target.operation, target.key, context, priorData);
       if (bodies.length === 0) return { helpers: [], handled };
+      const site = 'kind' in target ? target : target.operation;
       const followed =
-        seenSetters.get(target) ?? new Map<Node, Map<Expression, Set<SetterInput | undefined>>>();
-      seenSetters.set(target, followed);
+        seenSetters.get(site) ?? new Map<Node, Map<Expression, Set<SetterInput | undefined>>>();
+      seenSetters.set(site, followed);
       return {
-        helpers: bodies.flatMap((fn) => setterAt(fn, { target, source, caller }, followed)),
+        helpers: bodies.flatMap((fn) => setterAt(fn, { target: site, source, caller }, followed)),
         handled,
       };
     },

@@ -7,6 +7,7 @@ import {
   isMethodDeclaration,
   isPropertyDeclaration,
   isReturnStatement,
+  isSetAccessorDeclaration,
 } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
@@ -16,6 +17,10 @@ import { constructorOf, copiedOntoThis, instanceFields } from '../src/compiler/i
 import { looseThis } from '../src/compiler/instance-this-reads.ts';
 import { answersOf } from '../src/compiler/kept-code.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import {
+  prototypeChoices,
+  prototypeSetterChoices,
+} from '../src/compiler/write-instance-prototype-entries.ts';
 
 describe('a class’s known member keys', () => {
   it('normalizes an ordinary and a computed numeric spelling', () => {
@@ -28,6 +33,60 @@ describe('a class’s known member keys', () => {
     memberEntries(node, methods, { fields: false, statics: false });
 
     expect([...methods.keys()]).toStrictEqual(['1', '2']);
+  });
+});
+
+describe('computed prototype accessor alternatives', () => {
+  it.each([
+    {
+      members: 'run() {} get [key]() { return callback; }',
+      setter: false,
+      expected: [['run'], []],
+    },
+    { members: 'get [key]() { return callback; } run() {}', setter: false, expected: [['run']] },
+    { members: 'get [key]() { return callback; }', setter: true, expected: [undefined, []] },
+    { members: 'set run(v) {} get [key]() { return v; }', setter: true, expected: [['run']] },
+    { members: 'get [key]() { return v; } set run(v) {}', setter: true, expected: [['run']] },
+    {
+      members: 'get [key]() { return v; } set [chosen](v) {}',
+      setter: true,
+      expected: [undefined, [], ['[chosen]']],
+    },
+  ])('selects run in $members', ({ members, setter, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'prototypes.ts', `class Box { ${members} }`);
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+    const choices = setter ? prototypeSetterChoices(node, 'run') : prototypeChoices(node, 'run');
+    const names = choices.map((choice) => {
+      return choice?.map((member) => {
+        assert(isMethodDeclaration(member) || isSetAccessorDeclaration(member));
+        return member.name.getText();
+      });
+    });
+
+    expect(names).toStrictEqual(expected);
+  });
+
+  it('selects named public setters on a lexical base for an unknown super key', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'super-setter.ts',
+      `
+      class Base { set item(v) { this.saved = v; } set #secret(v) { this.secret = v; } }
+      class Box extends Base { set other(v) { this.own = v; }
+        constructor(key, value) { super(); super[key] = value; }
+      }`,
+    );
+    const node = parsed.sourceFile.statements.at(-1);
+    assert(node !== undefined && isClassDeclaration(node));
+    const fields = instanceFields(node)?.map(({ keys, value }) => [keys[0], value.getText()]);
+
+    expect(fields).toContainEqual(['saved', 'value']);
+    expect(fields).toContainEqual([undefined, 'value']);
+    expect(fields).not.toContainEqual(['own', 'value']);
+    expect(fields).not.toContainEqual(['secret', 'value']);
   });
 });
 
@@ -1292,6 +1351,7 @@ describe('iteration targets and evaluated pattern effects', () => {
 
 describe('constructor helper implementations selected at runtime', () => {
   const replace = 'this.#run = () => { this.item = original; };';
+  const defaultWrite = replace.slice(0, -1);
 
   it.each([
     {
@@ -1300,6 +1360,41 @@ describe('constructor helper implementations selected at runtime', () => {
         constructor() { (() => { ${replace} })(); this.#run(); }
       }`,
       expected: ['original'],
+    },
+    {
+      what: 'a missing immediate-arrow input executes its private replacement default',
+      source: `class Box { #run = () => {};
+        constructor() { ((install = (${defaultWrite})) => {})(); this.#run(); }
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'an explicitly defined immediate-arrow input skips its replacement default',
+      source: `class Box { #run = () => {};
+        constructor() { ((install = (${defaultWrite})) => {})(0); this.#run(); }
+      }`,
+      expected: [],
+    },
+    {
+      what: 'an immediate arrow argument observes the earlier private helper',
+      source: `class Box { #run = () => {};
+        constructor() { (() => { ${replace} })(this.#run()); }
+      }`,
+      expected: [],
+    },
+    {
+      what: 'a later iteration observes the helper installed after its earlier argument',
+      source: `class Box { #run = () => {};
+        constructor() { for (let i = 0; i < 2; i++) { (() => { ${replace} })(this.#run()); } }
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a single iteration observes only the helper before the arrow body',
+      source: `class Box { #run = () => {};
+        constructor() { for (const ignored of [1]) { (() => { ${replace} })(this.#run()); } }
+      }`,
+      expected: [],
     },
     {
       what: 'a deferred arrow does not install a replacement',
@@ -1538,6 +1633,29 @@ describe('own receiver setters executed during instance construction', () => {
       setter.outer,
     ]).toStrictEqual(expected);
   });
+
+  it('follows the same helper call separately for each constructor setter invocation', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'repeated-setter-helper.ts',
+      `class Box {
+        constructor(original) { this.item = 0; this.item = original; }
+        set item(input) { this.commit(input); }
+        commit(received) { this.payload = received; }
+      }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+    const values = instanceFields(node)?.flatMap(({ keys, setter, value }) =>
+      keys[0] === 'payload' ? [[value.getText(), setter?.value.getText()]] : [],
+    );
+
+    expect(values).toStrictEqual([
+      ['input', '0'],
+      ['input', 'original'],
+    ]);
+  });
 });
 
 describe('own data definitions before constructor setter dispatch', () => {
@@ -1639,6 +1757,50 @@ describe('own data definitions before constructor setter dispatch', () => {
       ],
     },
     {
+      what: 'a fresh definition without writable installs a read-only property',
+      body: "Object.defineProperty(this, 'item', { value: 0 }); this.item = original;",
+      expected: [['item', '0']],
+    },
+    {
+      what: 'redefining without writable preserves an earlier writable definition',
+      body: `${define('this', "'item'")}
+        Object.defineProperty(this, 'item', { value: 0 }); this.item = original;`,
+      expected: [
+        ['item', '{}'],
+        ['item', '0'],
+        ['item', 'original'],
+      ],
+    },
+    {
+      what: 'redefining without writable preserves an earlier read-only definition',
+      body: `Object.defineProperty(this, 'item', { value: 1 });
+        Object.defineProperty(this, 'item', { value: 1 }); this.item = original;`,
+      expected: [
+        ['item', '1'],
+        ['item', '1'],
+      ],
+    },
+    {
+      what: 'redefining without writable preserves an initialized class field',
+      fields: 'item = 1;',
+      body: "Object.defineProperty(this, 'item', { value: 0 }); this.item = original;",
+      expected: [
+        ['item', '1'],
+        ['item', '0'],
+        ['item', 'original'],
+      ],
+    },
+    {
+      what: 'deletion through one of two possible keys preserves both paths',
+      body: `Object.defineProperty(this, 'item', { value: {}, writable: true, configurable: true });
+        delete this[flag ? 'item' : 'other']; this.item = original;`,
+      expected: [
+        ['item', '{}'],
+        ['item', 'original'],
+        ['payload', 'captured'],
+      ],
+    },
+    {
       what: 'a deleted own property allows the setter to run again',
       body: `Object.defineProperty(this, 'item', { value: {}, writable: true, configurable: true });
         delete this.item; this.item = original;`,
@@ -1647,17 +1809,94 @@ describe('own data definitions before constructor setter dispatch', () => {
         ['payload', 'captured'],
       ],
     },
-  ])('$what', ({ body, expected }) => {
+  ])('$what', ({ body, fields = '', expected }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'own-data-constructor-setter.ts',
-      `class Box { constructor() { ${body} } ${setter} write() { this.item = original; } }`,
+      `class Box { ${fields} constructor() { ${body} } ${setter} write() { this.item = original; } }`,
     );
     const [node] = parsed.sourceFile.statements;
     assert(node !== undefined && isClassDeclaration(node));
     const values = instanceFields(node)?.map(({ keys, value }) => [keys[0], value.getText()]);
 
     expect(values).toStrictEqual(expected);
+  });
+});
+
+describe('reflected instance assignments during construction', () => {
+  it.each([
+    {
+      what: 'a reflected assignment on the constructor receiver',
+      write: "Reflect.set(this, 'item', original);",
+      expected: [[['item'], 'original']],
+    },
+    {
+      what: 'a reflected assignment from a stable native alias',
+      write: "const store = Reflect.set; store(this, 'item', original);",
+      expected: [[['item'], 'original']],
+    },
+    {
+      what: 'a reflected assignment with an explicit alias of the receiver',
+      write: "const box = this; Reflect.set(this, 'item', original, box);",
+      expected: [[['item'], 'original']],
+    },
+    {
+      what: 'a different explicit receiver cannot install the constructor’s field',
+      write: "const other = {}; Reflect.set(this, 'item', original, other);",
+      expected: [],
+    },
+    {
+      what: 'the own receiver is installed from a plain distinct lookup target',
+      write: "Reflect.set({ item: {} }, 'item', original, this);",
+      setter: 'set item(input) { this.payload = input; }',
+      expected: [[['item'], 'original']],
+    },
+    {
+      what: 'a reflected assignment invokes a source setter on the same receiver',
+      write: "Reflect.set(this, 'item', original);",
+      setter: 'set item(input) { this.payload = input; }',
+      expected: [[['payload'], 'original']],
+    },
+    {
+      what: 'a native own data definition shadows the setter before Reflect.set',
+      write:
+        "Object.defineProperty(this, 'item', { value: {}, writable: true }); Reflect.set(this, 'item', original);",
+      setter: 'set item(input) { this.payload = input; }',
+      expected: [
+        [['item'], '{}'],
+        [['item'], 'original'],
+      ],
+    },
+    {
+      what: 'an explicit different target accessor cannot copy its argument as data',
+      write: "Reflect.set({ set item(input) {} }, 'item', original, this);",
+      expected: [],
+    },
+    {
+      what: 'an unresolved reflected key remains a possible instance field',
+      write: 'Reflect.set(this, key, original);',
+      expected: [[[undefined], 'original']],
+    },
+    {
+      what: 'a reflected write into an instance-held record keeps its path',
+      write: "this.saved = {}; Reflect.set(this.saved, 'item', original);",
+      expected: [
+        [['saved'], '{}'],
+        [['saved', 'item'], 'original'],
+      ],
+    },
+  ])('$what', ({ write, setter = '', expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'reflect-set-fields.ts',
+      `class Box { constructor(original, key) { ${write} } ${setter} }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+    const found = instanceFields(node)?.map(({ keys, value }) => [keys, value.getText()]);
+
+    expect(found).toStrictEqual(expected);
   });
 });

@@ -1054,6 +1054,12 @@ describe('construction through a native bind result', () => {
         'class Derived extends Installer {} const First = Derived.bind(null); const Bound = First.bind(null, {}); class Leaf extends Bound {} new Leaf("tail");',
       seen: ['first', 'install'],
     },
+    {
+      setup: `class Left extends Installer.bind(null, { value: 'set' }) {}
+        class Right extends Installer.bind(null, undefined, 'tail') {}
+        new (choice ? Left : Right)();`,
+      seen: ['first', 'install', 'second'],
+    },
     { setup: 'new Installer({ value: "set" }, "tail");', seen: ['install'] },
     {
       setup: 'Installer.bind = () => class {}; const Bound = Installer.bind(null); new Bound();',
@@ -1172,6 +1178,12 @@ describe('failure while evaluating an invocation target or template substitution
       complete: false,
     },
     { setup: 'try { value = install(); let value; } catch {} dispatch();', complete: true },
+    { setup: 'try { missing, install(); } catch {} dispatch();', complete: false },
+    { setup: 'try { 1, install(); } catch {} dispatch();', complete: true },
+    {
+      setup: 'const ready = 1; try { ready, install(); } catch {} dispatch();',
+      complete: true,
+    },
     { setup: 'try { getRegistry()[install()]; } catch {} dispatch();', complete: false },
     {
       setup: 'const registry = {}; try { registry[install()]; } catch {} dispatch();',

@@ -874,6 +874,39 @@ describe('a selected answer taken apart by a pattern', () => {
   });
 });
 
+describe('complete callable alternatives in an answer', () => {
+  it.each([
+    { target: 'flag ? written : read', answer: 'selected(label)', unknown: true },
+    { target: 'flag ? imported : read', answer: 'selected(label)', unknown: true },
+    { target: 'flag ? written : read', answer: 'selected.call(null, label)', unknown: true },
+    {
+      target: 'flag ? written : read',
+      answer: 'Reflect.apply(selected, null, [label])',
+      unknown: true,
+    },
+    { target: 'flag ? written : read', answer: `selected\`word \${label}\``, unknown: true },
+    { target: 'flag ? imported : written', answer: 'selected(label)', unknown: false },
+    { target: 'flag ? imported : written', answer: `selected\`word \${label}\``, unknown: false },
+    { target: 'flag ? written : read', answer: '[label].map(selected)', unknown: true },
+    { target: 'flag ? written : read', answer: 'selected(label).then(written)', unknown: true },
+  ])('checks $answer for $target', ({ target, answer, unknown }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'source-choices.ts',
+      [
+        "import { imported } from './format.ts';",
+        "async function written() { return 'draft'; }",
+        `function render(read, label, flag) { const selected = ${target}; return ${answer}; }`,
+      ].join('\n'),
+    );
+    const fn = parsed.sourceFile.statements.at(-1);
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+
+    expect(untracedAnswer(fn, answersOf(fn))).toBe(unknown);
+  });
+});
+
 describe('a tagged answer with possible callable sources', () => {
   it.each([
     { tag: '(flag ? written : makeTag())', unknown: true },

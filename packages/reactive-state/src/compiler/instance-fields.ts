@@ -40,6 +40,7 @@ import { globalPathOf } from './code-globals.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { framedPossibleBranch } from './framed-branches.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { patternMemberWrites } from './framed-pattern-members.ts';
@@ -50,15 +51,21 @@ import { metadataDefaults } from './input-defaults.ts';
 import { mutatorCallInputs } from './write-collection-mutators.ts';
 import { detachedReceiver, type ReceiverCapture } from './write-instance-captures.ts';
 import {
+  helperAt,
   helperFieldValues,
   type InstanceHelper,
   type SetterInput,
 } from './write-instance-helper-inputs.ts';
-import { type InstanceHelperSites, instanceHelperSites } from './write-instance-helpers.ts';
+import {
+  type InstanceHelperSites,
+  instanceHelperSites,
+  type InstanceSetterSite,
+} from './write-instance-helpers.ts';
 import { ownNodes } from './write-instance-walk.ts';
 import { memberName } from './write-member-names.ts';
 import { nativeMemberDefinitions } from './write-members.ts';
 import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
+import { reflectedInstanceFieldWrites } from './write-reflect-members.ts';
 import { spreadElements } from './write-spread-elements.ts';
 
 /**
@@ -276,28 +283,65 @@ function writtenFields(
   receiver?: ClassLikeDeclaration,
 ): readonly InstanceField[] {
   const scope = owner?.parent ?? beforeField?.parent;
+  const options = receiver === undefined ? undefined : { receiver };
   const following =
     scope !== undefined && isClassLike(scope)
       ? instanceHelperSites(
           scope,
           (value) => receiverPath(value)?.length === 0,
           beforeField,
-          receiver,
+          options,
         )
       : undefined;
   const context: FieldContext = { fields: [], owner, following };
-  ownNodes(root, (node, helper) => {
-    following?.observe(node, helper);
-    return [
-      ...directFieldWrites(node, owner).flatMap((field) => followField(field, helper, context)),
-      ...(isCallExpression(node) ? (following?.calls(node, helper) ?? []) : []),
-    ];
-  });
+  ownNodes(root, (node, helper) => visitFieldOperation(node, helper, context));
   return context.fields;
 }
 
+/** A visible invocation uses the finished class receiver and the same assignment and setter walk. */
+export function invokedMethodFields(
+  method: Node,
+  call: CallExpression,
+  seen: Set<Node>,
+  options?: {
+    readonly receiver: ClassLikeDeclaration;
+    readonly dataKeys: ReadonlySet<string | undefined>;
+  },
+): readonly InstanceField[] {
+  const following =
+    options === undefined
+      ? undefined
+      : instanceHelperSites(
+          options.receiver,
+          (value) => receiverPath(value)?.length === 0,
+          undefined,
+          options,
+        );
+  const context: FieldContext = { fields: [], owner: undefined, following };
+  for (const helper of helperAt(method, call, undefined, seen)) {
+    const visit = (node: Node, current?: InstanceHelper): readonly InstanceHelper[] | undefined =>
+      framedPossibleBranch(node) ? visitFieldOperation(node, current, context) : undefined;
+    for (const roots of [helper.defaults, helper.roots])
+      for (const root of roots) ownNodes(root, visit, helper);
+  }
+  return context.fields;
+}
+
+function visitFieldOperation(
+  node: Node,
+  helper: InstanceHelper | undefined,
+  context: FieldContext,
+): readonly InstanceHelper[] {
+  const { owner, following } = context;
+  following?.observe(node, helper);
+  return [
+    ...directFieldWrites(node, owner).flatMap((field) => followField(field, helper, context)),
+    ...(isCallExpression(node) ? (following?.calls(node, helper) ?? []) : []),
+  ];
+}
+
 interface FieldWrite extends InstanceField {
-  readonly target?: Expression;
+  readonly target?: InstanceSetterSite;
 }
 
 interface FieldContext {
@@ -326,19 +370,18 @@ function followField(
   return pending;
 }
 
-export function directFieldWrites(node: Node, owner?: ConstructorLike): readonly FieldWrite[] {
+function directFieldWrites(node: Node, owner?: ConstructorLike): readonly FieldWrite[] {
   if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind)) return assignedFields(node);
   if (isForOfStatement(node)) return patternFields(node);
   return isCallExpression(node) ? calledFieldWrites(node, owner) : [];
 }
 
 /** A collection mutator can store each of its payloads under an unknown member path. */
-function calledFieldWrites(
-  call: CallExpression,
-  owner?: ConstructorLike,
-): readonly InstanceField[] {
+function calledFieldWrites(call: CallExpression, owner?: ConstructorLike): readonly FieldWrite[] {
   const copies = copiedFieldValues(call);
   if (copies.length > 0) return copies.map((value) => ({ keys: [], value }));
+  const reflected = reflectedInstanceFieldWrites(call, receiverPath);
+  if (reflected.length > 0) return reflected;
   const definitions = definedFieldWrites(call);
   const mutation = definitions.length === 0 ? mutatorCallInputs(call) : undefined;
   if (mutation === undefined) return definitions;

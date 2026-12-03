@@ -21,9 +21,12 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
+import { metadataParameters } from './input-bindings.ts';
 import type { Constructible, InstanceField } from './instance-fields.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { takenApart } from './write-binding-paths.ts';
+import { bindingDefaultOrigins } from './write-constructor-inputs.ts';
 import { assignedTo, type Given, type Variable } from './write-declarations.ts';
 import type { Invocation } from './write-handed-formals.ts';
 import type { SetterInput } from './write-instance-helper-inputs.ts';
@@ -123,14 +126,50 @@ export function followSources(
   }
 }
 
-/** A setter formal reads its actual in the caller's frame. */
-export function setterActual(parameter: ParameterDeclaration, source: Source): Source | undefined {
-  const setter = source.setter ?? undefined;
-  if (setter === undefined || !Object.is(setter.declaration, parameter.parent)) return undefined;
-  return {
-    ...elementSource(setter.value, source.deep || !isIdentifier(parameter.name)),
-    setter: setter.outer ?? null,
-  };
+/** A setter formal reads its actual in the caller and selected defaults in its own scope. */
+export function setterInputSources(
+  parameter: ParameterDeclaration,
+  name: string,
+  { deep, setter: frame }: Source,
+): readonly Source[] | undefined {
+  const setter = frame ?? undefined;
+  const declaration = setter?.helper?.declaration ?? setter?.declaration;
+  if (setter === undefined || !Object.is(declaration, parameter.parent)) return undefined;
+  const actuals =
+    setter.helper === undefined ? [setter.value] : helperActuals(setter.helper, parameter, deep);
+  const sources: Source[] = actuals.map((value) => {
+    return {
+      ...elementSource(value, deep || !isIdentifier(parameter.name) || isSpreadElement(value)),
+      setter: setter.outer ?? null,
+    };
+  });
+  if (setter.defaults.size === 0) return sources;
+  for (const origin of bindingDefaultOrigins(parameter, name)) {
+    if ((deep || !origin.rest) && setter.defaults.has(origin.initializer))
+      sources.push({ ...elementSource(origin.value, deep || origin.deep), setter });
+  }
+  return sources;
+}
+
+/** Read proved positions, leaving arguments after an unknown spread possible. */
+function helperActuals(
+  { declaration, inputs }: NonNullable<SetterInput['helper']>,
+  parameter: ParameterDeclaration,
+  deep: boolean,
+): readonly Expression[] {
+  const index = metadataParameters(declaration).indexOf(parameter);
+  const rest = parameter.dotDotDotToken !== undefined;
+  if (index === -1 || (rest && !deep)) return [];
+  const { given, site, unknownFrom } = inputs;
+  const fixed = rest ? given.slice(index) : given.slice(index, index + 1);
+  if (unknownFrom === undefined || (!rest && index < unknownFrom)) return fixed;
+  const args = site.arguments ?? [];
+  const prefix = framedArgumentPrefix(site, args, unknownFrom);
+  return [
+    ...fixed,
+    ...framedPossibleArguments(prefix),
+    ...args.filter((each) => isSpreadElement(each)),
+  ];
 }
 
 /** The operators whose expression may be either operand. */

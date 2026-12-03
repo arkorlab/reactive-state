@@ -75,7 +75,7 @@ import {
   elementSource,
   handedSources,
   operandSources,
-  setterActual,
+  setterInputSources,
   type Source,
   type SourceVisits,
 } from './write-origin-values.ts';
@@ -278,16 +278,16 @@ function parameterStep(
   trace: Trace,
 ): Step {
   const { deep } = source;
-  const actual = setterActual(parameter, source);
+  const inputs = setterInputSources(parameter, at.text, source);
   const reached =
-    actual === undefined ? scopedStep(parameter.parent, field, trace.answer).reached : 'none';
+    inputs === undefined ? scopedStep(parameter.parent, field, trace.answer).reached : 'none';
   if (reached === 'formal') return FORMAL;
   const constructorField = parameter.parent === field;
   const part = deep || constructorField || !isIdentifier(parameter.name);
   const sources = assignedOrigins(parameter, at, deep).map(({ value, keys }) =>
     elementSource(value, part || keys.length > 0),
   );
-  if (actual !== undefined) sources.push(actual);
+  if (inputs !== undefined) sources.push(...inputs);
   const defaults =
     constructorField || trace.answerDefaults.size > 0
       ? bindingDefaultOrigins(parameter, at.text)

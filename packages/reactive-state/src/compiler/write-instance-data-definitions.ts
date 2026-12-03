@@ -8,6 +8,7 @@ import {
   isIfStatement,
   isObjectLiteralExpression,
   isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isSourceFile,
   type Node,
   SyntaxKind,
@@ -24,7 +25,7 @@ import { definesOwnData, nativeMemberDefinitions } from './write-members.ts';
 import { directPropertyDeletions } from './write-property-deletions.ts';
 
 export type OwnData = 'absent' | 'possible' | 'data' | 'readonly';
-type Effect = 'remove' | 'possible-removal' | 'change' | 'data' | 'readonly';
+type Effect = 'remove' | 'possible-removal' | 'change' | 'data' | 'readonly' | 'preserve';
 type Frame = InstanceHelper | undefined;
 
 interface OwnEffect {
@@ -37,7 +38,7 @@ interface OwnEffect {
 
 interface InstanceDataDefinitions {
   observe(node: Node, frame: Frame): void;
-  before(site: Expression, frame: Frame, key: string): OwnData;
+  before(site: Expression, frame: Frame, key: string, declaredData: () => OwnData): OwnData;
 }
 
 interface PropertyEffect {
@@ -49,6 +50,7 @@ interface PropertyEffect {
 /** Record own-property changes in the order the construction walk observes them. */
 export function instanceDataDefinitions(
   ownReceiver: (receiver: Expression) => boolean,
+  initialDataKeys?: ReadonlySet<string | undefined>,
 ): InstanceDataDefinitions {
   const effects = new Map<string | undefined, OwnEffect[]>();
   let order = 0;
@@ -64,13 +66,18 @@ export function instanceDataDefinitions(
       for (const { receiver, key, effect } of observed)
         if (ownReceiver(receiver)) record(key, node, frame, effect);
     },
-    before(site, frame, key) {
+    before(site, frame, key, declaredData) {
       const named = effects.get(key);
       const unknown = effects.get(undefined);
-      if (named === undefined && unknown === undefined) return 'absent';
+      let state: OwnData =
+        initialDataKeys?.has(key) === true || initialDataKeys?.has(undefined) === true
+          ? 'possible'
+          : 'absent';
+      if (named === undefined && unknown === undefined) return state;
+      const installed = declaredData();
+      if (installed !== 'absent') state = installed;
       const points = executionPoints(site, frame);
       const prior = [...(named ?? []), ...(unknown ?? [])].toSorted((a, b) => a.order - b.order);
-      let state: OwnData = 'absent';
       for (const effect of prior) {
         const { written, read } = commonExecution(effect, points);
         if (otherBranch(written, read)) continue;
@@ -86,10 +93,11 @@ export function instanceDataDefinitions(
 function propertyEffects(node: Node): readonly PropertyEffect[] {
   const removals = directPropertyDeletions(node);
   if (removals !== undefined && removals.length > 0) {
-    const effect = isDeleteExpression(node) ? 'remove' : 'possible-removal';
-    return removals.flatMap(({ receiver, names }) =>
-      (names ?? [undefined]).map((key) => ({ receiver, key, effect })),
-    );
+    return removals.flatMap(({ receiver, names }) => {
+      const effect =
+        isDeleteExpression(node) && names?.length === 1 ? 'remove' : 'possible-removal';
+      return (names ?? [undefined]).map((key) => ({ receiver, key, effect }));
+    });
   }
   if (!isCallExpression(node)) return [];
   const definitions = nativeMemberDefinitions(node);
@@ -106,11 +114,14 @@ function propertyEffects(node: Node): readonly PropertyEffect[] {
 function writableData(descriptor: Expression): Effect {
   const data = unwrapped(descriptor);
   if (!isObjectLiteralExpression(data)) return 'data';
-  const writable = data.properties.findLast(
-    (entry) => isPropertyAssignment(entry) && memberName(entry.name) === 'writable',
-  );
-  return writable !== undefined &&
-    isPropertyAssignment(writable) &&
+  const writable = data.properties.findLast((entry) => {
+    return (
+      (isPropertyAssignment(entry) || isShorthandPropertyAssignment(entry)) &&
+      memberName(entry.name) === 'writable'
+    );
+  });
+  if (writable === undefined) return 'preserve';
+  return isPropertyAssignment(writable) &&
     unwrapped(writable.initializer).kind === SyntaxKind.FalseKeyword
     ? 'readonly'
     : 'data';
@@ -180,6 +191,14 @@ function afterEffect(state: OwnData, effect: Effect, definite: boolean): OwnData
   if (effect === 'remove' || effect === 'possible-removal')
     return state === 'absent' ? state : 'possible';
   if (effect === 'change') return 'possible';
+  if (effect === 'preserve') return existingWritability(state, definite);
   if (definite) return effect;
   return state === 'data' || state === 'readonly' ? 'data' : 'possible';
+}
+
+/** A definition without writable preserves existing data, or installs read-only data if fresh. */
+function existingWritability(state: OwnData, definite: boolean): OwnData {
+  if (!definite) return state === 'absent' ? 'possible' : state;
+  if (state === 'absent') return 'readonly';
+  return state === 'possible' ? 'data' : state;
 }

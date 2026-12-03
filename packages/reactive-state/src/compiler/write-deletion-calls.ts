@@ -9,6 +9,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isConditionalExpression,
   isElementAccessExpression,
   isExpression,
   isFunctionDeclaration,
@@ -22,7 +23,6 @@ import {
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSourceFile,
-  isVoidExpression,
   type MethodDeclaration,
   type NewExpression,
   type Node,
@@ -44,9 +44,10 @@ import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { framedArgumentPrefix, framedMemberNames, framedPossibleArguments } from './framed-keys.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
-import { constantOrigin } from './framed-sources.ts';
+import { constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { framedCallReturns, framedLocalCallable } from './framed-values.ts';
 import { instanceMethods, memberMethods, superMethods } from './held-class-methods.ts';
+import { definedArgument, omittedArgument } from './input-bindings.ts';
 import { type CallbackSite, callbackSiteOf } from './native-proto-callbacks.ts';
 import { isStatic } from './write-handed-classes.ts';
 import type { DeletionSite, PropertyDeletion } from './write-property-deletions.ts';
@@ -164,7 +165,7 @@ function indexInvokedClosures(calls: readonly CallExpression[], deleting: Deleti
 }
 
 /** An opaque call can invoke a visible callback; known native iteration may skip it entirely. */
-function possibleCallbacks(call: CallExpression): readonly Node[] {
+export function possibleCallbacks(call: CallExpression): readonly Node[] {
   const [callback] = call.arguments;
   if (callback === undefined) return [];
   const candidates = call.arguments.map((given) => framedLocalCallable(given, frameDeclarationOf));
@@ -178,19 +179,28 @@ function possibleCallbacks(call: CallExpression): readonly Node[] {
     : [];
 }
 
-function runsOnCall(fn: Answering): boolean {
+export function runsOnCall(fn: Answering): boolean {
   return isArrowFunction(fn) || fn.asteriskToken === undefined;
 }
 
 function hasNativeCallback(call: CallExpression, site: CallbackSite): boolean {
-  const array = framedWrittenArray(site.receiver, true);
-  const elements = array === undefined ? undefined : literalArrayElements(array);
+  const elements = callbackElements(call, site);
   if (elements === undefined) return true;
   const name = frameMemberName(unwrapped(call.expression));
-  const count =
-    name?.startsWith('find') === true ? elements.length : elements.filter(Boolean).length;
-  const minimum = site.reducing && site.seed === undefined ? 2 : 1;
-  return count >= minimum;
+  return name?.startsWith('find') === true ? elements.length > 0 : elements.some(Boolean);
+}
+
+/** A seedless reduction consumes the first present slot in its iteration order. */
+function callbackElements(
+  call: CallExpression,
+  site: CallbackSite,
+): readonly (Expression | undefined)[] | undefined {
+  const array = framedWrittenArray(site.receiver, true);
+  const elements = array === undefined ? undefined : literalArrayElements(array);
+  if (elements === undefined || !site.reducing || site.seed !== undefined) return elements;
+  const rightward = frameMemberName(unwrapped(call.expression)) === 'reduceRight';
+  const ordered = rightward ? elements.toReversed() : elements;
+  return ordered.slice(ordered.findIndex((each) => each !== undefined) + 1);
 }
 
 /** Stop at the capture owner. A deferred wrapper itself keeps the effect until it actually runs. */
@@ -281,12 +291,11 @@ function retainCallbackDeletions(
   const callback = call.arguments[0];
   if (callback === undefined || deleting.formals.size === 0) return;
   const fn = framedLocalCallable(callback, frameDeclarationOf);
-  const formals = fn === undefined ? undefined : deleting.formals.get(fn);
+  const formals = fn === undefined || !runsOnCall(fn) ? undefined : deleting.formals.get(fn);
   if (formals === undefined) return;
   const site = callbackSiteOf(callback);
   if (site === undefined) return;
-  const array = framedWrittenArray(site.receiver, true);
-  const elements = array === undefined ? undefined : literalArrayElements(array);
+  const elements = callbackElements(call, site);
   for (const { position, deletion } of formals) {
     if (position !== site.element) continue;
     const use = { names: deletion.names, node: call };
@@ -427,20 +436,31 @@ function retainActualDeletions(
   }
 }
 
+const NO_BINDINGS: Parameters<typeof definedArgument>[1] = new Map();
+
 function actualReceivers(
   fixed: Expression | undefined,
   possible: readonly Expression[],
   fallback: Expression | undefined,
 ): readonly Expression[] {
   if (fixed === undefined) return fallback === undefined ? possible : [...possible, fallback];
-  const value = unwrapped(fixed);
-  if (
-    isOmittedExpression(value) ||
-    isVoidExpression(value) ||
-    globalPathOf(value)?.join('.') === 'undefined'
-  )
-    return fallback === undefined ? [] : [fallback];
-  return [fixed];
+  const receivers = new Set<Expression>();
+  const seen = new Set<Expression>();
+  const pending = [fixed];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    const source = constantOrigin(each) ?? unwrapped(each);
+    if (seen.has(source)) continue;
+    seen.add(source);
+    if (isConditionalExpression(source)) {
+      pending.push(...(framedSourceValues(source) ?? []));
+      continue;
+    }
+    const absent = isOmittedExpression(source) || omittedArgument(source, NO_BINDINGS);
+    if (!absent) receivers.add(each);
+    if (fallback !== undefined && (absent || !definedArgument(source, NO_BINDINGS)))
+      receivers.add(fallback);
+  }
+  return [...receivers];
 }
 
 /** Unread actuals can refer to any matching configurable property in the source module. */

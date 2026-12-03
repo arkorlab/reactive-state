@@ -49,19 +49,30 @@ interface ConstructorRoot {
 
 /** Constructed local bodies and instance initializers add only pending execution roots. */
 export function accessorConstructions(call: Construction): readonly Node[] {
+  type ConstructorWork = ConstructorRoot | { readonly leave: Node };
   const targets = constructionTargets(call);
   if (targets === undefined) return [];
   const given = constructionArguments(call);
   const roots = new Set<Node>();
-  const pending = targets.flatMap((target) => sourceConstructors(target, given));
+  const pending: ConstructorWork[] = targets.flatMap((target) => sourceConstructors(target, given));
   const reached = new Map<ConstructionArguments, Set<Node>>();
+  const active = new Set<Node>();
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if ('leave' in next) {
+      active.delete(next.leave);
+      continue;
+    }
     const { source, given: inputs } = next;
+    if (active.has(source)) continue;
     const seen = reached.get(inputs) ?? new Set<Node>();
     if (seen.has(source) || source.getSourceFile() !== call.getSourceFile()) continue;
     reached.set(inputs, seen.add(source));
     for (const root of constructionRoots(source, inputs)) roots.add(root);
-    for (const base of implicitBases(source, inputs)) pending.push(base);
+    const bases = implicitBases(source, inputs);
+    if (bases.length > 0) {
+      active.add(source);
+      pending.push({ leave: source }, ...bases);
+    }
   }
   return [...roots];
 }

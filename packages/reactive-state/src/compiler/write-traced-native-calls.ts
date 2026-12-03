@@ -168,7 +168,7 @@ function tracedCallback(argument: Expression | undefined, sourceOnly = false): b
   const at = unwrapped(argument);
   if (at.kind === SyntaxKind.NullKeyword || globalPathOf(at)?.join('.') === 'undefined')
     return true;
-  const { functions, imports, opaque } = functionSources(at);
+  const { functions, imports, opaque } = functionSources(at, [], 'complete');
   if (opaque) return false;
   return sourceOnly
     ? functions.length > 0 && imports.length === 0
@@ -257,10 +257,9 @@ function promiseCallLeaf(at: CallExpression, leaves: LeafValues, seen: ReadonlyS
   if (global !== undefined && PROMISE_FACTORIES.has(global))
     return promiseFactoryInputs(at, global, leaves, seen);
   if (global === 'Promise.try') return tracedCallback(at.arguments[0]);
-  const { functions, imports, opaque } = functionSources(callee);
-  if (opaque) return false;
-  if (functions.length > 0 && imports.length === 0)
-    return functions.every((each) => asyncNonGenerator(each));
+  const { functions, imports, opaque } = functionSources(callee, [], 'complete');
+  if (functions.length > 0 || imports.length > 0)
+    return !opaque && imports.length === 0 && functions.every((each) => asyncNonGenerator(each));
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
   const method = frameMemberName(callee);
   return (
@@ -531,13 +530,12 @@ export function tracedCall(
 
 function tracedCallAt(call: CallExpression, leaves: ArrayLeaves, seen: ReadonlySet<Node>): boolean {
   const callee = unwrapped(call.expression);
-  const { functions, imports, opaque } = functionSources(callee);
-  if (opaque) return false;
-  if (functions.length > 0 || imports.length > 0) return true;
+  const { functions, imports, opaque } = functionSources(callee, [], 'complete');
+  if (functions.length > 0 || imports.length > 0) return !opaque;
   const borrowed = borrowedCallsOf(call);
   if (borrowed.length > 0) {
     return borrowed.every(({ source, sourceKeys }) => {
-      const resolved = functionSources(source, sourceKeys);
+      const resolved = functionSources(source, sourceKeys, 'complete');
       return !resolved.opaque && (resolved.functions.length > 0 || resolved.imports.length > 0);
     });
   }

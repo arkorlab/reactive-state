@@ -1,6 +1,11 @@
 import {
   type Expression,
+  isArrayLiteralExpression,
+  isBlock,
+  isCallExpression,
   isClassDeclaration,
+  isExpressionStatement,
+  isForOfStatement,
   isFunctionDeclaration,
   isIdentifier,
   isObjectLiteralExpression,
@@ -39,6 +44,10 @@ const CALLEES: Callees = {
 
 describe('origins retained through multiple call contexts', () => {
   it.each([
+    {
+      body: "class Box { constructor() { Reflect.set(this, 'item', original); } } return new Box().item;",
+      expected: true,
+    },
     {
       body: 'class Box { constructor() { this.item = {}; } set item(value) { this.payload = original; } } return new Box().payload;',
       expected: true,
@@ -158,6 +167,50 @@ describe('origins retained through multiple call contexts', () => {
     {
       body: 'class Box { get data() { return { item: {}, other: original }; } } const { data: { item } } = new Box(); return item;',
       expected: false,
+    },
+    {
+      body: 'class Box { get data() { let result = { item: {} }; result = { item: this.current }; return result; } } const box = new Box(); box.current = original; const { data: { item } } = box; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get data() { const result = { item: {} }; result.item = this.current; return result; } } const box = new Box(); box.current = original; const { data: { item } } = box; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get data() { const result = { item: {} }; const alias = result; alias.item = this.current; return result; } } const box = new Box(); box.current = original; const { data: { item } } = box; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get data() { let result = { item: {} }; result = { item: this.current }; return { nested: result }; } } const box = new Box(); box.current = original; const { data: { nested: { item } } } = box; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get data() { const result = { item: {}, other: this.current }; return result; } } const box = new Box(); box.current = original; const { data: { item } } = box; return item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get data() { return { item: {}, other: this.current }; } } const box = new Box(); box.current = original; const { data: { item } } = box; return item;',
+      expected: false,
+    },
+    {
+      body: 'class Base { accessor slot = {}; } class Box extends Base {get value(){return super.slot;}} const box = new Box(); box.slot = original; function get(){ return box; } return get().value;',
+      expected: true,
+    },
+    {
+      body: 'class Base { accessor slot = {}; } class Box extends Base {get value(){return super.slot;}} const box = new Box(); const got = box.value; box.slot = original; return got;',
+      expected: false,
+    },
+    {
+      body: "class Box { get item() { return {}; } } const box = (new Box()); Object.defineProperty(box, 'extra', {value:original}); function get(){return box;} return get().item;",
+      expected: false,
+    },
+    {
+      body: "class Box { get item() { return {}; } } const box = (new Box() as Box); function get(){return box;} const got = get().item; Object.defineProperty(box, 'item', {value:original}); return got;",
+      expected: false,
+    },
+    {
+      body: "class Box { get item() { return {}; } } const box = (new Box()); Object.defineProperty(box, 'item', {value:original}); function get(){return box;} return get().item;",
+      expected: true,
     },
     {
       body: 'class Box { get item() { return original; } } const { item } = new Box(); return item;',
@@ -2397,6 +2450,70 @@ describe('origin writes from methods called on an existing instance', () => {
     { source: `${setup} box.initialize(); return box;`, deep: true, expected: true },
     { source: `${setup} return box;`, deep: true, expected: false },
     {
+      source: `${setup} const initialize = () => box.initialize(); return box.item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${setup} function initialize() { box.initialize(); } return box.item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${setup} const initialize = () => box.initialize(); initialize(); return box.item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source: `${setup} const initialize = () => box.initialize(); const before = box.item; initialize(); return before;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${setup} const initialize = () => box.initialize(); const run = () => initialize(); run(); return box.item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source: `${setup} [].forEach(() => box.initialize()); return box.item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${setup} [0].forEach(() => box.initialize()); return box.item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source: `${setup} register(() => box.initialize()); return box.item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source:
+        'class Box { set item(value) {} initialize(value) { this.item = value; } } const box = new Box(); box.initialize(original); return box;',
+      deep: true,
+      expected: false,
+    },
+    {
+      source:
+        'class Box { set item(value) { this.saved = value; } initialize(value) { this.item = value; } } const box = new Box(); box.initialize(original); return box.saved;',
+      deep: false,
+      expected: true,
+    },
+    {
+      source:
+        'class Box { set item(value) { this.saved = value; } initialize(value) { this.item = value; } } const box = new Box(); box.initialize(original); return box.item;',
+      deep: false,
+      expected: false,
+    },
+    {
+      source:
+        'class Box { set item(value) {} initialize(value) { Object.defineProperty(this, "item", { value: {}, writable: true }); this.item = value; } } const box = new Box(); box.initialize(original); return box.item;',
+      deep: false,
+      expected: true,
+    },
+    {
       source: `${setup} const alias = box; alias["initialize"](); return box.item;`,
       deep: false,
       expected: true,
@@ -2461,6 +2578,60 @@ describe('origin writes from methods called on an existing instance', () => {
 
     expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
   });
+});
+
+describe('evaluation order of a method write and a read in one expression', () => {
+  it.each([
+    { value: '[box.item, box.initialize()]', index: 0, expected: false },
+    { value: '[box.initialize(), box.item]', index: 1, expected: true },
+    { value: 'wrap(box.item, box.initialize())', index: 0, expected: false },
+    { value: 'wrap(box.initialize(), box.item)', index: 1, expected: true },
+    { value: 'box.initialize(box.item)', index: 0, expected: false },
+  ])('traces $value at index $index', ({ value, index, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'method-write-expression-order.ts',
+      `export function outer(original) { class Box { item = {}; initialize(value) { this.item = original; } } const box = new Box(); return ${value}; }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+    assert(isArrayLiteralExpression(answer) || isCallExpression(answer));
+    const read = (isArrayLiteralExpression(answer) ? answer.elements : answer.arguments)[index];
+    assert(read !== undefined);
+
+    expect(formalBehind(read, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('effect order across repeated reads', () => {
+  it.each([
+    { creation: 'const box = new Box();', each: '', expected: true },
+    { creation: '', each: 'const box = new Box();', expected: false },
+  ])(
+    'checks whether a later method write survives another pass: $creation $each',
+    ({ creation, each, expected }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'method-write-loop-order.ts',
+        `export function outer(original) { class Box { item = {}; initialize() { this.item = original; } } ${creation} for (const pass of [1, 2]) { ${each} [box.item, box.initialize()]; } }`,
+      );
+      const [fn] = parsed.sourceFile.statements;
+      assert(fn !== undefined && isFunctionDeclaration(fn));
+      const loop = fn.body?.statements.at(-1);
+      assert(loop !== undefined && isForOfStatement(loop) && isBlock(loop.statement));
+      const statement = loop.statement.statements.at(-1);
+      assert(statement !== undefined && isExpressionStatement(statement));
+      assert(isArrayLiteralExpression(statement.expression));
+      const [read] = statement.expression.elements;
+      assert(read !== undefined);
+
+      expect(formalBehind(read, false, CALLEES)).toBe(expected);
+    },
+  );
 });
 
 describe('ordinary data beside a selected prototype getter', () => {
@@ -2631,6 +2802,55 @@ describe('getter answers on directly selected receivers', () => {
 describe('origins of wrapped setter inputs', () => {
   it.each([
     {
+      what: 'a missing object entry supplied by a setter binding default',
+      write: 'this.item = {};',
+      setters: 'set item({ entry = original }) { this.payload = { entry }; }',
+      expected: true,
+    },
+    {
+      what: 'a supplied object entry bypassing a setter binding default',
+      write: 'this.item = { entry: {} };',
+      setters: 'set item({ entry = original }) { this.payload = { entry }; }',
+      expected: false,
+    },
+    {
+      what: 'an opaque sibling cannot make a written object entry absent',
+      write: 'this.item = { other: separate, entry: {} };',
+      setters: 'set item({ entry = original }) { this.payload = { entry }; }',
+      expected: false,
+    },
+    {
+      what: 'an undefined object entry selecting a setter binding default',
+      write: 'this.item = { entry: undefined };',
+      setters: 'set item({ entry = original }) { this.payload = { entry }; }',
+      expected: true,
+    },
+    {
+      what: 'an array hole selecting a setter binding default',
+      write: 'this.item = [, {}];',
+      setters: 'set item([entry = original]) { this.payload = { entry }; }',
+      expected: true,
+    },
+    {
+      what: 'a default read tied to its own fresh setter binding',
+      write: 'this.item = { saved: {} };',
+      setters: 'set item({ saved, entry = saved }) { this.payload = { entry }; }',
+      expected: false,
+    },
+    {
+      what: 'a default for a binding the setter does not store',
+      write: 'this.item = {};',
+      setters: 'set item({ ignored = original, entry = {} }) { this.payload = { entry }; }',
+      expected: false,
+    },
+    {
+      what: 'a binding default selected by a forwarded setter input',
+      write: 'this.item = {};',
+      setters: `set item(input) { this.stage = input; }
+        set stage({ entry = original }) { this.payload = { entry }; }`,
+      expected: true,
+    },
+    {
       what: 'a fresh literal in a wrapped field',
       write: 'this.item = {};',
       setters: 'set item(input) { this.payload = { entry: input }; }',
@@ -2659,6 +2879,33 @@ describe('origins of wrapped setter inputs', () => {
       write: 'this.item = {};',
       setters: `set item(input) { this.stage = { entry: input }; }
         set stage(input) { this.payload = { saved: input }; }`,
+      expected: false,
+    },
+    {
+      what: 'a later setter invocation reaching the same method with a retained actual',
+      write: 'this.item = {}; this.item = original;',
+      setters: 'set item(input) { this.commit(input); } commit(input) { this.payload = input; }',
+      expected: true,
+    },
+    {
+      what: 'a wrapped original passed through a method in the setter',
+      write: 'this.item = original;',
+      setters: `set item(input) { this.commit({}, input); }
+        commit(other, input) { this.payload = { entry: input }; }`,
+      expected: true,
+    },
+    {
+      what: 'a wrapped fresh value passed through a method in the setter',
+      write: 'this.item = {};',
+      setters: `set item(input) { this.commit(original, input); }
+        commit(other, input) { this.payload = { entry: input }; }`,
+      expected: false,
+    },
+    {
+      what: 'a quiet recursive helper leaves the setter instance fresh',
+      write: 'this.item = {};',
+      setters: `set item(input) { this.commit(input, 1); }
+        commit(input, count) { this.payload = { entry: input }; if (count) this.commit(input, 0); }`,
       expected: false,
     },
     {
@@ -3232,6 +3479,60 @@ describe('deletion projections at the observed invocation and receiver', () => {
       what: 'a snapshot taken before the wrapper runs the deletion',
       program:
         'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { function clear() { delete obj.item; } function run() { clear(); } run(); } const snapshot = box.item; remove(box); return snapshot;',
+      expected: false,
+    },
+    {
+      what: 'a generator callback whose body never runs',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function* remove(obj) { delete obj.item; } [box].forEach(remove); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'an ordinary callback receiving the array element',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { delete obj.item; } [box].forEach(remove); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'the first present element left out of a seedless reduction callback',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const first = new Box(); const second = new Box(); [, first, second].reduce((acc, item) => { delete item.item; return acc; }); return first.item;',
+      expected: false,
+    },
+    {
+      what: 'the item reached past the seed of a seedless reduction callback',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const first = new Box(); const second = new Box(); [first, second].reduce((acc, item) => { delete item.item; return acc; }); return second.item;',
+      expected: true,
+    },
+    {
+      what: 'the last present element left out of a seedless right reduction callback',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const first = new Box(); const second = new Box(); [first, second, ,].reduceRight((acc, item) => { delete item.item; return acc; }); return second.item;',
+      expected: false,
+    },
+    {
+      what: 'the first element supplied to a reduction with an explicit seed',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const first = new Box(); const second = new Box(); [first, second].reduce((acc, item) => { delete item.item; return acc; }, {}); return first.item;',
+      expected: true,
+    },
+    {
+      what: 'a default receiver supplied by an undefined conditional arm',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); const other = {}; function remove(obj = box) { delete obj.item; } remove(flag ? undefined : other); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a defined conditional receiver beside a possible default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); const other = new Box(); function remove(obj = box) { delete obj.item; } remove(flag ? undefined : other); return other.item;',
+      expected: true,
+    },
+    {
+      what: 'a proved defined branch that bypasses the default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); const other = {}; function remove(obj = box) { delete obj.item; } remove(true ? other : undefined); return box.item;',
       expected: false,
     },
     {

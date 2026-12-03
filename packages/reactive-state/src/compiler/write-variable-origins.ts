@@ -23,6 +23,7 @@ import { membersGiven } from './write-members.ts';
 import { observedWholeMethodFields } from './write-observed-method-fields.ts';
 import { type Source, assignedOrigins, elementSource } from './write-origin-values.ts';
 import type { Reached } from './write-recursive-answers.ts';
+import { givenValue } from './write-untraced-answers.ts';
 
 /** Ordered binding elements preserve object rest and distinguish array iteration from property lookup. */
 function bindingPath(declaration: VariableDeclaration, name: string): BindingElement[] {
@@ -56,7 +57,7 @@ function nestedRead(read: GetterRead, remaining: readonly BindingElement[]): Get
   const fresh = read.answers.every(({ getter }) => {
     return answersOf(getter).every((answer) => {
       if (framedQuietData(answer)) return true;
-      const selected = selectedValue(answer, keys);
+      const selected = givenValue({ value: answer, keys });
       return selected !== undefined && framedQuietData(selected);
     });
   });

@@ -1,8 +1,11 @@
 import {
   type CallExpression,
+  type ClassLikeDeclaration,
   type Expression,
   type Identifier,
   isCallExpression,
+  isClassDeclaration,
+  isClassExpression,
   isMethodDeclaration,
   isNewExpression,
   isVariableDeclaration,
@@ -13,15 +16,22 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
+import { candidatesOf } from './class-candidates.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { instanceMethods } from './held-class-methods.ts';
-import { directFieldWrites, type InstanceField } from './instance-fields.ts';
+import {
+  basesOf,
+  type Constructible,
+  type InstanceField,
+  instanceFields,
+  invokedMethodFields,
+} from './instance-fields.ts';
 import { isTypeOnly } from './scope.ts';
 import { useOf } from './uses.ts';
-import { helperAt, helperFieldValues } from './write-instance-helper-inputs.ts';
-import { ownNodes } from './write-instance-walk.ts';
+import { observationPrecedesWrite } from './write-observation-order.ts';
+import { observedCallSites } from './write-observed-call-sites.ts';
 import { elementSource, isInstanceRead, type Source } from './write-origin-values.ts';
 import {
   deletionMayPrecede,
@@ -36,11 +46,15 @@ interface ReceiverCall {
 
 interface ObservedField {
   readonly field: InstanceField;
-  readonly at: DeletionOrder;
+  readonly sites: readonly ObservedSite[];
+}
+
+interface ObservedSite {
+  readonly site: Node;
+  readonly order: DeletionOrder;
 }
 
 const CALLS = new WeakMap<SourceFile, ReadonlyMap<NewExpression, readonly ReceiverCall[]>>();
-const ROOT_WRITES = new WeakMap<Node, readonly InstanceField[]>();
 const EFFECTS = new WeakMap<NewExpression, readonly ObservedField[]>();
 
 /** Source-method writes on this allocation which may precede the selected observation. */
@@ -54,11 +68,21 @@ export function observedMethodFields(
   if (allocation === undefined || !isNewExpression(allocation)) return [];
   const at = statementSequencePoint(read);
   const sources: Source[] = [];
-  for (const { at: written, field } of methodFields(allocation)) {
+  for (const { sites, field } of methodFields(allocation)) {
     const [first] = field.keys;
     if (key !== undefined && first !== undefined && first !== key) continue;
-    if ((!deep && field.keys.length > 1) || !deletionMayPrecede(written, at, allocation)) continue;
-    sources.push(elementSource(field.value, deep));
+    if (!deep && field.keys.length > 1) continue;
+    if (
+      sites.every(({ site, order }) => {
+        const canPrecede = deletionMayPrecede(order, at, allocation);
+        return !canPrecede || observationPrecedesWrite(read, site, allocation);
+      })
+    )
+      continue;
+    sources.push({
+      ...elementSource(field.value, deep),
+      ...(field.setter !== undefined && { setter: field.setter }),
+    });
   }
   return sources;
 }
@@ -106,45 +130,61 @@ function methodFields(allocation: NewExpression): readonly ObservedField[] {
   if (known !== undefined) return known;
   const calls = callsByReceiver(allocation.getSourceFile()).get(allocation) ?? [];
   const methods = calls.length === 0 ? undefined : instanceMethods(allocation);
+  const receiver = methods === undefined ? undefined : methodReceiver(allocation);
+  const options =
+    receiver === undefined ? undefined : { receiver, dataKeys: observedOwnData(receiver) };
   const found: ObservedField[] = [];
   for (const { call, key } of calls) {
     const selected = methods?.get(key);
     if (selected === undefined) continue;
-    const at = statementSequencePoint(call) ?? null;
-    const seen = new Set<Node>();
-    for (const method of selected) {
-      if (!isMethodDeclaration(method) || seen.has(method)) continue;
-      for (const field of invokedMethodFields(method, call, seen)) found.push({ at, field });
-    }
+    const sites = observedCallSites(call, allocation);
+    if (sites.length === 0) continue;
+    const observations = sites.map((site) => {
+      const order = statementSequencePoint(site) ?? null;
+      return { site, order };
+    });
+    for (const field of selectedMethodFields(call, selected, options))
+      found.push({ sites: observations, field });
   }
   EFFECTS.set(allocation, found);
   return found;
 }
 
-function invokedMethodFields(method: Node, call: CallExpression, seen: Set<Node>): InstanceField[] {
-  const fields: InstanceField[] = [];
-  for (const helper of helperAt(method, call, undefined, seen)) {
-    for (const roots of [helper.defaults, helper.roots]) {
-      for (const root of roots) {
-        for (const field of writesIn(root)) {
-          const writes = helperFieldValues(field.value, helper);
-          fields.push(...writes.map((source) => ({ ...field, ...source })));
-        }
-      }
-    }
-  }
-  return fields;
+function selectedMethodFields(
+  call: CallExpression,
+  selected: readonly Node[],
+  options: Parameters<typeof invokedMethodFields>[3],
+): readonly InstanceField[] {
+  const seen = new Set<Node>();
+  return selected.flatMap((method) =>
+    isMethodDeclaration(method) ? invokedMethodFields(method, call, seen, options) : [],
+  );
 }
 
-/** Each source body is scanned once, independently of the arguments at its visible calls. */
-function writesIn(root: Node): readonly InstanceField[] {
-  const known = ROOT_WRITES.get(root);
+function methodReceiver(allocation: NewExpression): ClassLikeDeclaration | undefined {
+  const { values, unresolved } = candidatesOf(allocation.expression);
+  const [actual] = values;
+  if (actual === undefined || unresolved || values.length !== 1) return undefined;
+  return isClassDeclaration(actual) || isClassExpression(actual) ? actual : undefined;
+}
+
+const OBSERVED_OWN_DATA = new WeakMap<ClassLikeDeclaration, ReadonlySet<string | undefined>>();
+
+/** Native definitions installed during construction can shadow a setter at a later method call. */
+function observedOwnData(receiver: ClassLikeDeclaration): ReadonlySet<string | undefined> {
+  const known = OBSERVED_OWN_DATA.get(receiver);
   if (known !== undefined) return known;
-  const found: InstanceField[] = [];
-  ownNodes(root, (node) => {
-    if (framedPossibleBranch(node)) found.push(...directFieldWrites(node));
-    return [];
-  });
-  ROOT_WRITES.set(root, found);
-  return found;
+  const keys = new Set<string | undefined>();
+  const seen = new Set<Constructible>();
+  const pending: Constructible[] = [receiver];
+  for (let owner = pending.pop(); owner !== undefined; owner = pending.pop()) {
+    if (seen.has(owner)) continue;
+    seen.add(owner);
+    const fields = instanceFields(owner, receiver) ?? [];
+    for (const field of fields)
+      if (field.keys.length === 1 && field.defined === true) keys.add(field.keys[0]);
+    pending.push(...(basesOf(owner)?.constructibles ?? []));
+  }
+  OBSERVED_OWN_DATA.set(receiver, keys);
+  return keys;
 }
