@@ -5,6 +5,7 @@ import {
   isExpressionStatement,
   isFunctionDeclaration,
   isMethodDeclaration,
+  isPropertyDeclaration,
   isReturnStatement,
 } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
@@ -31,6 +32,41 @@ describe('a class’s known member keys', () => {
 });
 
 describe('a constructor’s assigned fields', () => {
+  it('indexes repeated initializer lookups without rescanning unrelated fields', () => {
+    using api = openTypeScript();
+    const count = 40;
+    const declarations = Array.from(
+      { length: count },
+      (_, index) => `field${index} = this.make();`,
+    );
+    using parsed = parseModule(
+      api,
+      'class.ts',
+      `class Shape {
+        make() { this.item = original; return 1; }
+        ${declarations.join(' ')}
+      }`,
+    );
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+    const fieldReads = { count: 0 };
+    for (const member of node.members) {
+      if (!isPropertyDeclaration(member)) continue;
+      const name = member.name;
+      Object.defineProperty(member, 'name', {
+        get() {
+          fieldReads.count += 1;
+          return name;
+        },
+      });
+    }
+
+    const fields = instanceFields(node);
+
+    expect(fields?.filter(({ value }) => value.getText() === 'original')).toHaveLength(count);
+    expect(fieldReads.count).toBeLessThan(count * 8);
+  });
+
   it('records writes done by a helper called from an instance initializer', () => {
     using api = openTypeScript();
     using parsed = parseModule(
@@ -52,6 +88,63 @@ describe('a constructor’s assigned fields', () => {
       ['ready', '(this.initialize(), true)'],
       ['last', "'body'"],
     ]);
+  });
+
+  it.each([
+    {
+      scenario: 'an explicit constructor call',
+      source: `class Parent { initialize() { this.item = original; } }
+        class Child extends Parent { constructor() { super(); super.initialize(); } }`,
+      values: ['original'],
+    },
+    {
+      scenario: 'a computed name with an own override',
+      source: `class Parent { initialize(value) { this.item = value; } }
+        class Child extends Parent {
+          initialize = () => { this.item = separate; };
+          constructor() { super(); super['initialize'](original); }
+        }`,
+      values: ['original'],
+    },
+    {
+      scenario: 'a field arrow with its lexical super',
+      source: `class Parent { initialize() { this.item = original; } }
+        class Child extends Parent { ready = (() => super.initialize())(); }`,
+      values: ['original'],
+    },
+    {
+      scenario: 'an inherited home with the actual receiver',
+      source: `class Grandparent { initialize() { this.write(); } }
+        class Parent extends Grandparent {
+          start() { super.initialize(); }
+          initialize() { this.item = unrelated; }
+          write() { this.item = separate; }
+        }
+        class Child extends Parent {
+          constructor() { super(); super.start(); }
+          write() { this.item = original; }
+        }`,
+      values: ['original'],
+    },
+    {
+      scenario: 'a non-callable prototype shadow',
+      source: `class Grandparent { initialize() { this.item = unrelated; } }
+        class Parent extends Grandparent { set initialize(value) {} }
+        class Child extends Parent {
+          constructor() { super(); super.initialize?.(); }
+          initialize() { this.item = separate; }
+        }`,
+      values: [],
+    },
+  ])('uses the lexical super prototype for $scenario', ({ source, values }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'class.ts', source);
+    const node = parsed.sourceFile.statements.at(-1);
+    assert(node !== undefined && isClassDeclaration(node));
+
+    const fields = instanceFields(node)?.filter(({ keys }) => keys[0] === 'item');
+
+    expect(fields?.map(({ value }) => value.getText())).toStrictEqual(values);
   });
 
   it.each([
@@ -864,6 +957,47 @@ describe('values stored directly on a collection instance', () => {
 
     expect(instanceFields(node)?.map(({ keys, value }) => [keys, value.getText()])).toStrictEqual(
       inserted.map((value) => [[undefined], value]),
+    );
+  });
+});
+
+describe('writes while evaluating destructuring assignment defaults', () => {
+  it.each([
+    { statement: '[this.item = (this.other = spare)] = [123]', keys: ['item'] },
+    { statement: '[this.item = (this.other = spare)] = []', keys: ['item', 'other'] },
+    { statement: '[this.item = (this.other = spare)] = items', keys: ['item', 'other'] },
+    {
+      statement: '[this.item = (this.other = spare)] = [undefined]',
+      keys: ['item', 'other'],
+    },
+    {
+      statement: '({ title: [this.item = (this.other = spare)] } = { title: [123] })',
+      keys: ['item'],
+    },
+    {
+      statement: '({ title: this[(this.key = "item")] = (this.other = spare) } = { title: 123 })',
+      keys: ['key'],
+    },
+    {
+      statement: '({ [(this.key = "title")]: this.item = (this.other = spare) } = items)',
+      keys: ['item', 'key', 'other'],
+    },
+    { statement: '({ title = (this.other = spare) } = { title: 123 })', keys: [] },
+    { statement: '({ title = (this.other = spare) } = {})', keys: ['other'] },
+  ])('keeps only reachable initialization effects for $statement', ({ statement, keys }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'defaults.ts',
+      `class Panel { constructor(items, spare) { ${statement}; } }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+
+    const knownFields = new Set(instanceFields(node)?.flatMap(({ keys: path }) => path[0] ?? []));
+
+    expect([...knownFields].toSorted((left, right) => left.localeCompare(right))).toStrictEqual(
+      keys,
     );
   });
 });

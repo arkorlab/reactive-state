@@ -773,6 +773,30 @@ describe('a tagged answer with possible callable sources', () => {
 
 describe('payloads inserted by a collection spread', () => {
   it.each([
+    {
+      insert: 'items.splice(...[startIndex, deleteCount, ...entries, published]);',
+      kept: ['entries', 'published'],
+      absent: ['startIndex', 'deleteCount', '[startIndex, deleteCount, ...entries, published]'],
+    },
+    {
+      insert:
+        'const controls = [startIndex, deleteCount] as const; items.splice(...[...controls, ...entries, ...controls]);',
+      kept: ['entries', 'startIndex', 'deleteCount'],
+    },
+    {
+      insert:
+        'const controls = [startIndex, deleteCount] as const; items.splice(...[...controls, ...entries, published]);',
+      kept: ['entries', 'published'],
+      absent: ['controls', 'startIndex', 'deleteCount'],
+    },
+    {
+      insert: 'const entries = []; entries.push(published); items.push(...[...entries]);',
+      kept: ['entries', 'published'],
+    },
+    {
+      insert: 'const entries = []; entries.push(published); items.push(...[entries]);',
+      kept: ['entries', 'published'],
+    },
     { insert: 'items.push(...[published]);', kept: ['published'] },
     {
       insert: 'items.unshift(...[[nested], ...[published]]);',

@@ -6,12 +6,9 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { instanceHomeOf } from './class-instance-home.ts';
 import { closedEventSubclass } from './event-subclass-clock.ts';
-import {
-  eventInstanceHome,
-  immediateGetterCreation,
-  prototypeShadow,
-} from './event-super-receivers.ts';
+import { immediateGetterCreation, prototypeShadow } from './event-super-receivers.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import {
   framedConstructedData,
@@ -22,12 +19,12 @@ import { framedQuietGetter } from './framed-native-evaluation.ts';
 
 /** Lexical instance this may hold a native Event, separately from its own timestamp data proof. */
 const EVENTS: ReadonlySet<string> = new Set(['Event']);
-type Home = NonNullable<ReturnType<typeof eventInstanceHome>>;
+type Home = NonNullable<ReturnType<typeof instanceHomeOf>>;
 
 /** Static/object/ordinary-function this does not establish an Event instance; lexical arrows retain home. */
 export function eventThisReceiver(node: Expression): boolean {
   if (node.kind !== SyntaxKind.ThisKeyword) return false;
-  const home = eventInstanceHome(node);
+  const home = instanceHomeOf(node);
   if (home === undefined) return false;
   const target = isClassExpression(home.owner) ? home.owner : home.owner.name;
   return (

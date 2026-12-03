@@ -1,5 +1,4 @@
 import {
-  type BinaryExpression,
   type CallExpression,
   type Expression,
   type Identifier,
@@ -8,8 +7,8 @@ import {
   isBinaryExpression,
   isCallExpression,
   isCatchClause,
+  isClassDeclaration,
   isConditionalExpression,
-  isElementAccessExpression,
   isForInStatement,
   isForOfStatement,
   isFunctionDeclaration,
@@ -18,7 +17,6 @@ import {
   isNewExpression,
   isObjectLiteralExpression,
   isParameterDeclaration,
-  isPropertyAccessExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isSourceFile,
@@ -44,7 +42,6 @@ import {
   type Constructible,
   constructorOf,
   type ConstructorLike,
-  type InstanceField,
   instanceFields,
   isConstructible,
   superCalls,
@@ -54,6 +51,8 @@ import {
   applicableParameterDefaults,
   bindingDefaultOrigins,
   callParameterDefaults,
+  type ConstructedInstance,
+  type Construction,
   constructionInputs,
   type ConstructorInputs,
   writtenInputs,
@@ -69,12 +68,17 @@ import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { membersGiven } from './write-members.ts';
 import {
+  addFieldSources,
   assignedOrigins,
+  followSources,
+  visitedSource,
   elementSource,
   handedSources,
+  operandSources,
   type Source,
 } from './write-origin-values.ts';
 import { callsSelf, freshRecursiveAnswers } from './write-recursive-answers.ts';
+import { constructorBindingSources, staticReadSources } from './write-static-reads.ts';
 
 /**
  * Whether what a write through a name lands in may be what a formal holds (`write-handed-climb.ts`),
@@ -104,16 +108,6 @@ const OWN: Step = { sources: [], reached: 'own' };
 /** A value that holds nothing the trace reads: new where it is made, text, a number. */
 const NONE: Step = { sources: [], reached: 'none' };
 
-/** The operators whose expression may be either operand. */
-const EITHER: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.AmpersandAmpersandEqualsToken,
-  SyntaxKind.AmpersandAmpersandToken,
-  SyntaxKind.BarBarEqualsToken,
-  SyntaxKind.BarBarToken,
-  SyntaxKind.QuestionQuestionEqualsToken,
-  SyntaxKind.QuestionQuestionToken,
-]);
-
 /** Sources read together, in the receiver and parameter scope of a field's initializer if any. */
 interface ScopedSources {
   readonly owner: Node | undefined;
@@ -139,7 +133,7 @@ interface Trace {
   readonly proof: Proof;
   readonly answer: Node | undefined;
   readonly answerDefaults: ReadonlySet<Expression>;
-  readonly instances: Map<Constructible, ConstructedInstance | null>;
+  readonly instances: Map<Constructible, Map<Constructible, ConstructedInstance | null>>;
   readonly defaultReads: Map<Expression, DefaultRead>;
   readonly possibleDefaults: Set<Expression>;
   readonly pending: ScopedSources[];
@@ -193,18 +187,17 @@ function traced(
 /** Read each scoped source once in each mode. */
 function tracedValues({ owner, sources }: ScopedSources, trace: Trace): Reached {
   let reached: Reached = 'none';
-  const shallow = new Set<Node>();
-  const deep = new Set<Node>();
+  const shallow = new Map<Source['receiver'], Set<Expression>>();
+  const deep = new Map<Source['receiver'], Set<Expression>>();
   const pending = [...sources];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     const at = unwrapped(each.node);
     const seen = each.deep ? deep : shallow;
-    if (seen.has(at)) continue;
-    seen.add(at);
-    const step = stepOf(at, each.deep, owner, trace);
+    if (visitedSource(seen, each, at)) continue;
+    const step = stepOf(at, each, owner, trace);
     if (step.reached === 'formal') return step.reached;
     if (step.reached === 'own') reached = step.reached;
-    pending.push(...step.sources);
+    followSources(pending, step.sources, each);
   }
   return reached;
 }
@@ -215,12 +208,17 @@ function onTo(sources: readonly Source[]): Step {
 }
 
 /** What `at`, a value a function answers or what a constructed field holds, is or holds next. */
-function stepOf(at: Expression, deep: boolean, field: Node | undefined, trace: Trace): Step {
+function stepOf(
+  at: Expression,
+  { deep, receiver }: Source,
+  field: Node | undefined,
+  trace: Trace,
+): Step {
   if (isIdentifier(at)) return namedStep(at, deep, field, trace);
+  const statics = staticReadSources(at, deep, receiver);
+  if (statics !== undefined) return onTo(statics);
   if (at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword)
     return scopedStep(thisOwner(at), field, trace.answer);
-  if (isPropertyAccessExpression(at) || isElementAccessExpression(at))
-    return onTo([{ node: at.expression, deep: true }]);
   if (isCallExpression(at) || isNewExpression(at)) return callStep(at, deep, trace);
   if (isTaggedTemplateExpression(at)) return tagStep(at, deep, trace);
   return composedStep(at, deep, trace);
@@ -265,6 +263,7 @@ function namedStep(at: Identifier, deep: boolean, field: Node | undefined, trace
   if (binding === undefined) return at.text === 'arguments' ? FORMAL : NONE;
   if (isParameterDeclaration(binding)) return parameterStep(binding, at, { deep, field }, trace);
   if (isVariableDeclaration(binding)) return variableStep(binding, at, deep);
+  if (isClassDeclaration(binding)) return onTo(constructorBindingSources(binding, deep));
   return deep && isFunctionDeclaration(binding) ? withMemberSources(at, deep, []) : NONE;
 }
 
@@ -354,14 +353,6 @@ function withMemberSources(
   return { sources, reached };
 }
 
-/** The operands an expression of `at`'s operator may be: either of `||`, `&&`, `??`; the right of `=` and `,`. */
-function operandSources(at: BinaryExpression, deep: boolean): readonly Source[] {
-  const operator = at.operatorToken.kind;
-  const right = { node: at.right, deep };
-  if (operator === SyntaxKind.EqualsToken || operator === SyntaxKind.CommaToken) return [right];
-  return EITHER.has(operator) ? [{ node: at.left, deep }, right] : [];
-}
-
 /**
  * What a call answers may be: what the functions it runs answer, and what it hands them — the
  * callee's receiver and its arguments — where they answer a formal or `this` of their own, or may
@@ -443,22 +434,23 @@ function superInputs(site: CallExpression, ctor: ConstructorLike, trace: Trace):
 
 /** Possible defaults are matched with the field reads, regardless of the order each is found. */
 function noteConstructorDefaults(
-  ctor: ConstructorLike,
+  { ctor, defaultFields }: ConstructedInstance,
   inputs: ConstructorInputs,
   trace: Trace,
 ): void {
+  if (ctor === undefined) return;
   const defaults = applicableParameterDefaults(ctor, () => inputs);
   for (const value of defaults) {
+    const fields = defaultFields.get(value);
+    if (fields !== undefined) {
+      queueDefaults(fields, ctor, trace);
+      defaultFields.delete(value);
+    }
     if (trace.possibleDefaults.has(value)) continue;
     trace.possibleDefaults.add(value);
     const read = trace.defaultReads.get(value);
     if (read !== undefined) queueDefaults(read.values, read.owner, trace);
   }
-}
-
-interface Construction {
-  readonly made: Constructible;
-  readonly inputs: ConstructorInputs;
 }
 
 /** The source-known fields of an instance and its bases, unless replaced with fresh data. */
@@ -473,7 +465,7 @@ function addConstructedFields(
     ...trace.proof.callees.classesOf(invocation.callee),
     ...invocation.resolved.functions.filter((fn) => isConstructible(fn)),
   ];
-  const pending: Construction[] = roots.map((made) => ({ made, inputs }));
+  const pending: Construction[] = roots.map((made) => ({ made, receiver: made, inputs }));
   const scopes = new Map<Node, Source[]>();
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     pending.push(...visitConstruction(next, scopes, trace));
@@ -481,70 +473,57 @@ function addConstructedFields(
   for (const [owner, sources] of scopes) trace.pending.push({ owner, sources });
 }
 
-interface ConstructedInstance {
-  readonly ctor: ConstructorLike | undefined;
-  readonly bases: readonly Constructible[];
-  readonly supplied: readonly ConstructorInputs[];
-  readonly sites: Set<Node>;
-}
-
 /** A declaration's fields are read once, with new argument sites adding possible defaults. */
 function visitConstruction(
-  { made, inputs }: Construction,
+  construction: Construction,
   scopes: Map<Node, Source[]>,
   trace: Trace,
 ): readonly Construction[] {
-  const instance = readInstance(made, scopes, trace);
+  const { receiver, inputs } = construction;
+  const instance = readInstance(construction, scopes, trace);
   if (instance === null || instance.sites.has(inputs.site)) return [];
   instance.sites.add(inputs.site);
-  const { ctor, bases, supplied } = instance;
-  if (ctor !== undefined) noteConstructorDefaults(ctor, inputs, trace);
+  const { bases, supplied } = instance;
+  noteConstructorDefaults(instance, inputs, trace);
   if (supplied.length > 0 && instance.sites.size > 1) return [];
   const forwarded = supplied.length > 0 ? supplied : [inputs];
-  return bases.flatMap((base) => forwarded.map((given) => ({ made: base, inputs: given })));
+  return bases.flatMap((base) =>
+    forwarded.map((given) => ({ made: base, receiver, inputs: given })),
+  );
 }
 
 /** Capture a declaration's lexical field and `super` sources only once per answer. */
 function readInstance(
-  made: Constructible,
+  { made, receiver }: Construction,
   scopes: Map<Node, Source[]>,
   trace: Trace,
 ): ConstructedInstance | null {
-  const known = trace.instances.get(made);
+  const instances =
+    trace.instances.get(receiver) ?? new Map<Constructible, ConstructedInstance | null>();
+  trace.instances.set(receiver, instances);
+  const known = instances.get(made);
   if (known !== undefined) return known;
-  const fields = instanceFields(made);
+  const fields = instanceFields(made, receiver);
   if (fields === undefined) {
-    trace.instances.set(made, null);
+    instances.set(made, null);
     return null;
   }
-  addFieldSources(made, fields, scopes, trace);
+  const defaultFields = addFieldSources(made, fields, scopes);
   const ctor = constructorOf(made);
   const bases = basesOf(made);
   const supplied =
     bases === undefined || ctor === undefined
       ? []
       : superCalls(ctor).map((call) => superInputs(call, ctor, trace));
-  const instance = { ctor, bases: bases?.constructibles ?? [], supplied, sites: new Set<Node>() };
-  trace.instances.set(made, instance);
+  const instance = {
+    ctor,
+    bases: bases?.constructibles ?? [],
+    supplied,
+    defaultFields,
+    sites: new Set<Node>(),
+  };
+  instances.set(made, instance);
   return instance;
-}
-
-/** Fields of the same initializer or constructor share one scan of their source values. */
-function addFieldSources(
-  made: Constructible,
-  fields: readonly InstanceField[],
-  scopes: Map<Node, Source[]>,
-  trace: Trace,
-): void {
-  for (const { owner = made, value, fromDefault } of fields) {
-    if (fromDefault !== undefined) {
-      registerDefaultRead(fromDefault, value, owner, trace);
-      continue;
-    }
-    const sources = scopes.get(owner) ?? [];
-    sources.push(elementSource(value));
-    scopes.set(owner, sources);
-  }
 }
 
 /**

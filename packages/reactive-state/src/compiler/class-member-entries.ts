@@ -59,11 +59,7 @@ interface ClassEntries {
 export function memberEntries(
   declared: ClassLikeDeclaration,
   methods: Map<string, Node | readonly Node[]>,
-  phase: {
-    readonly statics: boolean;
-    readonly fields: boolean;
-    readonly before?: ClassElement | undefined;
-  },
+  phase: { readonly statics: boolean; readonly fields: boolean },
 ): void {
   const prior = methodUncertaintyOf(methods);
   const entries: ClassEntries = {
@@ -75,7 +71,6 @@ export function memberEntries(
     unreadGetter: false,
   };
   for (const member of declared.members) {
-    if (member === phase.before) break;
     if (!inPhase(member, phase)) continue;
     const key = keyOf(member.name);
     if (key === undefined) {
@@ -179,6 +174,14 @@ function fieldOwnsThis(arrow: Node, member: PropertyDeclaration): boolean {
     if (ownsThis(parent) || isSourceFile(parent)) return false;
   }
   return true;
+}
+
+/** An emitted instance field supplies its callable bodies or shadows with an unread value. */
+export function instanceFieldBodies(member: PropertyDeclaration): readonly Node[] | undefined {
+  if (!inPhase(member, { statics: false, fields: true })) return undefined;
+  const value = memberFunction(member).value;
+  if (value === undefined) return [];
+  return 'kind' in value ? [value] : value;
 }
 
 /** The key of a member whose name the code writes directly or with a literal expression. */

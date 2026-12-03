@@ -8,6 +8,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { framedWrittenArray } from './framed-array-factories.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { branchArms } from './write-branch-arms.ts';
 
@@ -42,7 +43,10 @@ function collectSpreadElements(
   pending: Expression[],
 ): void {
   for (const element of array.elements) {
-    if (isSpreadElement(element)) pending.push(element.expression);
-    else if (!isOmittedExpression(element)) elements.push(element);
+    if (isSpreadElement(element)) {
+      const operand = unwrapped(element.expression);
+      if (framedWrittenArray(operand, true) === undefined) elements.push(operand);
+      pending.push(operand);
+    } else if (!isOmittedExpression(element)) elements.push(element);
   }
 }

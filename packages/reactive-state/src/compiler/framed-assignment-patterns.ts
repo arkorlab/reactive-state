@@ -49,6 +49,8 @@ export interface PatternWork {
   readonly sources: readonly AssignedFrameSource[];
   /** Some source holds nothing at the selected position, so that a default written there runs. */
   readonly missing?: boolean;
+  /** A written default that the selected values cannot reach. */
+  readonly unusedDefault?: Expression;
 }
 
 /** The values a literal's `__proto__:` ignores, as it takes no prototype of them. */
@@ -144,8 +146,7 @@ export function assignmentPatternTargets(
   missing = false,
   offset?: number,
 ): readonly PatternWork[] {
-  if (isDefault(target))
-    return [{ target: target.left, sources: defaultSources(sources, target.right, missing) }];
+  if (isDefault(target)) return [defaultTarget(target.left, sources, target.right, missing)];
   if (isObjectLiteralExpression(target)) return objectTargets(target.properties, sources, offset);
   if (!isArrayLiteralExpression(target)) return [];
   const targets: PatternWork[] = [];
@@ -217,13 +218,10 @@ function entryTarget(
   if (isPropertyAssignment(property))
     return { target: property.initializer, sources: values, missing };
   if (!isIdentifier(property.name)) return undefined;
-  return {
-    target: property.name,
-    sources:
-      property.objectAssignmentInitializer === undefined
-        ? values
-        : defaultSources(values, property.objectAssignmentInitializer, missing),
-  };
+  const fallback = property.objectAssignmentInitializer;
+  return fallback === undefined
+    ? { target: property.name, sources: values }
+    : defaultTarget(property.name, values, fallback, missing);
 }
 
 /**
@@ -540,15 +538,18 @@ function inheritedSource(prototype: Expression, key: string): readonly AssignedF
  * A missing or possibly undefined selection may take its written fallback, as one source's missing
  * selection does beside other sources' present values.
  */
-function defaultSources(
+function defaultTarget(
+  target: Expression,
   sources: readonly AssignedFrameSource[],
   fallback: Expression,
   missing: boolean,
-): readonly AssignedFrameSource[] {
-  const result = sources.filter((source) => !knownUndefined(source));
-  if (missing || sources.length === 0 || sources.some((source) => mayBeUndefined(source)))
-    result.push({ value: fallback, keys: [] });
-  return result;
+): PatternWork {
+  const present = sources.filter((source) => !knownUndefined(source));
+  if (missing || sources.length === 0 || sources.some((source) => mayBeUndefined(source))) {
+    present.push({ value: fallback, keys: [] });
+    return { target, sources: present };
+  }
+  return { target, sources: present, unusedDefault: fallback };
 }
 
 /** A native undefined or void result selects its default rather than the original value. */

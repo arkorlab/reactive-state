@@ -45,8 +45,8 @@ export interface MetadataSource {
 }
 
 export interface PresentParameterArray {
-  readonly entries: readonly Expression[];
-  readonly template?: boolean;
+  readonly entries: readonly (Expression | undefined)[];
+  readonly raw?: readonly Expression[];
 }
 
 interface DefinedState {

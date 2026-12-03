@@ -20,6 +20,7 @@ import {
   definedArgument,
   metadataParameters,
   type MetadataSource,
+  type PresentParameterArray,
   omittedArgument,
   parameterSources,
   presentParameterArray,
@@ -33,10 +34,10 @@ interface Selection {
   readonly value: Expression | undefined;
   readonly unknown: boolean;
   readonly present?: boolean;
-  readonly entries?: readonly Expression[];
+  readonly entries?: PresentParameterArray['entries'];
+  readonly raw?: PresentParameterArray['raw'];
   readonly unknownTail?: boolean;
   readonly unknownMembers?: boolean;
-  readonly template?: boolean;
 }
 interface DefaultOptions {
   readonly unknownFrom?: number | undefined;
@@ -105,12 +106,12 @@ function parameterSelection(
   const { bindings, unknownFrom } = reading;
   const array = presentParameterArray(bindings, parameter);
   if (array !== undefined) {
-    const { entries: items, template } = array;
+    const { entries: items, raw } = array;
     return {
       entries: items,
       unknownTail: unknownFrom !== undefined,
       present: true,
-      template: template === true,
+      raw,
       unknown: false,
       value: undefined,
     };
@@ -241,12 +242,16 @@ function memberSource(actual: Selection, reading: Reading): Selection {
 }
 
 /** An indexed or inherited property read from a known array or template strings list. */
-function arraySelection(actual: Selection, array: readonly Expression[], key: string): Selection {
-  if (array.some((entry) => isSpreadElement(entry))) {
+function arraySelection(
+  actual: Selection,
+  array: PresentParameterArray['entries'],
+  key: string,
+): Selection {
+  if (array.some((entry) => entry !== undefined && isSpreadElement(entry))) {
     return UNKNOWN;
   }
-  if (key === 'raw' && actual.template === true) {
-    return { entries: array, present: true, unknown: false, value: undefined };
+  if (key === 'raw' && actual.raw !== undefined) {
+    return { entries: actual.raw, present: true, unknown: false, value: undefined };
   }
   if (
     key === 'length' ||
@@ -276,7 +281,8 @@ function restSelection(actual: Selection, index: number, reading: Reading): Sele
   const entries =
     actual.entries ??
     (value !== undefined && isArrayLiteralExpression(value) ? value.elements : undefined);
-  return entries === undefined || entries.some((entry) => isSpreadElement(entry))
+  return entries === undefined ||
+    entries.some((entry) => entry !== undefined && isSpreadElement(entry))
     ? UNKNOWN
     : {
         entries: entries.slice(index),

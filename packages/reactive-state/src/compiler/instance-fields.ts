@@ -6,6 +6,7 @@ import {
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
   type Expression,
+  type ForOfStatement,
   type FunctionDeclaration,
   type FunctionExpression,
   isArrowFunction,
@@ -45,7 +46,7 @@ import { frameMemberName } from './framed-bindings.ts';
 import { unselectedBranch } from './framed-branches.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { patternMemberWrites } from './framed-pattern-members.ts';
+import { patternMemberWrites, unusedAssignmentDefaults } from './framed-pattern-members.ts';
 import { patternSourceValues } from './framed-selected-sources.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
@@ -177,29 +178,37 @@ type FollowMethod = (call: CallExpression, nested: boolean) => readonly Instance
 function ownNodes(root: Node, visit: VisitNode, following?: FollowMethod): void {
   const pending: Visit[] = [{ node: root, after: false }];
   const children: Node[] = [];
+  const unusedDefaults = new Set<Node>();
   for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
     const { node } = step;
+    if (unusedDefaults.has(node)) continue;
     if (step.after) {
       completeVisit(step, visit, pending, following);
       continue;
     }
     if (isForOfStatement(node)) {
-      const iterable = unwrapped(node.expression);
-      if (!isArrayLiteralExpression(iterable) || iterable.elements.length > 0) {
-        pending.push(
-          { ...step, node: node.statement },
-          { ...step, after: true },
-          { ...step, node: node.initializer },
-        );
-      }
-      pending.push({ ...step, node: node.expression });
+      visitIteration(node, step, pending);
       continue;
     }
+    for (const fallback of unusedAssignmentDefaults(node)) unusedDefaults.add(fallback);
     if (isBinaryExpression(node) || isCallExpression(node)) pending.push({ ...step, after: true });
     ownChildren(node, children);
     for (let child = children.pop(); child !== undefined; child = children.pop())
       pending.push({ ...step, node: child });
   }
+}
+
+/** Evaluate the iterable first, then any assignment and body of an iteration. */
+function visitIteration(node: ForOfStatement, step: Visit, pending: Visit[]): void {
+  const iterable = unwrapped(node.expression);
+  if (!isArrayLiteralExpression(iterable) || iterable.elements.length > 0) {
+    pending.push(
+      { ...step, node: node.statement },
+      { ...step, after: true },
+      { ...step, node: node.initializer },
+    );
+  }
+  pending.push({ ...step, node: node.expression });
 }
 
 /** Follow a source receiver helper after evaluating its written arguments. */
@@ -254,10 +263,16 @@ function arrowDefaults(call: CallExpression, arrow: ArrowFunction, children: Nod
 }
 
 /** Each class's or function's fields, as `instanceFields` reads them once: `null` where none are followed. */
-const FIELDS = new WeakMap<Constructible, readonly InstanceField[] | null>();
+const FIELDS = new WeakMap<
+  Constructible,
+  WeakMap<Constructible, readonly InstanceField[] | null>
+>();
 
 /** The fields of a class's own initializers and constructor. */
-function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[] | undefined {
+function declaredFields(
+  declared: ClassLikeDeclaration,
+  receiver: ClassLikeDeclaration,
+): readonly InstanceField[] | undefined {
   const fields: InstanceField[] = [];
   for (const member of declared.members) {
     if (
@@ -265,7 +280,7 @@ function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[
       member.initializer !== undefined &&
       member.modifiers?.some((modifier) => NO_INSTANCE.has(modifier.kind)) !== true
     ) {
-      fields.push(...writtenFields(member.initializer, undefined, member), {
+      fields.push(...writtenFields(member.initializer, undefined, member, receiver), {
         keys: [memberName(member.name)],
         value: member.initializer,
       });
@@ -277,9 +292,9 @@ function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[
   // The class initializes its own fields before the constructor's writes to the instance.
   return [
     ...fields,
-    ...parameterDefaultFields(ctor),
+    ...parameterDefaultFields(ctor, receiver),
     ...parameterFields(ctor),
-    ...writtenFields(ctor.body, ctor),
+    ...writtenFields(ctor.body, ctor, undefined, receiver),
   ];
 }
 
@@ -287,19 +302,29 @@ function declaredFields(declared: ClassLikeDeclaration): readonly InstanceField[
  * The fields of `declared`'s own code — a class's, or a function's a `new` runs; none where its
  * constructor answers a fresh object instead.
  */
-export function instanceFields(declared: Constructible): readonly InstanceField[] | undefined {
-  const known = FIELDS.get(declared);
+export function instanceFields(
+  declared: Constructible,
+  receiver: Constructible = declared,
+): readonly InstanceField[] | undefined {
+  const dispatches =
+    FIELDS.get(declared) ?? new WeakMap<Constructible, readonly InstanceField[] | null>();
+  const known = dispatches.get(receiver);
   if (known !== undefined) return known ?? undefined;
   let fields: readonly InstanceField[] | undefined;
-  if (isClassLike(declared)) fields = declaredFields(declared);
+  if (isClassLike(declared))
+    fields = declaredFields(declared, isClassLike(receiver) ? receiver : declared);
   else if (declared.body !== undefined && !freshReplacement(declared.body))
     fields = [...parameterDefaultFields(declared), ...writtenFields(declared.body, declared)];
-  FIELDS.set(declared, fields ?? null);
+  dispatches.set(receiver, fields ?? null);
+  FIELDS.set(declared, dispatches);
   return fields;
 }
 
 /** Defaults execute before the body, but a call can supply its own values for their binding sites. */
-function parameterDefaultFields(ctor: ConstructorLike): readonly InstanceField[] {
+function parameterDefaultFields(
+  ctor: ConstructorLike,
+  receiver?: ClassLikeDeclaration,
+): readonly InstanceField[] {
   if (
     ctor.parameters.every(
       (parameter) => parameter.initializer === undefined && isIdentifier(parameter.name),
@@ -309,7 +334,8 @@ function parameterDefaultFields(ctor: ConstructorLike): readonly InstanceField[]
   const defaults = metadataDefaults(ctor, new Map(), { unknownFrom: 0 });
   const fields: InstanceField[] = [];
   for (const fromDefault of defaults) {
-    for (const field of writtenFields(fromDefault, ctor)) fields.push({ ...field, fromDefault });
+    for (const field of writtenFields(fromDefault, ctor, undefined, receiver))
+      fields.push({ ...field, fromDefault });
   }
   return fields;
 }
@@ -343,13 +369,19 @@ function writtenFields(
   root: Node,
   owner?: ConstructorLike,
   beforeField?: PropertyDeclaration,
+  receiver?: ClassLikeDeclaration,
 ): readonly InstanceField[] {
   const fields: InstanceField[] = [];
   const context = owner === undefined ? {} : { owner };
   const scope = owner?.parent ?? beforeField?.parent;
   const following =
     scope !== undefined && isClassLike(scope)
-      ? instanceHelperSites(scope, (value) => receiverPath(value)?.length === 0, beforeField)
+      ? instanceHelperSites(
+          scope,
+          (value) => receiverPath(value)?.length === 0,
+          beforeField,
+          receiver,
+        )
       : undefined;
   ownNodes(
     root,

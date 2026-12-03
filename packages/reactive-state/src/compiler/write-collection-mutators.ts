@@ -13,7 +13,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arguments.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
@@ -92,14 +92,32 @@ function spliceInsertions(
       continue;
     }
     const prefix = framedArgumentPrefix(call, [argument], Infinity);
-    if (prefix.unknown || prefix.alternatives !== undefined)
-      return insertedArguments(given.slice(index));
+    if (prefix.unknown || prefix.alternatives !== undefined) {
+      const known = prefix.knownLength ?? prefix.values.length;
+      if (known < controls) return insertedArguments(given.slice(index));
+      const tail = unreadSpliceTail(prefix, argument.expression, controls);
+      return [...tail, ...insertedArguments(given.slice(index + 1))];
+    }
     if (prefix.values.length > controls) {
       return [...prefix.values.slice(controls), ...insertedArguments(given.slice(index + 1))];
     }
     controls -= prefix.values.length;
   }
   return [];
+}
+
+/** A known control position excludes its occurrence, while a later use can still supply data. */
+function unreadSpliceTail(
+  prefix: ReturnType<typeof framedArgumentPrefix>,
+  carrier: Expression,
+  controls: number,
+): readonly Expression[] {
+  const excluded = new Set(prefix.values.slice(0, controls));
+  return [
+    ...prefix.values.slice(controls),
+    ...framedPossibleArguments(prefix),
+    ...spreadElements(carrier).filter((value) => !excluded.has(value)),
+  ];
 }
 
 /** A proven native array method retains only its possible insertion arguments. */

@@ -40,6 +40,134 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { static item = {}; } Box.item.value = original; return Box.item.value;',
+      expected: true,
+    },
+    {
+      body: 'class Base { static get item() { return this.peer; } } class Box extends Base { static peer = original; } return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Base { static peer = original; static get item() { return this.peer; } } class Box extends Base { static peer = {}; } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Base { static get item() { return this.peer; } } class Box extends Base { static peer = original; static get read() { return super.item; } } return Box.read;',
+      expected: true,
+    },
+    {
+      body: 'class Base { static get item() { return this.peer; } } class A extends Base { static peer = original; } class B extends Base { static peer = {}; } return flag ? A.item : B.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { static get item() { return this.item; } } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static captured = original; static item = {}; } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static captured = original; static item = {}; } return Box[flag];',
+      expected: true,
+    },
+    {
+      body: 'class Box { static captured = {}; static item = {}; } Box.captured = original; return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Base { static item = original; } class Box extends Base { static item = {}; } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Base { static item = original; } class Box extends Base { static read() {} } return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'const Box = class {}; Box.item = original; return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box {} const Alias = Box; Alias.item = original; return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { static item = original; } const Alias = Box; return Alias.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box extends original {} return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box extends original { static item = {}; } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static item = original; static get read() { return this.item; } } return Box.read;',
+      expected: true,
+    },
+    {
+      body: 'class Box { static item = {}; static get read() { return this.item; } } return Box.read;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static item = original; } return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { static item = original; } return Box;',
+      expected: false,
+    },
+    {
+      body: 'class Box { item = original; static item = {}; } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static item = {}; } Box.item.value = original; return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static { this.item = original; } } return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'const Box = class { static item = original; }; return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'return (class { static { this.item = original; } }).item;',
+      expected: true,
+    },
+    {
+      body: 'class Base { static item = original; } class Box extends Base {} return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { static self = this; static item = {}; } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static get item() { return original; } } return Box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { static get item() { return {}; } } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static read() { return original; } } return Box.read;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { this.#initialize(); } #initialize() { this.item = original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { constructor() { this.#initialize(); } #initialize() { this.item = {}; } } class Child extends Parent { #initialize() { this.item = original; } } return new Child().item;',
+      expected: false,
+    },
+    {
       body: 'class Box { ready = (this.initialize(), true); initialize() { this.item = original; } } return new Box().item;',
       expected: true,
     },
@@ -1213,6 +1341,67 @@ describe('constructor-installed values from inherited helpers', () => {
       expected: true,
     },
     {
+      what: 'an override visible while a base constructor runs',
+      body: `class Top { initialize() { this.item = original; } }
+             class Parent extends Top { constructor() { super(); this.initialize(); } }
+             class Child extends Parent { initialize() {} }`,
+      expected: false,
+    },
+    {
+      what: 'a derived override that supplies a base constructor write',
+      body: `class Parent { constructor() { this.initialize(); } initialize() {} }
+             class Child extends Parent { initialize() { this.item = original; } }`,
+      expected: true,
+    },
+    {
+      what: 'a derived field unavailable while the base constructor runs',
+      body: `class Parent { constructor() { this.initialize(); } initialize() {} }
+             class Child extends Parent { initialize = () => { this.item = original; }; }`,
+      expected: false,
+    },
+    {
+      what: 'a base prototype still available before a quiet derived field is installed',
+      body: `class Parent { constructor() { this.initialize(); } initialize() { this.item = original; } }
+             class Child extends Parent { initialize = () => {}; }`,
+      expected: true,
+    },
+    {
+      what: 'a base field shadowing a derived prototype while a base constructor runs',
+      body: `class Top { initialize = () => { this.item = original; }; }
+             class Parent extends Top { constructor() { super(); this.initialize(); } }
+             class Child extends Parent { initialize() {} }`,
+      expected: true,
+    },
+    {
+      what: 'a derived override visible before a base field initializer completes',
+      body: `class Parent { ready = (this.initialize(), true); initialize() {} }
+             class Child extends Parent { initialize() { this.item = original; } }`,
+      expected: true,
+    },
+    {
+      what: 'a dispatch result independently cached for differing constructed receivers',
+      body: `class Parent { constructor() { this.initialize(); } initialize() {} }
+             class Quiet extends Parent {}
+             class Active extends Parent { initialize() { this.item = original; } }
+             class Child { item = flag ? new Active().item : new Quiet().item; }`,
+      expected: true,
+    },
+    {
+      what: 'a constructor default selected only for the receiver that actually uses it',
+      body: `class Parent { constructor(value = (this.initialize(), {})) {} initialize() {} }
+             class Active extends Parent { initialize() { this.item = original; } }
+             class Quiet extends Parent {}
+             class Child { item = flag ? new Active({}).item : new Quiet().item; }`,
+      expected: false,
+    },
+    {
+      what: 'a later argument site admitting a default write for the same receiver',
+      body: `class Parent { constructor(value = (this.initialize(), {})) {} initialize() {} }
+             class Active extends Parent { initialize() { this.item = original; } }
+             class Child { item = flag ? new Active().item : new Active({}).item; }`,
+      expected: true,
+    },
+    {
       what: 'a derived prototype override',
       body: `class Parent { initialize() { this.item = original; } }
              class Child extends Parent {
@@ -1304,6 +1493,86 @@ describe('constructor-installed values from inherited helpers', () => {
     using parsed = parseModule(
       api,
       'inherited-helpers.ts',
+      `function read(original: unknown, flag: boolean) { ${body} return new Child().item; }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('helper assignments installed by a constructor', () => {
+  it.each([
+    {
+      what: 'an empty own callable installed by the completed base constructor',
+      body: `class Parent {
+               constructor() { this.initialize = () => {}; }
+               initialize() { this.item = original; }
+             }
+             class Child extends Parent { constructor() { super(); this.initialize(); } }`,
+      expected: false,
+    },
+    {
+      what: 'a storing callable installed by the completed base constructor',
+      body: `class Parent {
+               constructor() { this.initialize = () => { this.item = original; }; }
+               initialize() {}
+             }
+             class Child extends Parent { constructor() { super(); this.initialize(); } }`,
+      expected: true,
+    },
+    {
+      what: 'a possible prototype call beside a conditional assignment',
+      body: `class Parent {
+               constructor() { if (flag) this.initialize = () => {}; }
+               initialize() { this.item = original; }
+             }
+             class Child extends Parent { constructor() { super(); this.initialize(); } }`,
+      expected: true,
+    },
+    {
+      what: 'a possible early return before the base installs its helper',
+      body: `class Parent {
+               constructor() { if (flag) return; this.initialize = () => {}; }
+               initialize() { this.item = original; }
+             }
+             class Child extends Parent { constructor() { super(); this.initialize(); } }`,
+      expected: true,
+    },
+    {
+      what: 'a derived own field installed after the base assignment',
+      body: `class Parent { constructor() { this.initialize = () => {}; } initialize() {} }
+             class Child extends Parent {
+               initialize = () => { this.item = original; };
+               constructor() { super(); this.initialize(); }
+             }`,
+      expected: true,
+    },
+    {
+      what: 'an own assignment shadowing a more derived prototype method',
+      body: `class Parent { constructor() { this.initialize = () => {}; } initialize() {} }
+             class Child extends Parent {
+               constructor() { super(); this.initialize(); }
+               initialize() { this.item = original; }
+             }`,
+      expected: false,
+    },
+    {
+      what: 'a same-constructor assignment preceding the call',
+      body: `class Child {
+               constructor() { this.initialize = () => {}; this.initialize(); }
+               initialize() { this.item = original; }
+             }`,
+      expected: false,
+    },
+  ])('traces $what', ({ body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'installed-helpers.ts',
       `function read(original: unknown, flag: boolean) { ${body} return new Child().item; }`,
     );
     const [fn] = parsed.sourceFile.statements;

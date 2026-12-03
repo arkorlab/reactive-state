@@ -30,7 +30,7 @@ import { answersLater, isAnswering } from './answers.ts';
 import { accessorCallbacks } from './array-accessor-callbacks.ts';
 import { accessorClassRoots } from './array-accessor-classes.ts';
 import { accessorConstructions } from './array-accessor-constructions.ts';
-import { accessorExecutionChildren } from './array-accessor-control.ts';
+import { accessorChainReach, accessorExecutionChildren } from './array-accessor-control.ts';
 import { accessorHelperDefaults } from './array-accessor-defaults.ts';
 import { accessorEnumerationGetters } from './array-accessor-enumerations.ts';
 import { accessorJsonCallbacks } from './array-accessor-json.ts';
@@ -410,8 +410,10 @@ function callsOf(owner: Node): readonly Site<ExecutionAnchor>[] {
       isElementAccessExpression(node) ||
       isSpreadAssignment(node) ||
       isVariableDeclaration(node)
-    )
-      found.push({ node, complete });
+    ) {
+      const reach = accessorChainReach(node);
+      if (reach !== 'never') found.push({ node, complete: complete && reach === 'always' });
+    }
     accessorExecutionChildren(node, (child, certain) => {
       pending.push({ node: child, complete: complete && certain });
     });

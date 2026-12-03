@@ -29,6 +29,7 @@ import { framedAppliedPrefix, framedArgumentPrefix } from './framed-keys.ts';
 import { metadataArguments } from './input-bindings.ts';
 import { metadataBindingDefaults, metadataDefaults } from './input-defaults.ts';
 import { metadataTagBindings } from './input-tags.ts';
+import type { Constructible, ConstructorLike } from './instance-fields.ts';
 import { isUnreadRest, literalMember, restElementOf } from './middleware-rest-copies.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { bindingMemberName, takenApart } from './write-binding-paths.ts';
@@ -43,6 +44,22 @@ export interface ConstructorInputs {
   readonly site: CallExpression | NewExpression;
   readonly given: readonly Expression[];
   readonly unknownFrom?: number | undefined;
+}
+
+/** A source constructor runs against the receiver selected at the original construction. */
+export interface Construction {
+  readonly made: Constructible;
+  readonly receiver: Constructible;
+  readonly inputs: ConstructorInputs;
+}
+
+/** The constructor chain and argument sites read for one receiver's initialization phase. */
+export interface ConstructedInstance {
+  readonly ctor: ConstructorLike | undefined;
+  readonly bases: readonly Constructible[];
+  readonly supplied: readonly ConstructorInputs[];
+  readonly sites: Set<Node>;
+  readonly defaultFields: Map<Expression, readonly Expression[]>;
 }
 
 /** The fixed argument prefix of a direct, bound or reflected construction. */

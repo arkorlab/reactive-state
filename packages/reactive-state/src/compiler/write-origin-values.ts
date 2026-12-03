@@ -1,5 +1,7 @@
 import {
+  type BinaryExpression,
   type CallExpression,
+  type ClassLikeDeclaration,
   type Expression,
   type FunctionDeclaration,
   type Identifier,
@@ -12,9 +14,11 @@ import {
   type NewExpression,
   type Node,
   type TaggedTemplateExpression,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import type { Constructible, InstanceField } from './instance-fields.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { assignedTo, type Given, type Variable } from './write-declarations.ts';
@@ -59,11 +63,80 @@ function givenApart(declaration: Variable, name: string): readonly Given[] {
 export interface Source {
   readonly node: Expression;
   readonly deep: boolean;
+  /** The class on which a static getter was actually read. */
+  readonly receiver?: ClassLikeDeclaration;
+}
+
+/** Each shallow or deep read is independent for each possible static getter receiver. */
+export function visitedSource(
+  seen: Map<Source['receiver'], Set<Expression>>,
+  source: Source,
+  node: Expression,
+): boolean {
+  const nodes = seen.get(source.receiver) ?? new Set<Expression>();
+  if (nodes.has(node)) return true;
+  nodes.add(node);
+  seen.set(source.receiver, nodes);
+  return false;
+}
+
+/** A getter keeps its receiver through subexpressions until another getter binds its own. */
+export function followSources(
+  pending: Source[],
+  sources: readonly Source[],
+  current: Source,
+): void {
+  for (const source of sources) {
+    pending.push(
+      current.receiver === undefined || source.receiver !== undefined
+        ? source
+        : { ...source, receiver: current.receiver },
+    );
+  }
+}
+
+/** The operators whose expression may be either operand. */
+const EITHER: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandEqualsToken,
+  SyntaxKind.AmpersandAmpersandToken,
+  SyntaxKind.BarBarEqualsToken,
+  SyntaxKind.BarBarToken,
+  SyntaxKind.QuestionQuestionEqualsToken,
+  SyntaxKind.QuestionQuestionToken,
+]);
+
+/** The operands an expression of `at`'s operator may be: either of `||`, `&&`, `??`; the right of `=` and `,`. */
+export function operandSources(at: BinaryExpression, deep: boolean): readonly Source[] {
+  const operator = at.operatorToken.kind;
+  const right = { node: at.right, deep };
+  if (operator === SyntaxKind.EqualsToken || operator === SyntaxKind.CommaToken) return [right];
+  return EITHER.has(operator) ? [{ node: at.left, deep }, right] : [];
 }
 
 /** What `each`, a value a call is handed or an array holds, holds: what it spreads, of a spread. */
 export function elementSource(each: Expression, deep = true): Source {
   return { node: isSpreadElement(each) ? each.expression : each, deep };
+}
+
+/** Group immediate field values by their lexical owner and defer conditional writes to this receiver. */
+export function addFieldSources(
+  made: Constructible,
+  fields: readonly InstanceField[],
+  scopes: Map<Node, Source[]>,
+): Map<Expression, readonly Expression[]> {
+  const defaults = new Map<Expression, Expression[]>();
+  for (const { owner = made, value, fromDefault } of fields) {
+    if (fromDefault !== undefined) {
+      const values = defaults.get(fromDefault) ?? [];
+      values.push(value);
+      defaults.set(fromDefault, values);
+      continue;
+    }
+    const sources = scopes.get(owner) ?? [];
+    sources.push(elementSource(value));
+    scopes.set(owner, sources);
+  }
+  return defaults;
 }
 
 /** What a call hands what it runs: the callee's receiver and its arguments, each with what it holds. */

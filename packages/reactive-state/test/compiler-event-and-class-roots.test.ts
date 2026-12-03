@@ -43,6 +43,38 @@ function followed(): Followed {
 describe('class definition and helper defaults', () => {
   it.each([
     { setup: 'function tag() { install(); } tag``;', expected: ['install'], complete: true },
+    { setup: 'function run() { try { return; } finally {} skipped(); } run();', expected: [] },
+    { setup: 'function run() { try { return; } catch {} skipped(); } run();', expected: [] },
+    {
+      setup: 'function run() { try { throw 1; } catch {} finally {} install(); } run();',
+      expected: ['install'],
+      complete: true,
+    },
+    { setup: 'function run() { try { throw 1; } finally {} skipped(); } run();', expected: [] },
+    { setup: 'function run() { try {} finally { return; } skipped(); } run();', expected: [] },
+    {
+      setup: 'function run() { try { if (flag) return; } finally {} install(); } run();',
+      expected: ['install'],
+      complete: false,
+    },
+    {
+      setup: 'function run() { try { mayThrow(); return; } catch {} install(); } run();',
+      expected: ['install'],
+      complete: false,
+    },
+    {
+      setup: 'function run() { try { return; } finally { install(); } } run();',
+      expected: ['install'],
+      complete: true,
+    },
+    { setup: 'const target = null; target?.(skipped());', expected: [] },
+    { setup: 'target?.(install());', expected: ['install'], complete: false },
+    { setup: 'target?.send(install());', expected: ['install'], complete: false },
+    { setup: 'target?.[install()];', expected: ['install'], complete: false },
+    { setup: 'const target = null; target?.send(skipped());', expected: [] },
+    { setup: 'target(install());', expected: ['install'], complete: true },
+    { setup: '(target?.send)(install());', expected: ['install'], complete: true },
+    { setup: 'install()?.();', expected: ['install'], complete: true },
     {
       setup: 'function tag() { install(); } function run() { if (flag) return; tag``; } run();',
       expected: ['install'],
@@ -136,6 +168,49 @@ describe('class definition and helper defaults', () => {
     expect(calls.map(({ name }) => name)).toStrictEqual(expected);
     expect(calls.every((call) => complete === undefined || call.complete === complete)).toBe(true);
   });
+
+  it.each([
+    {
+      binding: '[x = install()] = skipped()',
+      segments: [String.raw`\unicode`],
+      expected: ['install'],
+    },
+    { binding: '[x = skipped()]', segments: [String.raw`\u0061`], expected: [] },
+    { binding: '[x = skipped()]', segments: [String.raw`\\unicode`], expected: [] },
+    {
+      binding: '[a = skipped(), b = install(), c = skipped()]',
+      segments: ['ok', String.raw`\xZ`, 'tail'],
+      expected: ['install'],
+    },
+    {
+      binding: '[a = install(), ...[b = skipped(), c = install()]]',
+      segments: [String.raw`\unicode`, 'ok', String.raw`\8`],
+      expected: ['install', 'install'],
+    },
+    {
+      binding: '{ raw: [x = skipped()] = skipped() }',
+      segments: [String.raw`\unicode`],
+      expected: [],
+    },
+  ])(
+    'selects tagged string defaults for $binding with $segments',
+    ({ binding, segments, expected }) => {
+      using api = openTypeScript();
+      const source = segments.join(`\${1}`);
+      const tag = `tag\`${source}\``;
+      using parsed = parseModule(
+        api,
+        'cooked.ts',
+        `function tag(${binding}) {} ${tag}; dispatch();`,
+      );
+      const point = lastNode(parsed.sourceFile, 'dispatch()');
+      const calls = [...accessorExecutions(parsed.sourceFile, point, parsed.sourceFile).keys()]
+        .map((call) => call.expression.getText())
+        .filter((name) => name === 'install' || name === 'skipped');
+
+      expect(calls).toStrictEqual(expected);
+    },
+  );
 
   it('visits keys before static work and keeps blocks and fields in execution order', () => {
     using api = openTypeScript();
