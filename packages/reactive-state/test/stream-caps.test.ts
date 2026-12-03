@@ -516,9 +516,12 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const [leaving] = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
-    const forged = `${alice.subscription}x`;
+    // Another session's subscription: signed for a session, so the stream takes a place of its
+    // session's first, as it must to be refused by it after — a forged one is read of the token
+    // alone as a visitor of none's (`countsAsVisitor`), which takes the visitors' place instead.
+    const another = (await pageOf(engine, 'bob')).subscription;
     const waiting = Array.from({ length: 4 }, async () =>
-      refusalOf(streams.open(alice.session, forged)),
+      refusalOf(streams.open(alice.session, another)),
     );
     await vi.advanceTimersByTimeAsync(0);
     const asks = vi.spyOn(engine, 'admitStream');

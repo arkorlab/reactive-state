@@ -1,6 +1,7 @@
 import { assertedSessionOf } from '../asserted.ts';
 import { type AuthorityEngine, engineNow } from '../authority/engine.ts';
 import { AuthorityError } from '../authority/errors.ts';
+import { assertLiveStreamRoom, VisitorStreams } from '../authority/live-stream-capacity.ts';
 import type { CommitEvent, Watched } from '../authority/model.ts';
 import { holderOf, holderRefused } from '../authority/stream-admission.ts';
 import type { SessionId } from '../client/contract.ts';
@@ -89,7 +90,10 @@ interface Following {
   readonly heartbeatMs: number;
   /** The streams open now, which a follower leaves as it ends. */
   readonly open: OpenStreams<Follower>;
-  /** Gives back the place the stream was admitted with (`AuthorityEngine.admitStream`), once. */
+  /**
+   * Gives back the place the stream was admitted with, once: a session's among the engine's
+   * (`AuthorityEngine.admitStream`), a visitor of none's among the visitors' (`VisitorStreams`).
+   */
   readonly release: () => void;
 }
 
@@ -306,7 +310,9 @@ class Follower {
       watched = await engine.watch(sessionId, subscription);
     } catch (error) {
       // Only a refusal of the session ends the subscription for good; anything else — a fault of
-      // the application's code too — only ends this stream, which the browser opens again.
+      // the application's code too — only ends this stream, which the browser opens again. The
+      // refusal says the revision it was made at: a render of the root from before it is the
+      // refused viewer's, which a page shows no more, and one from it on is the root as it is now.
       if (error instanceof AuthorityError && REVOKING_STATUSES.has(error.status)) {
         this.#say(controller, this.#refused(error));
       }
@@ -333,23 +339,28 @@ class Follower {
    * them apart, and the page asks the application whether the session stands in either case. The
    * session's `expires` decides, by the engine's own clock (`engineNow`), the one it refused by,
    * which is not always `Date.now`: not `#expiresAt`, the stream's own deadline, a time of this
-   * isolate's clock that comes earlier where the page asks again before the session ends.
+   * isolate's clock that comes earlier where the page asks again before the session ends. A
+   * `revoked` says the revision the refusal was made at.
    */
   #refused(error: AuthorityError): string {
     const { engine, sessionId } = this.#following;
     const asserted = assertedSessionOf(sessionId);
     return asserted !== undefined && engineNow(engine) >= asserted.expires
       ? event('renew', {})
-      : event('revoked', { code: error.code, error: error.message });
+      : event('revoked', { code: error.code, error: error.message, revision: engine.revision() });
   }
 
-  /** Says that there is a newer render, where it shows something other than the page does. */
+  /**
+   * Says that there is a newer render, where it shows something other than the page does: one that
+   * refuses the root to the viewer as `denied`, which a page hides the root on at once.
+   */
   #show(controller: ReadableStreamDefaultController<Uint8Array>, watched: Watched): boolean {
     if (watched.digest === this.#shown) {
       return false;
     }
     this.#shown = watched.digest;
-    this.#say(controller, event('frame', announcement(watched)));
+    const name = watched.status === 'forbidden' ? 'denied' : 'frame';
+    this.#say(controller, event(name, announcement(watched)));
     return true;
   }
 
@@ -434,27 +445,35 @@ class Follower {
   }
 }
 
-/** The object's event streams: each opened for a session its root renders for, and counted. */
+/**
+ * The object's event streams: each opened for a session its root renders for, and counted — a
+ * visitor of none's among the visitors' too (`VisitorStreams`).
+ */
 export class EventStreams {
   readonly #engine: AuthorityEngine;
   readonly #heartbeatMs: number;
   readonly #open = new OpenStreams<Follower>();
   /** What finds the streams whose readers left, of a session at its cap (`stream-probe.ts`). */
   readonly #probes = new StreamProbes();
+  readonly #visitors: VisitorStreams;
+  #opening = 0;
 
   constructor(engine: AuthorityEngine, heartbeatMs = HEARTBEAT_MS) {
     this.#engine = engine;
     this.#heartbeatMs = heartbeatMs;
+    this.#visitors = new VisitorStreams(engine);
   }
 
   /**
-   * A place for a stream of the session (`admitStream`). One the admission refuses at the cap of
-   * the session's holder (`holderRefused`) — whatever holds those places: streams open here, or
-   * ones still rendering for the first time — waits for the holder's probe (`stream-probe.ts`), and
-   * asks again as places are given back. Any other refusal, the authority's own cap's, is thrown at
-   * once.
+   * A place for a stream of the session (`admitStream`), at once where it is admitted. One the
+   * admission refuses at the cap of the session's holder (`holderRefused`) — whatever holds those
+   * places: streams open here, or ones still rendering for the first time — waits for the holder's
+   * probe (`stream-probe.ts`), and asks again as places are given back. Any other refusal, the
+   * authority's own cap's, is thrown at once.
+   *
+   * @returns The place's release where it is admitted at once, else a promise of it.
    */
-  async #admitted(sessionId: SessionId): Promise<() => void> {
+  #admitted(sessionId: SessionId): (() => void) | Promise<() => void> {
     try {
       return this.#engine.admitStream(sessionId);
     } catch (error) {
@@ -475,38 +494,47 @@ export class EventStreams {
   /**
    * The session's stream for the root `subscription` follows. The root is rendered here first,
    * before there is any stream: a refusal of it — no session, a subscription of another session's
-   * or of another build — is thrown, for the caller to answer as an ordinary refusal. So is a
-   * session's, or the authority's, having as many streams open as it may (`admitStream`), before
-   * anything renders or listens — a session's after its streams here were written to, once a
-   * second at most, and a wait for places given back (`#admitted`): a wait outside the engine's
-   * queue, which nothing here holds.
+   * or of another build, a session that ended since the render — is thrown, for the caller to answer
+   * as an ordinary refusal. Its place is taken before that, or refused: among all the streams (503)
+   * and a visitor of none's among the visitors' too (503), and a session's among the engine's
+   * (`admitStream`, 429) — a session's after its streams here were written to, once a second at
+   * most, and a wait for places given back (`#admitted`): a wait outside the engine's queue, which
+   * nothing here holds.
    */
   async open(sessionId: SessionId, subscription: string): Promise<ReadableStream<Uint8Array>> {
-    const admitted = await this.#admitted(sessionId);
-    const holder = holderOf(admitted);
-    const follower = new Follower({
-      engine: this.#engine,
-      heartbeatMs: this.#heartbeatMs,
-      holder,
-      open: this.#open,
-      release: () => {
-        admitted();
-        if (holder !== undefined) {
-          this.#probes.released(holder);
-        }
-      },
-      sessionId,
-      subscription,
-    });
-    let initial: Watched;
-    let expiresIn: number;
+    assertLiveStreamRoom(this.#open.size + this.#opening);
+    const leave = this.#visitors.admit(subscription);
+    this.#opening += 1;
+    let follower: Follower | undefined;
     try {
-      initial = await this.#engine.watch(sessionId, subscription);
-      expiresIn = await this.#engine.expiresIn(sessionId);
+      // A visitor of none holds no session's place: the visitors' is the one it took. Where the
+      // place is given at once the stream goes on in the same turn, as a visitor's does.
+      const place = this.#engine.countsAsVisitor(subscription) ? leave : this.#admitted(sessionId);
+      const admitted = typeof place === 'function' ? place : await place;
+      const holder = holderOf(admitted);
+      follower = new Follower({
+        engine: this.#engine,
+        heartbeatMs: this.#heartbeatMs,
+        holder,
+        open: this.#open,
+        release: () => {
+          admitted();
+          if (holder !== undefined) {
+            this.#probes.released(holder);
+          }
+        },
+        sessionId,
+        subscription,
+      });
+      const initial = await this.#engine.watch(sessionId, subscription);
+      const expiresIn = await this.#engine.expiresIn(sessionId, subscription);
+      return follower.stream(initial, expiresIn);
     } catch (error) {
-      follower.end();
+      follower?.end();
+      leave();
       throw error;
+    } finally {
+      this.#opening -= 1;
     }
-    return follower.stream(initial, expiresIn);
   }
 }

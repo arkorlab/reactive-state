@@ -3,17 +3,9 @@ import type { BindingClaims } from './bindings.ts';
 import { keyTag, shortDigest } from './canonical.ts';
 import { denied } from './errors.ts';
 import { itemsWithin } from './items.ts';
-import {
-  evaluated,
-  functionsOf,
-  isForbidden,
-  keptOf,
-  memoKey,
-  type Renderer,
-  type SiteFunctions,
-  siteFunctions,
-  siteShows,
-} from './render.ts';
+import { evaluated, functionsOf, isForbidden, keptOf, memoKey, siteShows } from './render.ts';
+import type { Renderer } from './renderer.ts';
+import { type SiteFunctions, siteFunctions } from './site-functions.ts';
 import { checkedInputs, declaredOf } from './sites.ts';
 import {
   type ComponentStep,

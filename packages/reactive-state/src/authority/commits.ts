@@ -5,6 +5,7 @@ import type { Memo } from './memo.ts';
 import type { Commit, CommitEvent, CommitListener, Core, Metrics } from './model.ts';
 import type { PublicViews } from './public.ts';
 import type { Sessions } from './sessions.ts';
+import type { SharedChildren } from './shared-children.ts';
 import type { SharedViews } from './shared-views.ts';
 import type { Tables } from './tables.ts';
 
@@ -14,6 +15,7 @@ interface CommitState {
   readonly sessions: Sessions;
   readonly clock: () => number;
   readonly shared: SharedViews;
+  readonly children: SharedChildren;
   readonly metrics: Metrics;
   readonly tables: Tables;
   readonly publicViews: PublicViews;
@@ -34,6 +36,7 @@ export class Committer {
     this.#state.tables.apply(event.rows);
     this.#state.publicViews.committed(event);
     this.#state.metrics.memoEvictions += this.#state.memo.evict(event.rows);
+    this.#state.children.dirtyBy(event.rows);
     this.#state.shared.committed(dirty);
     // The commit is made whatever a listener does: one that throws changes neither its answer nor
     // what the others hear of it.

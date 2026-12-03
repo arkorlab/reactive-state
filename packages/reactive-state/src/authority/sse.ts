@@ -5,6 +5,7 @@ import type { SessionId } from '../client/contract.ts';
 import { HTTP_OK, REVOKING_STATUSES } from '../status.ts';
 import { type AuthorityEngine as Engine, engineNow } from './engine.ts';
 import { AuthorityError } from './errors.ts';
+import { assertNodeStreamRoom } from './live-stream-capacity.ts';
 import type { CommitEvent, Watched } from './model.ts';
 
 /** How often an idle stream says it is alive, under what proxies and the edge close idle at. */
@@ -23,7 +24,10 @@ export interface EventStream {
   readonly initial: Watched;
   /** How long the session had, when the stream opened, before it expires. */
   readonly expiresIn: number;
-  /** Gives back the place the stream was admitted with (`AuthorityEngine.admitStream`), once. */
+  /**
+   * Gives back the place the stream was admitted with, once: a session's among the engine's
+   * (`AuthorityEngine.admitStream`), a visitor of none's among the visitors' (`VisitorStreams`).
+   */
   readonly release: () => void;
   /** The open streams, which the authority closes when it closes. */
   readonly streams: Set<ServerResponse>;
@@ -141,9 +145,11 @@ class Follower {
       this.show(watched);
     } catch (error) {
       // Only a refusal of the session ends the subscription for good; anything else — a fault of
-      // the application's code too — only ends this stream, which the browser opens again. A read
-      // waits in the engine's queue, so one queued before the expiry can run after it, where the
-      // engine refuses the session as it refuses one that ended: an asserted session's refusal
+      // the application's code too — only ends this stream, which the browser opens again. The
+      // refusal says the revision it was made at: a render of the root from before it is the
+      // refused viewer's, which a page shows no more, and one from it on is the root as it is now.
+      // A read waits in the engine's queue, so one queued before the expiry can run after it, where
+      // the engine refuses the session as it refuses one that ended: an asserted session's refusal
       // once the session's own expiry has come is renewed (`renew`), as the expiry's own step
       // would have. The session's `expires` is read, by the engine's own clock, the one it refused
       // by, which is not always `Date.now`: not the stream's `expiresIn` added to the clock now,
@@ -152,7 +158,11 @@ class Follower {
         if (this.#asserted !== undefined && engineNow(engine) >= this.#asserted.expires) {
           this.send('renew', {});
         } else {
-          this.send('revoked', { code: error.code, error: error.message });
+          this.send('revoked', {
+            code: error.code,
+            error: error.message,
+            revision: engine.revision(),
+          });
         }
       }
       this.close();
@@ -173,11 +183,14 @@ class Follower {
     this.changed();
   }
 
-  /** Says that there is a newer render, where it shows something other than the page does. */
+  /**
+   * Says that there is a newer render, where it shows something other than the page does: one that
+   * refuses the root to the viewer as `denied`, which a page hides the root on at once.
+   */
   show(watched: Watched): void {
     if (watched.digest !== this.#shown) {
       this.#shown = watched.digest;
-      this.send('frame', announcement(watched));
+      this.send(watched.status === 'forbidden' ? 'denied' : 'frame', announcement(watched));
     }
   }
 
@@ -222,9 +235,9 @@ class Follower {
 /**
  * A session's subscription to a page's root, as server-sent events: a `frame` whenever a commit
  * it depends on makes the root render something other than the page shows — at once, as the
- * stream opens, where it already does — and `revoked` when the session ends, after which the
- * stream ends. The listener is registered after the first render: a commit in between is read
- * again for.
+ * stream opens, where it already does — and `revoked` when the session ends, at the revision it
+ * ended at, after which the stream ends. The listener is registered after the first render: a
+ * commit in between is read again for.
  */
 export function openEventStream(
   req: IncomingMessage,
@@ -238,6 +251,7 @@ export function openEventStream(
     res.end();
     return;
   }
+  assertNodeStreamRoom(stream.streams);
   res.writeHead(HTTP_OK, {
     'Cache-Control': 'no-store, no-transform',
     Connection: 'keep-alive',

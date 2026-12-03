@@ -2,11 +2,13 @@ import { describeThrown } from './errors.ts';
 import { type ExternalTailOptions, ExternalTail } from './external-tail.ts';
 import type { Memo } from './memo.ts';
 import type { ExternalHost } from './model.ts';
+import type { SharedChildren } from './shared-children.ts';
 import type { SharedViews } from './shared-views.ts';
 
 /** The external tail and the renderings whose retained reads keep it running. */
 interface ExternalEngineOptions extends ExternalTailOptions {
   readonly memo: Memo;
+  readonly children: SharedChildren;
   readonly shared: SharedViews;
   readonly host: ExternalHost | undefined;
 }
@@ -60,15 +62,21 @@ export async function afterOperation(
 }
 
 /**
- * Following for an engine: memoized renders expire, and shared routes retain their own lifetime.
- * Once nothing refers to them, nothing of theirs keeps a store's log followed.
+ * Following for an engine: memoized renders expire, shared routes retain their own lifetime, and
+ * kept shared children alone keep no log followed. Once nothing refers to them, nothing of theirs
+ * keeps a store's log followed, and each shared child that read an external table is dirty: the
+ * next root that renders it reads the store again before any rendering of it is reused.
  */
 export function externalTailOf(options: ExternalEngineOptions): ExternalTail {
   const tables = new Set(options.stores.keys());
   return new ExternalTail({
     ...options,
     keep: options.host?.keep,
-    retained: () => options.memo.retains(tables) || options.shared.retains(tables),
+    retained: () => {
+      if (options.memo.retains(tables) || options.shared.retains(tables)) return true;
+      options.children.releaseExternal(tables);
+      return false;
+    },
     schedule: options.host?.schedule,
   });
 }

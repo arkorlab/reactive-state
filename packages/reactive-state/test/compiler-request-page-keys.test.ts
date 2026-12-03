@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { Call } from '../src/authority/evaluation.ts';
 import type { Core } from '../src/authority/model.ts';
-import type { Renderer } from '../src/authority/render.ts';
+import type { Renderer } from '../src/authority/renderer.ts';
 import { paramsOfProps, viewParamsOf } from '../src/authority/route-registry.ts';
 import { guardedBy } from '../src/authority/views.ts';
 import { type Compiled, openTypeScript } from '../src/compiler/index.ts';

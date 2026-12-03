@@ -2,17 +2,20 @@ import type { Json, View as PageView, RenderStatus } from '../program.ts';
 import { ownValueOf, type RouteParams, type RouteRegistration } from '../routing.ts';
 import type { TableRead } from '../server/context.ts';
 import { HTTP_UNAUTHORIZED } from '../status.ts';
-import { type Assembly, assemble } from './assemble.ts';
+import { type Assembler, type Assembly, assemble } from './assemble.ts';
 import { type BindingClaims, signBinding } from './bindings.ts';
 import { digest } from './canonical.ts';
+import { Deferral, type DeferredPart } from './deferral.ts';
 import { Dependencies } from './dependencies.ts';
 import { AuthorityError, isAuthorityError, refusal } from './errors.ts';
 import { Call, type Scope } from './evaluation.ts';
 import { admittedGuard, type InitialGuardAdmission } from './guard-admissions.ts';
 import { guardsOf, runGuards } from './guards.ts';
 import type { Core, Session } from './model.ts';
-import { type Renderer, renderRoot } from './render.ts';
+import { renderRoot } from './render.ts';
+import type { Deferring, Renderer } from './renderer.ts';
 import { fillSites } from './sites.ts';
+import type { SkeletonInstance } from './skeleton.ts';
 
 /**
  * A session's render of a page's root, in one call of the application's code: the root's status
@@ -46,6 +49,32 @@ export interface View {
    * showing what they showed at first, is followed by a short subscription.
    */
   readonly named: PageView;
+  /**
+   * What the render deferred, where it was asked to and did (`deferral.ts`): what its second step
+   * renders the parts from, in the same turn. Its tree holds a placeholder in each one's place.
+   */
+  readonly deferred?: DeferredView | undefined;
+}
+
+/** A render's first step, as its second renders the parts it deferred (`parts.ts`). */
+export interface DeferredView {
+  /** The outer render's absolute deadline, retained after its call closes. */
+  readonly deadline: number;
+  /** The root's rendering, its sites not filled yet. */
+  readonly root: SkeletonInstance;
+  readonly parts: readonly DeferredPart[];
+  /** Their names, as the first step's tree names them (`Assembly.deferred`). */
+  readonly names: ReadonlySet<string>;
+  /** What the first step read, its guards' too. */
+  readonly dependencies: Dependencies;
+  /**
+   * The components the first step counted toward the render's limit, the parts aside, and its
+   * sites' aside too: what the second counts on from, as it renders the parts — one render, one
+   * limit. The second fills every site again, of `root` as it stood before they were filled, and
+   * counts what each renders as it does: counted here as well, a site's components would count
+   * twice.
+   */
+  readonly instances: number;
 }
 
 /** A route a root is rendered for, and its params: whose middleware's guards run first. */
@@ -87,17 +116,28 @@ export function scopeOf(core: Core, call: Call, session: Session | undefined): S
   };
 }
 
-/** A renderer for one call of the session's, or of a request of none, an event stream's if `streamed`. */
+/** What a renderer is asked to do besides rendering: defer parts, or render for an event stream. */
+interface RenderMode {
+  readonly deferring?: Deferring | undefined;
+  readonly streamed?: boolean | undefined;
+}
+
+/**
+ * A renderer for one call of the session's, or of a request of none — deferring what `deferring`
+ * defers, where it is given, and an event stream's if `streamed`.
+ */
 export function rendererOf(
   core: Core,
   call: Call,
   session: Session | undefined,
-  streamed = false,
+  { deferring, streamed = false }: RenderMode = {},
 ): Renderer {
   return {
     buildId: core.registry.buildId,
+    children: core.children,
     counts: core.metrics,
     definition: core.definition,
+    ...(deferring !== undefined && { deferring }),
     evaluatedBy: core.evaluatedBy,
     instances: 0,
     report: core.report,
@@ -105,6 +145,43 @@ export function rendererOf(
     programs: core.registry.programs,
     scope: { ...scopeOf(core, call, session), streamed },
     userId: session?.userId ?? '',
+  };
+}
+
+/**
+ * What assembles the session's render of `root` (`Assembler`): with bindings signed for its
+ * persistent states where `bindings` says so — for the session, the root and the build, a day from
+ * now — and the parts a first step deferred kept apart, where `parts` names them.
+ */
+export function assemblerOf(
+  core: Core,
+  session: Session | undefined,
+  root: Root,
+  options: { readonly bindings: boolean; readonly parts?: ReadonlySet<string> },
+): Assembler {
+  const now = core.clock();
+  const bind = (
+    claims: Omit<BindingClaims, 'build' | 'exp' | 'root' | 'session' | 'user'>,
+    bound: Session,
+  ): string => {
+    return signBinding(core.secret, {
+      ...claims,
+      build: core.registry.buildId,
+      exp: now + BINDING_TTL_MS,
+      root,
+      session: bound.id,
+      user: bound.userId,
+    });
+  };
+  return {
+    bind:
+      session !== undefined && options.bindings
+        ? (path, key, field) =>
+            bind({ field: field.field, key, path, record: field.id, table: field.table }, session)
+        : undefined,
+    parts: options.parts,
+    programs: core.registry.programs,
+    tables: core.tables,
   };
 }
 
@@ -166,7 +243,7 @@ export async function guardedBy(
   return { dependencies, refused: guarded.kind !== 'pass' };
 }
 
-const EMPTY: Assembly = { fields: {}, tree: null };
+const EMPTY: Assembly = { deferred: [], fields: {}, parts: {}, tree: null };
 
 /** A view of a root the session may not see: its status alone. */
 export function statusView(core: Core, status: RenderStatus, dependencies?: Dependencies): View {
@@ -182,9 +259,49 @@ export function statusView(core: Core, status: RenderStatus, dependencies?: Depe
 }
 
 /**
+ * What a render deferred, as its second step renders it (`DeferredView`): none where it deferred
+ * nothing — and none where it was not asked to.
+ */
+function deferredOf(
+  core: Core,
+  deferral: Deferral | undefined,
+  first: {
+    readonly deadline: number;
+    readonly root: SkeletonInstance | undefined;
+    readonly dependencies: Dependencies;
+    readonly instances: number;
+  },
+  assembly: Assembly,
+): DeferredView | undefined {
+  const { deadline, dependencies, instances, root } = first;
+  if (deferral === undefined || root === undefined || deferral.count === 0) {
+    return undefined;
+  }
+  core.metrics.deferredRenders += 1;
+  core.metrics.deferredParts += deferral.count;
+  return {
+    deadline,
+    dependencies,
+    instances: instances - deferral.count,
+    names: new Set(assembly.deferred),
+    parts: deferral.parts,
+    root,
+  };
+}
+
+/** Tells the application of a render's fault, unless it is a refusal or was told where it was met. */
+function reportRender(core: Core, root: Root, call: Call, thrown: unknown): void {
+  if (!isAuthorityError(thrown)) {
+    core.report(thrown, { component: root.component, kind: 'render' }, undefined, call.reported);
+  }
+}
+
+/**
  * Renders the session's view of `root` — its sites for the view `requested`, or at first where it
  * names none — with bindings signed for its persistent states where `bindings` says so: a page's
- * render does; an event stream's, which only compares, does not. `streamed` says it is a stream's.
+ * render does; an event stream's, which only compares, does not (`streamed` says it is a stream's).
+ * A session's render at first may be asked to defer (`defer`): what it deferred comes with it, for
+ * its second step.
  */
 export async function viewOf(
   core: Core,
@@ -195,16 +312,27 @@ export async function viewOf(
     readonly bindings: boolean;
     readonly streamed?: boolean;
     readonly view?: PageView | undefined;
+    readonly defer?: boolean;
   },
 ): Promise<View> {
   const { bindings, view: requested } = options;
   core.metrics.renders += 1;
   const call = new Call(`The render of ${root.component}`, core.timeoutMs);
+  // A view's render, and one of no session, render whole: a part of a session's own is what waits.
+  const deferral =
+    session !== undefined && requested === undefined && options.defer === true
+      ? new Deferral()
+      : undefined;
   let rendered: Awaited<ReturnType<typeof renderRoot>>;
+  let first: SkeletonInstance | undefined;
+  let counted: number;
   let shown: PageView = {};
   let named: PageView = {};
   try {
-    const renderer = rendererOf(core, call, session, options.streamed);
+    const renderer = rendererOf(core, call, session, {
+      deferring: deferral,
+      streamed: options.streamed,
+    });
     const guarded = await guardedBy(
       core,
       renderer,
@@ -215,6 +343,10 @@ export async function viewOf(
       return statusView(core, 'forbidden', guarded.dependencies);
     }
     rendered = await renderRoot(renderer, root);
+    deferral?.close();
+    first = rendered.root;
+    // Before the sites are filled: the second step fills them all again, and counts them as it does.
+    counted = renderer.instances;
     rendered.dependencies.merge(guarded.dependencies);
     if (rendered.root.output.kind !== 'refused') {
       const filled = await fillSites(renderer, rendered.root, requested, rendered.dependencies);
@@ -227,9 +359,7 @@ export async function viewOf(
   } catch (error) {
     // A fault is the render's outcome, whatever came after it.
     const thrown = call.fault === undefined ? error : call.fault.error;
-    if (!isAuthorityError(thrown)) {
-      core.report(thrown, { component: root.component, kind: 'render' }, undefined, call.reported);
-    }
+    reportRender(core, root, call, thrown);
     if (thrown instanceof AuthorityError && thrown.status === HTTP_UNAUTHORIZED) {
       return statusView(core, 'unauthenticated');
     }
@@ -241,34 +371,15 @@ export async function viewOf(
   if (node.output.kind === 'refused') {
     return statusView(core, 'forbidden', dependencies);
   }
-  const now = core.clock();
-  const bound = session;
-  const bind = (
-    claims: Omit<BindingClaims, 'build' | 'exp' | 'root' | 'session' | 'user'>,
-  ): string => {
-    return signBinding(core.secret, {
-      ...claims,
-      build: core.registry.buildId,
-      exp: now + BINDING_TTL_MS,
-      root,
-      session: bound?.id ?? '',
-      user: bound?.userId ?? '',
-    });
-  };
-  const assembly = assemble(
-    {
-      bind:
-        bindings && bound !== undefined
-          ? (path, key, field) =>
-              bind({ field: field.field, key, path, record: field.id, table: field.table })
-          : undefined,
-      programs: core.registry.programs,
-      tables: core.tables,
-    },
-    node,
-  );
+  const assembly = assemble(assemblerOf(core, session, root, { bindings }), node);
   return {
     assembly,
+    deferred: deferredOf(
+      core,
+      deferral,
+      { deadline: call.deadline, dependencies, instances: counted, root: first },
+      assembly,
+    ),
     dependencies,
     digest: digest({ fields: assembly.fields, status: 'rendered', tree: node }),
     named,

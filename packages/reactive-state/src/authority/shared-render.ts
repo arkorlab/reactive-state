@@ -8,7 +8,9 @@ import { AuthorityError, isAuthorityError, refusal } from './errors.ts';
 import { Call, type Scope } from './evaluation.ts';
 import { guardsOf, runGuards } from './guards.ts';
 import type { Core } from './model.ts';
-import { type Renderer, renderRoot } from './render.ts';
+import { orderedRendering } from './ordered-rendering.ts';
+import { renderRoot } from './render.ts';
+import type { Renderer } from './renderer.ts';
 import { rootPropsOf } from './route-registry.ts';
 import { fillSites } from './sites.ts';
 import type { Root, View } from './views.ts';
@@ -73,7 +75,8 @@ function sharedScope(core: Core, call: Call): Scope {
   };
 }
 
-function rendererOf(core: Core, call: Call): Renderer {
+/** A renderer of `call` for every visitor at once: no session, and the shared memo's entries. */
+export function sharedRenderer(core: Core, call: Call): Renderer {
   return {
     buildId: core.registry.buildId,
     counts: core.metrics,
@@ -99,6 +102,11 @@ function showsSites(tree: Rendered): boolean {
   }
   if (isList(tree)) {
     return tree.some((child) => showsSites(child));
+  }
+  if (tree.kind === 'shared' || tree.kind === 'deferred') {
+    // A shared child binds nothing and shows no site of a page's: a component of states is none. A
+    // shared view defers nothing.
+    return false;
   }
   if (tree.kind === 'client') {
     const { sites, slots } = tree.part;
@@ -170,7 +178,9 @@ async function rendered(
   const view: View = {
     assembly,
     dependencies,
-    digest: digest({ fields: assembly.fields, status: 'rendered', tree: render.root }),
+    digest: digest(
+      orderedRendering({ fields: assembly.fields, status: 'rendered', tree: render.root }),
+    ),
     named: {},
     revision,
     shown: {},
@@ -187,7 +197,7 @@ export async function sharedOutcome(
 ): Promise<SharedOutcome> {
   core.metrics.sharedEvaluations += 1;
   const call = new Call(`The shared render of ${route.route}`, core.timeoutMs);
-  const renderer = rendererOf(core, call);
+  const renderer = sharedRenderer(core, call);
   const dependencies = new Dependencies();
   try {
     const guarded = await runGuards(core, renderer, guardsOf(core, route.middleware), {

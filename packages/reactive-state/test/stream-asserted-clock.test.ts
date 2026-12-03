@@ -126,7 +126,11 @@ const CLOCKS: readonly (readonly [string, () => number])[] = [
 ];
 
 const EXPIRED = { data: {}, event: 'renew' };
-const ENDED = { data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' }, event: 'revoked' };
+/** `revoked` says the revision the authority refused the stream at, which a page tells its renders of the root by. */
+const ENDED = {
+  data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
+  event: 'revoked',
+};
 
 /** What a row works on: the authority, its clock, and the user's second session and its render. */
 interface Scene {
