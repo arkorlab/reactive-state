@@ -19,6 +19,7 @@ import {
 
 import { isAnswering, parametersOf } from './answers.ts';
 import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
@@ -28,6 +29,7 @@ import { definedArgument, type MetadataSource } from './input-bindings.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
 import { declaringOf, type Keys } from './write-declarations.ts';
+import { type ForwardedInputs, forwardedApply, forwardedCall } from './write-forwarded-inputs.ts';
 import { formalArguments } from './write-return-arguments.ts';
 import { spreadElements } from './write-spread-elements.ts';
 import type { UntracedValue } from './write-untraced-arguments.ts';
@@ -46,6 +48,9 @@ const PARAMETER_SLOTS = new WeakMap<ParameterDeclaration, number>();
 
 interface HelperArguments {
   readonly fixed: readonly Expression[];
+  readonly given: readonly Expression[];
+  readonly unread: readonly Expression[];
+  readonly borrowed: boolean;
   readonly unknown: boolean;
   readonly possible: Map<number, readonly Expression[]>;
   /** The default proof cache shares this weakly keyed call record’s lifetime. */
@@ -62,28 +67,38 @@ export function collectionHelpers(call: CallExpression): readonly CollectionHelp
 }
 
 /** Actuals before an unresolved spread keep their positions across the helper boundary. */
-function helperArguments(call: CallExpression): HelperArguments {
+function helperArguments(call: CallExpression, forwarded?: ForwardedInputs): HelperArguments {
   let known = HELPER_ARGUMENTS.get(call);
   if (known !== undefined) return known;
-  const prefix: ReturnType<typeof framedArgumentPrefix> = call.arguments.some((argument) =>
+  const given = forwarded?.args ?? call.arguments;
+  const prefix: ReturnType<typeof framedArgumentPrefix> = given.some((argument) =>
     isSpreadElement(argument),
   )
-    ? framedArgumentPrefix(call, call.arguments, Infinity)
-    : { values: call.arguments, unknown: false };
+    ? framedArgumentPrefix(call, given, Infinity)
+    : { values: given, unknown: false };
   const fixed =
     prefix.knownLength === undefined ? prefix.values : prefix.values.slice(0, prefix.knownLength);
-  known = { fixed, unknown: prefix.unknown, possible: new Map() };
+  known = {
+    fixed,
+    given,
+    unread: forwarded?.possible ?? [],
+    borrowed: forwarded !== undefined,
+    unknown: prefix.unknown || forwarded?.possible !== undefined,
+    possible: new Map(),
+  };
   HELPER_ARGUMENTS.set(call, known);
   return known;
 }
 
 function helperLinks(call: CallExpression): readonly CollectionHelper[] {
-  const target = helperTarget(unwrapped(call.expression));
-  if (target === undefined) return [];
-  const given = helperArguments(call).fixed.map((argument) => unwrapped(argument));
+  const invocation = helperInvocation(call);
+  if (invocation === undefined) return [];
+  const given = helperArguments(call, invocation.forwarded).fixed.map((argument) =>
+    unwrapped(argument),
+  );
   if (given.every((argument) => !isIdentifier(argument))) return [];
   const links: CollectionHelper[] = [];
-  for (const fn of helperFunctions(target.value, target.keys)) {
+  for (const fn of invocation.functions) {
     if (
       !isAnswering(fn) ||
       fn.body === undefined ||
@@ -104,6 +119,57 @@ function helperLinks(call: CallExpression): readonly CollectionHelper[] {
     }
   }
   return links;
+}
+
+/** An ordinary source-owned caller method keeps its own arguments ahead of native wrapper lookup. */
+interface HelperInvocation {
+  readonly functions: readonly Node[];
+  readonly forwarded?: ForwardedInputs;
+}
+
+function helperInvocation(call: CallExpression): HelperInvocation | undefined {
+  const callee = unwrapped(call.expression);
+  const method = frameMemberName(callee);
+  if (
+    (method === 'call' || method === 'apply') &&
+    (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
+  )
+    return wrappedHelperInvocation(call, callee.expression, method);
+  const target = helperTarget(callee);
+  if (
+    target === undefined ||
+    helperArguments(call).fixed.every((at) => !isIdentifier(unwrapped(at)))
+  )
+    return undefined;
+  return { functions: helperFunctions(target.value, target.keys) };
+}
+
+function wrappedHelperInvocation(
+  call: CallExpression,
+  receiver: Expression,
+  method: 'call' | 'apply',
+): HelperInvocation | undefined {
+  const callee = unwrapped(call.expression);
+  const direct = helperTargets(callee);
+  if (direct.length > 0) return { functions: direct };
+  const reflected = globalPathOf(callee)?.join('.') === 'Reflect.apply';
+  const source = reflected ? reflectedHelperTarget(call) : receiver;
+  if (source === undefined) return undefined;
+  const functions = helperTargets(unwrapped(source));
+  if (functions.length === 0) return undefined;
+  const listSlot = reflected ? 2 : 1;
+  const forwarded = method === 'call' ? forwardedCall(call) : forwardedApply(call, listSlot);
+  return { functions, forwarded };
+}
+
+function reflectedHelperTarget(call: CallExpression): Expression | undefined {
+  const prefix = framedArgumentPrefix(call, call.arguments, 1, false);
+  return prefix.unknown ? undefined : prefix.values[0];
+}
+
+function helperTargets(callee: Expression): readonly Node[] {
+  const target = helperTarget(callee);
+  return target === undefined ? [] : helperFunctions(target.value, target.keys);
 }
 
 /** A known freshly constructed holder selects the instance method and its ordinary own shadows. */
@@ -155,7 +221,7 @@ export function helperFrame(
   }
   const frame: CallFrame = {
     fn: helper.fn,
-    call: { call: helper.call, borrowed: false },
+    call: { call: helper.call, borrowed: helperArguments(helper.call).borrowed },
     held: outer?.held ?? (() => []),
     ...(outer !== undefined && { outer }),
   };
@@ -172,8 +238,8 @@ function possibleArguments(
   if (!info.unknown) return [];
   let found = info.possible.get(slot);
   if (found === undefined) {
-    const sources = new Set<Expression>();
-    for (const value of nativeArgumentAt(call, call.arguments, slot)) {
+    const sources = new Set<Expression>(info.unread);
+    for (const value of nativeArgumentAt(call, info.given, slot)) {
       sources.add(value);
       if (isSpreadElement(value.parent)) {
         for (const element of spreadElements(value)) sources.add(element);
@@ -189,7 +255,8 @@ function possibleArguments(
 export function collectionHelperActuals(call: CallExpression): readonly Expression[] {
   const info = helperArguments(call);
   const values = new Set(info.fixed);
-  for (const input of call.arguments) {
+  for (const unread of info.unread) values.add(unread);
+  for (const input of info.given) {
     if (isSpreadElement(input)) {
       values.add(input.expression);
       for (const element of spreadElements(input.expression)) values.add(element);

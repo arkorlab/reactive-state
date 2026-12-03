@@ -50,3 +50,8 @@ function collectSpreadElements(
     } else if (!isOmittedExpression(element)) elements.push(element);
   }
 }
+
+/** An unread spread keeps its carrier and any elements written in the array it may spread. */
+export function spreadValues(value: Expression): readonly Expression[] {
+  return [value, ...spreadElements(value)];
+}

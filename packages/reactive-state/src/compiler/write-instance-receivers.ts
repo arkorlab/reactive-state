@@ -1,7 +1,10 @@
 import {
+  type BinaryExpression,
   type CallExpression,
+  type ConditionalExpression,
   type Expression,
   isArrayLiteralExpression,
+  isBinaryExpression,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -12,13 +15,14 @@ import {
   isSpreadElement,
   type NewExpression,
   type Node,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
-import { constantOrigin, framedCondition } from './framed-sources.ts';
+import { constantOrigin, framedCondition, framedSourceValues } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
 import type { Callees } from './write-handed-formals.ts';
 import type { InstanceRead, InstanceReceiver } from './write-origin-values.ts';
@@ -32,6 +36,11 @@ interface ConstructionReceivers {
 }
 
 const MAX_REFLECT_ARGUMENTS = 3;
+const LOGICAL_RECEIVERS: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandToken,
+  SyntaxKind.BarBarToken,
+  SyntaxKind.QuestionQuestionToken,
+]);
 const FACTORY_RETURNS = new WeakMap<CallExpression, readonly Expression[] | null>();
 const OBSERVED = new WeakMap<InstanceRead, WeakMap<InstanceConstruction, InstanceReceiver>>();
 
@@ -64,7 +73,7 @@ function directConstruction(holder: Expression, callees: Callees): holder is Ins
 /** Preserve each construction site reached through an explicit receiver choice or a local factory. */
 export function constructionReceivers(holder: Expression, callees: Callees): ConstructionReceivers {
   if (directConstruction(holder, callees)) return { sites: [holder], unread: false, other: false };
-  if (!isCallExpression(holder) && !isConditionalExpression(holder))
+  if (!isCallExpression(holder) && !receiverChoice(holder))
     return { sites: [], unread: false, other: true };
   const sites = new Set<InstanceConstruction>();
   const seen = new Set<Node>();
@@ -94,12 +103,7 @@ function visitReceiver(
     sites.add(value);
     return undefined;
   }
-  if (isConditionalExpression(value)) {
-    const taken = framedCondition(value.condition);
-    if (taken !== false) pending.push(value.whenTrue);
-    if (taken !== true) pending.push(value.whenFalse);
-    return undefined;
-  }
+  if (receiverChoice(value)) return addReceiverChoices(value, callees, pending);
   if (isCallExpression(value)) return addFactoryCandidates(value, pending) ? 'unread' : undefined;
   return closedOtherValue(value) ? 'other' : 'unread';
 }
@@ -114,6 +118,38 @@ function addFactoryCandidates(value: CallExpression, pending: Node[]): boolean {
     pending.push(...candidates.values);
   }
   return unread;
+}
+
+function receiverChoice(value: Expression): value is BinaryExpression | ConditionalExpression {
+  return (
+    isConditionalExpression(value) ||
+    (isBinaryExpression(value) && LOGICAL_RECEIVERS.has(value.operatorToken.kind))
+  );
+}
+
+/** Truthy object choices and quiet primitives keep skipped receiver branches out of the walk. */
+function addReceiverChoices(
+  value: BinaryExpression | ConditionalExpression,
+  callees: Callees,
+  pending: Node[],
+): 'other' | undefined {
+  if (isConditionalExpression(value)) {
+    pending.push(...(framedSourceValues(value) ?? [value.whenTrue, value.whenFalse]));
+    return undefined;
+  }
+  const left = constantOrigin(value.left) ?? unwrapped(value.left);
+  const and = value.operatorToken.kind === SyntaxKind.AmpersandAmpersandToken;
+  if (
+    directConstruction(left, callees) ||
+    isObjectLiteralExpression(left) ||
+    isArrayLiteralExpression(left) ||
+    isClassExpression(left)
+  ) {
+    pending.push(and ? value.right : value.left);
+    return undefined;
+  }
+  pending.push(...(framedSourceValues(value) ?? [value.left, value.right]));
+  return and && framedCondition(value.left) === undefined ? 'other' : undefined;
 }
 
 function closedOtherValue(value: Expression): boolean {

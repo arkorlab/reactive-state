@@ -40,6 +40,14 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { constructor() { this.item = {}; } set item(value) { this.payload = original; } } return new Box().payload;',
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { this.item = original; } set item(value) {} get item() { return {}; } } return new Box().item;',
+      expected: false,
+    },
+    {
       body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {} }); } get item() { return original; } } return new Box().item;",
       expected: false,
     },
@@ -2249,6 +2257,77 @@ describe('origins of a reassigned function declaration', () => {
   });
 });
 
+describe('writes on the observed instance of a getter', () => {
+  const box = 'class Box { saved = {}; get item() { return this.saved; } }';
+
+  it.each([
+    {
+      source: `${box} const box = new Box(); box.saved = original; return box.item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source: `${box} const box = new Box(); const alias = box; alias.saved = original; return box.item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source: `${box} const box = new Box(); box.audit = original; return box.item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${box} const box = new Box(); box.saved.detail = original; return box.item;`,
+      deep: true,
+      expected: true,
+    },
+    {
+      source: `${box} const box = new Box(); box.saved.detail = original; return box.item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${box} const box = new Box(); const before = box.item; box.saved = original; return before;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${box} const box = new Box(); const other = new Box(); other.saved = original; return box.item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${box} class Other { get item() { return {}; } } const a = new Box(); const b = new Other(); b.saved = original; const choose = () => flag ? a : b; return choose().item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${box} class Other { get item() { return {}; } } const a = new Box(); const b = new Other(); a.saved = original; const choose = () => flag ? a : b; return choose().item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source:
+        'class Box { get item() { return this; } } const box = new Box(); box.saved = original; return box.item;',
+      deep: true,
+      expected: true,
+    },
+  ])('keeps matching writes in $source at deep=$deep', ({ source, deep, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'getter-written-receiver.ts',
+      `export function outer(original, flag) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
+  });
+});
+
 describe('ordinary data beside a selected prototype getter', () => {
   it.each([
     {
@@ -2363,6 +2442,36 @@ describe('getter answers on directly selected receivers', () => {
     {
       what: 'an unrelated member on a conditional receiver',
       source: 'return (flag ? new Box() : { other: {} }).other;',
+      expected: false,
+    },
+    {
+      what: 'a nullish selection after a constant undefined receiver',
+      source: 'const cached = undefined; return (cached ?? new Box()).item;',
+      expected: true,
+    },
+    {
+      what: 'a possible first receiver in a logical or',
+      source: 'const stored = flag ? new Box() : null; return (stored || { item: {} }).item;',
+      expected: true,
+    },
+    {
+      what: 'the possible last receiver in a logical and',
+      source: 'const stored = flag && new Box(); return stored?.item;',
+      expected: true,
+    },
+    {
+      what: 'a definite object skipping the fallback of a logical or',
+      source: 'return ({ item: {} } || new Box()).item;',
+      expected: false,
+    },
+    {
+      what: 'a written nullish fallback that is skipped by a non-nullish object',
+      source: 'const fixed = { item: {} }; return (fixed ?? new Box()).item;',
+      expected: false,
+    },
+    {
+      what: 'a falsy logical-and receiver that skips its later construction',
+      source: 'return (false && new Box()).item;',
       expected: false,
     },
   ])('reads $what', ({ source, expected }) => {
@@ -2841,6 +2950,96 @@ describe('deletion projections at the observed invocation and receiver', () => {
       program:
         'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { (() => delete obj.item)(); } remove(box); return box.item;',
       expected: true,
+    },
+    {
+      what: 'a captured receiver deleted by an inline array callback',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { [0].forEach(() => delete obj.item); } remove(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a named array callback reached through a local wrapper',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { const clear = () => delete obj.item; function run() { [0].map(clear); } run(); } remove(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a captured deletion handed as a callback to an opaque helper',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { register(() => delete obj.item); } remove(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a callback discarded by a source helper',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function discard(deferred) {} function skip(obj) { discard(() => delete obj.item); } skip(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a find callback that visits a hole as an undefined element',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { [,].find(() => { delete obj.item; return false; }); } remove(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a reduction without a seed and with only one present element',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function skip(obj) { [0].reduce(() => delete obj.item); } skip(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a callback that receives no elements from an empty array',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { [].forEach(() => delete obj.item); } remove(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a callback skipped over the only hole of its array',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { [,].forEach(() => delete obj.item); } remove(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a deleting closure reached through another local helper',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { function clear() { delete obj.item; } function run() { clear(); } run(); } remove(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a recursively called wrapper with a reachable deletion',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { function clear() { delete obj.item; } function run(depth) { if (depth > 0) run(depth - 1); else clear(); } run(1); } remove(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'an uncalled wrapper containing a call to a deletion closure',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { function clear() { delete obj.item; } function run() { clear(); } } remove(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a wrapper whose generator body has not been resumed',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { function clear() { delete obj.item; } function* run() { clear(); } run(); } remove(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a returned wrapper when it is actually called',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function makeRemoval(obj) { function clear() { delete obj.item; } return () => clear(); } const run = makeRemoval(box); run(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a returned wrapper when no one calls it',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function makeRemoval(obj) { function clear() { delete obj.item; } return () => clear(); } makeRemoval(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a snapshot taken before the wrapper runs the deletion',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { function clear() { delete obj.item; } function run() { clear(); } run(); } const snapshot = box.item; remove(box); return snapshot;',
+      expected: false,
     },
     {
       what: 'a deletion through another call returning the shared instance',

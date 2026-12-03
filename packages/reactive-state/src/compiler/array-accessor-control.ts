@@ -97,7 +97,11 @@ function binaryChildren(node: BinaryExpression, visit: AccessorVisit): void {
       (isArrayLiteralExpression(node.left) || isObjectLiteralExpression(node.left));
     const [first, next] = pattern ? [node.right, node.left] : [node.left, node.right];
     visit(first, true);
-    visit(next, true, accessorTargetMayThrow(first));
+    const mayThrow =
+      !pattern && kind === SyntaxKind.EqualsToken
+        ? referenceMayThrow(first)
+        : accessorTargetMayThrow(first);
+    visit(next, true, mayThrow);
     return;
   }
   let take: boolean | undefined;
@@ -108,6 +112,16 @@ function binaryChildren(node: BinaryExpression, visit: AccessorVisit): void {
   }
   visit(node.left, true);
   if (take !== false) visit(node.right, take === true);
+}
+
+/** Forming a simple assignment reference evaluates its receiver and key before the right operand. */
+function referenceMayThrow(target: Expression): boolean {
+  const at = unwrapped(target);
+  if (isIdentifier(at)) return false;
+  if (isPropertyAccessExpression(at)) return accessorTargetMayThrow(at.expression);
+  if (isElementAccessExpression(at))
+    return accessorTargetMayThrow(at.expression) || accessorTargetMayThrow(at.argumentExpression);
+  return accessorTargetMayThrow(at);
 }
 
 /** Written values determine which side of nullish coalescing is reachable. */

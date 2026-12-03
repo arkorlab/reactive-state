@@ -4,9 +4,11 @@ import {
   type GetAccessorDeclaration,
   isGetAccessorDeclaration,
   isMethodDeclaration,
+  isPropertyDeclaration,
   isSetAccessorDeclaration,
   type MethodDeclaration,
   type Node,
+  type PropertyDeclaration,
   type SetAccessorDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
@@ -102,4 +104,86 @@ export function namedPrototypeBodies(
   key: string,
 ): Bodies | undefined {
   return ownPrototypeEntries(declared).named.get(key);
+}
+
+interface SetterIndex {
+  readonly named: Map<string, Bodies>;
+  readonly positions: Map<string, number>;
+  readonly computed: { readonly member: Node; readonly bodies: Bodies }[];
+  readonly choices: Map<Selector, readonly (Bodies | undefined)[]>;
+}
+
+const SETTERS = new WeakMap<ClassLikeDeclaration, SetterIndex>();
+const NO_SETTER: Bodies = [];
+type SetterEntry = PrototypeMember | PropertyDeclaration;
+
+function runtimeSetterEntry(member: ClassElement): member is SetterEntry {
+  if (!isPrototypeMember(member) && !isPropertyDeclaration(member)) return false;
+  const modifiers = member.modifiers;
+  if (
+    modifiers?.some(({ kind }) => {
+      return (
+        kind === SyntaxKind.StaticKeyword ||
+        kind === SyntaxKind.DeclareKeyword ||
+        kind === SyntaxKind.AbstractKeyword
+      );
+    }) === true
+  )
+    return false;
+  return isPropertyDeclaration(member)
+    ? modifiers?.some(({ kind }) => kind === SyntaxKind.AccessorKeyword) === true
+    : member.body !== undefined;
+}
+
+function rememberSetter(member: SetterEntry, index: SetterIndex): void {
+  const key = keyOf(member.name);
+  const bodies = isSetAccessorDeclaration(member) ? [member] : NO_SETTER;
+  if (key === undefined) {
+    if (!isGetAccessorDeclaration(member)) index.computed.push({ member, bodies });
+  } else if (isGetAccessorDeclaration(member)) {
+    if (!index.named.has(key)) index.named.set(key, NO_SETTER);
+  } else {
+    index.named.set(key, bodies);
+    index.positions.set(key, member.pos);
+  }
+}
+
+/** A getter pairs with a preceding setter. Data methods and auto-accessors replace it. */
+function indexSetters(declared: ClassLikeDeclaration): SetterIndex {
+  const cached = SETTERS.get(declared);
+  if (cached !== undefined) return cached;
+  const result: SetterIndex = {
+    named: new Map(),
+    positions: new Map(),
+    computed: [],
+    choices: new Map(),
+  };
+  for (const member of declared.members)
+    if (runtimeSetterEntry(member)) rememberSetter(member, result);
+  SETTERS.set(declared, result);
+  return result;
+}
+
+export function prototypeSetterChoices(
+  declared: ClassLikeDeclaration,
+  key: Selector,
+): readonly (Bodies | undefined)[] {
+  const { named, positions, computed, choices } = indexSetters(declared);
+  const cached = choices.get(key);
+  if (cached !== undefined) return cached;
+  const exact = key === undefined ? undefined : named.get(key);
+  const cutoff = key === undefined ? -1 : (positions.get(key) ?? -1);
+  const result = [
+    exact,
+    ...computed.filter(({ member }) => member.pos > cutoff).map(({ bodies }) => bodies),
+  ];
+  choices.set(key, result);
+  return result;
+}
+
+export function namedPrototypeSetter(
+  declared: ClassLikeDeclaration,
+  key: string,
+): Bodies | undefined {
+  return indexSetters(declared).named.get(key);
 }

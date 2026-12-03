@@ -1,12 +1,10 @@
 import {
-  type ArrowFunction,
   type BinaryExpression,
   type Block,
   type CallExpression,
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
   type Expression,
-  type ForOfStatement,
   type FunctionDeclaration,
   type FunctionExpression,
   isArrowFunction,
@@ -35,8 +33,6 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { eagerBody } from './answers.ts';
-import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
@@ -44,23 +40,22 @@ import { globalPathOf } from './code-globals.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { unselectedBranch } from './framed-branches.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { patternMemberWrites, unusedAssignmentDefaults } from './framed-pattern-members.ts';
+import { patternMemberWrites } from './framed-pattern-members.ts';
 import { patternSourceValues, selectedValues } from './framed-selected-sources.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
-import { metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { mutatorCallInputs } from './write-collection-mutators.ts';
-import { writtenInputs } from './write-constructor-inputs.ts';
 import { detachedReceiver, type ReceiverCapture } from './write-instance-captures.ts';
 import {
   helperFieldValues,
   type InstanceHelper,
-  instanceHelperSites,
-} from './write-instance-helpers.ts';
+  type SetterInput,
+} from './write-instance-helper-inputs.ts';
+import { type InstanceHelperSites, instanceHelperSites } from './write-instance-helpers.ts';
+import { ownNodes } from './write-instance-walk.ts';
 import { memberName } from './write-member-names.ts';
 import { nativeMemberDefinitions } from './write-members.ts';
 import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
@@ -97,6 +92,8 @@ export interface InstanceField {
   readonly fromDefault?: Expression;
   /** A native property definition writes an own entry without invoking a setter. */
   readonly defined?: true;
+  /** The selected setter's lexical inputs for a value that the constructor could not substitute. */
+  readonly setter?: SetterInput;
 }
 
 /** The source constructors a class may extend, with a view for readers following class bases. */
@@ -167,105 +164,6 @@ export function directlyIn(node: Node, ctor: ConstructorLike): boolean {
     if (isSourceFile(at) || ownsThis(at) || isArrowFunction(at)) return false;
   }
   return true;
-}
-
-interface Visit {
-  readonly node: Node;
-  readonly after: boolean;
-  readonly helper?: InstanceHelper;
-}
-
-type VisitNode = (node: Node, helper?: InstanceHelper) => void;
-
-type FollowMethod = (call: CallExpression, nested: boolean) => readonly InstanceHelper[];
-
-/** Calls and writes run after their operands, including any synchronous arrow body on the way. */
-function ownNodes(root: Node, visit: VisitNode, following?: FollowMethod): void {
-  const pending: Visit[] = [{ node: root, after: false }];
-  const children: Node[] = [];
-  const unusedDefaults = new Set<Node>();
-  for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
-    const { node } = step;
-    if (unusedDefaults.has(node)) continue;
-    if (step.after) {
-      completeVisit(step, visit, pending, following);
-      continue;
-    }
-    if (isForOfStatement(node)) {
-      visitIteration(node, step, pending);
-      continue;
-    }
-    for (const fallback of unusedAssignmentDefaults(node, framedQuietData))
-      unusedDefaults.add(fallback);
-    if (isBinaryExpression(node) || isCallExpression(node)) pending.push({ ...step, after: true });
-    ownChildren(node, children);
-    for (let child = children.pop(); child !== undefined; child = children.pop())
-      pending.push({ ...step, node: child });
-  }
-}
-
-/** Evaluate the iterable first, then any assignment and body of an iteration. */
-function visitIteration(node: ForOfStatement, step: Visit, pending: Visit[]): void {
-  const iterable = unwrapped(node.expression);
-  if (!isArrayLiteralExpression(iterable) || iterable.elements.length > 0) {
-    pending.push(
-      { ...step, node: node.statement },
-      { ...step, after: true },
-      { ...step, node: node.initializer },
-    );
-  }
-  pending.push({ ...step, node: node.expression });
-}
-
-/** Follow a source receiver helper after evaluating its written arguments. */
-function completeVisit(
-  { node, helper }: Visit,
-  visit: VisitNode,
-  pending: Visit[],
-  following: FollowMethod | undefined,
-): void {
-  visit(node, helper);
-  if (following === undefined || !isCallExpression(node)) return;
-  const calls = following(node, helper !== undefined).toReversed();
-  for (const next of calls) {
-    const roots = [...next.defaults, ...next.roots].toReversed();
-    for (const root of roots) pending.push({ node: root, after: false, helper: next });
-  }
-}
-
-/** On the enclosing receiver, only a nested class's definition expressions execute here. */
-function ownChildren(node: Node, children: Node[]): void {
-  if (isClassDeclaration(node) || isClassExpression(node)) {
-    for (const expression of definedExpressions(node)) children.push(expression);
-    return;
-  }
-  if (ownsThis(node) || isArrowFunction(node)) return;
-  const excluded = unselectedBranch(node);
-  node.forEachChild((child) => {
-    if (child !== excluded) children.push(child);
-  });
-  const invoked = eagerBody(node);
-  if (invoked !== undefined && isArrowFunction(invoked.parent) && isCallExpression(node)) {
-    arrowDefaults(node, invoked.parent, children);
-    children.push(invoked);
-  }
-}
-
-/** A directly called arrow evaluates possible parameter and pattern defaults before its body. */
-function arrowDefaults(call: CallExpression, arrow: ArrowFunction, children: Node[]): void {
-  if (
-    arrow.parameters.every(
-      (parameter) => parameter.initializer === undefined && isIdentifier(parameter.name),
-    )
-  )
-    return;
-  const { given, unknownFrom } = writtenInputs(call);
-  const bindings = metadataArguments(arrow, given, new Map());
-  const values = metadataDefaults(arrow, bindings, {
-    unknownFrom,
-    provesMembers: accessorLiteralArgument,
-  });
-  children.push(...values);
 }
 
 /** Each class's or function's fields, as `instanceFields` reads them once: `null` where none are followed. */
@@ -377,8 +275,6 @@ function writtenFields(
   beforeField?: PropertyDeclaration,
   receiver?: ClassLikeDeclaration,
 ): readonly InstanceField[] {
-  const fields: InstanceField[] = [];
-  const context = owner === undefined ? {} : { owner };
   const scope = owner?.parent ?? beforeField?.parent;
   const following =
     scope !== undefined && isClassLike(scope)
@@ -389,21 +285,47 @@ function writtenFields(
           receiver,
         )
       : undefined;
-  ownNodes(
-    root,
-    (node, helper) => {
-      for (const field of directFieldWrites(node, owner)) {
-        const sources =
-          helper === undefined ? [field.value] : helperFieldValues(field.value, helper);
-        for (const value of sources) fields.push({ ...context, ...field, value });
-      }
-    },
-    following,
-  );
-  return fields;
+  const context: FieldContext = { fields: [], owner, following };
+  ownNodes(root, (node, helper) => {
+    return [
+      ...directFieldWrites(node, owner).flatMap((field) => followField(field, helper, context)),
+      ...(isCallExpression(node) ? (following?.calls(node, helper) ?? []) : []),
+    ];
+  });
+  return context.fields;
 }
 
-function directFieldWrites(node: Node, owner?: ConstructorLike): readonly InstanceField[] {
+interface FieldWrite extends InstanceField {
+  readonly target?: Expression;
+}
+
+interface FieldContext {
+  readonly owner: ConstructorLike | undefined;
+  readonly fields: InstanceField[];
+  readonly following: InstanceHelperSites | undefined;
+}
+
+function followField(
+  { target, ...field }: FieldWrite,
+  helper: InstanceHelper | undefined,
+  { owner, fields, following }: FieldContext,
+): InstanceHelper[] {
+  const sources = helperFieldValues(field.value, helper);
+  const pending: InstanceHelper[] = [];
+  for (const source of sources) {
+    const setters = target === undefined ? undefined : following?.setters(target, source, helper);
+    if (setters !== undefined) pending.push(...setters.helpers);
+    if (setters?.handled === true) continue;
+    fields.push({
+      ...field,
+      ...(owner !== undefined && { owner }),
+      ...source,
+    });
+  }
+  return pending;
+}
+
+function directFieldWrites(node: Node, owner?: ConstructorLike): readonly FieldWrite[] {
   if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind)) return assignedFields(node);
   if (isForOfStatement(node)) return patternFields(node);
   return isCallExpression(node) ? calledFieldWrites(node, owner) : [];
@@ -442,23 +364,33 @@ function definedFieldWrites(call: CallExpression): readonly InstanceField[] {
 }
 
 /** A pattern selects each written field, with the source retained whole where the path is opaque. */
-function assignedFields(node: BinaryExpression): readonly InstanceField[] {
+function assignedFields(node: BinaryExpression): readonly FieldWrite[] {
   if (assignmentPatternDefault(node)) return [];
   const left = unwrapped(node.left);
   if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left)) return patternFields(node);
-  const keys = thisFields(left);
-  return keys === undefined ? [] : [{ keys, value: node.right }];
+  const keys = assignmentKeys(left);
+  return keys === undefined ? [] : [{ keys, value: node.right, target: left }];
+}
+
+function assignmentKeys(at: Expression): InstanceField['keys'] | undefined {
+  const target = unwrapped(at);
+  if (
+    (isElementAccessExpression(target) || isPropertyAccessExpression(target)) &&
+    unwrapped(target.expression).kind === SyntaxKind.SuperKeyword
+  )
+    return [frameMemberName(target)];
+  return thisFields(target);
 }
 
 /** The instance members an assignment pattern or loop head writes, in target order. */
-function patternFields(node: Node): readonly InstanceField[] {
+function patternFields(node: Node): readonly FieldWrite[] {
   return patternMemberWrites(node)
     .toSorted((first, second) => first.member.pos - second.member.pos)
     .flatMap(({ member, values }) => {
-      const keys = thisFields(member);
+      const keys = assignmentKeys(member);
       if (keys === undefined) return [];
       const sources = new Set(values.flatMap((source) => patternSourceValues(source, node)));
-      return [...sources].map((value) => ({ keys, value }));
+      return [...sources].map((value) => ({ keys, value, target: member }));
     });
 }
 
@@ -586,6 +518,7 @@ export function superCalls(ctor: ConstructorLike): readonly CallExpression[] {
     ownNodes(ctor.body, (node) => {
       if (isCallExpression(node) && node.expression.kind === SyntaxKind.SuperKeyword)
         found.push(node);
+      return [];
     });
   return found;
 }

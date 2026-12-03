@@ -1,48 +1,37 @@
 import {
-  type ArrowFunction,
   type CallExpression,
   type ClassLikeDeclaration,
   type ElementAccessExpression,
   type Expression,
-  type FunctionDeclaration,
-  type FunctionExpression,
-  type Identifier,
-  isArrowFunction,
   isClassDeclaration,
   isClassExpression,
   isComputedPropertyName,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
-  isFunctionDeclaration,
-  isFunctionExpression,
-  isIdentifier,
-  isMethodDeclaration,
-  isParameterDeclaration,
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyDeclaration,
-  type MethodDeclaration,
   type Node,
   type PrivateIdentifier,
-  type ParameterDeclaration,
   type PropertyAccessExpression,
   type PropertyDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
-import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { instanceHomeOf } from './class-instance-home.ts';
 import { instanceFieldBodies, keyOf } from './class-member-entries.ts';
 import { privateSelector } from './class-private-names.ts';
-import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
-import { constantInitializer } from './framed-sources.ts';
-import { immediateBody } from './immediate-body.ts';
-import { metadataArguments, metadataParameters } from './input-bindings.ts';
-import { metadataDefaults } from './input-defaults.ts';
-import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
-import { assignedTo } from './write-declarations.ts';
+import { constantKey, frameMemberName } from './framed-bindings.ts';
+import {
+  type FollowedSetters,
+  helperAt,
+  type HelperFieldSource,
+  type InstanceHelper,
+  setterAt,
+  type SetterInput,
+} from './write-instance-helper-inputs.ts';
 import {
   constructorHelperOverride,
   privateFieldMethods,
@@ -50,47 +39,12 @@ import {
 import {
   isPrototypeMember,
   namedPrototypeBodies,
+  namedPrototypeSetter,
   prototypeChoices,
+  prototypeSetterChoices,
 } from './write-instance-prototype-entries.ts';
-import { membersGiven } from './write-members.ts';
-
-type Helper = ArrowFunction | FunctionDeclaration | FunctionExpression | MethodDeclaration;
-
-export interface InstanceHelper {
-  readonly fn: Helper;
-  readonly roots: readonly Node[];
-  readonly inputs: ConstructorInputs;
-  readonly defaults: readonly Expression[];
-  readonly nested: boolean;
-}
 
 type OwnReceiver = (value: Expression) => boolean;
-
-/** A written receiver method or class-owned callable field has an available body. */
-function usableHelper(fn: Node): fn is Helper {
-  if (
-    !isMethodDeclaration(fn) &&
-    !isArrowFunction(fn) &&
-    !isFunctionExpression(fn) &&
-    !isFunctionDeclaration(fn)
-  )
-    return false;
-  return fn.body !== undefined;
-}
-
-const ASYNC_ROOTS = new WeakMap<Node, readonly Node[]>();
-
-/** Async helpers contribute their synchronous prefix. Generator bodies start at iteration. */
-function helperRoots(fn: Helper, body: Node): readonly Node[] {
-  if (!isArrowFunction(fn) && fn.asteriskToken !== undefined) return [];
-  const asynchronous = fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true;
-  if (!asynchronous) return [body];
-  const known = ASYNC_ROOTS.get(body);
-  if (known !== undefined) return known;
-  const roots = immediateBody(body, 'possible');
-  ASYNC_ROOTS.set(body, roots);
-  return roots;
-}
 
 type Bodies = readonly Node[];
 type Selector = string | undefined;
@@ -98,6 +52,7 @@ type Selector = string | undefined;
 interface FieldEntry {
   readonly position: number;
   readonly bodies: Bodies;
+  readonly accessor: boolean;
 }
 
 type FieldIndex = ReadonlyMap<string | undefined, readonly FieldEntry[]>;
@@ -116,7 +71,9 @@ function indexedFields(declared: ClassLikeDeclaration): FieldIndex {
     const { name } = member;
     const key = isComputedPropertyName(name) ? constantKey(name.expression) : keyOf(name);
     const entries = found.get(key) ?? [];
-    entries.push({ position: member.pos, bodies });
+    const accessor =
+      member.modifiers?.some(({ kind }) => kind === SyntaxKind.AccessorKeyword) === true;
+    entries.push({ position: member.pos, bodies, accessor });
     found.set(key, entries);
   }
   OWN_FIELDS.set(declared, found);
@@ -199,17 +156,27 @@ interface Selection {
   readonly installed: boolean;
 }
 
+interface Lookup {
+  readonly bodies: Set<Node>;
+  other: boolean;
+}
+
+type Dispatch = 'method' | 'setter';
+
 /** Carry the nearest written prototype while checking which base can install an own field. */
 function inheritedPrototypes(
   { declared, prototype, installed }: Selection,
   key: Selector,
-  found: Set<Node>,
+  found: Lookup,
+  dispatch: Dispatch,
 ): readonly Selection[] {
-  const choices = prototype === undefined ? prototypeChoices(declared, key) : [prototype];
+  const own = dispatch === 'setter' ? prototypeSetterChoices : prototypeChoices;
+  const choices = prototype === undefined ? own(declared, key) : [prototype];
   const { classes, other } = helperBases(declared);
   return choices.flatMap((nearest) => {
-    if (installed && nearest !== undefined && (other || classes.length === 0)) {
-      for (const fn of nearest) found.add(fn);
+    if (installed && (other || classes.length === 0)) {
+      found.other ||= other || nearest === undefined || nearest.length === 0;
+      if (nearest !== undefined) for (const fn of nearest) found.bodies.add(fn);
     }
     return classes.map((each) => ({ declared: each, prototype: nearest, installed }));
   });
@@ -221,31 +188,46 @@ interface ReceiverPhase {
   readonly before: PropertyDeclaration | undefined;
 }
 
+function installedDataField(
+  declared: ClassLikeDeclaration,
+  key: Selector,
+  before: PropertyDeclaration | undefined,
+): boolean {
+  const entries = indexedFields(declared).get(key);
+  if (entries === undefined) return false;
+  for (let index = lastFieldBefore(entries, before); index >= 0; index -= 1)
+    if (entries[index]?.accessor === false) return true;
+  return false;
+}
+
 function installedField(
   selection: Selection,
   key: Selector,
-  { root, phase, before }: ReceiverPhase,
-  found: Set<Node>,
+  { root, phase, before, dispatch }: ReceiverPhase & { readonly dispatch: Dispatch },
+  found: Lookup,
 ): Bodies | undefined {
   const { declared, installed } = selection;
   if (!installed && declared !== phase) return undefined;
+  const point = declared === phase ? before : undefined;
+  if (dispatch === 'setter') {
+    found.other ||= installedDataField(declared, undefined, point);
+    return key !== undefined && installedDataField(declared, key, point) ? [] : undefined;
+  }
   const override =
     installed && key !== undefined ? constructorHelperOverride(declared, key, root) : undefined;
   if (override !== undefined) return override;
-  const point = declared === phase ? before : undefined;
   const field = key === undefined ? undefined : ownFieldAt(declared, key, point);
-  possibleComputedFields(declared, field, point, found);
+  possibleComputedFields(declared, field, point, found.bodies);
   return field?.bodies;
 }
 
 /** The receiver's methods are already visible. Fields from classes above the current phase are not. */
 function inheritedBodies(
-  root: ClassLikeDeclaration,
-  phase: ClassLikeDeclaration,
+  context: ReceiverPhase & { readonly dispatch: Dispatch },
   key: Selector,
-  before?: PropertyDeclaration,
-): Bodies {
-  const found = new Set<Node>();
+): Lookup {
+  const { root, phase, dispatch } = context;
+  const found: Lookup = { bodies: new Set(), other: false };
   const entering = new Map<ClassLikeDeclaration, Set<Bodies | undefined>>();
   const active = new Map<ClassLikeDeclaration, Set<Bodies | undefined>>();
   const pending: Selection[] = [{ declared: root, prototype: undefined, installed: false }];
@@ -256,14 +238,15 @@ function inheritedBodies(
     const visited = seen.get(declared) ?? new Set<Bodies | undefined>();
     if (visited.has(prototype)) continue;
     seen.set(declared, visited.add(prototype));
-    const field = installedField(next, key, { root, phase, before }, found);
+    const field = installedField(next, key, context, found);
     if (field !== undefined) {
-      for (const fn of field) found.add(fn);
+      found.other ||= field.length === 0;
+      for (const fn of field) found.bodies.add(fn);
       continue;
     }
-    pending.push(...inheritedPrototypes({ ...next, installed }, key, found));
+    pending.push(...inheritedPrototypes({ ...next, installed }, key, found, dispatch));
   }
-  return [...found];
+  return found;
 }
 
 function helperMethods(
@@ -277,7 +260,7 @@ function helperMethods(
   const methods = phases.get(scope) ?? new Map<Selector, Bodies>();
   const known = methods.get(key);
   if (known !== undefined) return known;
-  const bodies = inheritedBodies(root, phase, key, before);
+  const bodies = [...inheritedBodies({ root, phase, before, dispatch: 'method' }, key).bodies];
   methods.set(key, bodies);
   phases.set(scope, methods);
   HELPER_METHODS.set(root, phases);
@@ -367,23 +350,124 @@ function targetMethods(
   });
 }
 
+const SETTER_METHODS = new WeakMap<ClassLikeDeclaration, WeakMap<Node, Map<Selector, Lookup>>>();
+
+function lookupSetter(context: ReceiverPhase, key: Selector): Lookup {
+  const { root, phase, before } = context;
+  const scope = before ?? phase;
+  const phases = SETTER_METHODS.get(root) ?? new WeakMap<Node, Map<Selector, Lookup>>();
+  const keys = phases.get(scope) ?? new Map<Selector, Lookup>();
+  const cached = keys.get(key);
+  if (cached !== undefined) return cached;
+  const found = inheritedBodies({ ...context, dispatch: 'setter' }, key);
+  keys.set(key, found);
+  phases.set(scope, keys);
+  SETTER_METHODS.set(root, phases);
+  return found;
+}
+
+interface SetterLookup {
+  readonly bodies: Bodies;
+  readonly handled: boolean;
+}
+
+const NO_SETTERS: SetterLookup = { bodies: [], handled: false };
+
+function lexicalSetters(home: ClassLikeDeclaration, key: Selector): SetterLookup {
+  const pending = [...helperBases(home).classes];
+  const bodies = new Set<Node>();
+  const seen = new Set<ClassLikeDeclaration>([home]);
+  let other = helperBases(home).other;
+  for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
+    if (seen.has(declared)) continue;
+    seen.add(declared);
+    for (const choice of prototypeSetterChoices(declared, key)) {
+      if (choice === undefined) {
+        const bases = helperBases(declared);
+        other ||= bases.other || bases.classes.length === 0;
+        pending.push(...bases.classes);
+      } else {
+        other ||= choice.length === 0;
+        for (const fn of choice) bodies.add(fn);
+      }
+    }
+  }
+  return { bodies: [...bodies], handled: !other && bodies.size > 0 };
+}
+
+function targetSetters(
+  target: Expression,
+  ownReceiver: OwnReceiver,
+  context: ReceiverPhase,
+): SetterLookup {
+  if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return NO_SETTERS;
+  const receiver = unwrapped(target.expression);
+  const key = frameMemberName(target);
+  if (receiver.kind === SyntaxKind.SuperKeyword) {
+    const home = instanceHomeOf(receiver);
+    return home === undefined ? NO_SETTERS : lexicalSetters(home.owner, key);
+  }
+  if (!ownReceiver(receiver)) return NO_SETTERS;
+  if (isPropertyAccessExpression(target) && isPrivateIdentifier(target.name)) {
+    const selected = privateSelector(target.name);
+    if (selected === undefined || !brandedIn(context.phase).has(selected.owner)) return NO_SETTERS;
+    const bodies = namedPrototypeSetter(selected.owner, selected.key) ?? [];
+    return { bodies, handled: bodies.length > 0 };
+  }
+  if (key === undefined) {
+    const names = publicSelectors(context.root);
+    const bodies = names.flatMap((name) => [...lookupSetter(context, name).bodies]);
+    return { bodies, handled: false };
+  }
+  const found = lookupSetter(context, key);
+  return { bodies: [...found.bodies], handled: !found.other && found.bodies.size > 0 };
+}
+
+interface SelectedSetters {
+  readonly helpers: readonly InstanceHelper[];
+  readonly handled: boolean;
+}
+
+export interface InstanceHelperSites {
+  calls(call: CallExpression, current: InstanceHelper | undefined): readonly InstanceHelper[];
+  setters(
+    target: Expression,
+    source: HelperFieldSource,
+    current: InstanceHelper | undefined,
+  ): SelectedSetters;
+}
+
 /** Follow available same-receiver method bodies once at each written call-and-method pair. */
 export function instanceHelperSites(
   declared: ClassLikeDeclaration,
   ownReceiver: OwnReceiver,
   beforeField?: PropertyDeclaration,
   receiverClass = declared,
-): (call: CallExpression, nested: boolean) => readonly InstanceHelper[] {
+): InstanceHelperSites {
   const seen = new Map<CallExpression, Set<Node>>();
+  const seenSetters = new WeakMap<Expression, FollowedSetters>();
   const context = { root: receiverClass, phase: declared, before: beforeField };
-  return (call, nested) => {
-    const target = unwrapped(call.expression);
-    if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return [];
-    const values = targetMethods(target, call, ownReceiver, context);
-    if (values.length === 0) return [];
-    const followed = seen.get(call) ?? new Set<Node>();
-    seen.set(call, followed);
-    return values.flatMap((fn) => helperAt(fn, call, nested, followed));
+  return {
+    calls(call, current) {
+      const target = unwrapped(call.expression);
+      if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return [];
+      const values = targetMethods(target, call, ownReceiver, context);
+      if (values.length === 0) return [];
+      const followed = seen.get(call) ?? new Set<Node>();
+      seen.set(call, followed);
+      return values.flatMap((fn) => helperAt(fn, call, current, followed));
+    },
+    setters(target, source, caller) {
+      const { bodies, handled } = targetSetters(unwrapped(target), ownReceiver, context);
+      if (bodies.length === 0) return { helpers: [], handled };
+      const followed =
+        seenSetters.get(target) ?? new Map<Node, Map<Expression, Set<SetterInput | undefined>>>();
+      seenSetters.set(target, followed);
+      return {
+        helpers: bodies.flatMap((fn) => setterAt(fn, { target, source, caller }, followed)),
+        handled,
+      };
+    },
   };
 }
 
@@ -421,68 +505,4 @@ function privateInstanceMethods(
   return owner === phase || before !== undefined
     ? inherited
     : privateFieldMethods(phase, read, inherited);
-}
-
-function helperAt(
-  fn: Node,
-  call: CallExpression,
-  nested: boolean,
-  seen: Set<Node>,
-): readonly InstanceHelper[] {
-  if (seen.has(fn) || !usableHelper(fn) || fn.body === undefined) return [];
-  seen.add(fn);
-  const inputs = writtenInputs(call);
-  const bindings = metadataArguments(fn, inputs.given, new Map());
-  const defaults = metadataDefaults(fn, bindings, {
-    unknownFrom: inputs.unknownFrom,
-    provesMembers: accessorLiteralArgument,
-  });
-  return [{ fn, roots: helperRoots(fn, fn.body), inputs, defaults, nested }];
-}
-
-/** The original value assigned by a helper, with a direct unchanged formal projected at the call. */
-export function helperFieldValues(
-  value: Expression,
-  helper: InstanceHelper,
-): readonly Expression[] {
-  if (helper.nested) return [value];
-  const seen = new Set<Expression>();
-  let at = unwrapped(value);
-  while (isIdentifier(at) && !seen.has(at)) {
-    seen.add(at);
-    const parameter = frameDeclarationOf(at);
-    if (
-      parameter !== undefined &&
-      isParameterDeclaration(parameter) &&
-      parameter.parent === helper.fn
-    )
-      return projectedParameter(at, parameter, helper) ?? [value];
-    const initial = constantInitializer(at);
-    if (initial === undefined) break;
-    at = unwrapped(initial);
-  }
-  return [value];
-}
-
-function projectedParameter(
-  name: Identifier,
-  parameter: ParameterDeclaration,
-  helper: InstanceHelper,
-): readonly Expression[] | undefined {
-  const { given, unknownFrom } = helper.inputs;
-  const index = metadataParameters(helper.fn).indexOf(parameter);
-  if (
-    index === -1 ||
-    !isIdentifier(parameter.name) ||
-    parameter.dotDotDotToken !== undefined ||
-    (unknownFrom !== undefined && index >= unknownFrom) ||
-    assignedTo(parameter, name).length > 0 ||
-    membersGiven(name).length > 0
-  )
-    return undefined;
-  const actual = given[index];
-  const fallback = parameter.initializer;
-  const values = actual === undefined ? [] : [actual];
-  if (fallback !== undefined && helper.defaults.includes(fallback)) values.push(fallback);
-  return values;
 }

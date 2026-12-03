@@ -1421,3 +1421,121 @@ describe('constructor helper implementations selected at runtime', () => {
     expect(result).toStrictEqual(expected);
   });
 });
+
+describe('own receiver setters executed during instance construction', () => {
+  it.each([
+    {
+      what: 'a constructor assignment forwards its value through a source setter',
+      source: `class Box { constructor(value) { this.item = value; }
+        set item(input) { this.payload = input; }
+      }`,
+      expected: [['payload', 'value']],
+    },
+    {
+      what: 'a setter-only write retains the captured input without storing the right-hand side',
+      source: `class Box { constructor() { this.item = {}; }
+        set item(input) { this.payload = original; }
+      }`,
+      expected: [['payload', 'original']],
+    },
+    {
+      what: 'an inherited setter paired with its getter sees the actual receiver',
+      source: `class Base { set item(input) { this.payload = input; } get item() { return {}; } }
+        class Box extends Base { constructor(value) { super(); this['item'] = value; } }`,
+      expected: [['payload', 'value']],
+    },
+    {
+      what: 'a nearer setter is selected without invoking a farther setter',
+      source: `class Base { set item(input) { this.payload = earlier; } }
+        class Box extends Base { constructor() { super(); this.item = {}; }
+          set item(input) { this.payload = chosen; }
+        }`,
+      expected: [['payload', 'chosen']],
+    },
+    {
+      what: 'an installed own data property shadows an inherited setter',
+      source: `class Base { set item(input) { this.payload = original; } }
+        class Box extends Base { item = {}; constructor(value) { super(); this.item = value; } }`,
+      expected: [
+        ['item', '{}'],
+        ['item', 'value'],
+      ],
+    },
+    {
+      what: 'a named own method shadows an inherited setter',
+      source: `class Base { set item(input) { this.payload = original; } }
+        class Box extends Base { item() {} constructor(value) { super(); this.item = value; } }`,
+      expected: [['item', 'value']],
+    },
+    {
+      what: 'a field initializer invokes a setter before its later own field is installed',
+      source: `class Base { set item(input) { this.payload = input; } }
+        class Box extends Base { ready = this.item = value; item = {}; }`,
+      expected: [
+        ['payload', 'value'],
+        ['ready', 'this.item = value'],
+        ['item', '{}'],
+      ],
+    },
+    {
+      what: 'a setter body can make a guarded second write without unbounded tracing',
+      source: `class Box { constructor() { this.item = first; }
+        set item(input) { this.payload = original; if (input !== done) this.item = done; }
+      }`,
+      expected: [
+        ['payload', 'original'],
+        ['payload', 'original'],
+      ],
+    },
+    {
+      what: 'a native own-property definition never invokes a setter',
+      source: `class Box { constructor(value) { Object.defineProperty(this, 'item', { value }); }
+        set item(input) { this.payload = original; }
+      }`,
+      expected: [['item', 'value']],
+    },
+  ])('$what', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'constructor-setters.ts', source);
+    const node = parsed.sourceFile.statements.at(-1);
+    assert(node !== undefined && isClassDeclaration(node));
+    const fields = instanceFields(node)?.map(({ keys, value }) => [keys[0], value.getText()]);
+
+    expect(fields).toStrictEqual(expected);
+  });
+
+  it.each([
+    {
+      first: 'this.second = input;',
+      second: 'this.payload = { entry: next };',
+      expected: ['{ entry: next }', 'second', 'value', undefined],
+    },
+    {
+      first: 'this.second = input.entry;',
+      second: 'this.payload = next;',
+      expected: ['input.entry', 'first', 'value', undefined],
+    },
+  ])('retains the lexical inputs for $first then $second', ({ first, second, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'forwarded-setter-inputs.ts',
+      `class Box { constructor(value) { this.first = value; }
+        set first(input) { ${first} }
+        set second(next) { ${second} }
+      }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+    const field = instanceFields(node)?.find(({ keys }) => keys[0] === 'payload');
+    assert(field?.setter !== undefined);
+    const { setter, value } = field;
+
+    expect([
+      value.getText(),
+      setter.declaration.name.getText(),
+      setter.value.getText(),
+      setter.outer,
+    ]).toStrictEqual(expected);
+  });
+});

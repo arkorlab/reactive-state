@@ -65,8 +65,8 @@ import {
 } from './write-handed-formals.ts';
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
-import { instanceGetterOrigins } from './write-instance-accessor-sources.ts';
-import { instanceGetterRead, getterOwnsThis } from './write-instance-getter-reads.ts';
+import { getterReceiverSources, instanceGetterOrigins } from './write-instance-accessor-sources.ts';
+import { instanceGetterRead } from './write-instance-getter-reads.ts';
 import { membersGiven } from './write-members.ts';
 import {
   addFieldSources,
@@ -75,7 +75,6 @@ import {
   visitedSource,
   elementSource,
   handedSources,
-  isInstanceReceiver,
   operandSources,
   type Source,
 } from './write-origin-values.ts';
@@ -214,8 +213,8 @@ function stepOf(
     (fn, actual) => answered(fn, deep, trace, { receiver: actual }) === 'formal',
   );
   if (getter !== undefined) return getter;
-  if (isInstanceReceiver(receiver) && getterOwnsThis(at, trace.answer))
-    return onTo([{ node: receiver.site, deep }]);
+  const instance = getterReceiverSources(at, deep, receiver, trace.answer);
+  if (instance !== undefined) return onTo(instance);
   const statics = staticReadSources(at, deep, receiver);
   if (statics !== undefined) return onTo(statics);
   if (at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword)

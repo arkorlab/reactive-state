@@ -19,18 +19,20 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import {
-  framedAppliedArguments,
-  framedArgumentPrefix,
-  framedPossibleArguments,
-} from './framed-keys.ts';
+import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arguments.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
 import { assignArguments } from './write-assign-members.ts';
+import {
+  type ForwardedInputs,
+  forwardedApply,
+  forwardedCall,
+  unreadSpreadInputs,
+} from './write-forwarded-inputs.ts';
 import { membersGiven } from './write-members.ts';
-import { spreadElements } from './write-spread-elements.ts';
+import { spreadElements, spreadValues } from './write-spread-elements.ts';
 
 const COLLECTION_MUTATORS: ReadonlySet<string> = new Set([
   'add',
@@ -66,12 +68,6 @@ interface CollectionCall {
 interface BorrowedArguments {
   readonly args: readonly Expression[] | undefined;
   readonly applied?: Expression | undefined;
-}
-
-interface ForwardedInputs {
-  /** The arguments with known positions, or the original list when it can be read directly. */
-  readonly args: readonly Expression[];
-  readonly possible?: readonly Expression[];
 }
 
 const MUTATOR_INPUTS = new WeakMap<CallExpression, CollectionCall | null>();
@@ -114,11 +110,6 @@ function boundInputsOf(target: Expression): StoredInputs | undefined {
   if (method === 'set') return 'pair';
   if (method === 'fill' || method === 'add') return 'single';
   return method === 'splice' ? 'insertions' : 'all';
-}
-
-/** An unread spread keeps its carrier and any elements written in the array it may spread. */
-function spreadValues(value: Expression): readonly Expression[] {
-  return [value, ...spreadElements(value)];
 }
 
 function insertedArguments(given: readonly Expression[]): readonly Expression[] {
@@ -303,39 +294,6 @@ function wrappedBoundCollectionInputs(
   );
 }
 
-function forwardedCall(call: CallExpression): ForwardedInputs {
-  const [ignored, ...args] = call.arguments;
-  if (ignored === undefined || !isSpreadElement(ignored)) return { args };
-  const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
-  if (!prefix.unknown) return { args: prefix.values.slice(1) };
-  const known = prefix.knownLength ?? prefix.values.length;
-  const fixed = new Set(prefix.values.slice(0, known));
-  return {
-    args: prefix.values.slice(1, known),
-    possible: [
-      ...prefix.values.slice(known),
-      ...framedPossibleArguments(prefix),
-      ...unreadBoundSpreads(call, fixed),
-    ],
-  };
-}
-
-function forwardedApply(call: CallExpression, index: number): ForwardedInputs {
-  const prefix = framedArgumentPrefix(call, call.arguments, index + 1, false);
-  if (prefix.unknown) {
-    return {
-      args: [],
-      possible: nativeArgumentAt(call, call.arguments, index).flatMap((value) =>
-        spreadValues(value),
-      ),
-    };
-  }
-  const list = prefix.values[index];
-  if (list === undefined) return { args: [] };
-  const args = framedAppliedArguments(call, list);
-  return args === undefined ? { args: [], possible: spreadValues(list) } : { args };
-}
-
 /** Cache the original receiver and bound slots independently of the eventual call sites. */
 function boundMutator(binding: CallExpression): BoundMutator | undefined {
   const bindings = new Set<CallExpression>();
@@ -369,27 +327,9 @@ function capturedInputs(ordered: readonly CallExpression[]): CapturedInputs {
     uncertain = true;
     possible.push(...prefix.values.slice(known), ...framedPossibleArguments(prefix));
     const prefixValues = new Set(prefix.values.slice(0, known));
-    possible.push(...unreadBoundSpreads(binding, prefixValues));
+    possible.push(...unreadSpreadInputs(binding, prefixValues));
   }
   return { fixed, possible, uncertain };
-}
-
-/** Recover unread carriers without repeating known positions from their containing literal. */
-function unreadBoundSpreads(
-  binding: CallExpression,
-  prefix: ReadonlySet<Expression>,
-): readonly Expression[] {
-  const found: Expression[] = [];
-  for (const argument of binding.arguments) {
-    if (!isSpreadElement(argument) || !framedArgumentPrefix(binding, [argument], Infinity).unknown)
-      continue;
-    const carrier = argument.expression;
-    if (framedWrittenArray(carrier, true) === undefined) found.push(carrier);
-    for (const value of spreadElements(carrier)) {
-      if (!prefix.has(value)) found.push(value);
-    }
-  }
-  return found;
 }
 
 /** A native copy keeps the possible contents of each source on its destination. */

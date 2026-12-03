@@ -1142,6 +1142,36 @@ describe('completion of switch entries and reachable finalizers', () => {
 
 describe('failure while evaluating an invocation target or template substitution', () => {
   it.each([
+    {
+      setup:
+        'const registry = { slot: 0 }; try { registry.slot = install(); } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'const registry = { set slot(value) { throw 1; } }; try { registry.slot = install(); } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'const registry = {}; const key = "slot"; try { registry[key] = install(); } catch {} dispatch();',
+      complete: true,
+    },
+    { setup: 'try { getRegistry().slot = install(); } catch {} dispatch();', complete: false },
+    {
+      setup: 'const registry = {}; try { registry[readKey()] = install(); } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'const registry = { get slot() { return read(); } }; try { registry.slot += install(); } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup: 'try { registry.slot = install(); } catch {} const registry = {}; dispatch();',
+      complete: false,
+    },
+    { setup: 'try { value = install(); let value; } catch {} dispatch();', complete: true },
     { setup: 'try { getRegistry()[install()]; } catch {} dispatch();', complete: false },
     {
       setup: 'const registry = {}; try { registry[install()]; } catch {} dispatch();',

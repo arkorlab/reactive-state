@@ -120,6 +120,38 @@ describe('collection writes through a source helper', () => {
       calls: 'populate(items, original); populate(sibling, separate);',
     },
     {
+      what: 'a captured value through helper call',
+      helper: 'function populate(list: string[]) { list.push(original); }',
+      calls: 'populate.call(sibling, items);',
+    },
+    {
+      what: 'positional values through helper apply',
+      helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
+      calls: 'populate.apply(null, [items, original]); populate.apply(null, [sibling, separate]);',
+    },
+    {
+      what: 'applied helper arguments through a lexical Reflect wrapper',
+      helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
+      calls: 'Reflect.apply(populate, sibling, [items, original]);',
+    },
+    {
+      what: 'a fixed helper receiver before a forwarded unknown payload spread',
+      helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
+      calls: 'populate.call(null, items, ...entries, original);',
+    },
+    {
+      what: 'a source-owned call member keeps its ordinary positions',
+      helper: `const tool = { call(list: string[], payload: string) { list.push(payload); } };`,
+      calls: 'tool.call(items, original); tool.call(sibling, separate);',
+    },
+    {
+      what: 'the explicit wrapper receiver is never a helper argument',
+      helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
+      calls: 'populate.call(items, sibling, original);',
+      retained: [],
+      absent: ['original'],
+    },
+    {
       what: 'an actual relayed through two helpers',
       helper: `function store(list: string[], payload: string) { list.push(payload); }
                function populate(list: string[], payload: string) { store(list, payload); }`,

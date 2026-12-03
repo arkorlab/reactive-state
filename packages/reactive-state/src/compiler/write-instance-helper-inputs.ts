@@ -1,0 +1,202 @@
+import {
+  type ArrowFunction,
+  type CallExpression,
+  type Expression,
+  type FunctionDeclaration,
+  type FunctionExpression,
+  type Identifier,
+  isArrowFunction,
+  isFunctionDeclaration,
+  isFunctionExpression,
+  isIdentifier,
+  isMethodDeclaration,
+  isParameterDeclaration,
+  isSetAccessorDeclaration,
+  type MethodDeclaration,
+  type Node,
+  type ParameterDeclaration,
+  type SetAccessorDeclaration,
+  SyntaxKind,
+} from 'typescript/ast';
+
+import { accessorLiteralArgument } from './array-accessor-defaults.ts';
+import { unwrapped } from './bounded.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
+import { constantInitializer } from './framed-sources.ts';
+import { immediateBody } from './immediate-body.ts';
+import { metadataArguments, metadataParameters } from './input-bindings.ts';
+import { metadataDefaults } from './input-defaults.ts';
+import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
+import { assignedTo } from './write-declarations.ts';
+import { membersGiven } from './write-members.ts';
+
+type Helper =
+  | ArrowFunction
+  | FunctionDeclaration
+  | FunctionExpression
+  | MethodDeclaration
+  | SetAccessorDeclaration;
+
+export interface SetterInput {
+  readonly declaration: SetAccessorDeclaration;
+  readonly value: Expression;
+  readonly outer?: SetterInput;
+}
+
+export interface InstanceHelper {
+  readonly fn: Helper;
+  readonly site: Expression;
+  readonly roots: readonly Node[];
+  readonly inputs: Pick<ConstructorInputs, 'given' | 'unknownFrom'>;
+  readonly defaults: readonly Expression[];
+  readonly caller: InstanceHelper | undefined;
+  readonly setter?: SetterInput;
+}
+
+export interface HelperFieldSource {
+  readonly value: Expression;
+  readonly setter?: SetterInput;
+}
+
+/** A written receiver method or class-owned callable field has an available body. */
+function usableHelper(fn: Node): fn is Helper {
+  if (
+    !isMethodDeclaration(fn) &&
+    !isArrowFunction(fn) &&
+    !isFunctionExpression(fn) &&
+    !isFunctionDeclaration(fn) &&
+    !isSetAccessorDeclaration(fn)
+  )
+    return false;
+  return fn.body !== undefined;
+}
+
+const ASYNC_ROOTS = new WeakMap<Node, readonly Node[]>();
+
+/** Async helpers contribute their synchronous prefix. Generator bodies start at iteration. */
+function helperRoots(fn: Helper, body: Node): readonly Node[] {
+  if (!isArrowFunction(fn) && !isSetAccessorDeclaration(fn) && fn.asteriskToken !== undefined)
+    return [];
+  const asynchronous = fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true;
+  if (!asynchronous) return [body];
+  const known = ASYNC_ROOTS.get(body);
+  if (known !== undefined) return known;
+  const roots = immediateBody(body, 'possible');
+  ASYNC_ROOTS.set(body, roots);
+  return roots;
+}
+
+export function helperAt(
+  fn: Node,
+  call: CallExpression,
+  caller: InstanceHelper | undefined,
+  seen: Set<Node>,
+): readonly InstanceHelper[] {
+  if (seen.has(fn) || !usableHelper(fn) || fn.body === undefined) return [];
+  seen.add(fn);
+  const inputs = writtenInputs(call);
+  return [helperWork(fn, fn.body, { site: call, inputs, caller })];
+}
+
+export type FollowedSetters = Map<Node, Map<Expression, Set<SetterInput | undefined>>>;
+
+interface SetterWrite {
+  readonly target: Expression;
+  readonly source: HelperFieldSource;
+  readonly caller: InstanceHelper | undefined;
+}
+
+function activeSetter({ caller, target }: SetterWrite, fn: Node): boolean {
+  for (let frame = caller; frame !== undefined; frame = frame.caller)
+    if (frame.site === target && frame.fn === fn) return true;
+  return false;
+}
+
+export function setterAt(
+  fn: Node,
+  write: SetterWrite,
+  followed: FollowedSetters,
+): readonly InstanceHelper[] {
+  if (!isSetAccessorDeclaration(fn) || fn.body === undefined || activeSetter(write, fn)) return [];
+  const {
+    target,
+    source: { value, setter: outer },
+    caller,
+  } = write;
+  const values = followed.get(fn) ?? new Map<Expression, Set<SetterInput | undefined>>();
+  const scopes = values.get(value) ?? new Set<SetterInput | undefined>();
+  if (scopes.has(outer)) return [];
+  followed.set(fn, values.set(value, scopes.add(outer)));
+  const setter = { declaration: fn, value, ...(outer !== undefined && { outer }) };
+  return [
+    { ...helperWork(fn, fn.body, { site: target, inputs: { given: [value] }, caller }), setter },
+  ];
+}
+
+function helperWork(
+  fn: Helper,
+  body: Node,
+  context: Pick<InstanceHelper, 'site' | 'inputs' | 'caller'>,
+): InstanceHelper {
+  const { inputs } = context;
+  const bindings = metadataArguments(fn, inputs.given, new Map());
+  const defaults = metadataDefaults(fn, bindings, {
+    unknownFrom: inputs.unknownFrom,
+    provesMembers: accessorLiteralArgument,
+  });
+  return { ...context, fn, roots: helperRoots(fn, body), defaults };
+}
+
+/** The original value assigned by a helper, with a direct unchanged formal projected at the call. */
+export function helperFieldValues(
+  value: Expression,
+  helper: InstanceHelper | undefined,
+): readonly HelperFieldSource[] {
+  const setter = helper?.setter;
+  const written = { value, ...(setter !== undefined && { setter }) };
+  if (helper === undefined || (setter === undefined && helper.caller !== undefined))
+    return [written];
+  const seen = new Set<Expression>();
+  let at = unwrapped(value);
+  while (isIdentifier(at) && !seen.has(at)) {
+    seen.add(at);
+    const parameter = frameDeclarationOf(at);
+    if (
+      parameter !== undefined &&
+      isParameterDeclaration(parameter) &&
+      parameter.parent === helper.fn
+    )
+      return projectedParameter(at, parameter, helper) ?? [written];
+    const initial = constantInitializer(at);
+    if (initial === undefined) break;
+    at = unwrapped(initial);
+  }
+  return [written];
+}
+
+function projectedParameter(
+  name: Identifier,
+  parameter: ParameterDeclaration,
+  helper: InstanceHelper,
+): readonly HelperFieldSource[] | undefined {
+  const { given, unknownFrom } = helper.inputs;
+  const index = metadataParameters(helper.fn).indexOf(parameter);
+  if (
+    index === -1 ||
+    !isIdentifier(parameter.name) ||
+    parameter.dotDotDotToken !== undefined ||
+    (unknownFrom !== undefined && index >= unknownFrom) ||
+    assignedTo(parameter, name).length > 0 ||
+    membersGiven(name).length > 0
+  )
+    return undefined;
+  const actual = given[index];
+  const fallback = parameter.initializer;
+  const setter = helper.setter;
+  const outer = setter?.outer;
+  const values: HelperFieldSource[] =
+    actual === undefined ? [] : [{ value: actual, ...(outer !== undefined && { setter: outer }) }];
+  if (fallback !== undefined && helper.defaults.includes(fallback))
+    values.push({ value: fallback, ...(setter !== undefined && { setter }) });
+  return values;
+}

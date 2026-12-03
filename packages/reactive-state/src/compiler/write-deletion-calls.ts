@@ -29,6 +29,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import type { Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { BUILT_INS } from './built-ins.ts';
 import { candidatesOf } from './class-candidates.ts';
@@ -46,7 +47,7 @@ import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { framedCallReturns, framedLocalCallable } from './framed-values.ts';
 import { instanceMethods, memberMethods, superMethods } from './held-class-methods.ts';
-import { callbackSiteOf } from './native-proto-callbacks.ts';
+import { type CallbackSite, callbackSiteOf } from './native-proto-callbacks.ts';
 import { isStatic } from './write-handed-classes.ts';
 import type { DeletionSite, PropertyDeletion } from './write-property-deletions.ts';
 
@@ -142,18 +143,78 @@ function runsIn(execution: Node, owner: Node): boolean {
   return execution === owner || (invokedAtOnce(owner) && execution === executionOwner(owner));
 }
 
-/** Only a known local call runs a nested closure during the enclosing invocation. */
+/** Index potential execution edges once, then pass captured effects back to their owner. */
 function indexInvokedClosures(calls: readonly CallExpression[], deleting: DeletingCallables): void {
-  const active = new Set<DeferredDeletion>();
+  const callers = new Map<Node, Node[]>();
   for (const call of calls) {
     if (!framedPossibleBranch(call)) continue;
+    const scope = executionOwner(call);
     const fn = framedLocalCallable(call.expression, frameDeclarationOf);
-    if (fn === undefined || (!isArrowFunction(fn) && fn.asteriskToken !== undefined)) continue;
-    const effects = deleting.deferred.get(fn) ?? [];
-    for (const effect of effects)
-      if (runsIn(executionOwner(call), effect.owner)) active.add(effect);
+    if (fn === undefined) {
+      for (const callback of possibleCallbacks(call)) append(callers, callback, scope);
+    } else if (runsOnCall(fn)) {
+      append(callers, fn, scope);
+    }
   }
-  for (const { owner, formal } of active) append(deleting.formals, owner, formal);
+  const initiallyDeferred = [...deleting.deferred].map(
+    ([fn, effects]) => [fn, [...effects]] as const,
+  );
+  for (const [fn, effects] of initiallyDeferred)
+    for (const effect of effects) retainInvokedClosure(fn, effect, callers, deleting);
+}
+
+/** An opaque call can invoke a visible callback; known native iteration may skip it entirely. */
+function possibleCallbacks(call: CallExpression): readonly Node[] {
+  const [callback] = call.arguments;
+  if (callback === undefined) return [];
+  const candidates = call.arguments.map((given) => framedLocalCallable(given, frameDeclarationOf));
+  if (candidates.every((fn) => fn === undefined)) return [];
+  const site = callbackSiteOf(callback);
+  if (site === undefined)
+    return candidates.filter((fn): fn is Answering => fn !== undefined && runsOnCall(fn));
+  const [native] = candidates;
+  return native !== undefined && runsOnCall(native) && hasNativeCallback(call, site)
+    ? [native]
+    : [];
+}
+
+function runsOnCall(fn: Answering): boolean {
+  return isArrowFunction(fn) || fn.asteriskToken === undefined;
+}
+
+function hasNativeCallback(call: CallExpression, site: CallbackSite): boolean {
+  const array = framedWrittenArray(site.receiver, true);
+  const elements = array === undefined ? undefined : literalArrayElements(array);
+  if (elements === undefined) return true;
+  const name = frameMemberName(unwrapped(call.expression));
+  const count =
+    name?.startsWith('find') === true ? elements.length : elements.filter(Boolean).length;
+  const minimum = site.reducing && site.seed === undefined ? 2 : 1;
+  return count >= minimum;
+}
+
+/** Stop at the capture owner. A deferred wrapper itself keeps the effect until it actually runs. */
+function retainInvokedClosure(
+  fn: Node,
+  effect: DeferredDeletion,
+  callers: ReadonlyMap<Node, readonly Node[]>,
+  deleting: DeletingCallables,
+): void {
+  const { owner, formal } = effect;
+  const seen = new Set([fn]);
+  const pending = [...(callers.get(fn) ?? [])];
+  let active = false;
+  for (let scope = pending.pop(); scope !== undefined; scope = pending.pop()) {
+    if (seen.has(scope)) continue;
+    seen.add(scope);
+    if (runsIn(scope, owner)) {
+      active = true;
+    } else if (scope.pos >= owner.pos && scope.end <= owner.end) {
+      append(deleting.deferred, scope, effect);
+      pending.push(...(callers.get(scope) ?? []));
+    }
+  }
+  if (active) append(deleting.formals, owner, formal);
 }
 
 /** A returned closure uses the factory's arguments, at the separate call that runs its body. */

@@ -8,6 +8,7 @@ import {
   isIdentifier,
   isParameterDeclaration,
   isPropertyDeclaration,
+  isVariableDeclaration,
   type Node,
   type ParameterDeclaration,
   type PropertyDeclaration,
@@ -15,8 +16,8 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
-import { frameDeclarationOf } from './framed-bindings.ts';
-import { constantInitializer } from './framed-sources.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { metadataParameters } from './input-bindings.ts';
 import {
   basesOf,
@@ -28,6 +29,7 @@ import {
   isConstructible,
   superCalls,
 } from './instance-fields.ts';
+import { useOf } from './uses.ts';
 import {
   applicableParameterDefaults,
   constructionInputs,
@@ -36,9 +38,20 @@ import {
 } from './write-constructor-inputs.ts';
 import { assignedTo, type Keys, memberName } from './write-declarations.ts';
 import { type Callees, invocationsOf } from './write-handed-formals.ts';
-import { type GetterRead, prototypeGetters } from './write-instance-getter-reads.ts';
-import { membersGiven } from './write-members.ts';
-import { elementSource, type InstanceReceiver, type Source } from './write-origin-values.ts';
+import {
+  type GetterRead,
+  getterOwnsThis,
+  prototypeGetters,
+} from './write-instance-getter-reads.ts';
+import { type MemberGiven, membersGiven } from './write-members.ts';
+import {
+  elementSource,
+  isInstanceRead,
+  isInstanceReceiver,
+  type InstanceReceiver,
+  type Source,
+} from './write-origin-values.ts';
+import { deletionMayPrecede, statementSequencePoint } from './write-property-deletions.ts';
 
 interface AccessorRead {
   readonly member: PropertyDeclaration;
@@ -270,4 +283,62 @@ export function instanceGetterOrigins(
     sources.push(...backing.sources);
   }
   return { reached: 'none', sources };
+}
+
+interface ObservedWrites {
+  readonly all: readonly MemberGiven[];
+  readonly byKey: ReadonlyMap<string | undefined, readonly MemberGiven[]>;
+}
+
+const WRITES = new WeakMap<InstanceReceiver, ObservedWrites>();
+
+/** Reads of this retain the selected construction, plus writes that can reach this observation. */
+export function getterReceiverSources(
+  at: Expression,
+  deep: boolean,
+  receiver: Source['receiver'],
+  answer: Node | undefined,
+): readonly Source[] | undefined {
+  if (!isInstanceReceiver(receiver)) return undefined;
+  const member = isInstanceRead(at);
+  const holder = member ? constantOrigin(at.expression) : at;
+  if (holder === undefined || !getterOwnsThis(holder, answer)) return undefined;
+  const sources: Source[] = [{ node: receiver.site, deep: member || deep }];
+  if (!member && !deep) return sources;
+  const key = member ? frameMemberName(at) : undefined;
+  const { all, byKey } = observedWrites(receiver);
+  const writes =
+    key === undefined ? all : [...(byKey.get(key) ?? []), ...(byKey.get(undefined) ?? [])];
+  for (const write of writes) {
+    if (!deep && write.path.length > 1) continue;
+    if (deep || write.rest !== true)
+      sources.push(elementSource(write.value, deep || write.keys.length > 0));
+  }
+  return sources;
+}
+
+function observedWrites(receiver: InstanceReceiver): ObservedWrites {
+  const known = WRITES.get(receiver);
+  if (known !== undefined) return known;
+  const { site, observation } = receiver;
+  const at = statementSequencePoint(observation);
+  const alias = unwrapped(observation.expression);
+  const writes = new Set(isIdentifier(alias) ? membersGiven(alias) : []);
+  const { parent } = useOf(site);
+  if (isVariableDeclaration(parent) && isIdentifier(parent.name))
+    for (const given of membersGiven(parent.name)) writes.add(given);
+  const all: MemberGiven[] = [];
+  const byKey = new Map<string | undefined, MemberGiven[]>();
+  for (const write of writes) {
+    const position = statementSequencePoint(write.definedAt ?? write.copiedAt ?? write.value);
+    if (!deletionMayPrecede(position ?? null, at, site)) continue;
+    all.push(write);
+    const key = write.path[0];
+    const entries = byKey.get(key) ?? [];
+    entries.push(write);
+    byKey.set(key, entries);
+  }
+  const found = { all, byKey };
+  WRITES.set(receiver, found);
+  return found;
 }
