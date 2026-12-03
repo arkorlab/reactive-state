@@ -47,7 +47,7 @@ import { unselectedBranch } from './framed-branches.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { patternMemberWrites, unusedAssignmentDefaults } from './framed-pattern-members.ts';
-import { patternSourceValues } from './framed-selected-sources.ts';
+import { patternSourceValues, selectedValues } from './framed-selected-sources.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
 import { metadataArguments } from './input-bindings.ts';
@@ -61,6 +61,7 @@ import {
   instanceHelperSites,
 } from './write-instance-helpers.ts';
 import { memberName } from './write-member-names.ts';
+import { nativeMemberDefinitions } from './write-members.ts';
 import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
 
 /**
@@ -68,8 +69,8 @@ import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
  * does: its own initializers and the writes they run; its parameter properties,
  * `constructor(readonly box: Box)`; and what its constructor gives a member of `this`, by `=`,
  * `??=`, `||=` or `&&=`, or copies onto it, `Object.assign(this, …)`. This also includes values
- * a mutator stores in an instance-field collection. A synchronous arrow called in place shares
- * the enclosing `this`.
+ * a mutator stores in an instance-field collection or a native data definition installs. A
+ * synchronous arrow called in place shares the enclosing `this`.
  * A function a `new` may make instances of — no arrow, no generator, no async function — fills
  * its instance's fields by its own code alike. Each field says which constructor's code fills it,
  * whose formals its value may read; and a class names the source constructors its `extends` may be,
@@ -410,6 +411,8 @@ function calledFieldWrites(
 ): readonly InstanceField[] {
   const copies = copiedFieldValues(call);
   if (copies.length > 0) return copies.map((value) => ({ keys: [], value }));
+  const definitions = definedFieldWrites(call);
+  if (definitions.length > 0) return definitions;
   const mutation = mutatorCallInputs(call);
   if (mutation === undefined) return [];
   const receiver = receiverPath(mutation.receiver);
@@ -421,6 +424,16 @@ function calledFieldWrites(
     return [];
   const keys = [...receiver, undefined];
   return mutation.values.map((value) => ({ keys, value }));
+}
+
+/** A native property definition installs the descriptor's possible data value at its selected key. */
+function definedFieldWrites(call: CallExpression): readonly InstanceField[] {
+  return nativeMemberDefinitions(call).flatMap(({ receiver, key, descriptor }) => {
+    const path = receiverPath(receiver);
+    if (path === undefined) return [];
+    const keys = [...path, key];
+    return selectedValues(descriptor, ['value'], call).map(({ value }) => ({ keys, value }));
+  });
 }
 
 /** A pattern selects each written field, with the source retained whole where the path is opaque. */

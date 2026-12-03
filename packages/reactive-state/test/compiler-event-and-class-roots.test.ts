@@ -308,6 +308,95 @@ describe('class definition and helper defaults', () => {
   });
 });
 
+describe('completion of reached helper calls', () => {
+  it.each([
+    {
+      what: 'an ordinary choice between two source functions',
+      setup:
+        'function run() { install(); } function noop() {} const pick = flag ? run : noop; pick();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'an ordinary choice with only one visible source function',
+      setup: 'function run() { install(); } const pick = flag ? run : supplied; pick();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a literal argument on an uncertain ordinary target',
+      setup:
+        'function run(x = fallback()) { install(); } const pick = flag ? run : other; pick(1);',
+      expected: [['install', false]],
+    },
+    {
+      what: 'an omitted argument on an uncertain ordinary target',
+      setup: 'function run(x = fallback()) { install(); } const pick = flag ? run : other; pick();',
+      expected: [
+        ['fallback', false],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'an ordinary call to a rebound declaration',
+      setup: 'function run() { install(); } run = supplied; run();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a write to an unrelated shadowed declaration',
+      setup:
+        'function run() { install(); } function other() { function run() {} run = supplied; } run();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a tracked conditional execution site',
+      setup: 'function run() { install(); } if (flag) run();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a constant alias and an unconditional branch',
+      setup: 'function run() { install(); } const pick = run; if (true) pick(); else skipped();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a direct literal receiver method',
+      setup: 'const box = { run() { install(); } }; box.run();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a wrapper with separate arguments',
+      setup: 'function run(x = fallback()) { install(); } run.call(null, 1);',
+      expected: [
+        ['fallback', false],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'a tagged choice between two source functions',
+      setup:
+        'function run() { install(); } function noop() {} const pick = flag ? run : noop; pick``;',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a definite tagged alias',
+      setup: 'function run() { install(); } const pick = run; pick``;',
+      expected: [['install', true]],
+    },
+  ])('$what', ({ setup, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'helper-execution.ts', `${setup} dispatch();`);
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+    const names = new Set(['fallback', 'install', 'skipped']);
+    const work = Array.from(reached, ([call, { complete }]) => {
+      const name = call.expression.getText();
+      return { name, complete };
+    })
+      .filter(({ name }) => names.has(name))
+      .toSorted((left, right) => left.name.localeCompare(right.name));
+
+    expect(work.map(({ name, complete }) => [name, complete])).toStrictEqual(expected);
+  });
+});
+
 describe('event clocks and executor-owned holders', () => {
   it.each([
     { base: 'Event', key: 'timeStamp', quiet: true },

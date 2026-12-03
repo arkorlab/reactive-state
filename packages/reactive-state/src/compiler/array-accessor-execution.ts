@@ -257,7 +257,7 @@ function reachHelpers(
   source: SourceFile,
   pending: Reading[],
 ): void {
-  for (const { fn, wrapped } of helperFunctions(call)) {
+  for (const { fn, wrapped, definite } of helperFunctions(call)) {
     if (!isAnswering(fn) || fn.body === undefined || fn.getSourceFile() !== source) continue;
     for (const root of accessorHelperDefaults(call, fn, wrapped)) {
       pending.push({
@@ -274,7 +274,7 @@ function reachHelpers(
       limit: Infinity,
       phase: reading.phase,
       anchor: reading.anchor ?? call.end,
-      complete: reading.complete && !wrapped && !answersLater(fn),
+      complete: reading.complete && definite && !answersLater(fn),
     });
   }
 }
@@ -318,28 +318,30 @@ function reachConstructions(
 interface HelperFunction {
   readonly fn: Node;
   readonly wrapped: boolean;
+  readonly definite: boolean;
 }
 
-/** Source wrapper targets add candidates beside the original callable, never replacing its body. */
+/** Possible helper sources keep their original arguments but establish completion only by identity. */
 function helperFunctions(
   call: CallExpression | TaggedTemplateExpression,
 ): readonly HelperFunction[] {
-  if (isTaggedTemplateExpression(call)) {
-    const direct = metadataCallee(call.tag);
-    return functionNodes(call.tag).map((fn) => ({ fn, wrapped: fn !== direct }));
-  }
-  return [
-    ...functionNodes(call.expression).map((fn) => ({ fn, wrapped: false })),
-    ...wrappedSources(call).flatMap((source) =>
-      functionNodes(source).map((fn) => ({ fn, wrapped: true })),
-    ),
-    ...accessorCallbacks(call).flatMap((source) =>
-      functionNodes(source).map((fn) => ({ fn, wrapped: true })),
-    ),
-    ...accessorJsonCallbacks(call).flatMap((source) =>
-      functionNodes(source).map((fn) => ({ fn, wrapped: true })),
-    ),
+  const target = isTaggedTemplateExpression(call) ? call.tag : call.expression;
+  const candidates = functionNodes(target);
+  const direct = candidates.length === 0 ? undefined : metadataCallee(target);
+  const helpers: HelperFunction[] = candidates.map((fn) => {
+    const definite = fn === direct;
+    return { fn, wrapped: false, definite };
+  });
+  if (isTaggedTemplateExpression(call)) return helpers;
+  const wrapped = [
+    ...wrappedSources(call),
+    ...accessorCallbacks(call),
+    ...accessorJsonCallbacks(call),
   ];
+  for (const source of wrapped) {
+    for (const fn of functionNodes(source)) helpers.push({ fn, wrapped: true, definite: false });
+  }
+  return helpers;
 }
 
 /** Invoked native-shaped wrappers keep their source target without proving caller completion. */

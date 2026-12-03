@@ -242,6 +242,60 @@ describe('a constructor’s assigned fields', () => {
     ]);
   });
 
+  it.each([
+    {
+      statement: "Object.defineProperty(this, 'item', { value: original });",
+      expected: [[['item'], 'original']],
+    },
+    {
+      statement: `const self = this;
+        const descriptor = { value: original, enumerable: true };
+        Reflect.defineProperty.call(Reflect, self.record, 2, descriptor);`,
+      expected: [[['record', '2'], 'original']],
+    },
+    {
+      statement: `Object.defineProperties(this, {
+        item: { value: original }, other: { value: separate },
+      });`,
+      expected: [
+        [['item'], 'original'],
+        [['other'], 'separate'],
+      ],
+    },
+    {
+      statement: 'Object.defineProperty(this, selected, descriptor);',
+      expected: [[[undefined], 'descriptor']],
+    },
+    {
+      statement: `Object.defineProperties(this, {
+        __proto__: { value: unrelated }, ['__proto__']: { value: original },
+      });`,
+      expected: [[['__proto__'], 'original']],
+    },
+    {
+      statement: "Object.defineProperty(this, 'item', { enumerable: unrelated });",
+      expected: [],
+    },
+    {
+      statement: `const Object = { defineProperty() {} };
+        Object.defineProperty(this, 'item', { value: unrelated });`,
+      expected: [],
+    },
+    {
+      statement: "Object.defineProperty(elsewhere, 'item', { value: unrelated });",
+      expected: [],
+    },
+  ])('selects an installed instance value from $statement', ({ statement, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'class.ts', `class Shape { constructor() { ${statement} } }`);
+    const node = parsed.sourceFile.statements[0];
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.map(({ keys, value }) => [keys, value.getText()])).toStrictEqual(
+      expected,
+    );
+  });
+
   it('records possible receiver writes in constructor defaults before the body', () => {
     using api = openTypeScript();
     using parsed = parseModule(

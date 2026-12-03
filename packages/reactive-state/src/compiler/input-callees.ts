@@ -25,6 +25,7 @@ import {
   type NewExpression,
   type Node,
   type ObjectLiteralExpression,
+  type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -178,22 +179,38 @@ export function metadataInvocation(
   return functionInvocation(call, callee);
 }
 
-/** A mutable function or class declaration is no proof of the callable eventually invoked. */
+/** Source-written assignments to lexical function and class declarations, indexed once per file. */
+const DECLARATION_WRITES = new WeakMap<SourceFile, WeakSet<Node>>();
+
 function declarationWritten(target: FunctionDeclaration | ClassDeclaration): boolean {
-  let found = false;
-  const visit = (node: Node): void => {
-    if (found) {
-      return;
+  const source = target.getSourceFile();
+  const known = DECLARATION_WRITES.get(source);
+  if (known !== undefined) return known.has(target);
+  const written = writtenDeclarations(source);
+  DECLARATION_WRITES.set(source, written);
+  return written.has(target);
+}
+
+function writtenDeclarations(source: SourceFile): WeakSet<Node> {
+  const written = new WeakSet<Node>();
+  const pending: Node[] = [source];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    const target = writtenBy(node);
+    const targets = target === undefined ? [] : targetsOf(target);
+    for (const each of targets) {
+      if (!isIdentifier(each)) continue;
+      const declared = declarationOf(each);
+      if (
+        declared !== undefined &&
+        (isFunctionDeclaration(declared) || isClassDeclaration(declared))
+      )
+        written.add(declared);
     }
-    const written = writtenBy(node);
-    const targets = written === undefined ? [] : targetsOf(written);
-    found = targets.some((each) => isIdentifier(each) && declarationOf(each) === target);
-    if (!found) {
-      node.forEachChild(visit);
-    }
-  };
-  visit(target.getSourceFile());
-  return found;
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return written;
 }
 
 /** Function call/apply methods receive the receiver separately from the source parameters. */

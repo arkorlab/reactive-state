@@ -40,6 +40,74 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: 'class Box { get item() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return {}; } get other() { return original; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get item() { return this; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get item() { return original; } } return new Box();',
+      expected: false,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent {} return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { get item() { return {}; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get item() { return original; } } const box = new Box(); const alias = box; return alias.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return original; } } return Reflect.construct(Box, []).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return original; } } return Reflect.construct(Box, [], Box).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box {} class Alternate { get item() { return original; } } return Reflect.construct(Box, [], Alternate).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return original; } } class Alternate { get item() { return {}; } } return Reflect.construct(Box, [], Alternate).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box {} class Parent { get item() { return original; } } class Alternate extends Parent { item = {}; } return Reflect.construct(Box, [], Alternate).item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { item = {}; } class Alternate { get item() { return original; } } return Reflect.construct(Box, [], Alternate).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { return { item: {} }; } } class Alternate { get item() { return original; } } return Reflect.construct(Box, [], Alternate).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { constructor() { return { item: {} }; } get item() { return original; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { static get item() { return original; } } return new Box().item;',
+      expected: false,
+    },
+    {
       body: 'class Box { static item = {}; } Box.item.value = original; return Box.item.value;',
       expected: true,
     },

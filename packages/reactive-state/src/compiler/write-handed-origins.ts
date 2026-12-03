@@ -66,6 +66,7 @@ import {
 } from './write-handed-formals.ts';
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
+import { instanceGettersOf } from './write-instance-getter-reads.ts';
 import { membersGiven } from './write-members.ts';
 import {
   addFieldSources,
@@ -215,6 +216,12 @@ function stepOf(
   trace: Trace,
 ): Step {
   if (isIdentifier(at)) return namedStep(at, deep, field, trace);
+  if (
+    instanceGettersOf(at, trace.proof.callees).some(
+      (getter) => answered(getter, deep, trace) === 'formal',
+    )
+  )
+    return FORMAL;
   const statics = staticReadSources(at, deep, receiver);
   if (statics !== undefined) return onTo(statics);
   if (at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword)

@@ -26,6 +26,7 @@ import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { globalPathOf } from './code-globals.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
@@ -276,8 +277,14 @@ function reflectedMembers(call: CallExpression): readonly DefinedMember[] {
   });
 }
 
-/** Only source-known native singular definitions and written plural maps publish data origins. */
-function definedMembers(call: CallExpression): readonly DefinedMember[] {
+interface MemberDefinition {
+  readonly receiver: Expression;
+  readonly key: string | undefined;
+  readonly descriptor: Expression;
+}
+
+/** Source-known native definitions leave the receiver and descriptor available to each reader. */
+export function nativeMemberDefinitions(call: CallExpression): readonly MemberDefinition[] {
   const selected = definitionArguments(call);
   if (selected === undefined) return [];
   const [receiver, key, descriptor] = selected.args;
@@ -290,16 +297,27 @@ function definedMembers(call: CallExpression): readonly DefinedMember[] {
     return [];
   if (selected.singular) {
     if (descriptor === undefined || isSpreadElement(descriptor)) return [];
-    return definedMember(receiver, definedKey(key), descriptor);
+    return [{ receiver, key: definedKey(key), descriptor }];
   }
   const map = descriptorMap(key);
   if (!isObjectLiteralExpression(map)) return [];
-  return map.properties.flatMap((property) => {
+  const own = map.properties.filter((property): boolean => !isPrototypeEntry(property));
+  return own.flatMap((property) => {
     if (isPropertyAssignment(property))
-      return definedMember(receiver, memberName(property.name), property.initializer);
+      return [{ receiver, key: memberName(property.name), descriptor: property.initializer }];
     return isShorthandPropertyAssignment(property) && isIdentifier(property.name)
-      ? definedMember(receiver, property.name.text, property.name)
+      ? [{ receiver, key: property.name.text, descriptor: property.name }]
       : [];
+  });
+}
+
+/** Definition values enter the normal member index under the descriptor's `value` key. */
+function definedMembers(call: CallExpression): readonly DefinedMember[] {
+  return nativeMemberDefinitions(call).flatMap(({ receiver, key, descriptor }) => {
+    const target = memberOf(receiver, [key]);
+    return target === undefined
+      ? []
+      : [{ ...target, defined: true, value: descriptor, keys: ['value'] }];
   });
 }
 
@@ -334,18 +352,6 @@ function definitionPrefix(
 ): readonly Expression[] | undefined {
   const prefix = framedArgumentPrefix(call, given, limit);
   return prefix.unknown || (prefix.alternatives?.length ?? 0) > 0 ? undefined : prefix.values;
-}
-
-/** A descriptor contributes its written value field through the ordinary selected-source reader. */
-function definedMember(
-  receiver: Expression,
-  key: string | undefined,
-  descriptor: Expression,
-): readonly DefinedMember[] {
-  const target = memberOf(receiver, [key]);
-  return target === undefined
-    ? []
-    : [{ ...target, defined: true, value: descriptor, keys: ['value'] }];
 }
 
 /** Literal property keys stay exact; an unread computed key remains a possible member. */
