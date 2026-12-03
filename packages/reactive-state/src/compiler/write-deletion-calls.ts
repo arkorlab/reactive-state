@@ -6,6 +6,7 @@ import {
   type PropertyAccessExpression,
   isArrayLiteralExpression,
   isArrowFunction,
+  isBlock,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -29,7 +30,8 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import type { Answering } from './answers.ts';
+import { type Answering, answersLater } from './answers.ts';
+import { accessorStatements } from './array-accessor-completion.ts';
 import { unwrapped } from './bounded.ts';
 import { BUILT_INS } from './built-ins.ts';
 import { candidatesOf } from './class-candidates.ts';
@@ -47,7 +49,7 @@ import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { framedCallReturns, framedLocalCallable } from './framed-values.ts';
 import { instanceMethods, memberMethods, superMethods } from './held-class-methods.ts';
-import { definedArgument, omittedArgument } from './input-bindings.ts';
+import { definedArgument, metadataParameters, omittedArgument } from './input-bindings.ts';
 import { type CallbackSite, callbackSiteOf } from './native-proto-callbacks.ts';
 import { isStatic } from './write-handed-classes.ts';
 import type { DeletionSite, PropertyDeletion } from './write-property-deletions.ts';
@@ -127,7 +129,7 @@ function recordDeletingCallable(deletion: PropertyDeletion, deleting: DeletingCa
   if (param === undefined || !isParameterDeclaration(param) || !isIdentifier(param.name)) return;
   const owner = param.parent;
   if (!isFunctionLikeDeclaration(owner)) return;
-  const position = owner.parameters.indexOf(param);
+  const position = metadataParameters(owner).indexOf(param);
   if (position === -1 || param.dotDotDotToken !== undefined) return;
   const formal = { deletion, position, fallback: param.initializer };
   const execution = executionOwner(deletion.node);
@@ -297,25 +299,48 @@ function retainCallbackDeletions(
   const site = callbackSiteOf(callback);
   if (site === undefined) return;
   const elements = callbackElements(call, site);
+  const defaults = callbackDefaultPrefix(fn, site);
   for (const { position, deletion } of formals) {
-    if (position !== site.element || !callbackDeletionRuns(fn, site, deletion.node)) continue;
+    if (position !== site.element || outsideCallbackDefaults(defaults, deletion.node)) continue;
     const use = { names: deletion.names, node: call };
     retainElementDeletions(elements, use, found);
   }
 }
 
 /** Calling a generator evaluates its omitted parameter defaults, but does not start its body. */
-function callbackDeletionRuns(fn: Answering, site: CallbackSite, node: Node): boolean {
-  if (runsOnCall(fn)) return true;
+function callbackDefaultPrefix(
+  fn: Answering,
+  site: CallbackSite,
+): readonly Expression[] | undefined {
+  if (runsOnCall(fn)) return undefined;
   const reducerArguments = 4;
   const elementArguments = 3;
   const supplied = site.reducing ? reducerArguments : elementArguments;
-  return fn.parameters
-    .slice(supplied)
-    .some(
-      ({ initializer }) =>
-        initializer !== undefined && initializer.pos <= node.pos && node.end <= initializer.end,
-    );
+  const parameters = metadataParameters(fn).slice(supplied);
+  const defaults: Expression[] = [];
+  for (const { initializer } of parameters) {
+    if (initializer === undefined) continue;
+    defaults.push(initializer);
+    if (defaultAlwaysThrows(initializer)) break;
+  }
+  return defaults;
+}
+
+function outsideCallbackDefaults(defaults: readonly Expression[] | undefined, node: Node): boolean {
+  return (
+    defaults?.every((initializer) => node.pos < initializer.pos || node.end > initializer.end) ===
+    true
+  );
+}
+
+/** A source-known synchronous throw prevents evaluation of the following defaults. */
+function defaultAlwaysThrows(initializer: Expression): boolean {
+  const call = unwrapped(initializer);
+  if (!isCallExpression(call) || call.questionDotToken !== undefined) return false;
+  const fn = framedLocalCallable(call.expression, frameDeclarationOf);
+  if (fn?.body === undefined || answersLater(fn) || !isBlock(fn.body)) return false;
+  const { normal, returns, throws } = accessorStatements(fn.body.statements, true);
+  return throws && !normal && !returns;
 }
 
 function retainElementDeletions(

@@ -7,6 +7,7 @@ import {
   isClassDeclaration,
   isClassExpression,
   isComputedPropertyName,
+  isConstructorDeclaration,
   isElementAccessExpression,
   isHeritageClause,
   isIdentifier,
@@ -14,6 +15,7 @@ import {
   isPropertyAccessExpression,
   isSourceFile,
   type Node,
+  type ParameterDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -31,7 +33,11 @@ import { definedExpressions } from './held-class-methods.ts';
 import { metadataParameters } from './input-bindings.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { assignedTo } from './write-declarations.ts';
-import { detachedReceiver, type ReceiverCapture } from './write-instance-captures.ts';
+import {
+  detachedPassedReceiver,
+  detachedReceiver,
+  type ReceiverCapture,
+} from './write-instance-captures.ts';
 import type { InstanceHelper } from './write-instance-helper-inputs.ts';
 
 type Frame = InstanceHelper | undefined;
@@ -52,15 +58,20 @@ export function receiverPath(
       return context?.foreignThis === true ? undefined : keys.toReversed();
     const supplied = isIdentifier(part.base) ? receiverArgument(part.base, context) : undefined;
     if (supplied === undefined) return undefined;
+    if (detachedArgument(part, origin, supplied)) return undefined;
     origin = supplied.value;
     context = supplied.caller;
   }
 }
 
+interface ReceiverBase {
+  readonly base: Expression;
+  readonly keys: readonly (string | undefined)[];
+  readonly captures: readonly ReceiverCapture[];
+}
+
 /** Peel one lexical path before crossing into a caller's actual argument. */
-function receiverBase(
-  origin: Expression,
-): { readonly base: Expression; readonly keys: readonly (string | undefined)[] } | undefined {
+function receiverBase(origin: Expression): ReceiverBase | undefined {
   const keys: (string | undefined)[] = [];
   const seen = new Set<Expression>();
   const captures: ReceiverCapture[] = [];
@@ -75,12 +86,12 @@ function receiverBase(
     }
     if (!isIdentifier(value)) return undefined;
     const initializer = constantInitializer(value);
-    if (initializer === undefined) return { base: value, keys };
+    if (initializer === undefined) return { base: value, keys, captures };
     captures.push({ initializer, suffix: keys.length });
     value = unwrapped(initializer);
   }
   return captures.length === 0 || attached(origin, value, keys.toReversed(), captures)
-    ? { base: value, keys }
+    ? { base: value, keys, captures }
     : undefined;
 }
 
@@ -94,11 +105,30 @@ function attached(
   return scope === receiverScope(receiver) && !detachedReceiver(path, captures, origin, scope);
 }
 
+interface ReceiverArgument {
+  readonly value: Expression;
+  readonly caller: Frame;
+  readonly site: Expression;
+  readonly parameter: ParameterDeclaration;
+}
+
+function detachedArgument(
+  { captures, keys }: ReceiverBase,
+  origin: Expression,
+  { value, site, parameter }: ReceiverArgument,
+): boolean {
+  if (captures.length === 0 || !isCallExpression(site)) return false;
+  const actual = unwrapped(value);
+  if (actual.kind !== SyntaxKind.ThisKeyword) return false;
+  const ctor = receiverScope(actual);
+  return (
+    isConstructorDeclaration(ctor) &&
+    detachedPassedReceiver(keys.toReversed(), captures, origin, { ctor, call: site, parameter })
+  );
+}
+
 /** A direct formal is an alias of its actual throughout that invocation until reassigned. */
-function receiverArgument(
-  name: Identifier,
-  context: Frame,
-): { readonly value: Expression; readonly caller: Frame } | undefined {
+function receiverArgument(name: Identifier, context: Frame): ReceiverArgument | undefined {
   if (context === undefined) return undefined;
   const declared = frameDeclarationOf(name);
   if (
@@ -118,7 +148,7 @@ function receiverArgument(
         framedParameterWrites(frame.fn, declared, name).definite !== undefined)
     )
       return undefined;
-    return { value, caller: frame.caller };
+    return { value, caller: frame.caller, site: frame.site, parameter: declared };
   }
   return undefined;
 }
@@ -143,6 +173,7 @@ export function passedInstanceCall(call: CallExpression, frame: Frame): PassedCa
     call,
     (target) => framedLocalCallable(target, frameDeclarationOf),
     frameDeclarationOf,
+    true,
   );
   if (source === undefined || source.given === null) return undefined;
   const inputs = writtenInputs(call, source.given);

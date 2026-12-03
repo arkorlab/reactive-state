@@ -49,7 +49,7 @@ export function forwardedApply(call: CallExpression, index: number): ForwardedIn
 }
 
 /** Recover unread carriers without repeating known positions from their containing literal. */
-export function unreadSpreadInputs(
+function unreadSpreadInputs(
   binding: CallExpression,
   prefix: ReadonlySet<Expression>,
 ): readonly Expression[] {
@@ -64,4 +64,29 @@ export function unreadSpreadInputs(
     }
   }
   return found;
+}
+
+export interface CapturedInputs {
+  readonly fixed: readonly Expression[];
+  readonly possible: readonly Expression[];
+  readonly uncertain: boolean;
+}
+
+/** Expand each bound spread at its own evaluation site. Only a known prefix fixes operand roles. */
+export function capturedInputs(ordered: readonly CallExpression[]): CapturedInputs {
+  const fixed: Expression[] = [];
+  const possible: Expression[] = [];
+  let uncertain = false;
+  for (const binding of ordered) {
+    const prefix = framedArgumentPrefix(binding, binding.arguments, Infinity);
+    const known = prefix.knownLength ?? prefix.values.length;
+    const captured = prefix.values.slice(1, known);
+    (uncertain ? possible : fixed).push(...captured);
+    if (!prefix.unknown) continue;
+    uncertain = true;
+    possible.push(...prefix.values.slice(known), ...framedPossibleArguments(prefix));
+    const prefixValues = new Set(prefix.values.slice(0, known));
+    possible.push(...unreadSpreadInputs(binding, prefixValues));
+  }
+  return { fixed, possible, uncertain };
 }

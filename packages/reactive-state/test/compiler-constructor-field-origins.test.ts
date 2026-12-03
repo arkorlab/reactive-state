@@ -1164,6 +1164,77 @@ describe('writes while evaluating destructuring assignment defaults', () => {
 });
 
 describe('source helpers during construction', () => {
+  it('keeps one stored origin for two consecutive deliveries of the same receiver and value', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'repeated-receiver-input.ts',
+      `
+      function store(target, value) { target.item = value; }
+      class Box { constructor(input) { store(this, input); store(this, input); } }
+    `,
+    );
+    const declared = parsed.sourceFile.statements.at(-1);
+    assert(declared !== undefined && isClassDeclaration(declared));
+
+    expect(instanceFields(declared)?.map(({ value }) => value.getText())).toStrictEqual(['input']);
+  });
+
+  it('keeps the distinct captured value in each invocation of the same nested helper', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'repeated-captured-input.ts',
+      `
+      function forward(target, value) {
+        function store(inner) { inner.item = value; }
+        store(target);
+      }
+      class Box { constructor(first, second) { forward(this, first); forward(this, second); } }
+    `,
+    );
+    const declared = parsed.sourceFile.statements.at(-1);
+    assert(declared !== undefined && isClassDeclaration(declared));
+    const captured = instanceFields(declared)?.map(({ keys, setter }) => {
+      const input = setter?.outer?.helper?.inputs.given[1];
+      return [keys[0], input?.getText()];
+    });
+
+    expect(captured).toStrictEqual([
+      ['item', 'first'],
+      ['item', 'second'],
+    ]);
+  });
+
+  it('observes a descriptor change between equivalent helper calls', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'repeated-descriptor-input.ts',
+      `
+      function store(target, value) { target.item = value; }
+      class Box {
+        constructor(input) {
+          store(this, input);
+          Object.defineProperty(this, 'item', { value: {}, writable: true });
+          store(this, input);
+        }
+        set item(value) { this.forwarded = value; }
+      }
+    `,
+    );
+    const declared = parsed.sourceFile.statements.at(-1);
+    assert(declared !== undefined && isClassDeclaration(declared));
+
+    expect(
+      instanceFields(declared)?.map(({ keys, value }) => [keys[0], value.getText()]),
+    ).toStrictEqual([
+      ['forwarded', 'input'],
+      ['item', '{}'],
+      ['item', 'input'],
+    ]);
+  });
+
   it.each([
     {
       body: 'function fill(target) { target.item = original; }',

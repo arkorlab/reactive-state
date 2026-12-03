@@ -32,6 +32,7 @@ import {
   isNewExpression,
   isNonNullExpression,
   isOmittedExpression,
+  isParameterDeclaration,
   isPropertyAccessExpression,
   isSetAccessorDeclaration,
   isSourceFile,
@@ -216,8 +217,7 @@ function targetMayThrow(value: Expression): boolean {
 }
 
 /** Plain name reads retain their existing proof unless a local lexical binding is still initializing. */
-function targetInDeadZone(name: Identifier): boolean {
-  const declared = frameDeclarationOf(name);
+function targetInDeadZone(name: Identifier, declared = frameDeclarationOf(name)): boolean {
   if (declared === undefined || declared.end <= name.pos) return false;
   const lexical =
     isClassDeclaration(declared) ||
@@ -345,7 +345,21 @@ function orderedChildren(node: Node, visit: AccessorVisit): boolean {
 }
 
 function declarationMayThrow({ name, initializer }: VariableDeclaration): boolean {
-  return !isIdentifier(name) || accessorExpressionMayThrow(initializer);
+  return !isIdentifier(name) || initializerMayThrow(initializer);
+}
+
+/** A read in the declaration's own execution scope can establish that the binding is initialized. */
+function initializerMayThrow(expression: Expression | undefined): boolean {
+  if (expression === undefined) return false;
+  const value = unwrapped(expression);
+  if (!isIdentifier(value)) return accessorExpressionMayThrow(value);
+  const declared = frameDeclarationOf(value);
+  return (
+    declared === undefined ||
+    executionOwner(declared) !== executionOwner(value) ||
+    (isParameterDeclaration(declared) && declared.end > value.pos) ||
+    targetInDeadZone(value, declared)
+  );
 }
 
 /** An initializer can prevent even the first condition from being evaluated. */
@@ -356,7 +370,7 @@ function forChildren(node: ForStatement, visit: AccessorVisit): void {
     initializer !== undefined &&
     (isVariableDeclarationList(initializer)
       ? initializer.declarations.some((declaration) => declarationMayThrow(declaration))
-      : !isExpression(initializer) || accessorExpressionMayThrow(initializer));
+      : !isExpression(initializer) || initializerMayThrow(initializer));
   if (condition !== undefined) visit(condition, true, initializerThrows);
   visit(statement, false);
   if (incrementor !== undefined) visit(incrementor, false);

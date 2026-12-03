@@ -125,6 +125,40 @@ describe('collection writes through a source helper', () => {
       calls: 'populate.call(sibling, items);',
     },
     {
+      what: 'a captured value through a bound source helper alias',
+      helper: 'function populate(list: string[]) { list.push(original); }',
+      calls: 'const run = populate.bind(null); const alias = run; alias(items);',
+    },
+    {
+      what: 'a collection and payload captured before invoking the bound helper',
+      helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
+      calls: 'const run = populate.bind(null, items, original); run();',
+    },
+    {
+      what: 'sequential captures followed by the remaining bound source argument',
+      helper:
+        'const populate = (list: string[], keep: string, payload: string) => list.push(keep);',
+      calls:
+        'const first = populate.bind(null, items); const run = first.bind(sibling, original); run(separate);',
+    },
+    {
+      what: 'a bound source helper called through a native apply wrapper',
+      helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
+      calls: 'const run = populate.bind(null, items); run.apply(sibling, [original]);',
+    },
+    {
+      what: 'a fixed receiver before an unresolved captured spread retains later payloads',
+      helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
+      calls: 'const run = populate.bind(null, items, ...entries); run(original);',
+    },
+    {
+      what: 'an own binder must not invoke the original local helper',
+      helper: 'function populate(list: string[]) { list.push(original); }',
+      calls: 'populate.bind = () => () => {}; const run = populate.bind(null); run(items);',
+      retained: [],
+      absent: ['original'],
+    },
+    {
       what: 'positional values through helper apply',
       helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
       calls: 'populate.apply(null, [items, original]); populate.apply(null, [sibling, separate]);',

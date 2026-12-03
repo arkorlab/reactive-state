@@ -6,7 +6,6 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
-  isMethodDeclaration,
   isNewExpression,
   isVariableDeclaration,
   type NewExpression,
@@ -156,9 +155,7 @@ function selectedMethodFields(
   options: Parameters<typeof invokedMethodFields>[3],
 ): readonly InstanceField[] {
   const seen = new Set<Node>();
-  return selected.flatMap((method) =>
-    isMethodDeclaration(method) ? invokedMethodFields(method, call, seen, options) : [],
-  );
+  return selected.flatMap((method) => invokedMethodFields(method, call, seen, options));
 }
 
 function methodReceiver(allocation: NewExpression): ClassLikeDeclaration | undefined {

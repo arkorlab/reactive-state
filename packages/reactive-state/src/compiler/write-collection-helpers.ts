@@ -6,6 +6,7 @@ import {
   isCallExpression,
   isClassExpression,
   isElementAccessExpression,
+  isFunctionExpression,
   isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
@@ -18,20 +19,29 @@ import {
 } from 'typescript/ast';
 
 import { isAnswering, parametersOf } from './answers.ts';
+import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { functionSources } from './cross-functions.ts';
-import { frameMemberName } from './framed-bindings.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { nativeInvokers } from './framed-factory-calls.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { instanceMethods } from './held-class-methods.ts';
 import { definedArgument, type MetadataSource } from './input-bindings.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
 import { declaringOf, type Keys } from './write-declarations.ts';
-import { type ForwardedInputs, forwardedApply, forwardedCall } from './write-forwarded-inputs.ts';
+import {
+  type CapturedInputs,
+  capturedInputs,
+  type ForwardedInputs,
+  forwardedApply,
+  forwardedCall,
+} from './write-forwarded-inputs.ts';
 import { formalArguments } from './write-return-arguments.ts';
-import { spreadElements } from './write-spread-elements.ts';
+import { spreadElements, spreadValues } from './write-spread-elements.ts';
 import type { UntracedValue } from './write-untraced-arguments.ts';
 
 export interface CollectionHelper {
@@ -127,6 +137,13 @@ interface HelperInvocation {
   readonly forwarded?: ForwardedInputs;
 }
 
+interface BoundHelper {
+  readonly functions: readonly Node[];
+  readonly captured: CapturedInputs;
+}
+
+const BOUND_HELPERS = new WeakMap<CallExpression, BoundHelper | null>();
+
 function helperInvocation(call: CallExpression): HelperInvocation | undefined {
   const callee = unwrapped(call.expression);
   const method = frameMemberName(callee);
@@ -135,6 +152,12 @@ function helperInvocation(call: CallExpression): HelperInvocation | undefined {
     (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
   )
     return wrappedHelperInvocation(call, callee.expression, method);
+  const bound = boundHelper(callee);
+  if (bound !== undefined)
+    return {
+      functions: bound.functions,
+      forwarded: joinedHelperInputs(bound.captured, { args: call.arguments }),
+    };
   const target = helperTarget(callee);
   if (
     target === undefined ||
@@ -155,11 +178,55 @@ function wrappedHelperInvocation(
   const reflected = globalPathOf(callee)?.join('.') === 'Reflect.apply';
   const source = reflected ? reflectedHelperTarget(call) : receiver;
   if (source === undefined) return undefined;
-  const functions = helperTargets(unwrapped(source));
+  const bound = boundHelper(source);
+  const functions = bound?.functions ?? helperTargets(unwrapped(source));
   if (functions.length === 0) return undefined;
   const listSlot = reflected ? 2 : 1;
   const forwarded = method === 'call' ? forwardedCall(call) : forwardedApply(call, listSlot);
-  return { functions, forwarded };
+  return {
+    functions,
+    forwarded: bound === undefined ? forwarded : joinedHelperInputs(bound.captured, forwarded),
+  };
+}
+
+function boundHelper(source: Expression): BoundHelper | undefined {
+  const binding = constantOrigin(source) ?? unwrapped(source);
+  if (!isCallExpression(binding)) return undefined;
+  const known = BOUND_HELPERS.get(binding);
+  if (known !== undefined) return known ?? undefined;
+  const resolved = boundHelperSource(binding);
+  BOUND_HELPERS.set(binding, resolved ?? null);
+  return resolved;
+}
+
+/** Bind captures are read at their own calls, from the original binder toward the final alias. */
+function boundHelperSource(binding: CallExpression): BoundHelper | undefined {
+  const bindings = new Set<CallExpression>();
+  let target: Expression = binding;
+  let at: Expression = binding;
+  while (isCallExpression(at)) {
+    const next = boundCallOf({ expression: at });
+    if (next === undefined || bindings.has(next.binding)) return undefined;
+    if (!nativeInvokers(next.source, frameDeclarationOf)) return undefined;
+    bindings.add(next.binding);
+    target = unwrapped(next.source);
+    at = constantOrigin(target) ?? target;
+  }
+  const functions = helperTargets(target);
+  return functions.length === 0
+    ? undefined
+    : { functions, captured: capturedInputs([...bindings].toReversed()) };
+}
+
+function joinedHelperInputs(
+  { fixed, possible, uncertain }: CapturedInputs,
+  forwarded: ForwardedInputs,
+): ForwardedInputs {
+  if (!uncertain) return { ...forwarded, args: [...fixed, ...forwarded.args] };
+  const later = forwarded.args.flatMap((argument) =>
+    isSpreadElement(argument) ? spreadValues(argument.expression) : [argument],
+  );
+  return { args: fixed, possible: [...possible, ...later, ...(forwarded.possible ?? [])] };
 }
 
 function reflectedHelperTarget(call: CallExpression): Expression | undefined {
@@ -168,6 +235,7 @@ function reflectedHelperTarget(call: CallExpression): Expression | undefined {
 }
 
 function helperTargets(callee: Expression): readonly Node[] {
+  if (isArrowFunction(callee) || isFunctionExpression(callee)) return [callee];
   const target = helperTarget(callee);
   return target === undefined ? [] : helperFunctions(target.value, target.keys);
 }
@@ -219,9 +287,14 @@ export function helperFrame(
   for (let active = outer; active !== undefined; active = active.outer) {
     if (active.fn === helper.fn && active.call.call === helper.call) return undefined;
   }
+  const info = helperArguments(helper.call);
   const frame: CallFrame = {
     fn: helper.fn,
-    call: { call: helper.call, borrowed: helperArguments(helper.call).borrowed },
+    call: {
+      call: helper.call,
+      borrowed: info.borrowed,
+      ...(info.borrowed && !info.unknown && { given: info.fixed }),
+    },
     held: outer?.held ?? (() => []),
     ...(outer !== undefined && { outer }),
   };

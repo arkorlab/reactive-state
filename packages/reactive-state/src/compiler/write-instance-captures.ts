@@ -1,9 +1,12 @@
 import {
+  type Block,
+  type CallExpression,
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
   type Expression,
   isArrayLiteralExpression,
   isBinaryExpression,
+  isBlock,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -22,12 +25,14 @@ import {
   isVariableStatement,
   type Node,
   type ObjectLiteralExpression,
+  type ParameterDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
+import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { keyOf } from './class-member-entries.ts';
-import { frameMemberName } from './framed-bindings.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 
 export interface ReceiverCapture {
   readonly initializer: Expression;
@@ -35,13 +40,16 @@ export interface ReceiverCapture {
   readonly suffix: number;
 }
 
-interface CapturesInConstructor {
+interface CapturesInBody {
   readonly initializers: ReadonlySet<Expression>;
   readonly replacements: ReadonlyMap<string, readonly number[]>;
   readonly use: Expression;
 }
 
-const CAPTURES = new WeakMap<ConstructorDeclaration, CapturesInConstructor | null>();
+const CAPTURES = new WeakMap<ConstructorDeclaration, CapturesInBody | null>();
+const FORMAL_CAPTURES = new WeakMap<ParameterDeclaration, CapturesInBody | null>();
+const OWN_DATA = new WeakMap<ConstructorDeclaration, ReadonlySet<string> | null>();
+const DIRECT_CALLS = new WeakMap<CallExpression, boolean>();
 
 /** Fresh written data cannot keep a second alias to an earlier receiver field. */
 function freshLiteral(expression: Expression): boolean {
@@ -100,6 +108,14 @@ function captureClass(ctor: ConstructorDeclaration): ClassLikeDeclaration | unde
 
 /** Initializers are new own data fields in this class, without another source of receiver aliases. */
 function ownDataFields(ctor: ConstructorDeclaration): ReadonlySet<string> | undefined {
+  const known = OWN_DATA.get(ctor);
+  if (known !== undefined) return known ?? undefined;
+  const fields = plainFields(ctor);
+  OWN_DATA.set(ctor, fields ?? null);
+  return fields;
+}
+
+function plainFields(ctor: ConstructorDeclaration): ReadonlySet<string> | undefined {
   const declared = captureClass(ctor);
   if (declared === undefined) return undefined;
   const fields = new Set<string>();
@@ -117,38 +133,47 @@ function ownDataFields(ctor: ConstructorDeclaration): ReadonlySet<string> | unde
   return fields;
 }
 
-/** A written nonlogical assignment of fresh data to an initialized own field ends its old value. */
-function replacedField(expression: Expression, fields: ReadonlySet<string>): string | undefined {
+/** A written nonlogical assignment of fresh data can end the old value of a known own field. */
+function replacedField(
+  expression: Expression,
+  receiverIs: (value: Expression) => boolean,
+): string | undefined {
   if (!isBinaryExpression(expression) || expression.operatorToken.kind !== SyntaxKind.EqualsToken)
     return undefined;
   const left = unwrapped(expression.left);
   if (
     (!isPropertyAccessExpression(left) && !isElementAccessExpression(left)) ||
-    unwrapped(left.expression).kind !== SyntaxKind.ThisKeyword
+    !receiverIs(unwrapped(left.expression))
   )
     return undefined;
-  const name = frameMemberName(left);
-  return name !== undefined && fields.has(name) && freshLiteral(expression.right)
-    ? name
-    : undefined;
+  return freshLiteral(expression.right) ? frameMemberName(left) : undefined;
+}
+
+function simpleOperand(value: Expression): boolean {
+  return isIdentifier(unwrapped(value)) || freshLiteral(value);
 }
 
 /** A call or assignment with simple operands may contain the write through the captured alias. */
 function simpleUse(expression: Expression): boolean {
-  const quiet = (value: Expression): boolean =>
-    isIdentifier(unwrapped(value)) || freshLiteral(value);
   return isCallExpression(expression)
-    ? expression.arguments.every((value) => quiet(value))
+    ? expression.arguments.every((value) => simpleOperand(value))
     : isBinaryExpression(expression) &&
         expression.operatorToken.kind === SyntaxKind.EqualsToken &&
-        quiet(expression.right);
+        simpleOperand(expression.right);
 }
 
 /** Scan the straight-line case once. Other operations may retain, restore or expose an old value. */
-function capturesIn(ctor: ConstructorDeclaration): CapturesInConstructor | undefined {
+function capturesIn(ctor: ConstructorDeclaration): CapturesInBody | undefined {
   const known = CAPTURES.get(ctor);
   if (known !== undefined) return known ?? undefined;
-  const found = captureStatements(ctor);
+  const fields = ownDataFields(ctor);
+  const found =
+    fields === undefined || ctor.body === undefined
+      ? undefined
+      : captureStatements(ctor.body, (expression) => {
+          const field = replacedField(expression, (each) => each.kind === SyntaxKind.ThisKeyword);
+          return field !== undefined && fields.has(field) ? field : undefined;
+        });
   CAPTURES.set(ctor, found ?? null);
   return found;
 }
@@ -159,13 +184,14 @@ function captureInitializer(statement: Node): Expression | undefined {
   return statement.declarationList.declarations.length === 1 ? declaration?.initializer : undefined;
 }
 
-function captureStatements(ctor: ConstructorDeclaration): CapturesInConstructor | undefined {
-  const fields = ownDataFields(ctor);
-  if (fields === undefined || ctor.body === undefined) return undefined;
+function captureStatements(
+  body: Block,
+  replaces: (expression: Expression) => string | undefined,
+): CapturesInBody | undefined {
   const initializers = new Set<Expression>();
   const replacements = new Map<string, number[]>();
   let use: Expression | undefined;
-  for (const statement of ctor.body.statements) {
+  for (const statement of body.statements) {
     if (!isExpressionStatement(statement)) {
       const initializer = captureInitializer(statement);
       if (initializer === undefined) return undefined;
@@ -173,7 +199,7 @@ function captureStatements(ctor: ConstructorDeclaration): CapturesInConstructor 
       continue;
     }
     const expression = unwrapped(statement.expression);
-    const field = replacedField(expression, fields);
+    const field = replaces(expression);
     if (field === undefined) {
       if (use !== undefined || !simpleUse(expression)) return undefined;
       use = expression;
@@ -193,17 +219,23 @@ export function detachedReceiver(
   expression: Expression,
   scope: Node,
 ): boolean {
+  return (
+    isConstructorDeclaration(scope) && detachedIn(path, captures, expression, capturesIn(scope))
+  );
+}
+
+function detachedIn(
+  path: readonly (string | undefined)[],
+  captures: readonly ReceiverCapture[],
+  expression: Expression,
+  statements: CapturesInBody | undefined,
+): boolean {
   const [field] = path;
   if (
+    statements === undefined ||
     field === undefined ||
     captures.length === 0 ||
     path.includes(undefined) ||
-    !isConstructorDeclaration(scope)
-  )
-    return false;
-  const statements = capturesIn(scope);
-  if (
-    statements === undefined ||
     expression.pos < statements.use.pos ||
     expression.end > statements.use.end ||
     statements.initializers.size !== captures.length ||
@@ -220,4 +252,62 @@ export function detachedReceiver(
       );
     })
   );
+}
+
+interface PassedCapture {
+  readonly ctor: ConstructorDeclaration;
+  readonly call: CallExpression;
+  readonly parameter: ParameterDeclaration;
+}
+
+/** The direct constructor invocation has no earlier receiver escape and passes quiet operands. */
+function directConstructorCall(ctor: ConstructorDeclaration, call: CallExpression): boolean {
+  const known = DIRECT_CALLS.get(call);
+  if (known !== undefined) return known;
+  const statements = ctor.body?.statements;
+  const [only] = statements ?? [];
+  const direct =
+    statements?.length === 1 &&
+    only !== undefined &&
+    isExpressionStatement(only) &&
+    unwrapped(only.expression) === call &&
+    isIdentifier(unwrapped(call.expression)) &&
+    call.arguments.every(
+      (argument) => unwrapped(argument).kind === SyntaxKind.ThisKeyword || simpleOperand(argument),
+    );
+  DIRECT_CALLS.set(call, direct);
+  return direct;
+}
+
+function formalCaptures(parameter: ParameterDeclaration): CapturesInBody | undefined {
+  const known = FORMAL_CAPTURES.get(parameter);
+  if (known !== undefined) return known ?? undefined;
+  const owner = parameter.parent;
+  const body = isAnswering(owner) ? owner.body : undefined;
+  const statements =
+    body !== undefined && isBlock(body)
+      ? captureStatements(body, (expression) => {
+          return replacedField(
+            expression,
+            (each) => isIdentifier(each) && frameDeclarationOf(each) === parameter,
+          );
+        })
+      : undefined;
+  FORMAL_CAPTURES.set(parameter, statements ?? null);
+  return statements;
+}
+
+/** A passed receiver uses the same capture proof once both its own fields and formal are known. */
+export function detachedPassedReceiver(
+  path: readonly (string | undefined)[],
+  captures: readonly ReceiverCapture[],
+  expression: Expression,
+  { ctor, call, parameter }: PassedCapture,
+): boolean {
+  if (!directConstructorCall(ctor, call)) return false;
+  const fields = ownDataFields(ctor);
+  const statements = formalCaptures(parameter);
+  if (fields === undefined || statements === undefined) return false;
+  for (const key of statements.replacements.keys()) if (!fields.has(key)) return false;
+  return detachedIn(path, captures, expression, statements);
 }

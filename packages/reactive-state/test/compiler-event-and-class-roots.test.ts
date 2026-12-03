@@ -1197,6 +1197,46 @@ describe('failure while evaluating an invocation target or template substitution
       complete: true,
     },
     {
+      setup: 'const ready = 1; try { for (ready; install(); ) { break; } } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'const ready = 1; try { for (let i = ready; install(); ) { break; } } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup: 'try { for (let ready = 1, i = ready; install(); ) { break; } } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup: 'try { for (ready; install(); ) { break; } } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup: 'try { for (ready; install(); ) { break; } } catch {} const ready = 1; dispatch();',
+      complete: false,
+    },
+    {
+      setup: 'try { for (let i = ready, ready = 1; install(); ) { break; } } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'function run() { try { for (ready; install(); ) { break; } } catch {} } run(); const ready = 1; dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'function run(ready) { try { for (ready; install(); ) { break; } } catch {} } run(1); dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'function run(value = (() => { try { for (ready; install(); ) { break; } } catch {} })(), ready = 1) {} run(); dispatch();',
+      complete: false,
+    },
+    {
       setup: 'try { for (; install(); ) { break; } } catch {} dispatch();',
       complete: true,
     },

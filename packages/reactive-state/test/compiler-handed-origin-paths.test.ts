@@ -2444,11 +2444,43 @@ describe('writes on the observed instance of a getter', () => {
 describe('origin writes from methods called on an existing instance', () => {
   const box = 'class Box { item = {}; initialize() { this.item = original; } }';
   const setup = `${box} const box = new Box();`;
+  const arrow =
+    'class Box { item = {}; initialize = () => { this.item = original; }; } const box = new Box();';
 
   it.each([
     { source: `${setup} box.initialize(); return box.item;`, deep: false, expected: true },
     { source: `${setup} box.initialize(); return box;`, deep: true, expected: true },
     { source: `${setup} return box;`, deep: true, expected: false },
+    { source: `${arrow} box.initialize(); return box.item;`, deep: false, expected: true },
+    { source: `${arrow} return box.item;`, deep: false, expected: false },
+    {
+      source: `${arrow} const before = box.item; box.initialize(); return before;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${arrow} const other = new Box(); other.initialize(); return box.item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source:
+        'class Box { item = {}; initialize = function (value) { this.item = value; }; } const box = new Box(); box.initialize(original); return box.item;',
+      deep: false,
+      expected: true,
+    },
+    {
+      source:
+        'class Box { item = {}; constructor() { this.initialize = () => { this.item = original; }; } } const box = new Box(); box.initialize(); return box.item;',
+      deep: false,
+      expected: true,
+    },
+    {
+      source:
+        'class Box { item = {}; initialize = function* () { this.item = original; }; } const box = new Box(); box.initialize(); return box.item;',
+      deep: false,
+      expected: false,
+    },
     {
       source: `${setup} const initialize = () => box.initialize(); return box.item;`,
       deep: false,
@@ -3536,6 +3568,36 @@ describe('deletion projections at the observed invocation and receiver', () => {
       expected: false,
     },
     {
+      what: 'a generator callback never reaches a default after an earlier definite throw',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function fail() { throw new Error(); } try { [box].forEach(function* (obj, index, array, first = fail(), next = delete obj.item) {}); } catch {} return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a generator callback may reach a default after an earlier conditional throw',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function maybe() { if (flag) throw new Error(); } try { [box].forEach(function* (obj, index, array, first = maybe(), next = delete obj.item) {}); } catch {} return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a generator callback reaches its default before a later definite throw',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function fail() { throw new Error(); } try { [box].forEach(function* (obj, index, array, first = delete obj.item, next = fail()) {}); } catch {} return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a TypeScript this parameter does not move the accumulator deletion onto the element',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); const seed = { item: {} }; [box].reduce(function* (this: void, acc, obj, index, array, ignored = delete acc.item) {}, seed); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a TypeScript this parameter does not move an element outside the deletion projection',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); const seed = {}; [box].reduce(function* (this: void, acc, obj, index, array, ignored = delete obj.item) {}, seed); return box.item;',
+      expected: true,
+    },
+    {
       what: 'an empty receiver does not invoke a generator callback default',
       program:
         'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); [].forEach(function* (obj, index, array, ignored = delete obj.item) {}); return box.item;',
@@ -3635,6 +3697,63 @@ describe('deletion projections at the observed invocation and receiver', () => {
   });
 });
 
+describe('field captures through a passed instance', () => {
+  const data = 'class Box { item = {}; constructor() { fill(this, original); } }';
+
+  it.each([
+    {
+      what: 'a capture detached by replacing the own field',
+      body: 'const old = target.item; target.item = {}; old.entry = value;',
+      expected: false,
+    },
+    {
+      what: 'a chain of aliases detached by the same replacement',
+      body: 'const old = target.item; const alias = old; target.item = {}; alias.entry = value;',
+      expected: false,
+    },
+    {
+      what: 'a replacement that runs before the capture',
+      body: 'target.item = {}; const current = target.item; current.entry = value;',
+      expected: true,
+    },
+    {
+      what: 'a capture with no replacement',
+      body: 'const current = target.item; current.entry = value;',
+      expected: true,
+    },
+    {
+      what: 'a captured receiver that still reaches its replaced field',
+      body: 'const same = target; target.item = {}; same.item.entry = value;',
+      expected: true,
+    },
+    {
+      what: 'a capture whose field is only conditionally replaced',
+      body: 'const current = target.item; if (flag) target.item = {}; current.entry = value;',
+      expected: true,
+    },
+    {
+      what: 'a capture under an accessor that can keep the old value',
+      declared:
+        'class Box { backing = {}; get item() { return this.backing; } set item(value) {} constructor() { fill(this, original); } }',
+      body: 'const old = target.item; target.item = {}; old.entry = value;',
+      expected: true,
+    },
+  ])('traces $what', ({ declared = data, body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'passed-instance-field-capture.ts',
+      `export function outer(original, flag) { function fill(target, value) { ${body} } ${declared} return new Box(); }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, true, CALLEES)).toBe(expected);
+  });
+});
+
 describe('origins retained by helpers receiving the instance', () => {
   it.each([
     {
@@ -3721,5 +3840,103 @@ describe('origins retained by helpers receiving the instance', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, read === '', CALLEES)).toBe(expected);
+  });
+});
+
+describe('wrapped rest inputs and lexical captures in receiver helpers', () => {
+  const restHelper = 'function fill(target, ...values) { target.item = values; }';
+  const spreadHelper = `const extra = unknownValues(); ${restHelper}`;
+  const capturedHelper = `function fill(target, value = original) {
+    function store(inner) { inner.item = { entry: value }; }
+    store(target);
+  }`;
+
+  it.each([
+    {
+      name: 'a trailing rest value through native call',
+      helper: restHelper,
+      call: 'fill.call(null, this, 0, original);',
+      expected: true,
+    },
+    {
+      name: 'a trailing captured rest value through native bind',
+      helper: restHelper,
+      call: 'fill.bind(null, this, 0, original)();',
+      expected: true,
+    },
+    {
+      name: 'a rest value supplied after native bind',
+      helper: restHelper,
+      call: 'fill.bind(null, this, 0)(original);',
+      expected: true,
+    },
+    {
+      name: 'a leading fixed spread still supplies the native wrapper receiver',
+      helper: restHelper,
+      call: 'fill.call(...[null, this, 0], original);',
+      expected: true,
+    },
+    {
+      name: 'native call supplies only fresh rest values',
+      helper: restHelper,
+      call: 'fill.call(null, this, 0, {});',
+      expected: false,
+    },
+    {
+      name: 'native call keeps a value after an unresolved rest spread',
+      helper: spreadHelper,
+      call: 'fill.call(null, this, ...extra, original);',
+      expected: true,
+    },
+    {
+      name: 'native bind keeps a captured value after an unresolved rest spread',
+      helper: spreadHelper,
+      call: 'fill.bind(null, this, ...extra, original)();',
+      expected: true,
+    },
+    {
+      name: 'a nested helper captures a fresh supplied value',
+      helper: capturedHelper,
+      call: 'fill(this, {});',
+      expected: false,
+    },
+    {
+      name: 'a nested helper captures a supplied enclosing input',
+      helper: capturedHelper,
+      call: 'fill(this, original);',
+      expected: true,
+    },
+    {
+      name: 'a nested helper captures an enclosing defaulted input',
+      helper: capturedHelper,
+      call: 'fill(this);',
+      expected: true,
+    },
+    {
+      name: 'a nested helper keeps a shadowing formal separate',
+      helper: `function fill(target, value) {
+        function store(inner, value) { inner.item = { entry: value }; }
+        store(target, {});
+      }`,
+      call: 'fill(this, original);',
+      expected: false,
+    },
+  ])('$name', ({ helper, call, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'receiver-helper-origin-frames.ts',
+      `function outer(original) {
+        ${helper}
+        class Box { constructor() { ${call} } }
+        return new Box().item;
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, true, CALLEES)).toBe(expected);
   });
 });

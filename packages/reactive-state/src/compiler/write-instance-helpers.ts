@@ -33,6 +33,7 @@ import {
   constructorHelperOverride,
   privateFieldMethods,
 } from './write-instance-helper-overrides.ts';
+import { repeatedInstanceCalls } from './write-instance-helper-repeats.ts';
 import {
   GETTER_ONLY,
   helperBases,
@@ -428,10 +429,12 @@ export function instanceHelperSites(
 ): InstanceHelperSites {
   const seen = new Map<CallExpression, Map<SetterInput | InstanceHelper | undefined, Set<Node>>>();
   const seenSetters = new WeakMap<Expression, FollowedSetters>();
+  const repeats = repeatedInstanceCalls(options?.receiver ?? declared, ownReceiver);
   const definitions = instanceDataDefinitions(ownReceiver, options?.dataKeys);
   const context = { root: options?.receiver ?? declared, phase: declared, before: beforeField };
   return {
     observe(node, current) {
+      repeats.observe(node, current);
       definitions.observe(node, current);
     },
     writes(target, current) {
@@ -445,6 +448,7 @@ export function instanceHelperSites(
           ? targetMethods(target, call, own, context)
           : [];
       const passed = methods.length === 0 ? passedInstanceCall(call, current) : undefined;
+      if (repeats.entered(call, passed?.fn, current)) return [];
       const values = passed === undefined ? methods : [passed.fn];
       if (values.length === 0) return [];
       const scope = current?.setter ?? (passed === undefined ? undefined : current);

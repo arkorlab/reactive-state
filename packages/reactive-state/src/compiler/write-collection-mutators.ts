@@ -26,10 +26,11 @@ import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
 import { assignArguments } from './write-assign-members.ts';
 import {
+  type CapturedInputs,
+  capturedInputs,
   type ForwardedInputs,
   forwardedApply,
   forwardedCall,
-  unreadSpreadInputs,
 } from './write-forwarded-inputs.ts';
 import { membersGiven } from './write-members.ts';
 import { spreadElements, spreadValues } from './write-spread-elements.ts';
@@ -73,12 +74,6 @@ interface BorrowedArguments {
 const MUTATOR_INPUTS = new WeakMap<CallExpression, CollectionCall | null>();
 
 type StoredInputs = 'pair' | 'single' | 'insertions' | 'all';
-
-interface CapturedInputs {
-  readonly fixed: readonly Expression[];
-  readonly possible: readonly Expression[];
-  readonly uncertain: boolean;
-}
 
 interface BoundMutator extends CapturedInputs {
   readonly receivers: readonly Expression[];
@@ -311,25 +306,6 @@ function boundMutator(binding: CallExpression): BoundMutator | undefined {
   if (first === undefined) return undefined;
   const receivers = [...new Set(nativeArgumentAt(first, first.arguments, 0))];
   return receivers.length === 0 ? undefined : { receivers, stored, ...capturedInputs(ordered) };
-}
-
-/** Expand each bound spread at its own evaluation site. Only a known prefix fixes operand roles. */
-function capturedInputs(ordered: readonly CallExpression[]): CapturedInputs {
-  const fixed: Expression[] = [];
-  const possible: Expression[] = [];
-  let uncertain = false;
-  for (const binding of ordered) {
-    const prefix = framedArgumentPrefix(binding, binding.arguments, Infinity);
-    const known = prefix.knownLength ?? prefix.values.length;
-    const captured = prefix.values.slice(1, known);
-    (uncertain ? possible : fixed).push(...captured);
-    if (!prefix.unknown) continue;
-    uncertain = true;
-    possible.push(...prefix.values.slice(known), ...framedPossibleArguments(prefix));
-    const prefixValues = new Set(prefix.values.slice(0, known));
-    possible.push(...unreadSpreadInputs(binding, prefixValues));
-  }
-  return { fixed, possible, uncertain };
 }
 
 /** A native copy keeps the possible contents of each source on its destination. */

@@ -132,9 +132,14 @@ export function setterInputSources(
   name: string,
   { deep, setter: frame }: Source,
 ): readonly Source[] | undefined {
-  const setter = frame ?? undefined;
-  const declaration = setter?.helper?.declaration ?? setter?.declaration;
-  if (setter === undefined || !Object.is(declaration, parameter.parent)) return undefined;
+  let owner = frame ?? undefined;
+  while (
+    owner !== undefined &&
+    !Object.is(owner.helper?.declaration ?? owner.declaration, parameter.parent)
+  )
+    owner = owner.outer;
+  const setter = owner;
+  if (setter === undefined) return undefined;
   const actuals =
     setter.helper === undefined ? [setter.value] : helperActuals(setter.helper, parameter, deep);
   const sources: Source[] = actuals.map((value) => {
