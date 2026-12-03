@@ -12,7 +12,8 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { executionOwner } from './framed-array-mutations.ts';
-import { repeatedFrameRead } from './framed-writes.ts';
+import { framedOpposingBranches } from './framed-branches.ts';
+import { repeatedFrameRead, repeatingBodies } from './framed-writes.ts';
 import { useOf } from './uses.ts';
 import { statementSequencePoint } from './write-property-deletions.ts';
 
@@ -30,6 +31,16 @@ export function observationPrecedesWrite(
   if (point.owner !== change.owner || executionOwner(lifetime) !== point.owner) return false;
   if (!operandPrecedes(read, write, point.statement, target)) return false;
   return !repeatedFrameRead(write, read, useOf(lifetime).parent, point.owner);
+}
+
+/** Opposite arms can meet only on another invocation or a loop pass retaining the receiver. */
+export function exclusiveObservation(read: Node, write: Node, lifetime: Node): boolean {
+  const owner = executionOwner(read);
+  if (executionOwner(write) !== owner || executionOwner(lifetime) !== owner) return false;
+  return (
+    framedOpposingBranches(write, read, owner) &&
+    repeatingBodies(write, read, lifetime, owner).every((body) => contains(body, lifetime))
+  );
 }
 
 function operandPrecedes(read: Node, write: Node, statement: Node, target?: Node): boolean {

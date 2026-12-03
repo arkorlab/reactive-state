@@ -73,10 +73,10 @@ function selectedSources(
     readonly read?: Expression;
   } = {},
 ): Source[] {
-  return staticOriginValues(owner, key, deep, read).map((value) => {
+  return staticOriginValues(owner, key, deep, read).map(({ value, carrier }) => {
     return staticGetterOwner(value) === undefined
-      ? elementSource(value, deep)
-      : { node: value, deep, receiver: actual };
+      ? elementSource(value, deep || carrier)
+      : { node: value, deep: deep || carrier, receiver: actual };
   });
 }
 

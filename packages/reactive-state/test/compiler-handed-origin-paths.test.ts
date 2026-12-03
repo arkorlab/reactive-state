@@ -61,6 +61,85 @@ describe('writes through an invoked static method receiver', () => {
       body: `${box} class Child extends Box {} Child.initialize(); return Child.item;`,
     },
     {
+      what: 'a static action selected by a runtime configuration key',
+      body: `${box} Box[action](); return Box.item;`,
+    },
+    {
+      what: 'an inherited static action selected by a runtime key',
+      body: `${box} class Child extends Box {} Child[action](); return Child.item;`,
+    },
+    {
+      what: 'a runtime action receives the directly supplied argument',
+      body: `${supplied} Box[action](original); return Box.item;`,
+    },
+    {
+      what: 'a runtime action leaves unrelated field names clear',
+      body: `${box} Box[action](); return Box.title;`,
+      expected: false,
+    },
+    {
+      what: 'a runtime action on a different class stays separate',
+      body: `${box} class Other { static initialize() {} } Other[action](); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a runtime action cannot select an overridden base method',
+      body: `${box} class Child extends Box { static initialize() {} } Child[action](); return Child.item;`,
+      expected: false,
+    },
+    {
+      what: 'a runtime key cannot select a private static method',
+      body: `class Box { static item = {}; static #initialize() { this.item = original; } }
+        Box[action](); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a read before a runtime action cannot see its assignment',
+      body: `${box} const before = Box.item; Box[action](); return before;`,
+      expected: false,
+    },
+    {
+      what: 'a static method invoked through native call',
+      body: `${box} Box.initialize.call(Box); return Box.item;`,
+    },
+    {
+      what: 'native call stores the argument on a different receiver class',
+      body: `${supplied} class Other { static item = {}; }
+        Box.initialize.call(Other, original); return Other.item;`,
+    },
+    {
+      what: 'a borrowed native call does not write to the source class',
+      body: `${box} class Other {} Box.initialize.call(Other); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'native apply uses a known array-like argument',
+      body: `${supplied} Box.initialize.apply(Box, { 0: original, length: 1 }); return Box.item;`,
+    },
+    {
+      what: 'native Reflect.apply projects its known argument list',
+      body: `${supplied} Reflect.apply(Box.initialize, Box, [original]); return Box.item;`,
+    },
+    {
+      what: 'a bound static method preserves its first receiver and captured input',
+      body: `${supplied} class Other {} const save = Box.initialize.bind(Box, original);
+        save.call(Other); return Box.item;`,
+    },
+    {
+      what: 'binding a static method does not invoke it',
+      body: `${box} const save = Box.initialize.bind(Box); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a static method whose source name is call',
+      body: 'class Box { static item = {}; static call() { this.item = original; } } Box.call(); return Box.item;',
+    },
+    {
+      what: 'a snapshot before a borrowed invocation stays fresh',
+      body: `${box} const before = Box.item; Box.initialize.call(Box); return before;`,
+      expected: false,
+    },
+    {
       what: 'a method storing the selected actual argument',
       body: `${supplied} Box.initialize(original); return Box.item;`,
     },
@@ -132,6 +211,132 @@ describe('writes through an invoked static method receiver', () => {
   });
 });
 
+describe('writes reached through nested static methods', () => {
+  const source = `class Base {
+    static item = {};
+    static initialize() { this.item = original; }
+    static setup() { this.initialize(); }
+  }`;
+  const explicitly = 'class Child extends Base { static named() { Base.initialize(); } }';
+
+  it.each([
+    {
+      what: 'ignores an uncalled explicit inner invocation',
+      body: `${explicitly} return Base.item;`,
+      expected: false,
+    },
+    {
+      what: 'runs a reached explicit inner invocation',
+      body: `${explicitly} Child.named(); return Base.item;`,
+    },
+    {
+      what: 'runs an explicit inner invocation through a call without a receiver',
+      body: `${explicitly} Child.named.call(); return Base.item;`,
+    },
+    {
+      what: 'does not invent a receiver for a call without a receiver',
+      body: 'Base.initialize.call(); return Base.item;',
+      expected: false,
+    },
+    {
+      what: 'retains an explicit static write from a visible escaped method',
+      body: `${explicitly} register(Child.named); return Base.item;`,
+    },
+    {
+      what: 'follows a local alias of a static callback handed to an unknown call',
+      body: `${explicitly} const callback = Child.named; register(callback); return Base.item;`,
+    },
+    {
+      what: 'keeps a non-invoking source call from running its static argument',
+      body: `${explicitly} function ignore(callback) {} ignore(Child.named); return Base.item;`,
+      expected: false,
+    },
+    {
+      what: 'does not invent a class receiver for an escaped static method',
+      body: 'register(Base.initialize); return Base.item;',
+      expected: false,
+    },
+    {
+      what: 'does not run a static callback when Reflect.apply has no valid list',
+      body: `${explicitly} Reflect.apply(Child.named, undefined, null); return Base.item;`,
+      expected: false,
+    },
+    {
+      what: 'attributes an explicit inner call to its own receiver',
+      body: `${explicitly} Child.named(); return Child.item;`,
+    },
+    {
+      what: 'uses the actual subclass as the inner receiver',
+      body: 'class Child extends Base {} Child.setup(); return Child.item;',
+    },
+    {
+      what: 'uses the borrowed receiver throughout nested static calls',
+      body: 'class Child extends Base {} Base.setup.call(Child); return Child.item;',
+    },
+    {
+      what: 'retains nested writes through an unresolved method selection',
+      body: 'class Child extends Base {} Child[action](); return Child.item;',
+    },
+    {
+      what: 'keeps the declaring base separate from the receiver',
+      body: 'class Child extends Base {} Child.setup(); return Base.item;',
+      expected: false,
+    },
+    {
+      what: 'uses the actual subclass override for the inner method',
+      body: 'class Child extends Base { static initialize() {} } Child.setup(); return Child.item;',
+      expected: false,
+    },
+    {
+      what: 'keeps a read before the outer call separate',
+      body: 'class Child extends Base {} const snapshot = Child.item; Child.setup(); return snapshot;',
+      expected: false,
+    },
+    {
+      what: 'keeps an explicit inner call after the first await separate',
+      body: `class Child extends Base { static async later() { await 0; Base.initialize(); } }
+        Child.later(); return Base.item;`,
+      expected: false,
+    },
+    {
+      what: 'retains reached writes beside a repeated method call',
+      body: `class Child extends Base { static cycle() { if (flag) this.cycle(); this.setup(); } }
+        Child.cycle(); return Child.item;`,
+    },
+    {
+      what: 'retains a receiver-relative call inside a reached local arrow',
+      body: `class Child extends Base { static run() { const work = () => this.setup(); work(); } }
+        Child.run(); return Child.item;`,
+    },
+    {
+      what: 'keeps a local arrow deferred when the static method only creates it',
+      body: `class Child extends Base { static run() { const work = () => this.setup(); } }
+        Child.run(); return Child.item;`,
+      expected: false,
+    },
+    {
+      what: 'retains a value handed to an inner static method',
+      body: `class Child extends Base {
+        static install(value) { this.item = value; }
+        static run() { this.install(original); }
+      } Child.run(); return Child.item;`,
+    },
+  ])('$what', ({ body, expected = true }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'nested-static-method-writes.ts',
+      `export function outer(original) { ${source} ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('native collection mutations retained by direct origin reads', () => {
   it.each([
     {
@@ -173,6 +378,52 @@ describe('native collection mutations retained by direct origin reads', () => {
     {
       body: 'function populate(list) { Array.prototype.fill.call(list, {}, original); } const items = [{}]; populate(items); return items[0];',
       expected: false,
+    },
+    {
+      body: 'function populate(list) { list.fill({}, original); } const items = [{}]; populate(items); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { list.splice(original, original, {}); } const items = [{}]; populate(items); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { list.fill(original, 0); } const items = [{}]; populate(items); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'function populate(list, item) { list.splice(0, 1, item); } const items = [{}]; populate(items, original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'function populate(list) { const alias = list; alias.fill({}, original); } function relay(list) { populate(list); } const items = [{}]; const itemsAlias = items; relay(itemsAlias); return items[0];',
+      expected: false,
+    },
+    {
+      body: `function populate(list) { list.fill({}, original); }
+        const items = [{}]; const sibling = [];
+        sibling.fill = function (_first, start) { this[0] = start; };
+        populate(items); return items[0];`,
+      expected: false,
+    },
+    {
+      body: `function populate(list) { list.fill({}, original); } const items = [{}];
+        items.fill = function (_first, start) { this[0] = start; };
+        populate(items); return items[0];`,
+      expected: true,
+    },
+    {
+      body: `function populate(list) {
+          list.splice = function (_start, count) { this[0] = count; };
+          list.splice(0, original);
+        } const items = [{}]; populate(items); return items[0];`,
+      expected: true,
+    },
+    {
+      body: `function populate(list) { list.fill({}, original); } const items = [{}];
+        populate(items, (items.fill = function (_first, start) { this[0] = start; }));
+        return items[0];`,
+      expected: true,
     },
     {
       body: 'function populate(list) { return; list.push(original); } const items = []; populate(items); return items[0];',
@@ -2996,6 +3247,106 @@ describe('borrowed methods writing to an observed instance', () => {
       api,
       'borrowed-instance-methods.ts',
       `export function outer(original) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('observed static property definitions and alternative branches', () => {
+  const box = 'class Box { static item = {}; static initialize() { this.item = original; } }';
+
+  it.each([
+    {
+      name: 'an unconditional method write',
+      body: `${box} Box.initialize(); return Box.item;`,
+      expected: true,
+    },
+    {
+      name: 'the value stored by a returned descriptor',
+      body: "function descriptor(x) { return {value: x}; } class Box { static initialize() { Object.defineProperty(this, 'item', descriptor(original)); } } Box.initialize(); return Box.item;",
+      expected: true,
+    },
+    {
+      name: 'descriptor flags beside an independent fresh stored value',
+      body: "class Box { static initialize() { Object.defineProperty(this, 'item', {value: {}, enumerable: original}); } } Box.initialize(); return Box.item;",
+      expected: false,
+    },
+    {
+      name: 'a direct data definition on a class binding',
+      body: "class Box {} Object.defineProperty(Box, 'item', {value: original}); return Box.item;",
+      expected: true,
+    },
+    {
+      name: 'a data definition in a static initialization block',
+      body: "class Box { static { Object.defineProperty(this, 'item', {value: original}); } } return Box.item;",
+      expected: true,
+    },
+    {
+      name: 'a native descriptor payload',
+      body: "class Box { static initialize() { Object.defineProperty(this, 'item', {value: original}); } } Box.initialize(); return Box.item;",
+      expected: true,
+    },
+    {
+      name: 'a descriptor selecting the fresh member rather than its sibling',
+      body: 'class Box { static initialize() { Object.defineProperties(this, {item: {value: {}}, other: {value: original}}); } } Box.initialize(); return Box.item;',
+      expected: false,
+    },
+    {
+      name: 'an actual supplied inside a native descriptor',
+      body: "class Box { static initialize(x) { Reflect.defineProperty(this, 'item', {value: x}); } } Box.initialize(original); return Box.item;",
+      expected: true,
+    },
+    {
+      name: 'a fresh actual supplied inside a native descriptor',
+      body: "class Box { static initialize(x) { Reflect.defineProperty(this, 'item', {value: x}); } } Box.initialize({}); return Box.item;",
+      expected: false,
+    },
+    {
+      name: 'a descriptor supplied as the method argument',
+      body: "class Box { static initialize(d) { Object.defineProperty(this, 'item', d); } } Box.initialize({value: original}); return Box.item;",
+      expected: true,
+    },
+    {
+      name: 'a shallow read from the opposite if arm',
+      body: `${box} if (flag) Box.initialize(); else return Box.item;`,
+      expected: false,
+    },
+    {
+      name: 'a conditional expression with mutually exclusive arms',
+      body: `${box} return flag ? (Box.initialize(), {}) : Box.item;`,
+      expected: false,
+    },
+    {
+      name: 'a later read outside either arm',
+      body: `${box} if (flag) Box.initialize(); return Box.item;`,
+      expected: true,
+    },
+    {
+      name: 'a read and write in the same taken arm',
+      body: `${box} if (flag) { Box.initialize(); return Box.item; }`,
+      expected: true,
+    },
+    {
+      name: 'a class retained between loop iterations',
+      body: `${box} for (const write of flags) { if (write) Box.initialize(); else return Box.item; }`,
+      expected: true,
+    },
+    {
+      name: 'a class allocated afresh each iteration',
+      body: `for (const write of flags) { ${box} if (write) Box.initialize(); else return Box.item; }`,
+      expected: false,
+    },
+  ])('$name', ({ body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'static-property-inputs.ts',
+      `export function outer(original) { ${body} }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));

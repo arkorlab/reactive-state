@@ -35,7 +35,7 @@ import { extendsExpressionOf } from './statement-call-scopes.ts';
 import { memberName } from './write-declarations.ts';
 import { unreadActual } from './write-deletion-calls.ts';
 import { membersGiven, staticMembersGiven } from './write-members.ts';
-import { observationPrecedesWrite } from './write-observation-order.ts';
+import { exclusiveObservation, observationPrecedesWrite } from './write-observation-order.ts';
 import {
   addDeletion,
   deletionMayPrecede,
@@ -45,6 +45,7 @@ import {
   type PropertyDeletion,
   propertyDeletions,
 } from './write-property-deletions.ts';
+import { staticWriteInputs } from './write-static-inputs.ts';
 import { type CalledStaticWrite, calledStaticWrites } from './write-static-method-writes.ts';
 import { staticOwner } from './write-statics.ts';
 
@@ -55,10 +56,12 @@ type StaticMember =
   | GetAccessorDeclaration
   | SetAccessorDeclaration;
 
+type Values = Map<Expression, boolean>;
+
 interface ClassOrigins {
   readonly owner: ClassLikeDeclaration;
-  readonly values: Map<Key, Set<Expression>>;
-  readonly descendants: Map<Key, Set<Expression>>;
+  readonly values: Map<Key, Values>;
+  readonly descendants: Map<Key, Values>;
   /** Definite names, indexed by whether a public deletion can expose a base member. */
   readonly shadows: Map<string, boolean>;
   readonly removed: DeletionsByKey | undefined;
@@ -67,7 +70,13 @@ interface ClassOrigins {
   readonly unreadBase: Expression | undefined;
 }
 
-type OriginValues = Map<Key, readonly Expression[]>;
+interface StaticInput {
+  readonly value: Expression;
+  /** An unresolved member selection can refer to data held by the remaining source. */
+  readonly carrier: boolean;
+}
+
+type OriginValues = Map<Key, readonly StaticInput[]>;
 
 interface ReadCache {
   readonly shared: OriginValues;
@@ -96,13 +105,13 @@ export function staticOriginValues(
   key: Key,
   deep: boolean,
   read?: Expression,
-): readonly Expression[] {
+): readonly StaticInput[] {
   const origins = deep || key === undefined ? DEEP_ORIGINS : SHALLOW_ORIGINS;
   const reads: ReadCache = origins.get(owner) ?? { shared: new Map(), atSite: new WeakMap() };
   const site = read ?? owner;
   const known = reads.shared.get(key) ?? reads.atSite.get(site)?.get(key);
   if (known !== undefined) return known;
-  const found = new Set<Expression>();
+  const found: Values = new Map();
   const context: ReadContext = {
     sequence: read === undefined ? undefined : statementSequencePoint(read),
     read,
@@ -110,9 +119,9 @@ export function staticOriginValues(
   };
   if (key === undefined) readUnknownKey(owner, found, context);
   else readKey(owner, key, found, { deep, context });
-  const result = [...found];
+  const result = [...found].map(([value, carrier]) => ({ value, carrier }));
   if (context.sensitive) {
-    const selected = reads.atSite.get(site) ?? new Map<Key, readonly Expression[]>();
+    const selected = reads.atSite.get(site) ?? new Map<Key, readonly StaticInput[]>();
     reads.atSite.set(site, selected.set(key, result));
   } else {
     reads.shared.set(key, result);
@@ -130,7 +139,7 @@ export function staticGetterOwner(answer: Expression): ClassLikeDeclaration | un
 function readKey(
   owner: ClassLikeDeclaration,
   key: string,
-  found: Set<Expression>,
+  found: Values,
   { deep, context }: { readonly deep: boolean; readonly context: ReadContext },
 ): void {
   visitClasses([owner], (origin) => {
@@ -143,17 +152,13 @@ function readKey(
     retainInvoked(invoked?.get(key), origin.owner, found, { deep, context });
     retainInvoked(invoked?.get(undefined), origin.owner, found, { deep, context });
     if (shadowsAt(origin, key, context)) return false;
-    if (origin.unreadBase !== undefined) found.add(origin.unreadBase);
+    if (origin.unreadBase !== undefined) retainValue(found, origin.unreadBase, false);
     return true;
   });
 }
 
 /** A single ancestry chain can resolve every visible key in one pass. */
-function readUnknownKey(
-  owner: ClassLikeDeclaration,
-  found: Set<Expression>,
-  context: ReadContext,
-): void {
+function readUnknownKey(owner: ClassLikeDeclaration, found: Values, context: ReadContext): void {
   const shadowed = new Set<string>();
   const seen = new Set<ClassLikeDeclaration>();
   let next: ClassLikeDeclaration | undefined = owner;
@@ -207,7 +212,7 @@ function keepsShadow(
 function retainVisible(
   origin: ClassOrigins,
   shadowed: ReadonlySet<string>,
-  found: Set<Expression>,
+  found: Values,
   context: ReadContext,
 ): void {
   for (const index of [origin.values, origin.descendants])
@@ -219,13 +224,13 @@ function retainVisible(
       if (key === undefined || !shadowed.has(key))
         retainInvoked(writes, origin.owner, found, { deep: true, context });
   }
-  if (origin.unreadBase !== undefined) found.add(origin.unreadBase);
+  if (origin.unreadBase !== undefined) retainValue(found, origin.unreadBase, false);
 }
 
 function retainInvoked(
   writes: readonly CalledStaticWrite[] | undefined,
   owner: ClassLikeDeclaration,
-  found: Set<Expression>,
+  found: Values,
   { deep, context }: { readonly deep: boolean; readonly context: ReadContext },
 ): void {
   if (writes === undefined) return;
@@ -236,15 +241,22 @@ function retainInvoked(
     const reached = sites.some(({ node, order }) => {
       return (
         deletionMayPrecede(order, sequence, owner) &&
-        (read === undefined || !observationPrecedesWrite(read, node, owner))
+        (read === undefined ||
+          (!exclusiveObservation(read, node, owner) &&
+            !observationPrecedesWrite(read, node, owner)))
       );
     });
-    if (reached) found.add(write.value);
+    if (reached) retainValue(found, write.value, write.keys.length > 0);
   }
 }
 
-function retain(values: Set<Expression> | undefined, found: Set<Expression>): void {
-  if (values !== undefined) for (const value of values) found.add(value);
+function retain(values: Values | undefined, found: Values): void {
+  if (values !== undefined)
+    for (const [value, carrier] of values) retainValue(found, value, carrier);
+}
+
+function retainValue(found: Values, value: Expression, carrier: boolean): void {
+  found.set(value, carrier || found.get(value) === true);
 }
 
 function visitClasses(
@@ -359,17 +371,19 @@ function bindingName(owner: ClassLikeDeclaration): Identifier | undefined {
 
 /** Indexed writes may install a value, but may also leave an inherited member visible. */
 function recordWrites(owner: ClassLikeDeclaration, origin: ClassOrigins): void {
-  for (const { path, value } of staticMembersGiven(owner))
-    record(path.length > 1 ? origin.descendants : origin.values, path[0], value);
+  const given = [...staticMembersGiven(owner)];
   for (const name of [owner.name, bindingName(owner)]) {
-    if (name === undefined) continue;
-    for (const { path, value } of membersGiven(name))
-      record(path.length > 1 ? origin.descendants : origin.values, path[0], value);
+    if (name !== undefined) given.push(...membersGiven(name));
+  }
+  for (const write of given) {
+    const index = write.path.length > 1 ? origin.descendants : origin.values;
+    for (const { value, keys } of staticWriteInputs(write))
+      record(index, write.path[0], value, keys.length > 0);
   }
 }
 
-function record(index: Map<Key, Set<Expression>>, key: Key, value: Expression): void {
-  const values = index.get(key) ?? new Set<Expression>();
-  values.add(value);
+function record(index: Map<Key, Values>, key: Key, value: Expression, carrier = false): void {
+  const values = index.get(key) ?? new Map<Expression, boolean>();
+  retainValue(values, value, carrier);
   index.set(key, values);
 }

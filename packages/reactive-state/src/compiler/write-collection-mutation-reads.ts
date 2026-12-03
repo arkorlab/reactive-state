@@ -6,6 +6,7 @@ import { type CallFrame, framesKey } from './write-call-frames.ts';
 import {
   type CollectionHelper,
   collectionHelperActuals,
+  forwardedNativeArray,
   helperFrame,
 } from './write-collection-helpers.ts';
 import type { UntracedValue } from './write-untraced-arguments.ts';
@@ -32,7 +33,11 @@ type SeenScopes = Map<Node, Set<Node>>;
 
 interface ObservedMutations {
   follows(helper: CollectionHelper, scope: Node): boolean;
-  values(write: IndexedWrite, scope: Node): readonly Expression[];
+  values(
+    write: IndexedWrite,
+    scope: Node,
+    nativeArray: (receiver: Expression) => boolean,
+  ): readonly Expression[];
 }
 
 export interface MutationTrace {
@@ -121,8 +126,12 @@ function appendWrites(
   values: UntracedValue[],
 ): void {
   const ordered = [...writes].toSorted((left, right) => left.order - right.order);
-  for (const write of ordered)
-    values.push(...framedValues(trace.observed?.values(write, scope) ?? write.values, frames));
+  const nativeArray = (receiver: Expression): boolean =>
+    forwardedNativeArray(receiver, frames, trace.helpersOfFrames);
+  for (const write of ordered) {
+    const selected = trace.observed?.values(write, scope, nativeArray) ?? write.values;
+    values.push(...framedValues(selected, frames));
+  }
 }
 
 /** Keep live outer helper actuals for writes which capture a binding from an enclosing helper. */

@@ -48,6 +48,7 @@ const COLLECTION_MUTATORS: ReadonlySet<string> = new Set([
   'unshift',
 ]);
 const ARRAY_MUTATORS: ReadonlySet<string> = new Set(['fill', 'push', 'splice', 'unshift']);
+const ARRAY_MUTATOR_CONTROLS: ReadonlySet<string> = new Set(['fill', 'splice']);
 const BORROWED_MAP_SETTERS = new Set(['Map.prototype.set', 'WeakMap.prototype.set']);
 const BORROWED_SINGLE_VALUE = new Set([
   'Array.prototype.fill',
@@ -181,10 +182,7 @@ function collectionMethodInputs(
   receiver: Expression,
   method: string,
 ): readonly Expression[] {
-  if (
-    (method === 'fill' || method === 'splice') &&
-    framedWrittenArray(receiver, true) !== undefined
-  ) {
+  if (ARRAY_MUTATOR_CONTROLS.has(method) && framedWrittenArray(receiver, true) !== undefined) {
     return nativeArrayInputs(call, method);
   }
   return insertedArguments(call.arguments);
@@ -348,19 +346,24 @@ export function mutatorCallInputs(call: CallExpression): CollectionCall | undefi
 export function nativeMutationValues(
   call: CallExpression,
   indexed: readonly Expression[],
-  forwarded = false,
+  forwarded?: (receiver: Expression) => boolean,
 ): readonly Expression[] {
   const mutation = mutatorCallInputs(call);
   if (mutation === undefined || mutation.copiesMembers === true) return [];
   const { directMethod, receivers } = mutation;
   if (directMethod === undefined) return indexed;
   const [receiver] = receivers;
-  if (receiver !== undefined && framedWrittenArray(receiver) !== undefined) {
+  if (
+    receiver !== undefined &&
+    (framedWrittenArray(receiver) !== undefined ||
+      (ARRAY_MUTATOR_CONTROLS.has(directMethod) && forwarded?.(receiver) === true))
+  ) {
     return ARRAY_MUTATORS.has(directMethod) && !definiteReplacement(receiver, directMethod, call)
       ? nativeArrayInputs(call, directMethod)
       : [];
   }
-  return forwarded || boundInputsOf(unwrapped(call.expression)) !== undefined ? indexed : [];
+  if (forwarded !== undefined) return indexed;
+  return boundInputsOf(unwrapped(call.expression)) === undefined ? [] : indexed;
 }
 
 /** A proven source function stored in the selected receiver's own slot replaces the native. */

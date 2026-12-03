@@ -25,12 +25,20 @@ import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { functionSources } from './cross-functions.ts';
-import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { argumentArrayReached } from './framed-array-exposure.ts';
+import { framedWrittenArray } from './framed-array-factories.ts';
+import { writtenAsWhole } from './framed-array-identity.ts';
+import {
+  type FrameBinding,
+  frameBindingOf,
+  frameDeclarationOf,
+  frameMemberName,
+} from './framed-bindings.ts';
 import { nativeInvokers } from './framed-factory-calls.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedHeldVariable, framedMemberWritesOf } from './framed-member-writes.ts';
-import { framedQuietSource } from './framed-native-evaluation.ts';
-import { constantOrigin } from './framed-sources.ts';
+import { framedQuietInputs, framedQuietSource } from './framed-native-evaluation.ts';
+import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { instanceMethods } from './held-class-methods.ts';
 import { definedArgument, type MetadataSource } from './input-bindings.ts';
 import { sourceKeepsNativeBind } from './native-bind-sight.ts';
@@ -328,6 +336,44 @@ export function helperFrame(
   };
   HELPER_FRAMES.add(frame);
   return frame;
+}
+
+/** Direct named forwarding preserves a quiet array until a use can alter the receiver. */
+export function forwardedNativeArray(
+  receiver: Expression,
+  frames: CallFrame | undefined,
+  links: ReadonlyMap<CallFrame, CollectionHelper>,
+): boolean {
+  let value = receiver;
+  for (let each = frames; each !== undefined; each = each.outer) {
+    const link = links.get(each);
+    if (link === undefined || !quietForwarding(link, value)) return false;
+    value = link.actual;
+    if (framedWrittenArray(value, true) !== undefined) return true;
+  }
+  return false;
+}
+
+/** Each alias must still denote the linked formal where the helper uses the receiver. */
+function quietForwarding(link: CollectionHelper, receiver: Expression): boolean {
+  if (
+    !isIdentifier(unwrapped(link.call.expression)) ||
+    !framedQuietInputs(link.call.arguments, new Set())
+  )
+    return false;
+  const aliases = new Set<FrameBinding>();
+  let value = unwrapped(receiver);
+  while (isIdentifier(value)) {
+    const { binding, keys } = frameBindingOf(value) ?? {};
+    if (binding === undefined || keys?.length !== 0 || aliases.has(binding)) return false;
+    aliases.add(binding);
+    if (binding.name === link.formal)
+      return !writtenAsWhole(binding) && !argumentArrayReached(receiver, aliases);
+    const initial = constantInitializer(value);
+    if (initial === undefined) return false;
+    value = unwrapped(initial);
+  }
+  return false;
 }
 
 /** Preserve the uncertain slot's original carriers and any values written past its known prefix. */

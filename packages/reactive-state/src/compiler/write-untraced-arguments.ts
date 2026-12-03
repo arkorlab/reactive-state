@@ -295,11 +295,11 @@ export function observedCollectionValues(
   const trace = mutationTrace(mutationIndex, frames, {
     follows: (helper, scope) =>
       reachable(helper.call, scope) && compatibleCollection(helper.actual, identity()),
-    values: ({ mutator, values }, scope) => {
+    values: ({ mutator, values }, scope, nativeArray) => {
       if (mutator === undefined || !reachable(mutator, scope)) return [];
-      return matchingCollection(mutator, identity())
-        ? nativeMutationValues(mutator, values, scope !== file)
-        : [];
+      if (!matchingCollection(mutator, identity())) return [];
+      const forwarded = scope === file ? undefined : nativeArray;
+      return nativeMutationValues(mutator, values, forwarded);
     },
   });
   return mutationInputs({ bound, scope: file, frames }, trace);
