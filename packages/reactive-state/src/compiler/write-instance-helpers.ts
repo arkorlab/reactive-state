@@ -15,14 +15,12 @@ import {
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isFunctionExpression,
-  isGetAccessorDeclaration,
   isIdentifier,
   isMethodDeclaration,
   isParameterDeclaration,
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyDeclaration,
-  isSetAccessorDeclaration,
   type MethodDeclaration,
   type Node,
   type PrivateIdentifier,
@@ -36,7 +34,7 @@ import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { instanceHomeOf } from './class-instance-home.ts';
-import { instanceFieldBodies, keyOf, memberEntries } from './class-member-entries.ts';
+import { instanceFieldBodies, keyOf } from './class-member-entries.ts';
 import { privateSelector } from './class-private-names.ts';
 import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
@@ -49,6 +47,11 @@ import {
   constructorHelperOverride,
   privateFieldMethods,
 } from './write-instance-helper-overrides.ts';
+import {
+  isPrototypeMember,
+  namedPrototypeBodies,
+  prototypeChoices,
+} from './write-instance-prototype-entries.ts';
 import { membersGiven } from './write-members.ts';
 
 type Helper = ArrowFunction | FunctionDeclaration | FunctionExpression | MethodDeclaration;
@@ -90,7 +93,7 @@ function helperRoots(fn: Helper, body: Node): readonly Node[] {
 }
 
 type Bodies = readonly Node[];
-type Entries = ReadonlyMap<string, Bodies>;
+type Selector = string | undefined;
 
 interface FieldEntry {
   readonly position: number;
@@ -99,8 +102,7 @@ interface FieldEntry {
 
 type FieldIndex = ReadonlyMap<string | undefined, readonly FieldEntry[]>;
 const OWN_FIELDS = new WeakMap<ClassLikeDeclaration, FieldIndex>();
-const OWN_METHODS = new WeakMap<ClassLikeDeclaration, Entries>();
-const HELPER_METHODS = new WeakMap<ClassLikeDeclaration, WeakMap<Node, Map<string, Bodies>>>();
+const HELPER_METHODS = new WeakMap<ClassLikeDeclaration, WeakMap<Node, Map<Selector, Bodies>>>();
 
 /** An own field can shadow the prototype even when it has no known callable body. */
 function indexedFields(declared: ClassLikeDeclaration): FieldIndex {
@@ -161,37 +163,6 @@ function possibleComputedFields(
   }
 }
 
-/** A sentinel distinguishes an absent prototype entry from a written non-callable shadow. */
-function ownPrototypeEntries(declared: ClassLikeDeclaration): Entries {
-  const cached = OWN_METHODS.get(declared);
-  if (cached !== undefined) return cached;
-  const methods = new Map<string, Node | Bodies>();
-  for (const member of declared.members) {
-    if (
-      !isMethodDeclaration(member) &&
-      !isGetAccessorDeclaration(member) &&
-      !isSetAccessorDeclaration(member)
-    )
-      continue;
-    const key = keyOf(member.name);
-    if (key !== undefined) methods.set(key, declared);
-  }
-  const selectors = [...methods.keys()];
-  memberEntries(declared, methods, { statics: false, fields: false });
-  const found = new Map<string, Bodies>();
-  for (const key of selectors) {
-    const selected = methods.get(key);
-    if (selected !== declared) found.set(key, entryBodies(selected));
-  }
-  OWN_METHODS.set(declared, found);
-  return found;
-}
-
-function entryBodies(selected: Node | Bodies | undefined): Bodies {
-  if (selected === undefined) return [];
-  return 'kind' in selected ? [selected] : selected;
-}
-
 interface HelperBases {
   readonly classes: readonly ClassLikeDeclaration[];
   readonly other: boolean;
@@ -231,15 +202,17 @@ interface Selection {
 /** Carry the nearest written prototype while checking which base can install an own field. */
 function inheritedPrototypes(
   { declared, prototype, installed }: Selection,
-  key: string,
+  key: Selector,
   found: Set<Node>,
 ): readonly Selection[] {
-  const nearest = prototype ?? ownPrototypeEntries(declared).get(key);
+  const choices = prototype === undefined ? prototypeChoices(declared, key) : [prototype];
   const { classes, other } = helperBases(declared);
-  if (installed && nearest !== undefined && (other || classes.length === 0)) {
-    for (const fn of nearest) found.add(fn);
-  }
-  return classes.map((each) => ({ declared: each, prototype: nearest, installed }));
+  return choices.flatMap((nearest) => {
+    if (installed && nearest !== undefined && (other || classes.length === 0)) {
+      for (const fn of nearest) found.add(fn);
+    }
+    return classes.map((each) => ({ declared: each, prototype: nearest, installed }));
+  });
 }
 
 interface ReceiverPhase {
@@ -250,16 +223,17 @@ interface ReceiverPhase {
 
 function installedField(
   selection: Selection,
-  key: string,
+  key: Selector,
   { root, phase, before }: ReceiverPhase,
   found: Set<Node>,
 ): Bodies | undefined {
   const { declared, installed } = selection;
   if (!installed && declared !== phase) return undefined;
-  const override = installed ? constructorHelperOverride(declared, key, root) : undefined;
+  const override =
+    installed && key !== undefined ? constructorHelperOverride(declared, key, root) : undefined;
   if (override !== undefined) return override;
   const point = declared === phase ? before : undefined;
-  const field = ownFieldAt(declared, key, point);
+  const field = key === undefined ? undefined : ownFieldAt(declared, key, point);
   possibleComputedFields(declared, field, point, found);
   return field?.bodies;
 }
@@ -268,7 +242,7 @@ function installedField(
 function inheritedBodies(
   root: ClassLikeDeclaration,
   phase: ClassLikeDeclaration,
-  key: string,
+  key: Selector,
   before?: PropertyDeclaration,
 ): Bodies {
   const found = new Set<Node>();
@@ -294,13 +268,13 @@ function inheritedBodies(
 
 function helperMethods(
   root: ClassLikeDeclaration,
-  key: string,
+  key: Selector,
   phase: ClassLikeDeclaration,
   before?: PropertyDeclaration,
 ): Bodies {
   const scope = before ?? phase;
-  const phases = HELPER_METHODS.get(root) ?? new WeakMap<Node, Map<string, Bodies>>();
-  const methods = phases.get(scope) ?? new Map<string, Bodies>();
+  const phases = HELPER_METHODS.get(root) ?? new WeakMap<Node, Map<Selector, Bodies>>();
+  const methods = phases.get(scope) ?? new Map<Selector, Bodies>();
   const known = methods.get(key);
   if (known !== undefined) return known;
   const bodies = inheritedBodies(root, phase, key, before);
@@ -310,11 +284,11 @@ function helperMethods(
   return bodies;
 }
 
-const SUPER_METHODS = new WeakMap<ClassLikeDeclaration, Map<string, Bodies>>();
+const SUPER_METHODS = new WeakMap<ClassLikeDeclaration, Map<Selector, Bodies>>();
 
 /** Explicit `super` starts at the lexical base prototypes, without any installed instance fields. */
-function superMethods(home: ClassLikeDeclaration, key: string): Bodies {
-  const methods = SUPER_METHODS.get(home) ?? new Map<string, Bodies>();
+function superMethods(home: ClassLikeDeclaration, key: Selector): Bodies {
+  const methods = SUPER_METHODS.get(home) ?? new Map<Selector, Bodies>();
   const known = methods.get(key);
   if (known !== undefined) return known;
   const found = new Set<Node>();
@@ -323,14 +297,44 @@ function superMethods(home: ClassLikeDeclaration, key: string): Bodies {
   for (let base = pending.pop(); base !== undefined; base = pending.pop()) {
     if (visited.has(base)) continue;
     visited.add(base);
-    const bodies = ownPrototypeEntries(base).get(key);
-    if (bodies === undefined) pending.push(...helperBases(base).classes);
-    else for (const fn of bodies) found.add(fn);
+    for (const bodies of prototypeChoices(base, key)) {
+      if (bodies === undefined) pending.push(...helperBases(base).classes);
+      else for (const fn of bodies) found.add(fn);
+    }
   }
   const bodies = [...found];
   methods.set(key, bodies);
   SUPER_METHODS.set(home, methods);
   return bodies;
+}
+
+const PUBLIC_SELECTORS = new WeakMap<ClassLikeDeclaration, readonly Selector[]>();
+
+/** A computed call can select any written public key or a still-unread computed declaration. */
+function publicSelectors(root: ClassLikeDeclaration): readonly Selector[] {
+  const cached = PUBLIC_SELECTORS.get(root);
+  if (cached !== undefined) return cached;
+  const found = new Set<Selector>([undefined]);
+  const pending = [root];
+  const seen = new Set<ClassLikeDeclaration>();
+  for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
+    if (seen.has(declared)) continue;
+    seen.add(declared);
+    for (const member of declared.members) {
+      if (
+        (!isPrototypeMember(member) && !isPropertyDeclaration(member)) ||
+        isPrivateIdentifier(member.name) ||
+        member.modifiers?.some(({ kind }) => kind === SyntaxKind.StaticKeyword) === true
+      )
+        continue;
+      const { name } = member;
+      found.add(isComputedPropertyName(name) ? constantKey(name.expression) : keyOf(name));
+    }
+    pending.push(...helperBases(declared).classes);
+  }
+  const keys = [...found];
+  PUBLIC_SELECTORS.set(root, keys);
+  return keys;
 }
 
 function targetMethods(
@@ -345,15 +349,22 @@ function targetMethods(
       ? privateInstanceMethods(target.name, call, ownReceiver, { root, phase, before })
       : [];
   const key = frameMemberName(target);
-  if (key === undefined) return [];
   if (receiver.kind === SyntaxKind.SuperKeyword) {
     const home = instanceHomeOf(receiver);
-    return home === undefined ? [] : superMethods(home.owner, key);
+    if (home === undefined) return [];
+    return key === undefined
+      ? publicSelectors(home.owner).flatMap((name) => superMethods(home.owner, name))
+      : superMethods(home.owner, key);
   }
   if (!ownReceiver(receiver)) return [];
-  const override =
-    before === undefined ? constructorHelperOverride(phase, key, root, call) : undefined;
-  return override ?? helperMethods(root, key, phase, before);
+  const keys = key === undefined ? publicSelectors(root) : [key];
+  return keys.flatMap((name) => {
+    const override =
+      before === undefined && name !== undefined
+        ? constructorHelperOverride(phase, name, root, call)
+        : undefined;
+    return override ?? helperMethods(root, name, phase, before);
+  });
 }
 
 /** Follow available same-receiver method bodies once at each written call-and-method pair. */
@@ -403,7 +414,7 @@ function privateInstanceMethods(
   if (selected === undefined || !brandedIn(phase).has(selected.owner)) return [];
   const { key, owner } = selected;
   const installed = ownFieldAt(owner, key, owner === phase ? before : undefined);
-  if (installed === undefined) return ownPrototypeEntries(owner).get(key) ?? [];
+  if (installed === undefined) return namedPrototypeBodies(owner, key) ?? [];
   if (owner === phase && before !== undefined) return installed.bodies;
   const read = { key, call, ownReceiver };
   const inherited = privateFieldMethods(owner, read, installed.bodies);

@@ -352,6 +352,38 @@ describe('origins retained through multiple call contexts', () => {
       expected: false,
     },
     {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } [Child].forEach((c) => { delete c.item; }); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } const clear = (c) => { delete c.item; }; [Child].map(clear); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } const captured = Child.item; [Child].forEach((c) => { delete c.item; }); return captured;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} [Other].forEach((c) => { delete c.item; }); return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } inputs.forEach((c) => { delete c.item; }); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } [Child].forEach((c) => { delete c.other; }); return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } const clear = (c) => { delete c.item; }; return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } delete choose(Child).item; return Child.item;',
+      expected: true,
+    },
+    {
       body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } const snapshot = Child.item; delete Child.item; return snapshot;',
       expected: false,
     },
@@ -2192,6 +2224,166 @@ describe('getter answers on the receiver actually read', () => {
   });
 });
 
+describe('origins of a reassigned function declaration', () => {
+  it.each([
+    { set: 'handler = original;', shallow: true, deep: true },
+    { set: '({ value: handler } = { value: original });', shallow: true, deep: true },
+    { set: 'handler = { item: original };', shallow: false, deep: true },
+    { set: 'handler.item = original;', shallow: false, deep: true },
+    { set: 'handler = () => original;', shallow: false, deep: false },
+    { set: '', shallow: false, deep: false },
+  ])('follows the values installed by $set', ({ set, shallow, deep }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'reassigned-function.ts',
+      `export function outer(original) { function handler() {} ${set} return handler; }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(shallow);
+    expect(formalBehind(answer, true, CALLEES)).toBe(deep);
+  });
+});
+
+describe('ordinary data beside a selected prototype getter', () => {
+  it.each([
+    {
+      body: 'class Box { other = original; get result() { return {}; } } return new Box().result;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get result() { return {}; } } const box = new Box(); Object.defineProperty(box, "result", { value: original }); return box.result;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get result() { return {}; } constructor() { if (flag) return {result: original}; } } return new Box().result;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get result() { return {}; } } const box = flag ? new Box() : {result: original}; return box.result;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get result() { return {}; } } class Other { result = original; } function make() { return flag ? new Box() : new Other(); } return make().result;',
+      expected: true,
+    },
+  ])('reads the matching member in $body', ({ body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'getter-and-data.ts',
+      `export function outer(original, flag) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('getter answers from alternative factory constructions', () => {
+  it.each([
+    {
+      first: 'get item() { return this.value; } get value() { return {}; }',
+      second: 'get item() { return {}; } get value() { return original; }',
+      expected: false,
+    },
+    {
+      first: 'get item() { return this.value; } get value() { return original; }',
+      second: 'get item() { return {}; } get value() { return {}; }',
+      expected: true,
+    },
+    {
+      first: 'get item() { return {}; } get value() { return original; }',
+      second:
+        'get item() { const pick = () => this.value; return pick(); } get value() { return {}; }',
+      expected: false,
+    },
+    {
+      first: 'get value() { return {}; }',
+      second: 'get value() { return original; }',
+      expected: true,
+    },
+    {
+      first: 'get item() { return super.item; } get value() { return {}; }',
+      second: 'get item() { return {}; } get value() { return original; }',
+      expected: false,
+    },
+  ])('uses the constructed receiver for $first and $second', ({ first, second, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'factory-receivers.ts',
+      `
+      function outer(original, flag) {
+        class Base { get item() { return this.value; } }
+        class A extends Base { ${first} }
+        class B extends Base { ${second} }
+        function make() { return flag ? new A() : new B(); }
+        const result = make(); return result.item;
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('getter answers on directly selected receivers', () => {
+  it.each([
+    {
+      what: 'a conditional between a constructed receiver and fresh data',
+      source: 'const box = flag ? new Box() : { item: {} }; return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a conditional between a constant instance alias and fresh data',
+      source: 'const box = new Box(); return (flag ? {} : box)["item"];',
+      expected: true,
+    },
+    {
+      what: 'a nested condition inside a constant receiver alias',
+      source: 'const box = flag ? {} : flag ? {} : new Box(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a getter on a receiver in a statically skipped branch',
+      source: 'const box = false ? new Box() : { item: {} }; return box.item;',
+      expected: false,
+    },
+    {
+      what: 'an unrelated member on a conditional receiver',
+      source: 'return (flag ? new Box() : { other: {} }).other;',
+      expected: false,
+    },
+  ])('reads $what', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'conditional-getter-receivers.ts',
+      `function outer(original, flag) {
+        class Box { get item() { return original; } }
+        ${source}
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('helper assignments installed by a constructor', () => {
   it.each([
     {
@@ -2323,6 +2515,363 @@ describe('origins copied onto an instance through a spread', () => {
         class Box { constructor() { ${installation}; } }
         return new Box().item;
       }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('deletions through source instance methods', () => {
+  it.each([
+    {
+      what: 'a method on a directly constructed instance',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { clear(target) { delete target.item; } } new Cleaner().clear(Box); return Box.item;',
+      expected: true,
+    },
+    {
+      what: 'a computed method on a construction alias',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } class Cleaner { clear(first, target) { Reflect.deleteProperty(target, "item"); } } const box = new Box(); const cleaner = new Cleaner(); const alias = cleaner; alias["clear"](0, box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a method called through lexical this',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { clear(target) { delete target.item; } get result() { const self = this; self.clear(Box); return Box.item; } } return new Cleaner().result;',
+      expected: true,
+    },
+    {
+      what: 'an inherited method on an instance',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { clear(target) { delete target.item; } } class ChildCleaner extends Cleaner {} new ChildCleaner().clear(Box); return Box.item;',
+      expected: true,
+    },
+    {
+      what: 'a method called on a class prototype alias',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } class Cleaner { clear(target) { delete target.item; } } const box = new Box(); const prototype = Cleaner.prototype; prototype.clear(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a method called through lexical super',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { clear(target) { delete target.item; } } class ChildCleaner extends Cleaner { clear() {} get result() { super.clear(Box); return Box.item; } } return new ChildCleaner().result;',
+      expected: true,
+    },
+    {
+      what: 'a fresh snapshot before the instance method',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { clear(target) { delete target.item; } } const snapshot = Box.item; new Cleaner().clear(Box); return snapshot;',
+      expected: false,
+    },
+    {
+      what: 'a different key removed by the instance method',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { clear(target) { delete target.other; } } new Cleaner().clear(Box); return Box.item;',
+      expected: false,
+    },
+    {
+      what: 'a method override leaving the field in place',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { clear(target) { delete target.item; } } class ChildCleaner extends Cleaner { clear() {} } new ChildCleaner().clear(Box); return Box.item;',
+      expected: false,
+    },
+    {
+      what: 'an own callable field shadowing a prototype method',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { clear(target) { delete target.item; } } class ChildCleaner extends Cleaner { clear = () => {}; } new ChildCleaner().clear(Box); return Box.item;',
+      expected: false,
+    },
+    {
+      what: 'a constructor result with its own nondeleting method',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { constructor() { return { clear() {} }; } clear(target) { delete target.item; } } new Cleaner().clear(Box); return Box.item;',
+      expected: false,
+    },
+    {
+      what: 'a static method sharing the instance method name',
+      program:
+        'class Parent { static item = original; } class Box extends Parent { static item = {}; } class Cleaner { static clear() {} clear(target) { delete target.item; } } Cleaner.clear(Box); return Box.item;',
+      expected: false,
+    },
+  ])('traces $what', ({ program, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'instance-method-deletions.ts',
+      `export function outer(original) { ${program} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('origins in the backing slot of a superclass auto-accessor', () => {
+  const parent = 'class Parent { accessor item: object = {}; }';
+  const read = 'get result() { return super.item; }';
+
+  it.each([
+    {
+      what: 'a fresh backing slot beside an instance field holding the input',
+      program: `${parent} class Box extends Parent { audit = original; ${read} } return new Box().result;`,
+      expected: false,
+    },
+    {
+      what: 'a write to the same backing slot from the selected constructor argument',
+      program: `${parent} class Box extends Parent {
+        constructor(value: object, audit: object) { super(); this.audit = audit; this.item = value; }
+        ${read}
+      } return new Box(original, {}).result;`,
+      expected: true,
+    },
+    {
+      what: 'a fresh backing slot beside an unrelated constructor argument',
+      program: `${parent} class Box extends Parent {
+        constructor(value: object, audit: object) { super(); this.audit = audit; this.item = value; }
+        ${read}
+      } return new Box({}, original).result;`,
+      expected: false,
+    },
+    {
+      what: 'a separate same-named backing slot on the derived class',
+      program: `${parent} class Box extends Parent {
+        override accessor item: object = {}; constructor() { super(); this.item = original; } ${read}
+      } return new Box().result;`,
+      expected: false,
+    },
+    {
+      what: 'a write on an alias reaching the inherited setter',
+      program: `${parent} class Box extends Parent { ${read} }
+        const box = new Box(); const alias = box; alias.item = original; return box.result;`,
+      expected: true,
+    },
+    {
+      what: 'an unrelated named alias write',
+      program: `${parent} class Box extends Parent { audit: object = {}; ${read} }
+        const box = new Box(); const alias = box; alias.audit = original; return box.result;`,
+      expected: false,
+    },
+    {
+      what: 'a possible backing-slot assignment at an unresolved key',
+      program: `${parent} class Box extends Parent { ${read} }
+        const box = new Box(); box[key] = original; return box.result;`,
+      expected: true,
+    },
+    {
+      what: 'an own property defined over the prototype accessor',
+      program: `${parent} class Box extends Parent { ${read} }
+        const box = new Box(); Object.defineProperty(box, 'item', { value: original }); return box.result;`,
+      expected: false,
+    },
+    {
+      what: 'a constructor definition of an own property over the prototype accessor',
+      program: `${parent} class Box extends Parent {
+        constructor() { super(); Object.defineProperty(this, 'item', { value: original }); } ${read}
+      } return new Box().result;`,
+      expected: false,
+    },
+    {
+      what: 'an own property defined in the object reached through the accessor',
+      program: `${parent} class Box extends Parent { ${read} }
+        const box = new Box(); Object.defineProperty(box.item, 'leaf', { value: original }); return box.result;`,
+      deep: true,
+      expected: true,
+    },
+  ])('traces $what', ({ program, deep = false, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'super-accessor-origins.ts',
+      `export function outer(original, key) { ${program} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
+  });
+});
+
+describe('replacement objects returned by base constructors', () => {
+  it.each([
+    {
+      what: 'a value captured inside the replacement from an explicit base call',
+      program:
+        'class Parent { item = {}; constructor() { return { item: original }; } } class Box extends Parent { constructor() { super(); } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'a replacement from an explicit call in a transitive base',
+      program:
+        'class Grand { constructor() { return { item: original }; } } class Parent extends Grand { constructor() { super(); } } class Box extends Parent { constructor() { super(); } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'a replacement from an ordinary function base',
+      program:
+        'function Parent() { return { item: original }; } class Box extends Parent { constructor() { super(); } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'the applicable default captured in a base replacement',
+      program:
+        'class Parent { constructor(value = original) { return { item: value }; } } class Box extends Parent { constructor() { super(); } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'an explicit argument avoiding a default in the base replacement',
+      program:
+        'class Parent { constructor(value = original) { return { item: value }; } } class Box extends Parent { constructor() { super({}); } } return new Box().item;',
+      expected: false,
+    },
+    {
+      what: 'a replacement supplied by a conditional base return',
+      program:
+        'class Parent { item = {}; constructor() { if (flag) return { item: original }; } } class Box extends Parent { constructor() { super(); } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'a base primitive result leaving the original instance',
+      program:
+        'class Parent { item = {}; constructor() { return 0; } } class Box extends Parent { constructor() { super(); } } return new Box().item;',
+      expected: false,
+    },
+    {
+      what: 'a return inside an uncalled helper is not a base replacement',
+      program:
+        'class Parent { item = {}; constructor() { function detached() { return { item: original }; } } } class Box extends Parent { constructor() { super(); } } return new Box().item;',
+      expected: false,
+    },
+    {
+      what: 'a base replacement of a reflected instance',
+      program:
+        'class Parent { item = {}; constructor() { return { item: original }; } } class Box extends Parent { constructor() { super(); } } return Reflect.construct(Box, []).item;',
+      expected: true,
+    },
+  ])('traces $what', ({ program, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'base-constructor-replacements.ts',
+      `export function outer(original, flag) { ${program} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('deletion projections at the observed invocation and receiver', () => {
+  it.each([
+    {
+      what: 'an omitted receiver uses the deletion helper’s default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj = box) { delete obj.item; } remove(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'an undefined argument uses the deletion helper’s default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj = box) { delete obj.item; } remove(undefined); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'an unread default keeps a matching deletion possible',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj = identity(box)) { delete obj.item; } remove(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'an explicit different object bypasses the deletion default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj = box) { delete obj.item; } remove({}); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a snapshot taken before calling the default deletion',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj = box) { delete obj.item; } const snapshot = box.item; remove(); return snapshot;',
+      expected: false,
+    },
+    {
+      what: 'a returned deletion closure that is discarded',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function makeRemoval(obj) { return () => delete obj.item; } makeRemoval(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a returned deletion closure invoked by its constant alias',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function makeRemoval(obj) { return () => delete obj.item; } const remove = makeRemoval(box); remove(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a snapshot taken before invoking a returned deletion closure',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function makeRemoval(obj) { return () => delete obj.item; } const remove = makeRemoval(box); const snapshot = box.item; remove(); return snapshot;',
+      expected: false,
+    },
+    {
+      what: 'a local deletion closure that is created without a call',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function skip(obj) { const remove = () => delete obj.item; } skip(box); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a locally called deletion closure',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { const clear = () => delete obj.item; clear(); } remove(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'an immediately invoked deletion closure',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { (() => delete obj.item)(); } remove(box); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a deletion through another call returning the shared instance',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const shared = new Box(); function get() { return shared; } const first = get(); const second = get(); delete first.item; return second.item;',
+      expected: true,
+    },
+    {
+      what: 'a snapshot taken before deleting through another shared result',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const shared = new Box(); function get() { return shared; } const first = get(); const second = get(); const snapshot = second.item; delete first.item; return snapshot;',
+      expected: false,
+    },
+    {
+      what: 'a deletion through a factory result that is a different instance',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } function get() { return new Box(); } const first = get(); const second = get(); delete first.item; return second.item;',
+      expected: false,
+    },
+    {
+      what: 'an unrelated property removed through another shared result',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const shared = new Box(); function get() { return shared; } const first = get(); const second = get(); delete first.other; return second.item;',
+      expected: false,
+    },
+  ])('traces $what', ({ program, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'deletion-projection-sites.ts',
+      `export function outer(original) { ${program} }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));

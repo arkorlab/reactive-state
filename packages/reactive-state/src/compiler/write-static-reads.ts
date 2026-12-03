@@ -21,7 +21,7 @@ import { constantInitializer } from './framed-sources.ts';
 import { basesOf } from './instance-fields.ts';
 import { assignedTo } from './write-declarations.ts';
 import { isStatic } from './write-handed-classes.ts';
-import { elementSource, isInstanceRead, type Source } from './write-origin-values.ts';
+import { elementSource, isInstanceReceiver, type Source } from './write-origin-values.ts';
 import { staticGetterOwner, staticOriginValues } from './write-static-origins.ts';
 import { staticOwner } from './write-statics.ts';
 
@@ -124,7 +124,7 @@ export function staticReadSources(
   deep: boolean,
   receiver: Source['receiver'],
 ): readonly Source[] | undefined {
-  const actual = isInstanceRead(receiver) ? undefined : receiver;
+  const actual = isInstanceReceiver(receiver) ? undefined : receiver;
   if (isPropertyAccessExpression(at) || isElementAccessExpression(at)) {
     return selectedStaticRead(at, deep, actual) ?? [{ node: at.expression, deep: true }];
   }

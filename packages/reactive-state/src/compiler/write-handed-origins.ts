@@ -45,6 +45,7 @@ import {
   isConstructible,
   superCalls,
 } from './instance-fields.ts';
+import { answersOf } from './kept-code.ts';
 import {
   applicableParameterDefaults,
   bindingDefaultOrigins,
@@ -64,6 +65,7 @@ import {
 } from './write-handed-formals.ts';
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
+import { instanceGetterOrigins } from './write-instance-accessor-sources.ts';
 import { instanceGetterRead, getterOwnsThis } from './write-instance-getter-reads.ts';
 import { membersGiven } from './write-members.ts';
 import {
@@ -73,7 +75,7 @@ import {
   visitedSource,
   elementSource,
   handedSources,
-  isInstanceRead,
+  isInstanceReceiver,
   operandSources,
   type Source,
 } from './write-origin-values.ts';
@@ -205,20 +207,15 @@ function stepOf(
 ): Step {
   if (isIdentifier(at)) return namedStep(at, deep, field, trace);
   const lookup = instanceGetterRead(at, trace.proof.callees, receiver, trace.answer);
-  if (
-    lookup !== undefined &&
-    (lookup.unread ||
-      lookup.getters.some(
-        (fn) => answered(fn, deep, trace, { receiver: lookup.receiver }) === 'formal',
-      ))
-  )
-    return FORMAL;
-  if (lookup?.lexicalSuper === true)
-    return lookup.autoAccessors.length > 0
-      ? onTo([elementSource(lookup.receiver.expression)])
-      : NONE;
-  if (isInstanceRead(receiver) && getterOwnsThis(at, trace.answer))
-    return onTo([{ node: receiver.expression, deep }]);
+  const getter = instanceGetterOrigins(
+    lookup,
+    deep,
+    trace.proof.callees,
+    (fn, actual) => answered(fn, deep, trace, { receiver: actual }) === 'formal',
+  );
+  if (getter !== undefined) return getter;
+  if (isInstanceReceiver(receiver) && getterOwnsThis(at, trace.answer))
+    return onTo([{ node: receiver.site, deep }]);
   const statics = staticReadSources(at, deep, receiver);
   if (statics !== undefined) return onTo(statics);
   if (at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword)
@@ -261,7 +258,11 @@ function namedStep(at: Identifier, deep: boolean, field: Node | undefined, trace
   if (isParameterDeclaration(binding)) return parameterStep(binding, at, { deep, field }, trace);
   if (isVariableDeclaration(binding)) return variableStep(binding, at, deep);
   if (isClassDeclaration(binding)) return onTo(constructorBindingSources(binding, deep));
-  return deep && isFunctionDeclaration(binding) ? withMemberSources(at, deep, []) : NONE;
+  if (!isFunctionDeclaration(binding)) return NONE;
+  const replacements = assignedOrigins(binding, at, deep).map(({ value, keys }) =>
+    elementSource(value, deep || keys.length > 0),
+  );
+  return withMemberSources(at, deep, replacements);
 }
 
 function parameterStep(
@@ -524,6 +525,7 @@ function readInstance(
   }
   const defaultFields = addFieldSources(made, fields, scopes);
   const ctor = constructorOf(made);
+  if (ctor !== undefined && made !== receiver) queueBaseReplacement(ctor, trace);
   const bases = basesOf(made);
   const supplied =
     bases === undefined || ctor === undefined
@@ -538,6 +540,12 @@ function readInstance(
   };
   instances.set(made, instance);
   return instance;
+}
+
+/** A base's possible replacement object becomes the derived receiver when its construction returns. */
+function queueBaseReplacement(ctor: ConstructorLike, trace: Trace): void {
+  const sources = answersOf(ctor).map((value) => elementSource(value));
+  if (sources.length > 0) trace.pending.push({ owner: ctor, sources });
 }
 
 /**

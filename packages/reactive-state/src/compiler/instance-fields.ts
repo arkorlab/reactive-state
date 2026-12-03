@@ -95,6 +95,8 @@ export interface InstanceField {
   readonly owner?: ConstructorLike;
   /** The parameter or binding initializer that must run for this write. */
   readonly fromDefault?: Expression;
+  /** A native property definition writes an own entry without invoking a setter. */
+  readonly defined?: true;
 }
 
 /** The source constructors a class may extend, with a view for readers following class bases. */
@@ -415,18 +417,17 @@ function calledFieldWrites(
   const copies = copiedFieldValues(call);
   if (copies.length > 0) return copies.map((value) => ({ keys: [], value }));
   const definitions = definedFieldWrites(call);
-  if (definitions.length > 0) return definitions;
-  const mutation = mutatorCallInputs(call);
-  if (mutation === undefined) return [];
-  const receiver = receiverPath(mutation.receiver);
-  if (
-    receiver === undefined ||
-    (receiver.length === 0 &&
-      (mutation.copiesMembers === true || quietInstanceMutator(call, owner, mutation.directMethod)))
-  )
-    return [];
-  const keys = [...receiver, undefined];
-  return mutation.values.map((value) => ({ keys, value }));
+  const mutation = definitions.length === 0 ? mutatorCallInputs(call) : undefined;
+  if (mutation === undefined) return definitions;
+  return mutation.receivers.flatMap((expression) => {
+    const receiver = receiverPath(expression);
+    const skipRoot =
+      receiver?.length === 0 &&
+      (mutation.copiesMembers ?? quietInstanceMutator(call, owner, mutation.directMethod));
+    if (receiver === undefined || skipRoot) return [];
+    const keys = [...receiver, undefined];
+    return mutation.values.map((value) => ({ keys, value }));
+  });
 }
 
 /** A native property definition installs the descriptor's possible data value at its selected key. */
@@ -435,7 +436,8 @@ function definedFieldWrites(call: CallExpression): readonly InstanceField[] {
     const path = receiverPath(receiver);
     if (path === undefined) return [];
     const keys = [...path, key];
-    return selectedValues(descriptor, descriptorPath, call).map(({ value }) => ({ keys, value }));
+    const values = selectedValues(descriptor, descriptorPath, call);
+    return values.map(({ value }) => ({ keys, value, defined: true }));
   });
 }
 

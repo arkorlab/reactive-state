@@ -11,6 +11,11 @@ import {
   isClassDeclaration,
   isElementAccessExpression,
   isConditionalExpression,
+  isComputedPropertyName,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
+  isSpreadAssignment,
+  type ObjectLiteralElementLike,
   isDefaultClause,
   isDoStatement,
   isConstructorDeclaration,
@@ -54,6 +59,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantInitializer, constantOrigin, framedCondition } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
 import { metadataCallee } from './input-callees.ts';
@@ -82,15 +88,18 @@ const LOGICAL: ReadonlyMap<SyntaxKind, 'truthy' | 'falsy' | 'nullish'> = new Map
 ]);
 
 /** Commas evaluate both operands in order. Logical operators may skip the right operand. */
-function binaryChildren(node: BinaryExpression, visit: AccessorVisit): boolean {
+function binaryChildren(node: BinaryExpression, visit: AccessorVisit): void {
   const kind = node.operatorToken.kind;
-  if (kind === SyntaxKind.CommaToken) {
-    visit(node.left, true);
-    visit(node.right, true, accessorExpressionMayThrow(node.left));
-    return true;
-  }
   const test = LOGICAL.get(kind);
-  if (test === undefined) return false;
+  if (test === undefined) {
+    const pattern =
+      kind === SyntaxKind.EqualsToken &&
+      (isArrayLiteralExpression(node.left) || isObjectLiteralExpression(node.left));
+    const [first, next] = pattern ? [node.right, node.left] : [node.left, node.right];
+    visit(first, true);
+    visit(next, true, accessorTargetMayThrow(first));
+    return;
+  }
   let take: boolean | undefined;
   if (test === 'nullish') take = nullish(node.left);
   else {
@@ -99,7 +108,6 @@ function binaryChildren(node: BinaryExpression, visit: AccessorVisit): boolean {
   }
   visit(node.left, true);
   if (take !== false) visit(node.right, take === true);
-  return true;
 }
 
 /** Written values determine which side of nullish coalescing is reachable. */
@@ -221,7 +229,12 @@ function chainChildren(node: Node, visit: AccessorVisit): boolean {
     return true;
   }
   node.forEachChild((child) => {
-    if (child !== node.expression) visit(child, certain);
+    if (child !== node.expression)
+      visit(
+        child,
+        certain,
+        isElementAccessExpression(node) && accessorTargetMayThrow(node.expression),
+      );
   });
   return true;
 }
@@ -272,8 +285,23 @@ function orderedChildren(node: Node, visit: AccessorVisit): boolean {
     visit(node.template, true, accessorTargetMayThrow(node.tag));
     return true;
   }
-  if (isTemplateExpression(node) && isTaggedTemplateExpression(node.parent)) {
-    visitInOrder(node.templateSpans, visit, (span) => accessorExpressionMayThrow(span.expression));
+  if (isTemplateExpression(node)) {
+    const tagged = isTaggedTemplateExpression(node.parent);
+    visitInOrder(node.templateSpans, visit, (span) => {
+      return (
+        accessorExpressionMayThrow(span.expression) ||
+        (!tagged && !framedQuietPrimitive(span.expression))
+      );
+    });
+    return true;
+  }
+  if (isObjectLiteralExpression(node)) {
+    visitInOrder(node.properties, visit, propertyMayThrow);
+    return true;
+  }
+  if (isPropertyAssignment(node) && isComputedPropertyName(node.name)) {
+    visit(node.name, true);
+    visit(node.initializer, true, !framedQuietPrimitive(node.name.expression));
     return true;
   }
   if (isArrayLiteralExpression(node)) {
@@ -293,6 +321,16 @@ function orderedChildren(node: Node, visit: AccessorVisit): boolean {
     return true;
   }
   return false;
+}
+
+/** A member name and its initializer run before evaluation of the next literal property. */
+function propertyMayThrow(property: ObjectLiteralElementLike): boolean {
+  if (isSpreadAssignment(property)) return true;
+  if (isComputedPropertyName(property.name) && !framedQuietPrimitive(property.name.expression))
+    return true;
+  if (isShorthandPropertyAssignment(property))
+    return !isIdentifier(property.name) || accessorTargetMayThrow(property.name);
+  return isPropertyAssignment(property) && accessorExpressionMayThrow(property.initializer);
 }
 
 /** Loop bodies and switch clauses may never execute when their enclosing node runs. */
@@ -330,7 +368,10 @@ export function accessorExecutionChildren(node: Node, visit: AccessorVisit): voi
     branches(node.condition, node.whenTrue, node.whenFalse, visit);
     return;
   }
-  if (isBinaryExpression(node) && binaryChildren(node, visit)) return;
+  if (isBinaryExpression(node)) {
+    binaryChildren(node, visit);
+    return;
+  }
   if (chainChildren(node, visit) || orderedChildren(node, visit)) return;
   if (isTryStatement(node)) {
     accessorTryChildren(node, visit);

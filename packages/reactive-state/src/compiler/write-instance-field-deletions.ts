@@ -1,9 +1,11 @@
 import {
+  type CallExpression,
   type Expression,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
   isConstructorDeclaration,
+  isExpression,
   isGetAccessorDeclaration,
   isMethodDeclaration,
   isNewExpression,
@@ -16,8 +18,12 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
+import { globalPathOf } from './code-globals.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import { constantOrigin } from './framed-sources.ts';
+import { framedCallReturns, framedLocalCallable } from './framed-values.ts';
 import { basesOf, type Constructible, isConstructible } from './instance-fields.ts';
 import { isStatic } from './write-handed-classes.ts';
 import {
@@ -27,6 +33,7 @@ import {
   statementSequencePoint,
   type DeletionsByKey,
   propertyDeletions,
+  type PropertyDeletion,
 } from './write-property-deletions.ts';
 
 type Key = string | undefined;
@@ -34,6 +41,7 @@ type Key = string | undefined;
 const EMPTY: ReadonlySet<Key> = new Set();
 const BY_RECEIVER = new WeakMap<SourceFile, ReadonlyMap<Node, DeletionsByKey>>();
 const BY_CONSTRUCTION = new WeakMap<Constructible, ReadonlySet<Key>>();
+const SHARED_FACTORY_SITES = new WeakMap<CallExpression, readonly Expression[]>();
 
 /** Fields that could be removed by the construction's code or through its known result binding. */
 export function instanceFieldDeletions(
@@ -107,12 +115,59 @@ function receiverDeletions(file: SourceFile): ReadonlyMap<Node, DeletionsByKey> 
   for (const use of propertyDeletions(file).written) {
     const target = deletionTarget(use.receiver);
     if (target === undefined) continue;
-    const keys = found.get(target) ?? new Map<Key, DeletionOrder>();
-    addDeletion(keys, use);
-    found.set(target, keys);
+    recordReceiverDeletion(found, target, use);
+    if (isCallExpression(target)) {
+      for (const site of sharedFactorySites(target)) recordReceiverDeletion(found, site, use);
+    }
   }
   BY_RECEIVER.set(file, found);
   return found;
+}
+
+function recordReceiverDeletion(
+  found: Map<Node, DeletionsByKey>,
+  target: Node,
+  use: PropertyDeletion,
+): void {
+  const keys = found.get(target) ?? new Map<Key, DeletionOrder>();
+  addDeletion(keys, use);
+  found.set(target, keys);
+}
+
+/** An allocation outside the factory can be returned unchanged by more than one call. */
+function sharedFactorySites(call: CallExpression): readonly Expression[] {
+  const known = SHARED_FACTORY_SITES.get(call);
+  if (known !== undefined) return known;
+  const factory = framedLocalCallable(call.expression, frameDeclarationOf);
+  const sites = factory === undefined ? [] : capturedAllocations(call, factory);
+  SHARED_FACTORY_SITES.set(call, sites);
+  return sites;
+}
+
+function capturedAllocations(call: CallExpression, factory: Node): readonly Expression[] {
+  const found = new Set<Expression>();
+  const returns = framedCallReturns(call, frameDeclarationOf) ?? [];
+  for (const value of returns) {
+    const candidates = candidatesOf(value).values;
+    for (const candidate of candidates) {
+      if (isExpression(candidate) && allocationOutside(candidate, factory)) found.add(candidate);
+    }
+  }
+  return [...found];
+}
+
+function allocationOutside(value: Expression, factory: Node): boolean {
+  if (
+    value.getSourceFile() === factory.getSourceFile() &&
+    value.pos >= factory.pos &&
+    value.end <= factory.end
+  )
+    return false;
+  return (
+    isNewExpression(value) ||
+    (isCallExpression(value) &&
+      globalPathOf(unwrapped(value.expression))?.join('.') === 'Reflect.construct')
+  );
 }
 
 function deletionTarget(receiver: Expression): Node | undefined {

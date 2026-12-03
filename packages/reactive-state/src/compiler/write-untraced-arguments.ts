@@ -93,7 +93,7 @@ const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
 ]);
 
 interface CollectionWrite {
-  readonly receiver: Expression;
+  readonly receivers: readonly Expression[];
   readonly values: readonly Expression[];
 }
 
@@ -201,7 +201,7 @@ function collectionWriteInputs(node: Node): readonly CollectionWrite[] {
   if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left))
     return patternWriteInputs(node);
   return isPropertyAccessExpression(left) || isElementAccessExpression(left)
-    ? [{ receiver: left.expression, values: [node.right] }]
+    ? [{ receivers: [left.expression], values: [node.right] }]
     : [];
 }
 
@@ -209,7 +209,7 @@ function collectionWriteInputs(node: Node): readonly CollectionWrite[] {
 function patternWriteInputs(node: Node): readonly CollectionWrite[] {
   return patternMemberWrites(node).map(({ member, values }) => {
     return {
-      receiver: member.expression,
+      receivers: [member.expression],
       values: values.flatMap((source) => patternSourceValues(source, node)),
     };
   });
@@ -247,7 +247,9 @@ function indexWrite(
 ): void {
   if (direct.values.length === 0) return;
   const entry = { order, values: direct.values };
-  const bindings = new Set(bindingReads(direct.receiver));
+  const bindings = new Set<Identifier>();
+  for (const receiver of direct.receivers)
+    for (const binding of bindingReads(receiver)) bindings.add(binding);
   for (const binding of bindings) {
     const listed = writes.get(binding);
     if (listed === undefined) writes.set(binding, [entry]);
@@ -270,7 +272,7 @@ function indexHelpers(call: CallExpression, index: Map<Node, CollectionHelper[]>
 /** A collection chain retains its receiver and the inputs its mutator can store. */
 function chainedCollectionInputs(call: CallExpression): readonly Expression[] {
   const write = mutatorCallInputs(call);
-  return write?.returnsReceiver === true ? [write.receiver, ...write.values] : [];
+  return write?.returnsReceiver === true ? [...write.receivers, ...write.values] : [];
 }
 
 /**

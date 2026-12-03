@@ -73,8 +73,7 @@ function implicitBases(source: Node, given: ConstructionArguments): readonly Con
     constructorOf(source) !== undefined
   )
     return [];
-  const bases = baseTargets(source).flatMap((target) => constructorValues(target));
-  return bases.map((base) => ({ source: base, given }));
+  return baseTargets(source).flatMap((target) => sourceConstructors(target, given));
 }
 
 /** Captured actuals from an earlier bind precede the later bind's and the invocation's values. */

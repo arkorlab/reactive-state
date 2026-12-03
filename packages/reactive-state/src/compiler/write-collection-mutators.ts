@@ -9,6 +9,8 @@ import {
   isNewExpression,
   isPropertyAccessExpression,
   isSpreadElement,
+  type ElementAccessExpression,
+  type PropertyAccessExpression,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -17,12 +19,17 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
+import {
+  framedAppliedArguments,
+  framedArgumentPrefix,
+  framedPossibleArguments,
+} from './framed-keys.ts';
 import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arguments.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
 import { assignArguments } from './write-assign-members.ts';
+import { membersGiven } from './write-members.ts';
 import { spreadElements } from './write-spread-elements.ts';
 
 const COLLECTION_MUTATORS: ReadonlySet<string> = new Set([
@@ -49,7 +56,7 @@ const BORROWED_MUTATORS = new Set([
 ]);
 
 interface CollectionCall {
-  readonly receiver: Expression;
+  readonly receivers: readonly Expression[];
   readonly values: readonly Expression[];
   readonly returnsReceiver: boolean;
   readonly copiesMembers?: true;
@@ -59,6 +66,12 @@ interface CollectionCall {
 interface BorrowedArguments {
   readonly args: readonly Expression[] | undefined;
   readonly applied?: Expression | undefined;
+}
+
+interface ForwardedInputs {
+  /** The arguments with known positions, or the original list when it can be read directly. */
+  readonly args: readonly Expression[];
+  readonly possible?: readonly Expression[];
 }
 
 const MUTATOR_INPUTS = new WeakMap<CallExpression, CollectionCall | null>();
@@ -72,7 +85,7 @@ interface CapturedInputs {
 }
 
 interface BoundMutator extends CapturedInputs {
-  readonly receiver: Expression;
+  readonly receivers: readonly Expression[];
   readonly stored: StoredInputs;
 }
 
@@ -186,7 +199,7 @@ function collectionMethodInputs(
 function borrowedWrite(
   call: CallExpression,
   stored: StoredInputs,
-  receiver: Expression,
+  receivers: readonly Expression[],
   input: BorrowedArguments,
 ): CollectionCall {
   const map = stored === 'pair';
@@ -194,7 +207,7 @@ function borrowedWrite(
   const { args, applied } = input;
   if (args === undefined) {
     return {
-      receiver,
+      receivers,
       values: applied === undefined ? [] : spreadValues(applied),
       returnsReceiver,
     };
@@ -202,10 +215,10 @@ function borrowedWrite(
   const slots = map ? [0, 1] : [0];
   if (returnsReceiver) {
     const values = slots.flatMap((slot) => insertedAt(call, args, slot));
-    return { receiver, values, returnsReceiver };
+    return { receivers, values, returnsReceiver };
   }
   const values = stored === 'insertions' ? spliceInsertions(call, args) : insertedArguments(args);
-  return { receiver, values, returnsReceiver };
+  return { receivers, values, returnsReceiver };
 }
 
 /** Resolve native call/apply arguments, keeping an unresolved applied list whole. */
@@ -218,19 +231,15 @@ function borrowedCollectionInputs(
     const unresolved = framedUnresolvedCall(call, BORROWED_MUTATORS);
     return unresolved === undefined
       ? undefined
-      : borrowedWrite(call, prototypeInputs(target), unresolved.receiver, unresolved);
+      : borrowedWrite(call, prototypeInputs(target), [unresolved.receiver], unresolved);
   }
   const slot = globalPathOf(unwrapped(call.expression))?.join('.') === 'Reflect.apply' ? 1 : 0;
   const receiver = framedArgumentPrefix(call, call.arguments, slot + 1, false).values[slot];
   if (receiver === undefined) return undefined;
-  return borrowedWrite(call, prototypeInputs(native.target), receiver, native);
+  return borrowedWrite(call, prototypeInputs(native.target), [receiver], native);
 }
 
-/** Each bind captures its arguments then. Rebinding only appends arguments to the original receiver. */
-function boundCollectionInputs(
-  call: CallExpression,
-  expression: Expression,
-): CollectionCall | undefined {
+function mutatorBinding(expression: Expression): BoundMutator | undefined {
   const binding = constantOrigin(expression);
   if (binding === undefined || !isCallExpression(binding)) return undefined;
   let frame = BOUND_MUTATORS.get(binding);
@@ -238,13 +247,93 @@ function boundCollectionInputs(
     frame = boundMutator(binding) ?? null;
     BOUND_MUTATORS.set(binding, frame);
   }
-  if (frame === null) return undefined;
-  const { fixed, uncertain, possible, stored, receiver } = frame;
-  const args = uncertain ? fixed : [...fixed, ...call.arguments];
-  const write = borrowedWrite(call, stored, receiver, { args });
+  return frame ?? undefined;
+}
+
+/** Each bind captures its arguments then. Rebinding only appends arguments to the original receiver. */
+function boundCollectionInputs(
+  call: CallExpression,
+  frame: BoundMutator,
+  forwarded: ForwardedInputs,
+): CollectionCall {
+  const { fixed, uncertain, possible, stored, receivers } = frame;
+  const args = uncertain ? fixed : [...fixed, ...forwarded.args];
+  const write = borrowedWrite(call, stored, receivers, { args });
+  if (!uncertain && forwarded.possible === undefined) return write;
   const consumed = stored === 'pair' ? 2 : 1;
-  if (!uncertain || (write.returnsReceiver && fixed.length >= consumed)) return write;
-  return { ...write, values: [...write.values, ...possible, ...insertedArguments(call.arguments)] };
+  if (write.returnsReceiver && args.length >= consumed) return write;
+  return {
+    ...write,
+    values: [
+      ...write.values,
+      ...possible,
+      ...(uncertain ? insertedArguments(forwarded.args) : []),
+      ...(forwarded.possible ?? []),
+    ],
+  };
+}
+
+/** Forward a wrapper's arguments while leaving the bound receiver on the original bind. */
+function wrappedBoundCollectionInputs(
+  call: CallExpression,
+  callee: PropertyAccessExpression | ElementAccessExpression,
+  method: 'call' | 'apply',
+): CollectionCall | undefined {
+  if (globalPathOf(callee)?.join('.') === 'Reflect.apply') {
+    const target = framedArgumentPrefix(call, call.arguments, 1, false);
+    const [value] = target.values;
+    const frame = value === undefined || target.unknown ? undefined : mutatorBinding(value);
+    return frame === undefined
+      ? undefined
+      : boundCollectionInputs(call, frame, forwardedApply(call, 2));
+  }
+  const target = unwrapped(callee.expression);
+  const frame = mutatorBinding(target);
+  if (frame === undefined) return undefined;
+  if (
+    isIdentifier(target) &&
+    membersGiven(target).some(({ path }) => path[0] === method || path[0] === undefined) &&
+    framedQuietSource(target, true) === undefined
+  )
+    return undefined;
+  return boundCollectionInputs(
+    call,
+    frame,
+    method === 'call' ? forwardedCall(call) : forwardedApply(call, 1),
+  );
+}
+
+function forwardedCall(call: CallExpression): ForwardedInputs {
+  const [ignored, ...args] = call.arguments;
+  if (ignored === undefined || !isSpreadElement(ignored)) return { args };
+  const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
+  if (!prefix.unknown) return { args: prefix.values.slice(1) };
+  const known = prefix.knownLength ?? prefix.values.length;
+  const fixed = new Set(prefix.values.slice(0, known));
+  return {
+    args: prefix.values.slice(1, known),
+    possible: [
+      ...prefix.values.slice(known),
+      ...framedPossibleArguments(prefix),
+      ...unreadBoundSpreads(call, fixed),
+    ],
+  };
+}
+
+function forwardedApply(call: CallExpression, index: number): ForwardedInputs {
+  const prefix = framedArgumentPrefix(call, call.arguments, index + 1, false);
+  if (prefix.unknown) {
+    return {
+      args: [],
+      possible: nativeArgumentAt(call, call.arguments, index).flatMap((value) =>
+        spreadValues(value),
+      ),
+    };
+  }
+  const list = prefix.values[index];
+  if (list === undefined) return { args: [] };
+  const args = framedAppliedArguments(call, list);
+  return args === undefined ? { args: [], possible: spreadValues(list) } : { args };
 }
 
 /** Cache the original receiver and bound slots independently of the eventual call sites. */
@@ -262,8 +351,8 @@ function boundMutator(binding: CallExpression): BoundMutator | undefined {
   const ordered = [...bindings].toReversed();
   const first = ordered[0];
   if (first === undefined) return undefined;
-  const receiver = framedArgumentPrefix(first, first.arguments, 1).values[0];
-  return receiver === undefined ? undefined : { receiver, stored, ...capturedInputs(ordered) };
+  const receivers = [...new Set(nativeArgumentAt(first, first.arguments, 0))];
+  return receivers.length === 0 ? undefined : { receivers, stored, ...capturedInputs(ordered) };
 }
 
 /** Expand each bound spread at its own evaluation site. Only a known prefix fixes operand roles. */
@@ -279,12 +368,28 @@ function capturedInputs(ordered: readonly CallExpression[]): CapturedInputs {
     if (!prefix.unknown) continue;
     uncertain = true;
     possible.push(...prefix.values.slice(known), ...framedPossibleArguments(prefix));
-    for (const argument of binding.arguments) {
-      if (isSpreadElement(argument) && framedArgumentPrefix(binding, [argument], Infinity).unknown)
-        possible.push(...spreadValues(argument.expression));
-    }
+    const prefixValues = new Set(prefix.values.slice(0, known));
+    possible.push(...unreadBoundSpreads(binding, prefixValues));
   }
   return { fixed, possible, uncertain };
+}
+
+/** Recover unread carriers without repeating known positions from their containing literal. */
+function unreadBoundSpreads(
+  binding: CallExpression,
+  prefix: ReadonlySet<Expression>,
+): readonly Expression[] {
+  const found: Expression[] = [];
+  for (const argument of binding.arguments) {
+    if (!isSpreadElement(argument) || !framedArgumentPrefix(binding, [argument], Infinity).unknown)
+      continue;
+    const carrier = argument.expression;
+    if (framedWrittenArray(carrier, true) === undefined) found.push(carrier);
+    for (const value of spreadElements(carrier)) {
+      if (!prefix.has(value)) found.push(value);
+    }
+  }
+  return found;
 }
 
 /** A native copy keeps the possible contents of each source on its destination. */
@@ -297,7 +402,12 @@ function copiedCollectionInputs(
     (globalPathOf(callee)?.join('.') === 'Object.assign' ? call.arguments : []);
   const [receiver, ...sources] = given;
   if (receiver === undefined || isSpreadElement(receiver)) return undefined;
-  return { receiver, values: argumentValues(sources), returnsReceiver: true, copiesMembers: true };
+  return {
+    receivers: [receiver],
+    values: argumentValues(sources),
+    returnsReceiver: true,
+    copiesMembers: true,
+  };
 }
 
 /** The receiver and the arguments of a mutating collection call. */
@@ -322,13 +432,20 @@ function collectionCallInputs(call: CallExpression): CollectionCall | undefined 
     const copied = copiedCollectionInputs(call, callee);
     if (copied !== undefined) return copied;
   }
-  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee))
-    return boundCollectionInputs(call, callee);
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) {
+    const frame = mutatorBinding(callee);
+    return frame === undefined
+      ? undefined
+      : boundCollectionInputs(call, frame, { args: call.arguments });
+  }
   if (method === 'call' || method === 'apply')
-    return borrowedCollectionInputs(call, callee.expression);
+    return (
+      wrappedBoundCollectionInputs(call, callee, method) ??
+      borrowedCollectionInputs(call, callee.expression)
+    );
   if (method === undefined || !COLLECTION_MUTATORS.has(method)) return undefined;
   return {
-    receiver: callee.expression,
+    receivers: [callee.expression],
     values: collectionMethodInputs(call, callee.expression, method),
     directMethod: method,
     returnsReceiver: method === 'set' || method === 'add' || method === 'fill',

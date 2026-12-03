@@ -1289,3 +1289,135 @@ describe('iteration targets and evaluated pattern effects', () => {
     expect(instanceFields(node)?.flatMap(({ keys: path }) => path[0] ?? [])).toStrictEqual(keys);
   });
 });
+
+describe('constructor helper implementations selected at runtime', () => {
+  const replace = 'this.#run = () => { this.item = original; };';
+
+  it.each([
+    {
+      what: 'an immediately invoked lexical arrow installs a replacement',
+      source: `class Box { #run = () => {};
+        constructor() { (() => { ${replace} })(); this.#run(); }
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a deferred arrow does not install a replacement',
+      source: `class Box { #run = () => {};
+        constructor() { const later = () => { ${replace} }; this.#run(); }
+      }`,
+      expected: [],
+    },
+    {
+      what: 'an unreachable immediate arrow does not install a replacement',
+      source: `class Box { #run = () => {};
+        constructor() { if (false) (() => { ${replace} })(); this.#run(); }
+      }`,
+      expected: [],
+    },
+    {
+      what: 'the next loop iteration can call a later private replacement',
+      source: `class Box { #run = () => {};
+        constructor() { for (let i = 0; i < 2; i++) { this.#run(); ${replace} } }
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a singleton iteration cannot call a later replacement',
+      source: `class Box { #run = () => {};
+        constructor() { for (const ignored of [1]) { this.#run(); ${replace} } }
+      }`,
+      expected: [],
+    },
+    {
+      what: 'a later straight-line assignment cannot replace an earlier call',
+      source: `class Box { #run = () => {}; constructor() { this.#run(); ${replace} } }`,
+      expected: [],
+    },
+    {
+      what: 'a computed prototype method can override a named inherited helper',
+      source: `class Parent { make() {} } class Box extends Parent {
+        [selector]() { this.item = original; }
+        ready = this.make();
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a later named method excludes an earlier computed candidate',
+      source: `class Box {
+        [selector]() { this.item = original; }
+        make() {}
+        ready = this.make();
+      }`,
+      expected: [],
+    },
+    {
+      what: 'a later computed candidate does not restore an overwritten earlier candidate',
+      source: `class Box {
+        [earlier]() { this.item = original; }
+        make() {}
+        [later]() {}
+        ready = this.make();
+      }`,
+      expected: [],
+    },
+    {
+      what: 'an installed base field takes precedence over a computed prototype candidate',
+      source: `class Parent { make = () => {}; } class Box extends Parent {
+        [selector]() { this.item = original; }
+        ready = this.make();
+      }`,
+      expected: [],
+    },
+    {
+      what: 'a dynamic own-receiver key can select a source helper',
+      source: `class Box { make() { this.item = original; }
+        constructor(selector: 'make') { this[selector](); }
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a dynamic selector can choose a method whose declared name is also unresolved',
+      source: `class Box { [selector]() { this.item = original; }
+        constructor(choice: string) { this[choice](); }
+      }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a dynamic key cannot recover a prototype method shadowed by an installed field',
+      source: `class Parent { make() { this.item = original; } }
+        class Box extends Parent { make = () => {}; constructor(name: 'make') { super(); this[name](); } }`,
+      expected: [],
+    },
+    {
+      what: 'a dynamic inherited key preserves an already installed callable field',
+      source: `class Parent { make = () => { this.item = original; }; }
+        class Box extends Parent { constructor(selector: 'make') { super(); this[selector](); } }`,
+      expected: ['original'],
+    },
+    {
+      what: 'a public selector cannot call a lexically private helper',
+      source: `class Box { #make() { this.item = original; } quiet() {}
+        constructor(selector: 'quiet') { this[selector](); }
+      }`,
+      expected: [],
+    },
+    {
+      what: 'a constant own-receiver key selects its single written method',
+      source: `class Box { make() { this.item = original; } quiet() { this.item = spare; }
+        constructor() { this['make'](); }
+      }`,
+      expected: ['original'],
+    },
+  ])('$what', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'runtime-constructor-helpers.ts', source);
+    const declared = parsed.sourceFile.statements.at(-1);
+    assert(declared !== undefined && isClassDeclaration(declared));
+    const result = instanceFields(declared)?.flatMap(({ keys, value }) =>
+      keys[0] === 'item' ? [value.getText()] : [],
+    );
+
+    expect(result).toStrictEqual(expected);
+  });
+});

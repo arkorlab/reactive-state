@@ -4,6 +4,8 @@ import {
   type Expression,
   type GetAccessorDeclaration,
   type Identifier,
+  isCallExpression,
+  isConditionalExpression,
   isClassDeclaration,
   isClassExpression,
   isExpression,
@@ -25,11 +27,13 @@ import {
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { keyOf } from './class-member-entries.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { outermost } from './framed-written-targets.ts';
 import { basesOf } from './instance-fields.ts';
 import { answersOf } from './kept-code.ts';
 import { extendsExpressionOf } from './statement-call-scopes.ts';
 import { memberName } from './write-declarations.ts';
+import { unreadActual } from './write-deletion-calls.ts';
 import { membersGiven, staticMembersGiven } from './write-members.ts';
 import {
   addDeletion,
@@ -77,7 +81,10 @@ const OWN_ORIGINS = new WeakMap<ClassLikeDeclaration, ClassOrigins>();
 const SHALLOW_ORIGINS = new WeakMap<ClassLikeDeclaration, ReadCache>();
 const DEEP_ORIGINS = new WeakMap<ClassLikeDeclaration, ReadCache>();
 const GETTER_OWNERS = new WeakMap<Expression, ClassLikeDeclaration>();
-type RemovedKeys = ReadonlyMap<ClassLikeDeclaration, DeletionsByKey>;
+interface RemovedKeys {
+  readonly classes: Map<ClassLikeDeclaration, DeletionsByKey>;
+  readonly unread: DeletionsByKey;
+}
 const REMOVED = new WeakMap<SourceFile, RemovedKeys>();
 
 /** The source values a written static key, or an unknown key, may expose. */
@@ -224,13 +231,14 @@ function ownOrigins(owner: ClassLikeDeclaration): ClassOrigins {
   if (known !== undefined) return known;
   const bases = basesOf(owner);
   const unread = bases?.other === true ? extendsExpressionOf(owner) : undefined;
+  const removals = staticDeletions(owner.getSourceFile());
   const origin: ClassOrigins = {
     owner,
     values: new Map(),
     descendants: new Map(),
     shadows: new Map(),
-    removed: staticDeletions(owner.getSourceFile()).get(owner),
-    unreadRemovals: propertyDeletions(owner.getSourceFile()).unread,
+    removed: removals.classes.get(owner),
+    unreadRemovals: removals.unread,
     bases: bases?.classes ?? [],
     unreadBase: unread !== undefined && isExpression(unread) ? unread : undefined,
   };
@@ -262,24 +270,25 @@ function recordDeclared(
 function staticDeletions(file: SourceFile): RemovedKeys {
   const cached = REMOVED.get(file);
   if (cached !== undefined) return cached;
-  const found = new Map<ClassLikeDeclaration, DeletionsByKey>();
-  for (const use of propertyDeletions(file).written) indexDeletion(use, found);
+  const { written, unread } = propertyDeletions(file);
+  const found: RemovedKeys = { classes: new Map(), unread: new Map(unread) };
+  for (const use of written) indexDeletion(use, found);
   REMOVED.set(file, found);
   return found;
 }
 
-function indexDeletion(
-  use: PropertyDeletion,
-  found: Map<ClassLikeDeclaration, DeletionsByKey>,
-): void {
+function indexDeletion(use: PropertyDeletion, found: RemovedKeys): void {
   const target = unwrapped(use.receiver);
   const owner = target.kind === SyntaxKind.ThisKeyword ? staticOwner(target) : undefined;
+  const origin = constantOrigin(target) ?? target;
+  if ((isCallExpression(origin) || isConditionalExpression(origin)) && unreadActual(origin))
+    addDeletion(found.unread, use);
   const candidates = owner === undefined ? candidatesOf(target).values : [owner];
   for (const each of candidates) {
     if (!isClassDeclaration(each) && !isClassExpression(each)) continue;
-    const keys = found.get(each) ?? new Map<Key, DeletionOrder>();
+    const keys = found.classes.get(each) ?? new Map<Key, DeletionOrder>();
     addDeletion(keys, use);
-    found.set(each, keys);
+    found.classes.set(each, keys);
   }
 }
 

@@ -37,8 +37,15 @@ import { constructorDefinitions } from './write-constructor-definitions.ts';
 import { isStatic } from './write-handed-classes.ts';
 import { type Callees, invocationsOf } from './write-handed-formals.ts';
 import { instanceFieldDeletions } from './write-instance-field-deletions.ts';
-import { constructionReceivers, type InstanceConstruction } from './write-instance-receivers.ts';
-import { isInstanceRead, type InstanceRead, type Source } from './write-origin-values.ts';
+import { onlyInstanceGetter } from './write-instance-getter-dispatch.ts';
+import { constructionReceivers, observedInstance } from './write-instance-receivers.ts';
+import {
+  isInstanceRead,
+  isInstanceReceiver,
+  type InstanceRead,
+  type InstanceReceiver,
+  type Source,
+} from './write-origin-values.ts';
 
 type AccessorSource = GetAccessorDeclaration | PropertyDeclaration;
 
@@ -64,9 +71,20 @@ interface GetterMatches {
   readonly autoAccessors: Set<PropertyDeclaration>;
 }
 
-interface GetterRead extends GetterCandidates {
-  readonly receiver: InstanceRead;
-  readonly lexicalSuper?: true;
+interface GetterAnswer {
+  readonly getter: GetAccessorDeclaration;
+  readonly receiver: InstanceReceiver;
+}
+
+interface SiteGetters {
+  readonly answers: readonly GetterAnswer[];
+  readonly exclusive: boolean;
+}
+
+export interface GetterRead extends SiteGetters {
+  readonly unread: boolean;
+  readonly autoAccessors: readonly PropertyDeclaration[];
+  readonly superReceiver?: InstanceReceiver;
 }
 
 const DECLARED = new WeakMap<ClassLikeDeclaration, ClassGetters>();
@@ -106,21 +124,33 @@ export function instanceGetterRead(
   if (!isInstanceRead(read)) return undefined;
   const source = constantOrigin(read.expression);
   if (source === undefined) return undefined;
-  if (source.kind === SyntaxKind.SuperKeyword && isInstanceRead(actual)) {
-    const inherited = instanceSuperGetters(read, answer);
-    return inherited === undefined
-      ? undefined
-      : { ...inherited, receiver: actual, lexicalSuper: true };
+  if (isInstanceReceiver(actual)) {
+    if (source.kind === SyntaxKind.SuperKeyword) {
+      const inherited = instanceSuperGetters(read, answer);
+      if (inherited === undefined) return undefined;
+      const answers = inherited.getters.map((getter) => ({ getter, receiver: actual }));
+      return {
+        answers,
+        unread: inherited.unread,
+        autoAccessors: inherited.autoAccessors,
+        superReceiver: actual,
+        exclusive: true,
+      };
+    }
+    if (getterOwnsThis(source, answer))
+      return { ...getterAnswers(read, actual, callees), unread: false, autoAccessors: [] };
   }
-  const receiver = isInstanceRead(actual) && getterOwnsThis(source, answer) ? actual : read;
-  const holder = receiver === read ? source : constantOrigin(receiver.expression);
-  if (holder === undefined) return undefined;
-  const { sites, unread } = constructionReceivers(holder, callees);
+  const { sites, unread, other } = constructionReceivers(source, callees);
   if (sites.length === 0) return undefined;
-  const getters = sites.flatMap((site) =>
-    gettersFromConstruction(read, receiver, { site, result: holder }, callees),
+  const branches = sites.map((site) =>
+    getterAnswers(read, observedInstance(read, site, source), callees),
   );
-  return { receiver, getters, unread, autoAccessors: [] };
+  return {
+    answers: branches.flatMap((branch) => branch.answers),
+    exclusive: !other && branches.every((branch) => branch.exclusive),
+    unread,
+    autoAccessors: [],
+  };
 }
 
 /** A superclass read starts at the declaring getter's base prototype and preserves its current receiver. */
@@ -152,10 +182,21 @@ function readKey(read: InstanceRead): string | undefined {
   return isPropertyAccessExpression(read) ? keyOf(read.name) : constantKey(read.argumentExpression);
 }
 
+function getterAnswers(
+  read: InstanceRead,
+  receiver: InstanceReceiver,
+  callees: Callees,
+): SiteGetters {
+  const getters = gettersFromConstruction(read, receiver, callees);
+  return {
+    answers: getters.map((getter) => ({ getter, receiver })),
+    exclusive: onlyInstanceGetter(readKey(read), getters, receiver),
+  };
+}
+
 function gettersFromConstruction(
   read: InstanceRead,
-  observation: InstanceRead,
-  { site, result }: { readonly site: InstanceConstruction; readonly result: Expression },
+  { site, result, observation }: InstanceReceiver,
   callees: Callees,
 ): readonly GetAccessorDeclaration[] {
   const invocation = invocationsOf(site, callees)[0];

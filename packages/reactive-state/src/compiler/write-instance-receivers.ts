@@ -5,6 +5,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isConditionalExpression,
   isExpression,
   isNewExpression,
   isObjectLiteralExpression,
@@ -17,18 +18,37 @@ import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { constantOrigin, framedCondition } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
 import type { Callees } from './write-handed-formals.ts';
+import type { InstanceRead, InstanceReceiver } from './write-origin-values.ts';
 
 export type InstanceConstruction = NewExpression | CallExpression;
 
 interface ConstructionReceivers {
   readonly sites: readonly InstanceConstruction[];
   readonly unread: boolean;
+  readonly other: boolean;
 }
 
 const MAX_REFLECT_ARGUMENTS = 3;
 const FACTORY_RETURNS = new WeakMap<CallExpression, readonly Expression[] | null>();
+const OBSERVED = new WeakMap<InstanceRead, WeakMap<InstanceConstruction, InstanceReceiver>>();
+
+/** Repeated getter answers at the same observation and construction share their recursion and result caches. */
+export function observedInstance(
+  observation: InstanceRead,
+  site: InstanceConstruction,
+  result: Expression,
+): InstanceReceiver {
+  const sites = OBSERVED.get(observation) ?? new WeakMap<InstanceConstruction, InstanceReceiver>();
+  const known = sites.get(site);
+  if (known !== undefined) return known;
+  const receiver = { site, result, observation };
+  sites.set(site, receiver);
+  OBSERVED.set(observation, sites);
+  return receiver;
+}
 
 /** Native Reflect calls have an exact target and optional newTarget slot here. */
 function directConstruction(holder: Expression, callees: Callees): holder is InstanceConstruction {
@@ -41,30 +61,50 @@ function directConstruction(holder: Expression, callees: Callees): holder is Ins
   );
 }
 
-/** Reuse the bounded lexical factory resolver, preserving each returned construction site. */
+/** Preserve each construction site reached through an explicit receiver choice or a local factory. */
 export function constructionReceivers(holder: Expression, callees: Callees): ConstructionReceivers {
-  if (directConstruction(holder, callees)) return { sites: [holder], unread: false };
-  if (!isCallExpression(holder)) return { sites: [], unread: false };
+  if (directConstruction(holder, callees)) return { sites: [holder], unread: false, other: false };
+  if (!isCallExpression(holder) && !isConditionalExpression(holder))
+    return { sites: [], unread: false, other: true };
   const sites = new Set<InstanceConstruction>();
   const seen = new Set<Node>();
   const pending: Node[] = [holder];
   let unread = false;
+  let other = false;
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (seen.has(node)) continue;
     seen.add(node);
-    if (!isExpression(node)) {
-      unread ||= !isClassDeclaration(node);
-      continue;
-    }
-    const value = unwrapped(node);
-    if (directConstruction(value, callees)) sites.add(value);
-    else if (addFactoryCandidates(value, pending)) unread = true;
+    const remaining = visitReceiver(node, callees, sites, pending);
+    unread ||= remaining === 'unread';
+    other ||= remaining === 'other';
   }
-  return { sites: [...sites], unread };
+  return { sites: [...sites], unread, other: other || unread || sites.size === 0 };
 }
 
-function addFactoryCandidates(value: Expression, pending: Node[]): boolean {
-  if (!isCallExpression(value)) return !closedOtherValue(value);
+/** Collect a concrete construction or report a viable receiver from any other source. */
+function visitReceiver(
+  node: Node,
+  callees: Callees,
+  sites: Set<InstanceConstruction>,
+  pending: Node[],
+): 'unread' | 'other' | undefined {
+  if (!isExpression(node)) return isClassDeclaration(node) ? 'other' : 'unread';
+  const value = constantOrigin(node) ?? unwrapped(node);
+  if (directConstruction(value, callees)) {
+    sites.add(value);
+    return undefined;
+  }
+  if (isConditionalExpression(value)) {
+    const taken = framedCondition(value.condition);
+    if (taken !== false) pending.push(value.whenTrue);
+    if (taken !== true) pending.push(value.whenFalse);
+    return undefined;
+  }
+  if (isCallExpression(value)) return addFactoryCandidates(value, pending) ? 'unread' : undefined;
+  return closedOtherValue(value) ? 'other' : 'unread';
+}
+
+function addFactoryCandidates(value: CallExpression, pending: Node[]): boolean {
   const answers = factoryReturns(value);
   if (answers === undefined) return true;
   let unread = false;

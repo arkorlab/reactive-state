@@ -46,7 +46,7 @@ export function declaredValues(
 
 /** A fresh rest assignment supplies member origins while keeping a distinct shell. */
 export function assignedOrigins(
-  declaration: Variable,
+  declaration: Variable | FunctionDeclaration,
   name: Identifier,
   deep: boolean,
 ): readonly Given[] {
@@ -63,6 +63,13 @@ function givenApart(declaration: Variable, name: string): readonly Given[] {
 
 export type InstanceRead = PropertyAccessExpression | ElementAccessExpression;
 
+/** A getter runs on one possible construction at the point where the application read it. */
+export interface InstanceReceiver {
+  readonly site: NewExpression | CallExpression;
+  readonly result: Expression;
+  readonly observation: InstanceRead;
+}
+
 export function isInstanceRead(node: Node | undefined): node is InstanceRead {
   return (
     node !== undefined && (isPropertyAccessExpression(node) || isElementAccessExpression(node))
@@ -73,8 +80,12 @@ export function isInstanceRead(node: Node | undefined): node is InstanceRead {
 export interface Source {
   readonly node: Expression;
   readonly deep: boolean;
-  /** The class of a static read, or the original member read from a constructed instance. */
-  readonly receiver?: ClassLikeDeclaration | InstanceRead;
+  /** The class of a static read, or the observed instance on which a getter ran. */
+  readonly receiver?: ClassLikeDeclaration | InstanceReceiver;
+}
+
+export function isInstanceReceiver(receiver: Source['receiver']): receiver is InstanceReceiver {
+  return receiver !== undefined && !('kind' in receiver);
 }
 
 /** Each shallow or deep read is independent for each possible getter receiver. */

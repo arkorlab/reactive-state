@@ -521,8 +521,68 @@ describe('inputs of calls with untraced answers', () => {
     },
     {
       source:
+        'const first = []; const labels = []; const args: [string[]] = [first]; args[0] = labels; const append = Array.prototype.push.bind(...args); append(published); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const first = new Map(); const labels = new Map(entries); const args = [first]; args[0] = labels; const put = Map.prototype.set.bind(...args); show(put(key, published));',
+      expected: ['entries', 'key', 'published'],
+    },
+    {
+      source:
+        'const labels = [0]; const insert = Array.prototype.splice.bind(labels, ...[startIndex, deleteCount, ...entries]); insert(published); show(labels);',
+      expected: ['entries', 'published'],
+    },
+    {
+      source:
+        'const labels = [0]; const controls = [startIndex, deleteCount]; const insert = Array.prototype.splice.bind(labels, ...[...controls, ...entries, ...controls]); insert(published); show(labels);',
+      expected: ['deleteCount', 'entries', 'published', 'startIndex'],
+    },
+    {
+      source:
         'const labels = []; const append = Array.prototype.push.bind(labels, ...entries); append(published); show(labels);',
       expected: ['entries', 'published'],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels); append.call([], published); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels); append.call(...[[], published]); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels, key); append.apply([], [published]); show(labels);',
+      expected: ['key', 'published'],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels); append.apply([], entries); show(labels);',
+      expected: ['entries'],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels); Reflect.apply(append, [], [published]); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = [0]; const fill = Array.prototype.fill.bind(labels, published); fill.apply([], entries); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = []; const other = []; const append = Array.prototype.push.bind(labels); append.call(other, published); show(other);',
+      expected: [],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels); append.call = () => {}; append.call([], published); show(labels);',
+      expected: [],
     },
     {
       source:

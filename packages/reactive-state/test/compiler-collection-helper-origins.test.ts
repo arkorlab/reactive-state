@@ -33,6 +33,25 @@ describe('collection writes through a source helper', () => {
       calls: 'Tools.populate(items);',
     },
     {
+      what: 'a source member helper on a newly constructed instance',
+      helper: 'class Tools { populate(list: string[], payload: string) { list.push(payload); } }',
+      calls: 'new Tools().populate(items, original); new Tools().populate(sibling, separate);',
+    },
+    {
+      what: 'an inherited helper on an unchanged local instance alias',
+      helper: `class Base { populate(list: string[], payload: string) { list.push(payload); } }
+        class Tools extends Base {} const tools = new Tools();`,
+      calls: 'tools.populate(items, original);',
+    },
+    {
+      what: 'the selected own method on an instance beside a storing prototype method',
+      helper: `class Base { populate(list: string[], payload: string) { list.push(payload); } }
+        class Tools extends Base { populate = (list: string[]) => list.push('fixed'); }`,
+      calls: 'new Tools().populate(items, original);',
+      retained: ["'fixed'"],
+      absent: ['original'],
+    },
+    {
       what: 'the selected member beside an unused collection helper',
       helper: `const tools = {
          populate(list: string[]) { list.push(original); },

@@ -22,6 +22,8 @@ import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
+import { instanceMethods } from './held-class-methods.ts';
 import { definedArgument, type MetadataSource } from './input-bindings.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
@@ -81,9 +83,7 @@ function helperLinks(call: CallExpression): readonly CollectionHelper[] {
   const given = helperArguments(call).fixed.map((argument) => unwrapped(argument));
   if (given.every((argument) => !isIdentifier(argument))) return [];
   const links: CollectionHelper[] = [];
-  const mode = target.keys.length === 0 ? 'possible' : 'ordered';
-  const { functions } = functionSources(target.value, target.keys, mode);
-  for (const fn of functions) {
+  for (const fn of helperFunctions(target.value, target.keys)) {
     if (
       !isAnswering(fn) ||
       fn.body === undefined ||
@@ -104,6 +104,21 @@ function helperLinks(call: CallExpression): readonly CollectionHelper[] {
     }
   }
   return links;
+}
+
+/** A known freshly constructed holder selects the instance method and its ordinary own shadows. */
+function helperFunctions(value: Expression, keys: Keys): readonly Node[] {
+  if (keys.length === 1) {
+    const holder = framedQuietSource(value, true);
+    if (holder !== undefined && isNewExpression(holder)) {
+      const methods = instanceMethods(holder);
+      if (methods !== undefined) {
+        const [key] = keys;
+        return key === undefined ? [...methods.values()].flat() : (methods.get(key) ?? []);
+      }
+    }
+  }
+  return functionSources(value, keys, keys.length === 0 ? 'possible' : 'ordered').functions;
 }
 
 /** Each key in a local helper's holder path keeps its lexical constant selection. */

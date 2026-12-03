@@ -31,13 +31,15 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { eagerBody } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { keyOf, ownsThis } from './class-member-entries.ts';
 import { privateSelector } from './class-private-names.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { unselectedBranch } from './framed-branches.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { framedPossibleBranch } from './framed-writes.ts';
+import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
 import { outermost } from './framed-written-targets.ts';
 import { sameNode } from './write-handed-formals.ts';
 import { referencesOf } from './write-handed-references.ts';
@@ -248,9 +250,12 @@ function privateWrites(declared: ClassLikeDeclaration): PrivateWrites {
       writes.push(value.write);
       keys.set(value.key, writes);
     }
+    const excluded = unselectedBranch(node);
     node.forEachChild((child) => {
-      pending.push(child);
+      if (child !== excluded) pending.push(child);
     });
+    const invoked = eagerBody(node);
+    if (invoked !== undefined && isArrowFunction(invoked.parent)) pending.push(invoked);
   }
   for (const writes of keys.values())
     writes.sort((left, right) => left.assignment.pos - right.assignment.pos);
@@ -301,7 +306,8 @@ export function privateFieldMethods(
   const inside = body.pos <= call.pos && call.end <= body.end;
   const found = new Set(initial);
   for (const { assignment, receiver, callable, known } of writes) {
-    if (inside && assignment.end > call.pos) continue;
+    if (inside && assignment.end > call.pos && !repeatedFrameRead(assignment, call, body, body))
+      continue;
     if (!ownReceiver(receiver)) continue;
     const statement = outermost(assignment).parent;
     if (known && inside && isExpressionStatement(statement) && statement.parent === body)

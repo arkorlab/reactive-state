@@ -22,7 +22,9 @@ import {
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSourceFile,
+  isVoidExpression,
   type MethodDeclaration,
+  type NewExpression,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
@@ -30,27 +32,41 @@ import {
 import { unwrapped } from './bounded.ts';
 import { BUILT_INS } from './built-ins.ts';
 import { candidatesOf } from './class-candidates.ts';
+import { instanceHomeOf } from './class-instance-home.ts';
 import { keyOf, ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
 import { functionNodes } from './cross-functions.ts';
-import { frameDeclarationOf } from './framed-bindings.ts';
+import { framedWrittenArray } from './framed-array-factories.ts';
+import { executionOwner, invokedAtOnce } from './framed-array-mutations.ts';
+import { literalArrayElements } from './framed-array-slots.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { framedArgumentPrefix, framedMemberNames, framedPossibleArguments } from './framed-keys.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
-import { framedLocalCallable } from './framed-values.ts';
+import { constantOrigin } from './framed-sources.ts';
+import { framedCallReturns, framedLocalCallable } from './framed-values.ts';
+import { instanceMethods, memberMethods, superMethods } from './held-class-methods.ts';
+import { callbackSiteOf } from './native-proto-callbacks.ts';
 import { isStatic } from './write-handed-classes.ts';
 import type { DeletionSite, PropertyDeletion } from './write-property-deletions.ts';
 
 interface FormalDeletion {
   readonly deletion: PropertyDeletion;
   readonly position: number;
+  readonly fallback: Expression | undefined;
+}
+
+interface DeferredDeletion {
+  readonly owner: Node;
+  readonly formal: FormalDeletion;
 }
 
 interface DeletingCallables {
   readonly methodNames: Set<string>;
   readonly methods: Map<Node, PropertyDeletion[]>;
-  readonly lookedUp: WeakMap<ClassLikeDeclaration, Map<string, readonly Node[]>>;
   readonly formals: Map<Node, FormalDeletion[]>;
+  readonly deferred: Map<Node, DeferredDeletion[]>;
+  readonly returned: WeakMap<CallExpression, readonly FormalDeletion[]>;
 }
 
 interface CallDeletions {
@@ -60,6 +76,14 @@ interface CallDeletions {
 
 const UNREAD_ACTUALS = new WeakMap<Expression, boolean>();
 
+type MethodMode = 'static' | 'prototype';
+type MemberBodies = ReadonlyMap<string, readonly Node[]>;
+const CLASS_METHODS = new WeakMap<
+  ClassLikeDeclaration,
+  Record<MethodMode, Map<string, readonly Node[]>>
+>();
+const INSTANCE_METHODS = new WeakMap<ClassLikeDeclaration | NewExpression, MemberBodies>();
+
 /** Project written deletion receivers through visible source invocations. */
 export function invokedDeletions(
   written: readonly PropertyDeletion[],
@@ -68,15 +92,19 @@ export function invokedDeletions(
   const deleting: DeletingCallables = {
     methodNames: new Set(),
     methods: new Map(),
-    lookedUp: new WeakMap(),
     formals: new Map(),
+    deferred: new Map(),
+    returned: new WeakMap(),
   };
   for (const deletion of written) recordDeletingCallable(deletion, deleting);
   const found: CallDeletions = { written: [], unread: [] };
-  if (deleting.methods.size === 0 && deleting.formals.size === 0) return found;
+  if (deleting.methods.size === 0 && deleting.formals.size === 0 && deleting.deferred.size === 0)
+    return found;
+  if (deleting.deferred.size > 0) indexInvokedClosures(calls, deleting);
   for (const call of calls) {
     if (!framedPossibleBranch(call)) continue;
     retainCallDeletions(call, deleting, found);
+    if (deleting.deferred.size > 0) retainReturnedDeletions(call, deleting, found);
   }
   return found;
 }
@@ -99,11 +127,63 @@ function recordDeletingCallable(deletion: PropertyDeletion, deleting: DeletingCa
   if (!isFunctionLikeDeclaration(owner)) return;
   const position = owner.parameters.indexOf(param);
   if (position === -1 || param.dotDotDotToken !== undefined) return;
-  append(deleting.formals, owner, { deletion, position });
+  const formal = { deletion, position, fallback: param.initializer };
+  const execution = executionOwner(deletion.node);
+  if (runsIn(execution, owner)) append(deleting.formals, owner, formal);
+  else append(deleting.deferred, execution, { owner, formal });
   if (isMethodDeclaration(owner)) {
     const name = keyOf(owner.name);
     if (name !== undefined) deleting.methodNames.add(name);
   }
+}
+
+/** An immediate invocation may be folded into the surrounding execution by the source reader. */
+function runsIn(execution: Node, owner: Node): boolean {
+  return execution === owner || (invokedAtOnce(owner) && execution === executionOwner(owner));
+}
+
+/** Only a known local call runs a nested closure during the enclosing invocation. */
+function indexInvokedClosures(calls: readonly CallExpression[], deleting: DeletingCallables): void {
+  const active = new Set<DeferredDeletion>();
+  for (const call of calls) {
+    if (!framedPossibleBranch(call)) continue;
+    const fn = framedLocalCallable(call.expression, frameDeclarationOf);
+    if (fn === undefined || (!isArrowFunction(fn) && fn.asteriskToken !== undefined)) continue;
+    const effects = deleting.deferred.get(fn) ?? [];
+    for (const effect of effects)
+      if (runsIn(executionOwner(call), effect.owner)) active.add(effect);
+  }
+  for (const { owner, formal } of active) append(deleting.formals, owner, formal);
+}
+
+/** A returned closure uses the factory's arguments, at the separate call that runs its body. */
+function retainReturnedDeletions(
+  call: CallExpression,
+  deleting: DeletingCallables,
+  found: CallDeletions,
+): void {
+  const creation = constantOrigin(call.expression);
+  if (creation === undefined || !isCallExpression(creation)) return;
+  const formals = deleting.returned.get(creation) ?? returnedFormals(creation, deleting);
+  deleting.returned.set(creation, formals);
+  if (formals.length > 0) retainActualDeletions(creation, formals, found, call);
+}
+
+function returnedFormals(
+  creation: CallExpression,
+  deleting: DeletingCallables,
+): readonly FormalDeletion[] {
+  const owner = framedLocalCallable(creation.expression, frameDeclarationOf);
+  if (owner === undefined) return [];
+  const formals = new Set<FormalDeletion>();
+  const returns = framedCallReturns(creation, frameDeclarationOf) ?? [];
+  for (const returned of returns) {
+    const fn = framedLocalCallable(returned, frameDeclarationOf);
+    if (fn === undefined || (!isArrowFunction(fn) && fn.asteriskToken !== undefined)) continue;
+    const effects = deleting.deferred.get(fn) ?? [];
+    for (const effect of effects) if (effect.owner === owner) formals.add(effect.formal);
+  }
+  return [...formals];
 }
 
 /** A static method's lexical `this` is supplied by the member call, including inherited calls. */
@@ -121,6 +201,7 @@ function retainCallDeletions(
   deleting: DeletingCallables,
   found: CallDeletions,
 ): void {
+  retainCallbackDeletions(call, deleting, found);
   const target = unwrapped(call.expression);
   const callees =
     isPropertyAccessExpression(target) || isElementAccessExpression(target)
@@ -128,6 +209,44 @@ function retainCallDeletions(
       : localCallees(target, deleting);
   const formals = callees.flatMap((fn) => deleting.formals.get(fn) ?? []);
   if (formals.length > 0) retainActualDeletions(call, formals, found);
+}
+
+/** A native iterator invokes its local callback with a receiver element at the outer call site. */
+function retainCallbackDeletions(
+  call: CallExpression,
+  deleting: DeletingCallables,
+  found: CallDeletions,
+): void {
+  const callback = call.arguments[0];
+  if (callback === undefined || deleting.formals.size === 0) return;
+  const fn = framedLocalCallable(callback, frameDeclarationOf);
+  const formals = fn === undefined ? undefined : deleting.formals.get(fn);
+  if (formals === undefined) return;
+  const site = callbackSiteOf(callback);
+  if (site === undefined) return;
+  const array = framedWrittenArray(site.receiver, true);
+  const elements = array === undefined ? undefined : literalArrayElements(array);
+  for (const { position, deletion } of formals) {
+    if (position !== site.element) continue;
+    const use = { names: deletion.names, node: call };
+    retainElementDeletions(elements, use, found);
+  }
+}
+
+function retainElementDeletions(
+  elements: readonly (Expression | undefined)[] | undefined,
+  use: DeletionSite,
+  found: CallDeletions,
+): void {
+  if (elements === undefined) {
+    found.unread.push(use);
+    return;
+  }
+  for (const receiver of elements) {
+    if (receiver === undefined) continue;
+    found.written.push({ ...use, receiver });
+    if (unreadActual(receiver)) found.unread.push(use);
+  }
 }
 
 function memberDeletions(
@@ -138,7 +257,7 @@ function memberDeletions(
 ): readonly Node[] {
   const names = framedMemberNames(target)?.filter((name) => deleting.methodNames.has(name));
   if (names === undefined || names.length === 0) return [];
-  const callees = methodCallees(target.expression, names, deleting.lookedUp);
+  const callees = methodCallees(target.expression, names);
   for (const fn of callees) {
     const sites = deleting.methods.get(fn) ?? [];
     for (const site of sites) found.push({ ...site, node: call, receiver: target.expression });
@@ -146,25 +265,79 @@ function memberDeletions(
   return callees;
 }
 
-/** Reuse static dispatch for repeated calls of the same class and key. */
-function methodCallees(
-  receiver: Expression,
-  names: readonly string[],
-  cached: DeletingCallables['lookedUp'],
-): readonly Node[] {
-  const callees = new Set<Node>();
+function methodCallees(receiver: Expression, names: readonly string[]): readonly Node[] {
+  const found = new Set<Node>();
   const candidates = candidatesOf(receiver).values;
-  for (const owner of candidates) {
-    if (!isClassDeclaration(owner) && !isClassExpression(owner)) continue;
-    const methods = cached.get(owner) ?? new Map<string, readonly Node[]>();
-    for (const name of names) {
-      const sources = methods.get(name) ?? functionNodes(owner, [name]);
-      methods.set(name, sources);
-      for (const fn of sources) callees.add(fn);
-    }
-    cached.set(owner, methods);
+  for (const candidate of candidates)
+    for (const fn of receiverCallees(candidate, names)) found.add(fn);
+  return [...found];
+}
+
+function receiverCallees(value: Node, names: readonly string[]): readonly Node[] {
+  if (isClassDeclaration(value) || isClassExpression(value))
+    return staticOrPrototypeMethods(value, names, 'static');
+  if (!isExpression(value)) return [];
+  const receiver = unwrapped(value);
+  if (receiver.kind === SyntaxKind.ThisKeyword || receiver.kind === SyntaxKind.SuperKeyword)
+    return lexicalCallees(receiver, names);
+  if (isNewExpression(receiver)) return instanceCallees(receiver, names);
+  if (
+    (isPropertyAccessExpression(receiver) || isElementAccessExpression(receiver)) &&
+    frameMemberName(receiver) === 'prototype'
+  )
+    return prototypeCallees(receiver.expression, names);
+  return [];
+}
+
+function lexicalCallees(receiver: Expression, names: readonly string[]): readonly Node[] {
+  const home = instanceHomeOf(receiver);
+  if (home === undefined) return [];
+  return receiver.kind === SyntaxKind.SuperKeyword
+    ? names.flatMap((name) => superMethods(receiver, name))
+    : instanceCallees(home.owner, names);
+}
+
+/** Reuse source instance selection, including own fields and known constructor replacements. */
+function instanceCallees(
+  receiver: ClassLikeDeclaration | NewExpression,
+  names: readonly string[],
+): readonly Node[] {
+  let methods = INSTANCE_METHODS.get(receiver);
+  if (methods === undefined) {
+    methods = isNewExpression(receiver)
+      ? instanceMethods(receiver)
+      : memberMethods(receiver, false);
+    if (methods === undefined) return [];
+    INSTANCE_METHODS.set(receiver, methods);
   }
-  return [...callees];
+  return names.flatMap((name) => methods.get(name) ?? []);
+}
+
+function prototypeCallees(receiver: Expression, names: readonly string[]): readonly Node[] {
+  return candidatesOf(receiver).values.flatMap((owner) => {
+    if (!isClassDeclaration(owner) && !isClassExpression(owner)) return [];
+    return staticOrPrototypeMethods(owner, names, 'prototype');
+  });
+}
+
+/** A prototype call bypasses instance fields, while calls on the class itself select statics. */
+function staticOrPrototypeMethods(
+  owner: ClassLikeDeclaration,
+  names: readonly string[],
+  mode: MethodMode,
+): readonly Node[] {
+  const lookedUp = CLASS_METHODS.get(owner) ?? {
+    static: new Map<string, readonly Node[]>(),
+    prototype: new Map<string, readonly Node[]>(),
+  };
+  CLASS_METHODS.set(owner, lookedUp);
+  const methods = lookedUp[mode];
+  const prefix = mode === 'prototype' ? ['prototype'] : [];
+  return names.flatMap((name) => {
+    const sources = methods.get(name) ?? functionNodes(owner, [...prefix, name]);
+    methods.set(name, sources);
+    return sources;
+  });
 }
 
 function localCallees(target: Expression, deleting: DeletingCallables): readonly Node[] {
@@ -177,23 +350,40 @@ function retainActualDeletions(
   call: CallExpression,
   formals: readonly FormalDeletion[],
   found: CallDeletions,
+  observed = call,
 ): void {
   let limit = 0;
   for (const { position } of formals) limit = Math.max(limit, position + 1);
   const prefix = framedArgumentPrefix(call, call.arguments, limit);
   const possible = framedPossibleArguments(prefix);
-  for (const { deletion, position } of formals) {
+  for (const { deletion, position, fallback } of formals) {
     const fixed = prefix.values[position];
-    const site = { node: call, names: deletion.names };
-    const receivers = fixed === undefined ? possible : [fixed];
+    const site = { node: observed, names: deletion.names };
+    const receivers = actualReceivers(fixed, possible, fallback);
     for (const receiver of receivers) found.written.push({ ...site, receiver });
     if ((fixed === undefined && prefix.unknown) || receivers.some((each) => unreadActual(each)))
       found.unread.push(site);
   }
 }
 
+function actualReceivers(
+  fixed: Expression | undefined,
+  possible: readonly Expression[],
+  fallback: Expression | undefined,
+): readonly Expression[] {
+  if (fixed === undefined) return fallback === undefined ? possible : [...possible, fallback];
+  const value = unwrapped(fixed);
+  if (
+    isOmittedExpression(value) ||
+    isVoidExpression(value) ||
+    globalPathOf(value)?.join('.') === 'undefined'
+  )
+    return fallback === undefined ? [] : [fallback];
+  return [fixed];
+}
+
 /** Unread actuals can refer to any matching configurable property in the source module. */
-function unreadActual(value: Expression): boolean {
+export function unreadActual(value: Expression): boolean {
   const cached = UNREAD_ACTUALS.get(value);
   if (cached !== undefined) return cached;
   const { values, unresolved } = candidatesOf(value);

@@ -1044,6 +1044,16 @@ describe('construction through a native bind result', () => {
       setup: 'const Bound = Installer.bind(null, ...supplied); new Bound("tail");',
       seen: ['first', 'install', 'second'],
     },
+    {
+      setup:
+        'class Derived extends Installer {} const Bound = Derived.bind(null, { value: "set" }); class Leaf extends Bound {} new Leaf();',
+      seen: ['install', 'second'],
+    },
+    {
+      setup:
+        'class Derived extends Installer {} const First = Derived.bind(null); const Bound = First.bind(null, {}); class Leaf extends Bound {} new Leaf("tail");',
+      seen: ['first', 'install'],
+    },
     { setup: 'new Installer({ value: "set" }, "tail");', seen: ['install'] },
     {
       setup: 'Installer.bind = () => class {}; const Bound = Installer.bind(null); new Bound();',
@@ -1132,6 +1142,21 @@ describe('completion of switch entries and reachable finalizers', () => {
 
 describe('failure while evaluating an invocation target or template substitution', () => {
   it.each([
+    { setup: 'try { getRegistry()[install()]; } catch {} dispatch();', complete: false },
+    {
+      setup: 'const registry = {}; try { registry[install()]; } catch {} dispatch();',
+      complete: true,
+    },
+    { setup: `try { \`\${readTitle()}\${install()}\`; } catch {} dispatch();`, complete: false },
+    { setup: `try { \`\${1}\${install()}\`; } catch {} dispatch();`, complete: true },
+    {
+      setup: 'try { ({ first: readTitle(), later: install() }); } catch {} dispatch();',
+      complete: false,
+    },
+    { setup: 'try { ({ first: 1, later: install() }); } catch {} dispatch();', complete: true },
+    { setup: 'try { ({ [readTitle()]: install() }); } catch {} dispatch();', complete: false },
+    { setup: 'try { readTitle() + install(); } catch {} dispatch();', complete: false },
+    { setup: 'try { 1 + install(); } catch {} dispatch();', complete: true },
     { setup: 'try { getConsumer()(install()); } catch {} dispatch();', complete: false },
     { setup: 'try { getConsumer()(install()); dispatch(); } catch {}', complete: true },
     {
