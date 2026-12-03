@@ -13,10 +13,15 @@ import { constantInitializer } from './framed-sources.ts';
 import { branchArms } from './write-branch-arms.ts';
 
 const SPREAD_ELEMENTS = new WeakMap<Expression, readonly Expression[]>();
+const WRITTEN_ELEMENTS = new WeakMap<Expression, readonly Expression[]>();
 
 /** Written elements of an opaque spread carrier supplement the carrier itself. */
-export function spreadElements(expression: Expression): readonly Expression[] {
-  const known = SPREAD_ELEMENTS.get(expression);
+export function spreadElements(
+  expression: Expression,
+  includeUnreadCarriers = true,
+): readonly Expression[] {
+  const cache = includeUnreadCarriers ? SPREAD_ELEMENTS : WRITTEN_ELEMENTS;
+  const known = cache.get(expression);
   if (known !== undefined) return known;
   const elements: Expression[] = [];
   const seen = new Set<Expression>();
@@ -30,9 +35,10 @@ export function spreadElements(expression: Expression): readonly Expression[] {
     else if (isIdentifier(value)) {
       const initializer = constantInitializer(value);
       if (initializer !== undefined) pending.push(initializer);
-    } else if (isArrayLiteralExpression(value)) collectSpreadElements(value, elements, pending);
+    } else if (isArrayLiteralExpression(value))
+      collectSpreadElements(value, elements, pending, includeUnreadCarriers);
   }
-  SPREAD_ELEMENTS.set(expression, elements);
+  cache.set(expression, elements);
   return elements;
 }
 
@@ -41,11 +47,13 @@ function collectSpreadElements(
   array: ArrayLiteralExpression,
   elements: Expression[],
   pending: Expression[],
+  includeUnreadCarriers: boolean,
 ): void {
   for (const element of array.elements) {
     if (isSpreadElement(element)) {
       const operand = unwrapped(element.expression);
-      if (framedWrittenArray(operand, true) === undefined) elements.push(operand);
+      if (includeUnreadCarriers && framedWrittenArray(operand, true) === undefined)
+        elements.push(operand);
       pending.push(operand);
     } else if (!isOmittedExpression(element)) elements.push(element);
   }

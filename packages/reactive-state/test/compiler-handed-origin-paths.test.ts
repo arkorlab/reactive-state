@@ -90,6 +90,81 @@ describe('native collection mutations retained by direct origin reads', () => {
       expected: false,
     },
     {
+      body: 'const queue = { push() {} }; const items = []; items.push(original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; const queue = []; queue.push = () => 0; items.push(original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; if (flag) items.push = () => 0; items.push(original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; items.push = () => 0; delete items.push; items.push(original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; items.push = Array.prototype.push; items.push(original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = [{}]; let target = items; target = []; Array.prototype.push.call(target, original); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'const items = []; let target = items; if (flag) target = []; Array.prototype.push.call(target, original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'const items = []; let target = items; const saved = target; target = []; Array.prototype.push.call(saved, original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'let items = []; Array.prototype.push.call(items, original); items = []; return items[0];',
+      expected: false,
+    },
+    {
+      body: 'const [items] = [[]]; const alias = items; Array.prototype.push.call(alias, original); return alias;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const [items] = [[]]; const alias = items; Array.prototype.push.call(items, original); return alias;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const [left, right] = [[], []]; const alias = right; Array.prototype.push.call(left, original); return alias;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = []; if (flag) { items.push(original); return items; } else { return items; }',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = []; if (flag) { items.push(original); return items; } else { return items; }',
+      deep: true,
+      answerIndex: 1,
+      expected: false,
+    },
+    {
+      body: 'const items = []; if (flag) items.push(original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: `const items = [];
+        for (let index = 0; index < 2; index += 1) {
+          if (flag) items.push(original); else return items;
+        }`,
+      deep: true,
+      expected: true,
+    },
+    {
       body: 'const items = []; function deferred() { items.push(original); } return items[0];',
       expected: false,
     },
@@ -104,7 +179,7 @@ describe('native collection mutations retained by direct origin reads', () => {
         }`,
       expected: true,
     },
-  ])('traces $body', ({ body, deep = false, expected }) => {
+  ])('traces $body', ({ body, deep = false, answerIndex = 0, expected }) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
@@ -113,7 +188,7 @@ describe('native collection mutations retained by direct origin reads', () => {
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));
-    const [answer] = answersOf(fn);
+    const answer = answersOf(fn)[answerIndex];
     assert(answer !== undefined);
 
     expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
@@ -2792,6 +2867,50 @@ describe('bound methods writing to an observed instance', () => {
 
   it.each([
     {
+      what: 'an initializer invoked on a fresh result from a source factory',
+      source: `${setup} function make() { return new Box(); }
+        const box = make(); box.setItem({}, original); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a second fresh result returned from the same allocation expression',
+      source: `${setup} function make() { return new Box(); }
+        const first = make(); const second = make(); first.setItem({}, original); return second.item;`,
+      expected: false,
+    },
+    {
+      what: 'a getter reading an initialized field on a factory result',
+      source: `class Box { item = {}; get read() { return this.item; }
+          initialize() { this.item = original; } }
+        function make() { return new Box(); } const box = make(); box.initialize(); return box.read;`,
+      expected: true,
+    },
+    {
+      what: 'the same pre-existing object returned from separate factory calls',
+      source: `${holder} function make() { return box; }
+        const first = make(); const second = make(); first.setItem({}, original); return second.item;`,
+      expected: true,
+    },
+    {
+      what: 'a selected instance passed through an identity factory',
+      source: `${holder} function identity(value) { return value; }
+        const again = identity(box); again.setItem({}, original); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a different result of nested fresh factory calls',
+      source: `${setup} function make() { return new Box(); } function outerMake() { return make(); }
+        const first = outerMake(); const second = outerMake();
+        first.setItem({}, original); return second.item;`,
+      expected: false,
+    },
+    {
+      what: 'a read taken before a method runs on a factory result',
+      source: `${setup} function make() { return new Box(); }
+        const box = make(); const before = box.item; box.setItem({}, original); return before;`,
+      expected: false,
+    },
+    {
       what: 'an ordinary method writing on a mutable receiver',
       source: `${setup} let box = new Box(); box.setItem({}, original); return box.item;`,
       expected: true,
@@ -2823,6 +2942,29 @@ describe('bound methods writing to an observed instance', () => {
         const fresh = new Fresh(); let target = box; if (flag) target = fresh;
         target.setItem.call(target, {}, original); return fresh.item;`,
       expected: false,
+    },
+    {
+      what: 'a constant bracket key keeps its call wrapper on the same receiver',
+      source: `${holder} class Fresh { item = {}; setItem() { this.item = {}; } }
+        const fresh = new Fresh(); let target = box; if (flag) target = fresh;
+        const key = 'setItem'; const invoke = 'call';
+        target[key][invoke](target, {}, original); return fresh.item;`,
+      expected: false,
+    },
+    {
+      what: 'a constant bracket key keeps its reflected method on the same receiver',
+      source: `${holder} class Fresh { item = {}; setItem() { this.item = {}; } }
+        const fresh = new Fresh(); let target = box; if (flag) target = fresh;
+        const key = 'setItem';
+        Reflect.apply(target[key], target, [{}, original]); return fresh.item;`,
+      expected: false,
+    },
+    {
+      what: 'the selected bracket method still writes on its own receiver',
+      source: `${holder} class Fresh { item = {}; setItem() { this.item = {}; } }
+        const fresh = new Fresh(); let target = box; if (flag) target = fresh;
+        const key = 'setItem'; target[key].call(target, {}, original); return box.item;`,
+      expected: true,
     },
     {
       what: 'a fresh replacement read after calling the earlier receiver',
@@ -2963,6 +3105,29 @@ describe('method writes when an iterator resumes its source generator', () => {
       calls: 'function* run() { box.initialize(original); } run().next();',
       answer: 'box.item',
       expected: true,
+    },
+    {
+      calls:
+        'function* run() { box.initialize(original); yield 0; } const iterator = run(); for (const value of iterator) { break; }',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls: 'function* run() { yield 0; box.initialize(original); } for (const value of run()) {}',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls:
+        'function* run() { box.initialize(original); yield 0; } const before = box.item; for (const value of run()) {}',
+      answer: 'before',
+      expected: false,
+    },
+    {
+      calls:
+        'function* run() { box.initialize(original); yield 0; } const iterator = run(); for (const value of []) {}',
+      answer: 'box.item',
+      expected: false,
     },
     {
       calls: 'const iterator = (function* () { box.initialize(original); })();',
@@ -4275,6 +4440,65 @@ describe('field captures through a passed instance', () => {
   });
 });
 
+describe('receiver arguments from uncertain spreads', () => {
+  const before = 'function fill(receiver) { receiver.payload = original; }';
+
+  it.each([
+    {
+      what: 'an unknown member list does not become a receiver',
+      source: `${before} class Box { constructor() { this.args = flag ? [this] : []; fill(...this.args); } }
+        return new Box().args.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a nested unread spread does not become an element of a written list',
+      source: `${before} class Box { constructor() { this.args = read();
+        const list = flag ? [...this.args] : []; fill(...list); } }
+        return new Box().args.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a written receiver element of a conditional spread remains possible',
+      source: `${before} class Box { constructor() {
+        const list = flag ? [this] : []; fill(...list); } }
+        return new Box().payload;`,
+      expected: true,
+    },
+    {
+      what: 'a written receiver beyond a nested unknown spread remains possible',
+      source: `${before} class Box { constructor() {
+        const list = flag ? [...external, this] : []; fill(...list); } }
+        return new Box().payload;`,
+      expected: true,
+    },
+    {
+      what: 'a fixed direct receiver argument keeps its field write',
+      source: `${before} class Box { constructor() { fill(this); } }
+        return new Box().payload;`,
+      expected: true,
+    },
+    {
+      what: 'a fixed spread receiver argument keeps its field write',
+      source: `${before} class Box { constructor() { fill(...[this]); } }
+        return new Box().payload;`,
+      expected: true,
+    },
+  ])('$what', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'receiver-arguments-uncertain-spreads.ts',
+      `export function outer(original, flag) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('receiver arguments at repeated methods and spread helper calls', () => {
   it.each([
     {
@@ -4690,6 +4914,97 @@ describe('origins of selected helper arguments', () => {
 
   it.each([
     {
+      what: 'a nested call forwarding the second destructured rest slot',
+      box: 'class Box { item = {}; save(...[, selected]) { this.commit(selected); } commit(value = {}) { this.item = value; } }',
+      invoke: 'box.save(undefined, original);',
+      deep: false,
+      expected: true,
+    },
+    {
+      what: 'a supplied fresh rest slot skipping a nested callee default',
+      box: 'class Box { item = {}; save(...[, selected]) { this.commit(selected); } commit(value = original) { this.item = value; } }',
+      invoke: 'box.save(undefined, {});',
+      deep: false,
+      expected: false,
+    },
+    {
+      what: 'an absent rest slot selecting the nested callee default',
+      box: 'class Box { item = {}; save(...[, selected]) { this.commit(selected); } commit(value = original) { this.item = value; } }',
+      invoke: 'box.save({});',
+      deep: false,
+      expected: true,
+    },
+    {
+      what: 'an unknown spread tail that can select the nested callee default',
+      box: 'class Box { item = {}; save(...[, selected]) { this.commit(selected); } commit(value = original) { this.item = value; } }',
+      invoke: 'box.save({}, ...opaque);',
+      deep: false,
+      expected: true,
+    },
+    {
+      what: 'the length of the fresh array a pattern-bound rest formal receives',
+      box: 'class Box { item = {}; save(...{ length: selected }) { this.item = selected; } }',
+      invoke: 'box.save(original);',
+      deep: false,
+      expected: false,
+    },
+    {
+      what: 'an excluded property in a nested object rest copy',
+      box: 'class Box { item = {}; save(...[{ skip, ...selected }]) { this.item = selected; } }',
+      invoke: 'box.save({ skip: original, keep: {} });',
+      deep: true,
+      expected: false,
+    },
+    {
+      what: 'a retained property in a nested object rest copy',
+      box: 'class Box { item = {}; save(...[{ skip, ...selected }]) { this.item = selected; } }',
+      invoke: 'box.save({ skip: {}, keep: original });',
+      deep: true,
+      expected: true,
+    },
+    {
+      what: 'a nested rest copy below a selected object member',
+      box: 'class Box { item = {}; save(...[{ value: { skip, ...selected } }]) { this.item = selected; } }',
+      invoke: 'box.save({ value: { skip: original, keep: {} }, extra: original });',
+      deep: true,
+      expected: false,
+    },
+    {
+      what: 'a nested rest copy with a source-written member in its actual',
+      box: 'class Box { item = {}; save(...[{ skip, ...selected }]) { this.item = selected; } }',
+      invoke: 'const entry = { skip: {}, keep: {} }; entry.keep = original; box.save(entry);',
+      deep: true,
+      expected: true,
+    },
+    {
+      what: 'a nested rest copy with an unread spread in its actual',
+      box: 'class Box { item = {}; save(...[{ skip, ...selected }]) { this.item = selected; } }',
+      invoke: 'function copy() { return { keep: original }; } box.save({ skip: {}, ...copy() });',
+      deep: true,
+      expected: true,
+    },
+    {
+      what: 'a Reflect.apply that rejects a null list before running the method',
+      box: defaulted,
+      invoke: 'try { Reflect.apply(box.save, box, null); } catch {}',
+      deep: false,
+      expected: false,
+    },
+    {
+      what: 'a Reflect.apply that rejects an alias of undefined',
+      box: defaulted,
+      invoke: 'const list = void 0; try { Reflect.apply(box.save, box, list); } catch {}',
+      deep: false,
+      expected: false,
+    },
+    {
+      what: 'a method apply treating a null list as empty',
+      box: defaulted,
+      invoke: 'box.save.apply(box, null);',
+      deep: false,
+      expected: true,
+    },
+    {
       what: 'a shallow rest selection of a fresh argument',
       box: rest,
       invoke: 'box.save({ wrapped: original });',
@@ -4794,6 +5109,58 @@ describe('origins of selected helper arguments', () => {
   });
 });
 
+describe('setter order within an assignment pattern', () => {
+  const setup = 'class Box { payload = {}; set item(value) { this.payload = original; } }';
+
+  it.each([
+    {
+      what: 'a later array target default sees an earlier setter',
+      statement: '[box.item, snapshot = box.payload] = [{}, undefined]',
+      expected: true,
+    },
+    {
+      what: 'an earlier array target default precedes a later setter',
+      statement: '[snapshot = box.payload, box.item] = [undefined, {}]',
+      expected: false,
+    },
+    {
+      what: 'a later object target default sees an earlier setter',
+      statement: '({ first: box.item, later: snapshot = box.payload } = { first: {} })',
+      expected: true,
+    },
+    {
+      what: 'the assignment RHS is read before the first setter runs',
+      statement: '[box.item] = [(snapshot = box.payload)]',
+      expected: false,
+    },
+    {
+      what: 'a target default is evaluated before its own setter',
+      statement: '[box.item = (snapshot = box.payload)] = [undefined]',
+      expected: false,
+    },
+    {
+      what: 'a nested pattern default precedes its nested setter',
+      statement: '[[box.item] = [(snapshot = box.payload)]] = [undefined]',
+      expected: false,
+    },
+  ])('$what', ({ statement, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'observed-setter-pattern-order.ts',
+      `export function outer(original) { ${setup} const box = new Box(); let snapshot;
+        ${statement}; return snapshot;
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('setter writes after instance construction', () => {
   const setup = 'class Box { payload = {}; set item(value) { this.payload = original; } }';
   const box = 'const box = new Box();';
@@ -4855,6 +5222,27 @@ describe('setter writes after instance construction', () => {
       expected: false,
     },
     {
+      what: 'a descriptor targeting one of two separate allocations',
+      source: `${setup} ${box} const other = new Box();
+        Object.defineProperty(flag ? box : other, 'item', { value: {}, writable: true });
+        box.item = {}; return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a descriptor with an unread alternative target',
+      source: `${setup} ${box}
+        Object.defineProperty(flag ? box : outside, 'item', { value: {}, writable: true });
+        box.item = {}; return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a descriptor assured to target the allocation through either alias',
+      source: `${setup} ${box} const alias = box;
+        Object.defineProperty(flag ? box : alias, 'item', { value: {}, writable: true });
+        box.item = {}; return box.payload;`,
+      expected: false,
+    },
+    {
       what: 'deletion of an own descriptor restoring the inherited setter',
       source: `${setup} ${box}
         Object.defineProperty(box, 'item', { value: {}, writable: true, configurable: true });
@@ -4874,6 +5262,72 @@ describe('setter writes after instance construction', () => {
       source: `${setup} ${box}
         function initialize() { box.item = {}; }
         return box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a direct Reflect.set invoking an instance setter',
+      source: `${setup} ${box} Reflect.set(box, 'item', {}); return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a setter reached with an omitted normalized input',
+      source: `class Box { fill(value) { this.item = value; }
+        set item(value) { this.payload = original; } }
+        ${box} box.fill.apply(box, { length: 1 }); return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a missing input forwarded through a setter stays originless',
+      source: `class Box { fill(value) { this.item = value; }
+        set item(value) { this.payload = value; } }
+        ${box} box.fill.apply(box, { length: 1 }); return box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'the conditional reflected lookup can use its separate instance setter',
+      source: `class Writer { set item(value) { this.payload = original; } }
+        class Box { payload = {}; item = {}; } ${box} const writer = new Writer();
+        Reflect.set(flag ? box : writer, 'item', {}, box); return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'the conditional reflected lookup can use its same instance setter',
+      source: `${setup} ${box} const other = { item: {} };
+        Reflect.set(flag ? box : other, 'item', {}, box); return box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a definitely unselected reflected lookup does not invoke its setter',
+      source: `class Writer { set item(value) { this.payload = original; } }
+        class Box { payload = {}; item = {}; } ${box} const writer = new Writer();
+        Reflect.set(true ? box : writer, 'item', {}, box); return box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a reflected prototype setter running on the fourth argument',
+      source: `class Target { set item(input) { this.payload = { entry: original }; } }
+        class Box { item = {}; payload = {}; } ${box}
+        Reflect.set(Target.prototype, 'item', {}, box); return box.payload;`,
+      deep: true,
+      expected: true,
+    },
+    {
+      what: 'a reflected setter leaving its lookup object untouched',
+      source: `${setup} ${box} const other = new Box();
+        Reflect.set(box, 'item', {}, other); return box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a reflected data write not invoking the separate receiver setter',
+      source: `${setup} ${box}
+        Reflect.set({ item: {} }, 'item', {}, box); return box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a direct reflected write shadowed by an installed descriptor',
+      source: `${setup} ${box}
+        Object.defineProperty(box, 'item', { value: {}, writable: true });
+        Reflect.set(box, 'item', {}); return box.payload;`,
       expected: false,
     },
   ])('traces $what', ({ source, deep = false, expected }) => {

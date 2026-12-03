@@ -143,7 +143,7 @@ export function reflectedInstanceFieldWrites(
   return reflectedSetMembers(call).flatMap(({ target: receiver, lookup, key, value }) => {
     const path = receiverPath(receiver);
     if (path === undefined) return [];
-    const receiverLookup = receiverPath(lookup)?.length === 0;
+    const receiverLookup = Object.is(receiver, lookup);
     const target =
       path.length === 0 ? { operation: call, key, ...(!receiverLookup && { lookup }) } : undefined;
     return [{ keys: [...path, key], value, ...(target !== undefined && { target }) }];

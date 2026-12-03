@@ -2,9 +2,12 @@ import {
   type CallExpression,
   type Expression,
   isArrayLiteralExpression,
+  isArrowFunction,
   isBinaryExpression,
   isCallExpression,
   isElementAccessExpression,
+  isFunctionDeclaration,
+  isFunctionExpression,
   isIdentifier,
   isNewExpression,
   isPropertyAccessExpression,
@@ -18,12 +21,11 @@ import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
-import { frameMemberName } from './framed-bindings.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedDefiniteOwnMember } from './framed-held-members.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
-import { mutatorInvocation } from './framed-mutator-calls.ts';
 import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arguments.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
-import { methodMayBeOverridden } from './framed-overridden-methods.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
 import { assignArguments } from './write-assign-members.ts';
@@ -353,12 +355,30 @@ export function nativeMutationValues(
   if (directMethod === undefined) return indexed;
   const [receiver] = receivers;
   if (receiver !== undefined && framedWrittenArray(receiver) !== undefined) {
-    return ARRAY_MUTATORS.has(directMethod) &&
-      !methodMayBeOverridden(call.getSourceFile(), directMethod, mutatorInvocation)
+    return ARRAY_MUTATORS.has(directMethod) && !definiteReplacement(receiver, directMethod, call)
       ? nativeArrayInputs(call, directMethod)
       : [];
   }
   return boundInputsOf(unwrapped(call.expression)) === undefined ? [] : indexed;
+}
+
+/** A proven source function stored in the selected receiver's own slot replaces the native. */
+function definiteReplacement(receiver: Expression, method: string, call: CallExpression): boolean {
+  const holder = unwrapped(receiver);
+  if (!isIdentifier(holder)) return false;
+  const own = framedDefiniteOwnMember(holder, method, call.expression);
+  return (
+    own?.every((each) => {
+      const value = constantOrigin(each) ?? unwrapped(each);
+      if (isArrowFunction(value) || isFunctionExpression(value)) return true;
+      const declaration = isIdentifier(value) ? frameDeclarationOf(value) : undefined;
+      return (
+        declaration !== undefined &&
+        isFunctionDeclaration(declaration) &&
+        declaration.body !== undefined
+      );
+    }) === true
+  );
 }
 
 function collectionCallInputs(call: CallExpression): CollectionCall | undefined {

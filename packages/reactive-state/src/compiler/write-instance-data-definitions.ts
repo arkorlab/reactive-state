@@ -55,6 +55,7 @@ interface SiteOrder {
 interface OwnEffect extends SiteOrder {
   readonly key: Key;
   readonly effect: Effect;
+  readonly receiverDefinite: boolean;
 }
 
 interface InstanceDataDefinitions {
@@ -72,23 +73,26 @@ interface PropertyEffect {
 /** Record own-property changes in the order the construction walk observes them. */
 export function instanceDataDefinitions(
   ownReceiver: OwnReceiver,
-  initialDataKeys?: ReadonlySet<Key>,
+  options?: { readonly dataKeys?: ReadonlySet<Key>; readonly definiteReceiver?: OwnReceiver },
 ): InstanceDataDefinitions {
   const effects = new Map<Key, OwnEffect[]>();
   const assignments = new Map<Key, SiteOrder[]>();
   const registered = new Map<Frame, Set<Expression>>();
   let order = 0;
-  function record(key: Key, site: Node, frame: Frame, effect: Effect): void {
-    const values = effects.get(key) ?? [];
-    values.push({ key, site, frame, effect, order });
-    effects.set(key, values);
+  function record(change: Omit<OwnEffect, 'order'>): void {
+    const values = effects.get(change.key) ?? [];
+    values.push({ ...change, order });
+    effects.set(change.key, values);
     order += 1;
   }
   return {
     observe(node, frame) {
       const observed = propertyEffects(node);
-      for (const { receiver, key, effect } of observed)
-        if (ownReceiver(receiver, frame)) record(key, node, frame, effect);
+      for (const { receiver, key, effect } of observed) {
+        if (!ownReceiver(receiver, frame)) continue;
+        const receiverDefinite = options?.definiteReceiver?.(receiver, frame) ?? true;
+        record({ key, site: node, frame, effect, receiverDefinite });
+      }
     },
     write(target, frame) {
       const keys = writableKeys(target, ownReceiver, frame);
@@ -108,6 +112,7 @@ export function instanceDataDefinitions(
     before(site, frame, key, declaredData) {
       const named = effects.get(key);
       const unknown = effects.get(undefined);
+      const initialDataKeys = options?.dataKeys;
       const initial: OwnData =
         initialDataKeys?.has(key) === true || initialDataKeys?.has(undefined) === true
           ? OWN_DATA.possible
@@ -165,7 +170,10 @@ function ownState(
     }
     const { effect } = change;
     const definite =
-      change.key === key && written === change.site && inEarlierStatement(written, read);
+      change.receiverDefinite &&
+      change.key === key &&
+      written === change.site &&
+      inEarlierStatement(written, read);
     withAssignments = afterEffect(withAssignments, effect, definite);
     state = effect === 'preserve' ? withAssignments : afterEffect(state, effect, definite);
   }

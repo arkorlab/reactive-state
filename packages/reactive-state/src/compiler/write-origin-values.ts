@@ -1,4 +1,5 @@
 import {
+  type BindingElement,
   type BinaryExpression,
   type CallExpression,
   type ClassLikeDeclaration,
@@ -9,6 +10,7 @@ import {
   isElementAccessExpression,
   isFunctionDeclaration,
   isIdentifier,
+  isObjectBindingPattern,
   isPropertyAccessExpression,
   isSpreadElement,
   isTaggedTemplateExpression,
@@ -27,11 +29,13 @@ import { selectedValues } from './framed-selected-sources.ts';
 import { metadataParameters } from './input-bindings.ts';
 import { bindingProjection } from './input-selections.ts';
 import type { Constructible, InstanceField } from './instance-fields.ts';
+import { quietRestPattern, restElementOf } from './middleware-rest-copies.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { takenApart } from './write-binding-paths.ts';
 import {
   bindingDefaultOrigins,
   type ConstructorInputs,
+  restCopyValues,
   type UnresolvedArguments,
 } from './write-constructor-inputs.ts';
 import { assignedTo, type Given, type Variable } from './write-declarations.ts';
@@ -201,11 +205,20 @@ function destructuredRestSources(
   if (projection === undefined) return actualSources(argumentValues(inputs, start, true), true);
   if (!deep && projection.fresh) return [];
   const [position, ...path] = projection.steps;
+  if (position?.key === 'length') return [];
   const offset = Number(position?.key);
   if (!Number.isSafeInteger(offset) || offset < 0 || String(offset) !== position?.key)
     return actualSources(argumentValues(inputs, start, true), true);
   const values = argumentValues(inputs, start + offset, projection.fresh && path.length === 0);
-  if (path.length === 0 || projection.fresh) return actualSources(values, deep);
+  if (path.length === 0) return actualSources(values, deep);
+  if (projection.fresh) {
+    const bound = bindingIdentifiers(binding).find((each) => each.text === name);
+    const rest = bound === undefined ? undefined : restElementOf(bound);
+    if (rest === undefined || !isObjectBindingPattern(rest.parent) || !quietRestPattern(rest))
+      return actualSources(values, deep);
+    const prefix = path.slice(0, -1).map(({ key }) => key ?? ANY_FIELD);
+    return nestedRestSources(values, rest, prefix, inputs.site);
+  }
   const keys = path.map(({ key }) => key ?? ANY_FIELD);
   const selected = values.values.flatMap((value) => {
     if (isSpreadElement(value)) return [elementSource(value, true)];
@@ -214,6 +227,23 @@ function destructuredRestSources(
     );
   });
   return [...selected, ...values.carriers.map((value) => elementSource(value, true))];
+}
+
+/** A nested rest source is selected before its own copied fields can be traced. */
+function nestedRestSources(
+  { values, carriers }: UnresolvedArguments,
+  rest: BindingElement,
+  prefix: readonly string[],
+  at: Node,
+): readonly Source[] {
+  const sources = values.flatMap((value) => {
+    if (isSpreadElement(value)) return [elementSource(value)];
+    return selectedValues(value, prefix, at).flatMap((entry) => {
+      const copied = entry.keys.length === 0 ? restCopyValues(entry.value, rest) : [entry.value];
+      return copied.map((member) => elementSource(member));
+    });
+  });
+  return [...sources, ...carriers.map((value) => elementSource(value))];
 }
 
 /** Read proved positions, leaving arguments after an unknown spread possible. */

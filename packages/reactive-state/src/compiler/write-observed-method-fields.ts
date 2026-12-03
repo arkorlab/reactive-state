@@ -28,6 +28,7 @@ import { presentArrayLikeEntries, writtenArrayLike } from './environment-arrayli
 import { frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { framedWrittenTargets } from './framed-written-targets.ts';
 import { instanceMethods } from './held-class-methods.ts';
@@ -48,16 +49,27 @@ import { type CapturedInputs, capturedInputs, forwardedCall } from './write-forw
 import { propertyEffectReceivers } from './write-instance-data-definitions.ts';
 import { instanceHelperSites } from './write-instance-helpers.ts';
 import { receiverPath } from './write-instance-receiver-paths.ts';
-import { observedAllocations, sameWrappedReceiver } from './write-instance-receivers.ts';
+import {
+  definitelyObservedAllocation,
+  type ObservedAllocation,
+  observedAllocations,
+  sameWrappedReceiver,
+} from './write-instance-receivers.ts';
 import { ownHelperRoots } from './write-instance-walk.ts';
 import { observationPrecedesWrite } from './write-observation-order.ts';
 import { observedCallSites } from './write-observed-call-sites.ts';
-import { elementSource, isInstanceRead, type Source } from './write-origin-values.ts';
+import {
+  elementSource,
+  isInstanceRead,
+  type InstanceReceiver,
+  type Source,
+} from './write-origin-values.ts';
 import {
   deletionMayPrecede,
   type DeletionOrder,
   statementSequencePoint,
 } from './write-property-deletions.ts';
+import { reflectedSetReceiver } from './write-reflect-members.ts';
 import { spreadElements } from './write-spread-elements.ts';
 
 interface ReceiverCall {
@@ -67,7 +79,7 @@ interface ReceiverCall {
 }
 
 interface SelectedMethod {
-  readonly allocation: NewExpression;
+  readonly allocation: ObservedAllocation;
   readonly member: Expression;
   readonly methods: readonly Node[];
 }
@@ -80,15 +92,16 @@ interface ObservedField {
 interface ObservedSite {
   readonly site: Node;
   readonly order: DeletionOrder;
+  readonly target?: Node;
 }
 
 interface ReceiverOperations {
-  readonly calls: ReadonlyMap<NewExpression, readonly ReceiverCall[]>;
-  readonly properties: ReadonlyMap<NewExpression, ReadonlySet<Node>>;
+  readonly calls: ReadonlyMap<ObservedAllocation, readonly ReceiverCall[]>;
+  readonly properties: ReadonlyMap<ObservedAllocation, ReadonlySet<Node>>;
 }
 
 const OPERATIONS = new WeakMap<SourceFile, ReceiverOperations>();
-const EFFECTS = new WeakMap<NewExpression, readonly ObservedField[]>();
+const EFFECTS = new WeakMap<ObservedAllocation, readonly ObservedField[]>();
 const METHODS = new WeakMap<NewExpression, ReadonlyMap<string, readonly Node[]>>();
 const BOUND_METHODS = new WeakMap<CallExpression, BoundMethod | null>();
 const NO_METHODS: ReadonlyMap<string, readonly Node[]> = new Map();
@@ -98,12 +111,15 @@ const ARRAY_LIKE_LIMIT = 64;
 
 /** Source-method writes on this allocation which may precede the selected observation. */
 export function observedMethodFields(
-  holder: Expression,
+  holder: Expression | InstanceReceiver,
   read: Expression,
   deep: boolean,
   key?: string,
 ): readonly Source[] {
-  const allocations = observedAllocations(holder);
+  const allocations =
+    'kind' in holder
+      ? observedAllocations(holder)
+      : observedAllocations(holder.holder).filter((allocation) => allocation.site === holder.site);
   if (allocations.length === 0) return [];
   const at = statementSequencePoint(read);
   return allocations.flatMap((allocation) => {
@@ -113,9 +129,9 @@ export function observedMethodFields(
       if (key !== undefined && first !== undefined && first !== key) continue;
       if (!deep && field.keys.length > 1) continue;
       if (
-        sites.every(({ site, order }) => {
-          const canPrecede = deletionMayPrecede(order, at, allocation);
-          return !canPrecede || observationPrecedesWrite(read, site, allocation);
+        sites.every(({ site, order, target }) => {
+          const canPrecede = deletionMayPrecede(order, at, allocation.result);
+          return !canPrecede || observationPrecedesWrite(read, site, allocation.result, target);
         })
       )
         continue;
@@ -140,8 +156,8 @@ export function observedWholeMethodFields(name: Identifier): readonly Source[] {
 function operationsByReceiver(source: SourceFile): ReceiverOperations {
   const known = OPERATIONS.get(source);
   if (known !== undefined) return known;
-  const calls = new Map<NewExpression, ReceiverCall[]>();
-  const properties = new Map<NewExpression, Set<Node>>();
+  const calls = new Map<ObservedAllocation, ReceiverCall[]>();
+  const properties = new Map<ObservedAllocation, Set<Node>>();
   const browserOnly = browserOnlyIn(source);
   const pending: Node[] = [source];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
@@ -157,14 +173,15 @@ function operationsByReceiver(source: SourceFile): ReceiverOperations {
   return operations;
 }
 
-function recordPropertyOperation(node: Node, properties: Map<NewExpression, Set<Node>>): void {
+function recordPropertyOperation(node: Node, properties: Map<ObservedAllocation, Set<Node>>): void {
   let receivers: readonly Expression[];
   if (isBinaryExpression(node) || isForOfStatement(node)) {
     receivers = framedWrittenTargets(node)
       .filter(isInstanceRead)
       .map((target) => target.expression);
   } else if (isCallExpression(node) || isDeleteExpression(node)) {
-    receivers = propertyEffectReceivers(node);
+    const reflected = isCallExpression(node) ? reflectedSetReceiver(node) : undefined;
+    receivers = reflected === undefined ? propertyEffectReceivers(node) : [reflected];
   } else {
     return;
   }
@@ -177,7 +194,7 @@ function recordPropertyOperation(node: Node, properties: Map<NewExpression, Set<
   }
 }
 
-function recordCall(call: CallExpression, calls: Map<NewExpression, ReceiverCall[]>): void {
+function recordCall(call: CallExpression, calls: Map<ObservedAllocation, ReceiverCall[]>): void {
   if (!framedPossibleBranch(call)) return;
   const target = unwrapped(call.expression);
   const direct = sourceMethods(target);
@@ -198,8 +215,8 @@ function sourceMethods(target: Expression | undefined): readonly SelectedMethod[
   if (key === undefined) return [];
   const selected: SelectedMethod[] = [];
   for (const allocation of observedAllocations(target.expression)) {
-    const table = METHODS.get(allocation) ?? instanceMethods(allocation) ?? NO_METHODS;
-    METHODS.set(allocation, table);
+    const table = METHODS.get(allocation.site) ?? instanceMethods(allocation.site) ?? NO_METHODS;
+    METHODS.set(allocation.site, table);
     const methods = table.get(key);
     if (methods !== undefined && methods.length > 0)
       selected.push({ allocation, member: target, methods });
@@ -208,8 +225,8 @@ function sourceMethods(target: Expression | undefined): readonly SelectedMethod[
 }
 
 function recordReceiverCall(
-  calls: Map<NewExpression, ReceiverCall[]>,
-  allocation: NewExpression,
+  calls: Map<ObservedAllocation, ReceiverCall[]>,
+  allocation: ObservedAllocation,
   entry: ReceiverCall,
 ): void {
   if (entry.methods.length === 0) return;
@@ -234,7 +251,7 @@ interface BoundMethod {
 function recordBorrowedCall(
   call: CallExpression,
   { selected, receiver, inputs }: BorrowedMethod,
-  calls: Map<NewExpression, ReceiverCall[]>,
+  calls: Map<ObservedAllocation, ReceiverCall[]>,
 ): void {
   const dynamic = new Set<Node>();
   for (const { allocation, member, methods } of selected) {
@@ -258,6 +275,13 @@ function borrowedMethod(call: CallExpression, target: Expression): BorrowedMetho
   if (globalPathOf(target)?.join('.') === 'Reflect.apply') {
     const [source, receiver, list] = wrapperArguments(call, WRAPPER.reflect) ?? [];
     if (source === undefined || list === undefined) return undefined;
+    const value = constantOrigin(list) ?? unwrapped(list);
+    if (
+      isVoidExpression(value) ||
+      value.kind === SyntaxKind.BigIntLiteral ||
+      framedQuietPrimitive(value)
+    )
+      return undefined;
     return borrowedFrom(source, receiver, () => appliedInputs(call, list));
   }
   if (!isInstanceRead(target)) return undefined;
@@ -392,14 +416,14 @@ function appliedInputs(call: CallExpression, list: Expression | undefined): Cons
   };
 }
 
-function methodFields(allocation: NewExpression): readonly ObservedField[] {
+function methodFields(allocation: ObservedAllocation): readonly ObservedField[] {
   const known = EFFECTS.get(allocation);
   if (known !== undefined) return known;
-  const { calls, properties } = operationsByReceiver(allocation.getSourceFile());
+  const { calls, properties } = operationsByReceiver(allocation.site.getSourceFile());
   const invoked = calls.get(allocation) ?? [];
   const writes = properties.get(allocation);
   const receiver =
-    writes === undefined && invoked.length === 0 ? undefined : methodReceiver(allocation);
+    writes === undefined && invoked.length === 0 ? undefined : methodReceiver(allocation.site);
   const dataKeys = receiver === undefined ? undefined : observedOwnData(receiver);
   const found: ObservedField[] = [];
   for (const { call, methods, inputs } of invoked) {
@@ -414,8 +438,11 @@ function methodFields(allocation: NewExpression): readonly ObservedField[] {
   return found;
 }
 
-function observationSites(operation: Node, allocation: NewExpression): readonly ObservedSite[] {
-  return observedCallSites(operation, allocation).map((site) => {
+function observationSites(
+  operation: Node,
+  allocation: ObservedAllocation,
+): readonly ObservedSite[] {
+  return observedCallSites(operation, allocation.result).map((site) => {
     const order = statementSequencePoint(site) ?? null;
     return { site, order };
   });
@@ -423,7 +450,7 @@ function observationSites(operation: Node, allocation: NewExpression): readonly 
 
 /** Own descriptor effects establish which setter can run on each observed assignment. */
 function observedSetterFields(
-  allocation: NewExpression,
+  allocation: ObservedAllocation,
   operations: ReadonlySet<Node>,
   {
     receiver,
@@ -435,27 +462,38 @@ function observedSetterFields(
   found: ObservedField[],
 ): void {
   const observed = (value: Expression): boolean => observedAllocations(value).includes(allocation);
+  const definite = (value: Expression): boolean => definitelyObservedAllocation(value, allocation);
   const following = instanceHelperSites(
     receiver,
     (value, frame) =>
       frame === undefined ? observed(value) : receiverPath(value, frame, observed)?.length === 0,
     undefined,
-    { receiver, ...(dataKeys !== undefined && { dataKeys }) },
+    {
+      receiver,
+      ...(dataKeys !== undefined && { dataKeys }),
+      definiteReceiver: (value, frame) =>
+        frame === undefined ? definite(value) : receiverPath(value, frame, definite)?.length === 0,
+    },
   );
   const ordered = [...operations].toSorted((left, right) => left.end - right.end);
   for (const operation of ordered) {
     const sites = observationSites(operation, allocation);
-    if (sites.length === 0) continue;
+    const [first] = sites;
+    if (first === undefined) continue;
+    const direct = sites.length === 1 && first.site === operation ? first : undefined;
     const context: FieldContext = { fields: [], owner: undefined, following, observed };
     const helpers = visitFieldOperation(operation, undefined, context);
-    context.fields.length = 0;
-    ownHelperRoots(
-      helpers,
-      (node, frame) =>
-        framedPossibleBranch(node) ? visitFieldOperation(node, frame, context) : undefined,
-      true,
-    );
-    for (const field of context.fields) found.push({ sites, field });
+    for (const helper of helpers) {
+      context.fields.length = 0;
+      ownHelperRoots(
+        [helper],
+        (node, frame) =>
+          framedPossibleBranch(node) ? visitFieldOperation(node, frame, context) : undefined,
+        true,
+      );
+      const reached = direct === undefined ? sites : [{ ...direct, target: helper.site }];
+      for (const field of context.fields) found.push({ sites: reached, field });
+    }
   }
 }
 

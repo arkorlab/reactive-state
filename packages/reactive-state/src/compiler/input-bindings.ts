@@ -64,6 +64,7 @@ const PRESENT_ARRAYS = new WeakMap<
 const DEFINED_PROOFS = new WeakMap<MetadataSource['bindings'], Map<Expression, boolean>>();
 
 const DEFINING = new Set<Identifier>();
+const SELECTING_REST = new Set<Identifier>();
 
 const DEFINED_KINDS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.ArrayLiteralExpression,
@@ -259,14 +260,18 @@ function parameterArgument(
   parameter: ParameterDeclaration,
   bindings: MetadataSource['bindings'],
 ): LiteralSelection {
-  if (parameter.dotDotDotToken === undefined || !isIdentifier(parameter.name)) {
+  if (parameter.dotDotDotToken === undefined) {
     return { unknown: false, value: bindings.get(parameter) };
   }
-  const rebound = reassigned(name, parameter);
-  if (rebound.fresh === true) {
-    return UNKNOWN_SELECTION;
+  if (SELECTING_REST.has(name)) return UNKNOWN_SELECTION;
+  SELECTING_REST.add(name);
+  try {
+    const result = parameterSources(name, { value: name, bindings });
+    if (result?.sources === undefined || result.present === true) return UNKNOWN_SELECTION;
+    return { unknown: false, value: result.sources[0]?.value };
+  } finally {
+    SELECTING_REST.delete(name);
   }
-  return rebound.value === undefined && rebound.assigned !== true ? UNKNOWN_SELECTION : rebound;
 }
 
 /** A lexical parameter, including one whose binding is a pattern rather than a name. */
@@ -321,20 +326,22 @@ function boundParameterSources(
   parameter: ParameterDeclaration,
   source: MetadataSource,
 ): { readonly present?: boolean; readonly sources: readonly MetadataSource[] | undefined } {
+  const array = presentParameterArray(source.bindings, parameter);
   if (
-    parameter.dotDotDotToken !== undefined ||
-    presentParameterArray(source.bindings, parameter) !== undefined
-  ) {
-    return isIdentifier(parameter.name) ? { present: true, sources: [] } : { sources: undefined };
-  }
+    (array !== undefined || parameter.dotDotDotToken !== undefined) &&
+    isIdentifier(parameter.name)
+  )
+    return { present: true, sources: [] };
   const projection = bindingProjection(parameter.name, name.text, []);
   if (projection?.fresh === true) {
     return { present: true, sources: [] };
   }
-  if (projection === undefined) {
+  if (projection === undefined || (array === undefined && parameter.dotDotDotToken !== undefined)) {
     return { sources: undefined };
   }
-  return { sources: projectedSources(projection, source, parameter) };
+  if (array !== undefined && projection.steps.length === 1 && projection.steps[0]?.key === 'length')
+    return { present: true, sources: [] };
+  return { sources: projectedSources(projection, source, parameter, array) };
 }
 
 /** A binding's literal projections and defaults after its actual argument has been selected. */
@@ -342,6 +349,7 @@ function projectedSources(
   projection: BindingProjection,
   source: MetadataSource,
   parameter: ParameterDeclaration,
+  array?: PresentParameterArray,
 ): readonly MetadataSource[] | undefined {
   const argument = source.bindings.get(parameter);
   if (
@@ -352,15 +360,16 @@ function projectedSources(
     return undefined;
   }
   let value: LiteralSelection = { unknown: false, value: argument };
-  for (const step of projection.steps) {
-    value = value.unknown ? UNKNOWN_SELECTION : selected(value.value, step.key);
-    if (!value.unknown && omittedArgument(value.value, source.bindings)) {
+  for (const [index, step] of projection.steps.entries()) {
+    if (value.unknown) return undefined;
+    value =
+      index === 0 && array !== undefined
+        ? selectedArrayEntry(array, step.key)
+        : selected(value.value, step.key);
+    if (value.unknown || step.fallback === undefined) continue;
+    if (omittedArgument(value.value, source.bindings)) {
       value = { unknown: false, value: step.fallback };
-    } else if (
-      !value.unknown &&
-      step.fallback !== undefined &&
-      !definedArgument(value.value, source.bindings)
-    ) {
+    } else if (!definedArgument(value.value, source.bindings)) {
       return undefined;
     }
   }
@@ -368,6 +377,17 @@ function projectedSources(
     return undefined;
   }
   return value.value === undefined ? [] : [{ ...source, value: value.value }];
+}
+
+/** Select a positional argument from the array supplied to a destructured rest parameter. */
+function selectedArrayEntry(
+  { entries: items }: PresentParameterArray,
+  key: string | undefined,
+): LiteralSelection {
+  const offset = Number(key);
+  if (!Number.isSafeInteger(offset) || offset < 0 || String(offset) !== key)
+    return UNKNOWN_SELECTION;
+  return { unknown: false, value: items[offset] };
 }
 
 /** An unconditional preceding assignment, unless later branches or calls can change the binding. */

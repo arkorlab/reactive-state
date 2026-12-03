@@ -187,7 +187,7 @@ function inlineLiteralAt(value: Expression, root: Expression): boolean {
 }
 
 /** Computed keys and defaults may run after evaluating the source but before making the copy. */
-function quietRestPattern(rest: BindingElement): boolean {
+export function quietRestPattern(rest: BindingElement): boolean {
   for (let at: Node = rest; isBindingElement(at); at = at.parent.parent) {
     const pattern = at.parent;
     if (!isArrayBindingPattern(pattern) && !isObjectBindingPattern(pattern)) return false;

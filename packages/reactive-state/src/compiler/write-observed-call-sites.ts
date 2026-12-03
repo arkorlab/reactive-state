@@ -1,12 +1,14 @@
 import {
   type CallExpression,
   type Expression,
+  type ForOfStatement,
   type Identifier,
   isArrowFunction,
   isBlock,
   isCallExpression,
   isElementAccessExpression,
   isExpressionStatement,
+  isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
@@ -23,7 +25,7 @@ import {
   type VariableStatement,
 } from 'typescript/ast';
 
-import { isAnswering } from './answers.ts';
+import { type Answering, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { executionOwner } from './framed-array-mutations.ts';
@@ -156,6 +158,7 @@ function sourceInvocations(source: SourceFile): ReadonlyMap<Node, readonly Node[
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (browserOnly(node) || isTypeOnly(node)) continue;
     if (isCallExpression(node)) recordInvoked(node, found);
+    if (isForOfStatement(node)) recordIteration(node, found);
     if (isIdentifier(node) && readsBinding(node)) recordEscape(node, found);
     node.forEachChild((child) => {
       pending.push(child);
@@ -174,19 +177,38 @@ function recordInvoked(call: CallExpression, found: Map<Node, Node[]>): void {
   for (const callback of possibleCallbacks(call)) record(found, callback, call);
 }
 
-/** Only `.next()` on a known generator iterator records a possible body execution. */
+/** An explicit `.next()` can prove that only a generator's first segment runs. */
 function resumedGenerator(call: CallExpression): Node | undefined {
   const target = unwrapped(call.expression);
   const receiver = nextReceiver(target);
   if (receiver === undefined) return undefined;
-  const acquired = constantOrigin(receiver);
-  if (acquired === undefined || !isCallExpression(acquired)) return undefined;
-  const fn = framedLocalCallable(acquired.expression, frameDeclarationOf);
-  if (fn === undefined || runsOnCall(fn)) return undefined;
+  const generator = knownGenerator(receiver);
+  if (generator === undefined) return undefined;
+  const { acquired, fn } = generator;
   if (firstYield(fn) === Infinity) return fn;
   if (unwrapped(receiver) === acquired || firstResume(acquired) === call)
     FIRST_RESUMES.set(call, fn);
   return fn;
+}
+
+/** Iteration resumes a known generator at the loop that advances it. */
+function recordIteration(loop: ForOfStatement, found: Map<Node, Node[]>): void {
+  if (!framedPossibleBranch(loop)) return;
+  const generator = knownGenerator(loop.expression);
+  if (generator === undefined) return;
+  const { fn } = generator;
+  const asynchronous = fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true;
+  if (!asynchronous || loop.awaitModifier !== undefined) record(found, fn, loop);
+}
+
+function knownGenerator(
+  receiver: Expression,
+): { readonly acquired: CallExpression; readonly fn: Answering } | undefined {
+  const acquired = constantOrigin(receiver);
+  if (acquired === undefined || !isCallExpression(acquired)) return undefined;
+  const fn = framedLocalCallable(acquired.expression, frameDeclarationOf);
+  if (fn === undefined || runsOnCall(fn)) return undefined;
+  return { acquired, fn };
 }
 
 function nextReceiver(target: Node): Expression | undefined {

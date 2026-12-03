@@ -369,7 +369,7 @@ function followField(
   for (const source of sources) {
     const setters = target === undefined ? undefined : following?.setters(target, source, helper);
     if (setters !== undefined) pending.push(...setters.helpers);
-    if (setters?.handled === true) continue;
+    if (setters?.handled === true || source.omitted === true) continue;
     fields.push({
       ...field,
       ...(owner !== undefined && { owner }),

@@ -22,7 +22,6 @@ import {
 import { candidatesOf } from './class-candidates.ts';
 import { keyOf, memberEntries } from './class-member-entries.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { constantOrigin } from './framed-sources.ts';
 import { methodUncertaintyOf } from './method-uncertainty.ts';
 
 interface HelperBases {
@@ -257,18 +256,15 @@ const NO_SETTERS: SetterLookup = { bodies: [], handled: false };
 
 /** An explicit source class prototype is the lookup object, independent of the receiver's fields. */
 export function reflectedPrototypeSetters(
-  lookup: Expression | undefined,
+  target: Expression,
   key: Selector,
 ): SetterLookup | undefined {
-  if (lookup === undefined) return undefined;
-  if (key === undefined) return NO_SETTERS;
-  const target = constantOrigin(lookup);
   if (
-    target === undefined ||
     (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) ||
     frameMemberName(target) !== 'prototype'
   )
-    return NO_SETTERS;
+    return undefined;
+  if (key === undefined) return NO_SETTERS;
   const { values, unresolved } = candidatesOf(target.expression);
   const classes = values.filter((value) => isClassDeclaration(value) || isClassExpression(value));
   return inheritedSetters({ classes, other: unresolved || classes.length !== values.length }, key);

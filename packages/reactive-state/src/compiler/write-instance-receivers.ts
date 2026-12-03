@@ -14,11 +14,9 @@ import {
   isExpression,
   isIdentifier,
   isNewExpression,
-  isNumericLiteral,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
   isSpreadElement,
-  isStringLiteral,
   type NewExpression,
   type Node,
   SyntaxKind,
@@ -30,7 +28,7 @@ import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin, framedCondition, framedSourceValues } from './framed-sources.ts';
-import { framedCallReturns } from './framed-values.ts';
+import { framedCallSource, framedReturnArguments } from './framed-values.ts';
 import { selectedValue } from './middleware-selections.ts';
 import { useOf } from './uses.ts';
 import type { Callees } from './write-handed-formals.ts';
@@ -50,9 +48,38 @@ const LOGICAL_RECEIVERS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.BarBarToken,
   SyntaxKind.QuestionQuestionToken,
 ]);
-const FACTORY_RETURNS = new WeakMap<CallExpression, readonly Expression[] | null>();
+interface ReceiverFactory {
+  readonly fn: Node;
+  readonly returns: readonly Expression[];
+}
+
+const FACTORIES = new WeakMap<CallExpression, ReceiverFactory | null>();
 const OBSERVED = new WeakMap<Expression, WeakMap<InstanceConstruction, InstanceReceiver>>();
-const ALLOCATIONS = new WeakMap<Expression, readonly NewExpression[]>();
+/** The allocation expression and the invocation at which this particular result was produced. */
+export interface ObservedAllocation {
+  readonly site: NewExpression;
+  readonly result: Expression;
+}
+
+interface AllocationChoices {
+  readonly allocations: readonly ObservedAllocation[];
+  readonly other: boolean;
+}
+
+interface FactoryFrame {
+  readonly call: CallExpression;
+  readonly fn: Node;
+  readonly outer: FactoryFrame | undefined;
+}
+
+interface FactoryWork {
+  readonly source: Expression;
+  readonly frame: FactoryFrame | undefined;
+}
+
+const ALLOCATIONS = new WeakMap<Expression, AllocationChoices>();
+const DIRECT = new WeakMap<NewExpression, ObservedAllocation>();
+const MADE_AT = new WeakMap<ObservedAllocation, WeakMap<CallExpression, ObservedAllocation>>();
 
 /** Repeated getter answers at the same observation and construction share their recursion and result caches. */
 export function observedInstance(
@@ -104,14 +131,66 @@ export function constructionReceivers(
 }
 
 /** Resolve direct allocations at this use of the binding, including its possible prior assignments. */
-export function observedAllocations(holder: Expression | undefined): readonly NewExpression[] {
-  if (holder === undefined) return [];
+export function observedAllocations(holder: Expression | undefined): readonly ObservedAllocation[] {
+  return holder === undefined ? [] : allocationChoices(holder).allocations;
+}
+
+export function definitelyObservedAllocation(
+  holder: Expression,
+  allocation: ObservedAllocation,
+): boolean {
+  const { allocations, other } = allocationChoices(holder);
+  return !other && allocations.length === 1 && allocations[0] === allocation;
+}
+
+function allocationChoices(holder: Expression): AllocationChoices {
   const known = ALLOCATIONS.get(holder);
   if (known !== undefined) return known;
-  const source = constantOrigin(holder) ?? unwrapped(holder);
-  const allocations = constructionReceivers(source).sites.filter((site) => isNewExpression(site));
-  ALLOCATIONS.set(holder, allocations);
-  return allocations;
+  const allocations = new Set<ObservedAllocation>();
+  const pending: FactoryWork[] = [{ source: holder, frame: undefined }];
+  let other = false;
+  for (let work = pending.pop(); work !== undefined; work = pending.pop()) {
+    const source = constantOrigin(work.source) ?? unwrapped(work.source);
+    const choices = constructionReceivers(source);
+    other ||= choices.other;
+    for (const site of choices.sites) {
+      if (isNewExpression(site)) allocations.add(allocationAt(site, work.frame));
+      else if (!enterFactory(site, work.frame, pending)) other = true;
+    }
+  }
+  const result = { allocations: [...allocations], other };
+  ALLOCATIONS.set(holder, result);
+  return result;
+}
+
+/** Return values keep their original receiver when a factory forwards an argument or captured object. */
+function enterFactory(
+  call: CallExpression,
+  outer: FactoryFrame | undefined,
+  pending: FactoryWork[],
+): boolean {
+  const factory = receiverFactory(call);
+  if (factory === undefined || factory.returns.length === 0) return false;
+  const { fn, returns } = factory;
+  for (let current = outer; current !== undefined; current = current.outer)
+    if (current.fn === fn) return false;
+  const frame = { call, fn, outer };
+  for (const source of returns) pending.push({ source, frame });
+  return true;
+}
+
+function allocationAt(site: NewExpression, frame: FactoryFrame | undefined): ObservedAllocation {
+  let allocation = DIRECT.get(site) ?? { site, result: site };
+  DIRECT.set(site, allocation);
+  for (let current = frame; current !== undefined; current = current.outer) {
+    const { result } = allocation;
+    if (result.pos < current.fn.pos || result.end > current.fn.end) continue;
+    const uses = MADE_AT.get(allocation) ?? new WeakMap<CallExpression, ObservedAllocation>();
+    MADE_AT.set(allocation, uses);
+    allocation = uses.get(current.call) ?? { site, result: current.call };
+    uses.set(current.call, allocation);
+  }
+  return allocation;
 }
 
 /** In a direct wrapper call, adjacent reads of one name select the same allocation. */
@@ -134,9 +213,7 @@ export function sameWrappedReceiver(member: Expression, receiver: Expression | u
 
 function plainMember(node: Expression): node is InstanceRead {
   if (isPropertyAccessExpression(node)) return true;
-  if (!isElementAccessExpression(node)) return false;
-  const key = unwrapped(node.argumentExpression);
-  return isStringLiteral(key) || isNumericLiteral(key);
+  return isElementAccessExpression(node) && framedQuietPrimitive(node.argumentExpression);
 }
 
 /** Collect a concrete construction or report a viable receiver from any other source. */
@@ -154,8 +231,11 @@ function visitReceiver(
   }
   if (receiverChoice(value)) return addReceiverChoices(value, callees, pending);
   if (isIdentifier(value)) return addBindingReceivers(value, pending);
-  if (isCallExpression(value))
-    return callees === undefined || addFactoryCandidates(value, pending) ? 'unread' : undefined;
+  if (isCallExpression(value)) {
+    if (callees !== undefined) return addFactoryCandidates(value, pending) ? 'unread' : undefined;
+    sites.add(value);
+    return undefined;
+  }
   return closedOtherValue(value) ? 'other' : 'unread';
 }
 
@@ -174,7 +254,7 @@ function addBindingReceivers(name: Identifier, pending: Node[]): 'unread' | unde
 }
 
 function addFactoryCandidates(value: CallExpression, pending: Node[]): boolean {
-  const answers = factoryReturns(value);
+  const answers = receiverFactory(value)?.returns;
   if (answers === undefined) return true;
   let unread = false;
   for (const answer of answers) {
@@ -226,10 +306,17 @@ function closedOtherValue(value: Expression): boolean {
   );
 }
 
-function factoryReturns(call: CallExpression): readonly Expression[] | undefined {
-  const cached = FACTORY_RETURNS.get(call);
+function receiverFactory(call: CallExpression): ReceiverFactory | undefined {
+  const cached = FACTORIES.get(call);
   if (cached !== undefined) return cached ?? undefined;
-  const found = framedCallReturns(call, frameDeclarationOf);
-  FACTORY_RETURNS.set(call, found ?? null);
+  const invocation = framedCallSource(call, frameDeclarationOf);
+  const found =
+    invocation === undefined
+      ? undefined
+      : {
+          fn: invocation.fn,
+          returns: [...new Set(framedReturnArguments(call, invocation, frameDeclarationOf))],
+        };
+  FACTORIES.set(call, found ?? null);
   return found;
 }

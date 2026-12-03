@@ -25,11 +25,15 @@ import { unwrapped } from './bounded.ts';
 import { containedFunctionSources } from './cross-functions.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
-import { framedPossibleBranch } from './framed-branches.ts';
-import { framedHeldVariable } from './framed-member-writes.ts';
+import { framedOpposingBranches, framedPossibleBranch } from './framed-branches.ts';
+import { framedHeldValues } from './framed-held-members.ts';
 import { patternMemberWrites } from './framed-pattern-members.ts';
 import { patternSourceValues } from './framed-selected-sources.ts';
-import { framedNativeConstructor } from './framed-sources.ts';
+import {
+  constantInitializer,
+  framedNativeConstructor,
+  framedSourceValues,
+} from './framed-sources.ts';
 import { repeatedFrameRead } from './framed-writes.ts';
 import { handedValues } from './generator-yields.ts';
 import { answersOf } from './kept-code.ts';
@@ -90,6 +94,7 @@ const COLLECTION_CONSTRUCTORS: ReadonlySet<string> = new Set([
   'WeakRef',
   'WeakSet',
 ]);
+const FRESH_COLLECTIONS = new Set([...COLLECTION_CONSTRUCTORS, 'Array']);
 const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.AmpersandAmpersandEqualsToken,
   SyntaxKind.BarBarEqualsToken,
@@ -266,19 +271,109 @@ function indexWrite(
 
 /** A direct deep read retains native collection writes reached through its lexical aliases. */
 export function observedCollectionValues(read: Identifier): readonly Expression[] {
-  const variable = declaringOf(read)?.variable;
-  if (variable === undefined || !isVariableDeclaration(variable)) return [];
-  const holder = framedHeldVariable(variable);
-  const bound = boundName(holder, read);
+  const binding = collectionBinding(read);
+  if (binding === undefined) return [];
+  const { holder, name } = binding;
+  const bound = boundName(holder, name);
   if (bound === undefined) return [];
   const owner = executionOwner(read);
-  return directMutationValues(bound, mutationIndex(variable.getSourceFile()), (call, indexed) => {
+  return directMutationValues(bound, mutationIndex(holder.getSourceFile()), (call, indexed) => {
     const reachable =
       executionOwner(call) === owner &&
-      (call.end <= read.pos || repeatedFrameRead(call, read, holder, owner)) &&
+      ((call.end <= read.pos && !framedOpposingBranches(call, read, owner)) ||
+        repeatedFrameRead(call, read, holder, owner)) &&
       framedPossibleBranch(call);
-    return reachable ? nativeMutationValues(call, indexed) : [];
+    return reachable && matchingCollection(call, collectionIdentity(read))
+      ? nativeMutationValues(call, indexed)
+      : [];
   });
+}
+
+/** Whole aliases keep the identifier of the selected pattern binding as well as its declaration. */
+function collectionBinding(
+  read: Identifier,
+): { readonly holder: VariableDeclaration; readonly name: Identifier } | undefined {
+  const declared = declaringOf(read)?.variable;
+  if (declared === undefined || !isVariableDeclaration(declared)) return undefined;
+  let holder = declared;
+  let name = read;
+  const seen = new Set<VariableDeclaration>([holder]);
+  for (;;) {
+    const initializer = constantInitializer(name);
+    const next = initializer === undefined ? undefined : unwrapped(initializer);
+    if (next === undefined || !isIdentifier(next)) break;
+    const target = declaringOf(next)?.variable;
+    if (target === undefined || !isVariableDeclaration(target) || seen.has(target)) break;
+    seen.add(target);
+    holder = target;
+    name = next;
+  }
+  return { holder, name };
+}
+
+interface CollectionIdentity {
+  readonly known: ReadonlySet<Expression>;
+  readonly unread: boolean;
+}
+
+const COLLECTION_IDENTITIES = new WeakMap<Expression, CollectionIdentity>();
+
+/** Compare the identities at each use. A reassigned alias cannot reconnect known separate arrays. */
+function matchingCollection(call: CallExpression, read: CollectionIdentity): boolean {
+  if (read.unread) return true;
+  return (
+    mutatorCallInputs(call)?.receivers.some((receiver) => {
+      const target = collectionIdentity(receiver);
+      return target.unread || [...target.known].some((value) => read.known.has(value));
+    }) === true
+  );
+}
+
+function freshCollection(value: Expression): boolean {
+  return (
+    isArrayLiteralExpression(value) ||
+    isObjectLiteralExpression(value) ||
+    (isNewExpression(value) && framedNativeConstructor(value.expression, FRESH_COLLECTIONS))
+  );
+}
+
+function collectionIdentity(root: Expression): CollectionIdentity {
+  const cached = COLLECTION_IDENTITIES.get(root);
+  if (cached !== undefined) return cached;
+  const known = new Set<Expression>();
+  const seen = new Set<Expression>();
+  const pending: (Expression | undefined)[] = [root];
+  let unread = false;
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (next === undefined) {
+      unread = true;
+      continue;
+    }
+    const value = unwrapped(next);
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (freshCollection(value)) {
+      known.add(value);
+      continue;
+    }
+    const sources = isIdentifier(value)
+      ? collectionBindingValues(value)
+      : framedSourceValues(value);
+    if (sources === undefined || sources.length === 0) unread = true;
+    else pending.push(...sources);
+  }
+  const identity = { known, unread: unread || known.size === 0 };
+  COLLECTION_IDENTITIES.set(root, identity);
+  return identity;
+}
+
+/** Each binding is read where that reference was evaluated, including a constant capture. */
+function collectionBindingValues(read: Identifier): readonly (Expression | undefined)[] {
+  const values = framedHeldValues(read, [], read);
+  if (values === undefined) return [];
+  const sources = values.initial === undefined ? values.held : [values.initial, ...values.held];
+  return sources.map((value) => givenValue(value));
 }
 
 /** Match a helper's receiver formal to the lexical binding passed at that call site. */

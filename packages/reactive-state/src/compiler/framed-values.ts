@@ -112,6 +112,15 @@ export function framedCallSource(call: CallExpression, resolve: Resolve): Source
 }
 
 /** Source-written synchronous factories, excluding imported, async and generator results. */
+export function framedReturnArguments(
+  call: CallExpression,
+  { fn, given, returned }: SourceCall,
+  resolve: Resolve,
+): readonly Expression[] {
+  return returned.flatMap((value) => framedFactoryArguments(value, call, fn, { resolve, given }));
+}
+
+/** Resolve returned values, optionally selecting and projecting members in the same call frame. */
 export function framedCallReturns(
   call: CallExpression,
   resolve: Resolve,
@@ -119,10 +128,8 @@ export function framedCallReturns(
 ): readonly Expression[] | undefined {
   const invocation = framedCallSource(call, resolve);
   if (invocation === undefined) return undefined;
-  const { fn, given, returned } = invocation;
-  const projected = returned.flatMap((value) =>
-    framedFactoryArguments(value, call, fn, { resolve, given }),
-  );
+  const { fn, given } = invocation;
+  const projected = framedReturnArguments(call, invocation, resolve);
   if (select === undefined) return projected;
   const selected: Expression[] = [];
   for (const value of projected) {

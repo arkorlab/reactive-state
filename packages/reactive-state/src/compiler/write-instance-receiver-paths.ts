@@ -14,6 +14,7 @@ import {
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSourceFile,
+  isSpreadElement,
   type Node,
   type ParameterDeclaration,
   SyntaxKind,
@@ -40,6 +41,7 @@ import {
   type ReceiverCapture,
 } from './write-instance-captures.ts';
 import type { InstanceHelper, PossibleHelperReceiver } from './write-instance-helper-inputs.ts';
+import { spreadElements } from './write-spread-elements.ts';
 
 type Frame = InstanceHelper | undefined;
 
@@ -231,7 +233,16 @@ function suppliedReceivers(
       !isIdentifier(parameter.name)
     )
       continue;
-    const possible = new Set(nativeArgumentAt(site, supplied, position));
+    const candidates = nativeArgumentAt(site, supplied, position);
+    const possible = new Set(
+      candidates.flatMap((value) => {
+        // A native input reader can retain an unread spread carrier; only its elements are receivers.
+        const { parent } = value;
+        return isSpreadElement(parent) && parent.expression === value
+          ? spreadElements(value, false)
+          : [value];
+      }),
+    );
     for (const value of possible)
       if (receiverPath(value, frame) !== undefined) receivers.push({ position, value });
   }

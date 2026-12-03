@@ -206,7 +206,7 @@ export function bindingDefaultOrigins(
   const origins = candidates.flatMap((given) => {
     const value = defaultMember(given);
     const deep = given.keys.length > 0 && sameNode(value, given.value);
-    const values = deep || rest === undefined ? [value] : restDefaultValues(value, rest);
+    const values = deep || rest === undefined ? [value] : restCopyValues(value, rest);
     return values.map((item) => ({ initializer: given.value, value: item, deep, rest: copied }));
   });
   byName.set(name, origins);
@@ -236,7 +236,7 @@ function bindingDefaultCandidates(declaration: BindingDeclaration, name: string)
 }
 
 /** A written data literal can discard the entries its pattern consumes beside the rest copy. */
-function restDefaultValues(value: Expression, rest: BindingElement): readonly Expression[] {
+export function restCopyValues(value: Expression, rest: BindingElement): readonly Expression[] {
   const literal = unwrapped(value);
   const pattern = rest.parent;
   if (isArrayBindingPattern(pattern) && isArrayLiteralExpression(literal)) {

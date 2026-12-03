@@ -29,7 +29,14 @@ import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { immediateBody } from './immediate-body.ts';
-import { metadataArguments, metadataParameters } from './input-bindings.ts';
+import {
+  metadataArguments,
+  metadataParameters,
+  type MetadataSource,
+  type PresentParameterArray,
+  presentParameterArray,
+  recordParameterArrays,
+} from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { literalPropertyName } from './input-selections.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
@@ -65,6 +72,7 @@ export interface InstanceHelper {
   readonly foreignThis?: boolean;
   readonly roots: readonly Node[];
   readonly inputs: Pick<ConstructorInputs, 'given' | 'unknownFrom'>;
+  readonly bindings: MetadataSource['bindings'];
   readonly possibleReceiver?: PossibleHelperReceiver;
   readonly defaults: readonly Expression[];
   readonly caller: InstanceHelper | undefined;
@@ -74,6 +82,8 @@ export interface InstanceHelper {
 export interface HelperFieldSource {
   readonly value: Expression;
   readonly setter?: SetterInput;
+  /** The argument was not supplied, but the assignment still executes. */
+  readonly omitted?: true;
 }
 
 /** A written receiver method or class-owned callable field has an available body. */
@@ -158,6 +168,8 @@ function activeHelper(caller: InstanceHelper | undefined, site: Expression, fn: 
   return false;
 }
 
+const EMPTY_BINDINGS: MetadataSource['bindings'] = new Map<ParameterDeclaration, Expression>();
+
 export function setterAt(
   fn: Node,
   write: SetterWrite,
@@ -171,14 +183,15 @@ export function setterAt(
     return [];
   const {
     target,
-    source: { value, setter: outer },
+    source: { value, setter: outer, omitted },
     caller,
   } = write;
   const values = followed.get(fn) ?? new Map<Expression, Set<SetterInput | undefined>>();
   const scopes = values.get(value) ?? new Set<SetterInput | undefined>();
   if (scopes.has(outer)) return [];
   followed.set(fn, values.set(value, scopes.add(outer)));
-  const helper = helperWork(fn, fn.body, { site: target, inputs: { given: [value] }, caller });
+  const inputs = { given: [omitted === true ? undefined : value] };
+  const helper = helperWork(fn, fn.body, { site: target, inputs, caller });
   const setter = {
     declaration: fn,
     value,
@@ -193,13 +206,44 @@ function helperWork(
   body: Node,
   context: Pick<InstanceHelper, 'site' | 'inputs' | 'caller'>,
 ): InstanceHelper {
-  const { inputs } = context;
-  const bindings = metadataArguments(fn, inputs.given, new Map());
+  const { inputs, caller } = context;
+  const bindings = metadataArguments(fn, inputs.given, caller?.bindings ?? EMPTY_BINDINGS);
   const defaults = metadataDefaults(fn, bindings, {
     unknownFrom: inputs.unknownFrom,
     provesMembers: isSetAccessorDeclaration(fn) ? setterArgumentMembers : accessorLiteralArgument,
   });
-  return { ...context, fn, roots: helperRoots(fn, body), defaults };
+  return {
+    ...context,
+    fn,
+    roots: helperRoots(fn, body),
+    defaults,
+    bindings: carriedBindings(fn, bindings, inputs.unknownFrom),
+  };
+}
+
+/** A nested call can use fixed inputs, but cannot see the unknown tail as missing arguments. */
+function carriedBindings(
+  fn: Helper,
+  bindings: MetadataSource['bindings'],
+  unknownFrom: number | undefined,
+): MetadataSource['bindings'] {
+  if (unknownFrom === undefined) return bindings;
+  const uncertain = new Set(
+    metadataParameters(fn).filter(
+      (parameter, index) => index >= unknownFrom || parameter.dotDotDotToken !== undefined,
+    ),
+  );
+  if (uncertain.size === 0) return bindings;
+  const fixed = new Map<ParameterDeclaration, Expression | undefined>();
+  const arrays = new Map<ParameterDeclaration, PresentParameterArray>();
+  for (const [parameter, value] of bindings) {
+    if (uncertain.has(parameter)) continue;
+    fixed.set(parameter, value);
+    const array = presentParameterArray(bindings, parameter);
+    if (array !== undefined) arrays.set(parameter, array);
+  }
+  recordParameterArrays(fixed, arrays);
+  return fixed;
 }
 
 /** Fresh written member names are fixed even where a sibling's actual value is opaque. */
@@ -233,8 +277,11 @@ export function helperFieldValues(
       parameter !== undefined &&
       isParameterDeclaration(parameter) &&
       parameter.parent === helper.fn
-    )
-      return projectedParameter(at, parameter, helper) ?? [written];
+    ) {
+      const projected = projectedParameter(at, parameter, helper);
+      if (projected?.length === 0) return [{ ...written, omitted: true }];
+      return projected ?? [written];
+    }
     const initial = constantInitializer(at);
     if (initial === undefined) break;
     at = unwrapped(initial);

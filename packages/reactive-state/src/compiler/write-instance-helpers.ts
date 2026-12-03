@@ -47,11 +47,11 @@ import {
   namedPrototypeSetter,
   prototypeChoices,
   prototypeSetterChoices,
-  reflectedPrototypeSetters,
   type SetterLookup,
 } from './write-instance-prototype-entries.ts';
 import { passedInstanceCall } from './write-instance-receiver-paths.ts';
 import type { ReflectedSetterSite } from './write-reflect-members.ts';
+import { reflectedLookupSetters } from './write-reflected-setters.ts';
 
 type OwnReceiver = (value: Expression, frame?: InstanceHelper) => boolean;
 
@@ -388,21 +388,20 @@ function targetSetters(
     const bodies = namedPrototypeSetter(selected.owner, selected.key) ?? [];
     return { bodies, handled: bodies.length > 0 || bodies === GETTER_ONLY };
   }
-  return receiverSetters(target, key, context, priorData);
+  return receiverSetters(key, context, (name) => priorData(target, name));
 }
 
 function receiverSetters(
-  site: Expression,
   key: Selector,
   context: ReceiverPhase,
-  priorData: (site: Expression, key: string) => OwnData,
+  priorData?: (key: string) => OwnData,
 ): SetterLookup {
   if (key === undefined) {
     const names = publicSelectors(context.root);
     const bodies = names.flatMap((name) => [...lookupSetter(context, name).bodies]);
     return { bodies, handled: false };
   }
-  const own = priorData(site, key);
+  const own = priorData?.(key) ?? OWN_DATA.absent;
   if (!own.absent) return { bodies: [], handled: !own.writable };
   const found = lookupSetter(context, key);
   return {
@@ -435,12 +434,16 @@ export function instanceHelperSites(
   declared: ClassLikeDeclaration,
   ownReceiver: OwnReceiver,
   beforeField?: PropertyDeclaration,
-  options?: { readonly receiver: ClassLikeDeclaration; readonly dataKeys?: ReadonlySet<Selector> },
+  options?: {
+    readonly receiver: ClassLikeDeclaration;
+    readonly dataKeys?: ReadonlySet<Selector>;
+    readonly definiteReceiver?: OwnReceiver;
+  },
 ): InstanceHelperSites {
   const seen = new Map<CallExpression, Map<SetterInput | InstanceHelper | undefined, Set<Node>>>();
   const seenSetters = new WeakMap<Expression, FollowedSetters>();
   const repeats = repeatedInstanceCalls(options?.receiver ?? declared, ownReceiver);
-  const definitions = instanceDataDefinitions(ownReceiver, options?.dataKeys);
+  const definitions = instanceDataDefinitions(ownReceiver, options);
   const context = { root: options?.receiver ?? declared, phase: declared, before: beforeField };
   return {
     observe(node, current) {
@@ -485,8 +488,13 @@ export function instanceHelperSites(
               context,
               priorData,
             )
-          : (reflectedPrototypeSetters(target.lookup, target.key) ??
-            receiverSetters(target.operation, target.key, context, priorData));
+          : reflectedLookupSetters(target, {
+              same: (value) => (options?.definiteReceiver ?? ownReceiver)(value, caller),
+              self: () =>
+                receiverSetters(target.key, context, (name) => priorData(target.operation, name)),
+              instance: (root) =>
+                receiverSetters(target.key, { root, phase: root, before: undefined }),
+            });
       if (bodies.length === 0) return { helpers: [], handled };
       const site = 'kind' in target ? target : target.operation;
       const followed =

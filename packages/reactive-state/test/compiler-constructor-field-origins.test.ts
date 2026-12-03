@@ -2131,6 +2131,20 @@ describe('reflected instance assignments during construction', () => {
       expected: [[['saved'], 'original']],
     },
     {
+      what: 'a distinct source instance contributes its inherited setter',
+      setup: `class Base { set item(input) { this.saved = input; } }
+        class Source extends Base {} const lookup = new Source();`,
+      write: "Reflect.set(lookup, 'item', original, this);",
+      expected: [[['saved'], 'original']],
+    },
+    {
+      what: 'the distinct lookup instance own field shadows its inherited setter',
+      setup: `class Base { set item(input) { this.saved = input; } }
+        class Source extends Base { item = {}; } const lookup = new Source();`,
+      write: "Reflect.set(lookup, 'item', original, this);",
+      expected: [[['item'], 'original']],
+    },
+    {
       what: 'a getter-only explicit prototype blocks a reflected write',
       setup: 'class Source { get item() { return {}; } }',
       write: "Reflect.set(Source.prototype, 'item', original, this);",
