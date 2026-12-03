@@ -16,11 +16,12 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { keyOf, ownsThis } from './class-member-entries.ts';
-import { constantKey, frameDeclarationOf } from './framed-bindings.ts';
+import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { basesOf } from './instance-fields.ts';
 import { assignedTo } from './write-declarations.ts';
 import { isStatic } from './write-handed-classes.ts';
+import { observedMethodFields } from './write-observed-method-fields.ts';
 import { elementSource, isInstanceReceiver, type Source } from './write-origin-values.ts';
 import { staticGetterOwner, staticOriginValues } from './write-static-origins.ts';
 import { staticOwner } from './write-statics.ts';
@@ -126,7 +127,12 @@ export function staticReadSources(
 ): readonly Source[] | undefined {
   const actual = isInstanceReceiver(receiver) ? undefined : receiver;
   if (isPropertyAccessExpression(at) || isElementAccessExpression(at)) {
-    return selectedStaticRead(at, deep, actual) ?? [{ node: at.expression, deep: true }];
+    return (
+      selectedStaticRead(at, deep, actual) ?? [
+        { node: at.expression, deep: true },
+        ...observedMethodFields(at.expression, at, deep, frameMemberName(at)),
+      ]
+    );
   }
   if (!isClassExpression(at) && at.kind !== SyntaxKind.ThisKeyword) return undefined;
   const owner = isClassExpression(at) ? at : staticReceiver(at, actual);

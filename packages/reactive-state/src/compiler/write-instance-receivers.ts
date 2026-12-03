@@ -25,7 +25,7 @@ import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin, framedCondition, framedSourceValues } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
 import type { Callees } from './write-handed-formals.ts';
-import type { InstanceRead, InstanceReceiver } from './write-origin-values.ts';
+import type { InstanceReceiver } from './write-origin-values.ts';
 
 export type InstanceConstruction = NewExpression | CallExpression;
 
@@ -42,18 +42,18 @@ const LOGICAL_RECEIVERS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.QuestionQuestionToken,
 ]);
 const FACTORY_RETURNS = new WeakMap<CallExpression, readonly Expression[] | null>();
-const OBSERVED = new WeakMap<InstanceRead, WeakMap<InstanceConstruction, InstanceReceiver>>();
+const OBSERVED = new WeakMap<Expression, WeakMap<InstanceConstruction, InstanceReceiver>>();
 
 /** Repeated getter answers at the same observation and construction share their recursion and result caches. */
 export function observedInstance(
-  observation: InstanceRead,
+  { holder, observation }: Pick<InstanceReceiver, 'holder' | 'observation'>,
   site: InstanceConstruction,
   result: Expression,
 ): InstanceReceiver {
   const sites = OBSERVED.get(observation) ?? new WeakMap<InstanceConstruction, InstanceReceiver>();
   const known = sites.get(site);
   if (known !== undefined) return known;
-  const receiver = { site, result, observation };
+  const receiver = { site, result, holder, observation };
   sites.set(site, receiver);
   OBSERVED.set(observation, sites);
   return receiver;

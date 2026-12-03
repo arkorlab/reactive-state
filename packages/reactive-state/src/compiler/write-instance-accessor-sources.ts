@@ -38,12 +38,10 @@ import {
 } from './write-constructor-inputs.ts';
 import { assignedTo, type Keys, memberName } from './write-declarations.ts';
 import { type Callees, invocationsOf } from './write-handed-formals.ts';
-import {
-  type GetterRead,
-  getterOwnsThis,
-  prototypeGetters,
-} from './write-instance-getter-reads.ts';
+import { getterOwnsThis } from './write-instance-getter-dispatch.ts';
+import { type GetterRead, prototypeGetters } from './write-instance-getter-reads.ts';
 import { type MemberGiven, membersGiven } from './write-members.ts';
+import { observedMethodFields } from './write-observed-method-fields.ts';
 import {
   elementSource,
   isInstanceRead,
@@ -84,7 +82,7 @@ const MAX_VISITS = 32;
 /** A lexical auto-accessor reads one allocated backing slot of this construction. */
 function instanceAccessorSources(
   member: PropertyDeclaration,
-  { site, observation }: InstanceReceiver,
+  { site, holder }: InstanceReceiver,
   deep: boolean,
   callees: Callees,
 ): AccessorSources {
@@ -100,7 +98,7 @@ function instanceAccessorSources(
     const writes = mayWriteSlot(actual, alternate, member, key);
     const read = { member, key, deep, writes };
     if (!constructionSources({ made: actual, actual, inputs }, read, found)) continue;
-    if (writes) aliasSources(observation.expression, read, found);
+    if (writes) aliasSources(holder, read, found);
   }
   found.unread ||= roots.size === 0;
   return found;
@@ -306,6 +304,8 @@ export function getterReceiverSources(
   const sources: Source[] = [{ node: receiver.site, deep: member || deep }];
   if (!member && !deep) return sources;
   const key = member ? frameMemberName(at) : undefined;
+  const { observation } = receiver;
+  sources.push(...observedMethodFields(receiver.holder, observation, deep, key));
   const { all, byKey } = observedWrites(receiver);
   const writes =
     key === undefined ? all : [...(byKey.get(key) ?? []), ...(byKey.get(undefined) ?? [])];
@@ -322,7 +322,7 @@ function observedWrites(receiver: InstanceReceiver): ObservedWrites {
   if (known !== undefined) return known;
   const { site, observation } = receiver;
   const at = statementSequencePoint(observation);
-  const alias = unwrapped(observation.expression);
+  const alias = unwrapped(receiver.holder);
   const writes = new Set(isIdentifier(alias) ? membersGiven(alias) : []);
   const { parent } = useOf(site);
   if (isVariableDeclaration(parent) && isIdentifier(parent.name))

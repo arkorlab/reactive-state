@@ -148,6 +148,66 @@ describe('origins retained through multiple call contexts', () => {
       expected: false,
     },
     {
+      body: 'class Box { get item() { return original; } } const { holder: { item } = new Box() } = {}; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return original; } } const { holder: { item } = new Box() } = { holder: { item: {} } }; return item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get data() { return { item: {}, other: original }; } } const { data: { item } } = new Box(); return item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get item() { return original; } } const { item } = new Box(); return item;',
+      expected: true,
+    },
+    {
+      body: "class Box { get item() { return original; } } const key = 'item'; const { [key]: held } = new Box(); return held;",
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return {}; } get other() { return original; } } const { item } = new Box(); return item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get item() { return this.saved; } } const box = new Box(); box.saved = original; const { item } = box; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return this.saved; } } const box = new Box(); const { item } = box; box.saved = original; return item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get item() { return original; } } const { holder: { item } } = { holder: new Box() }; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return original; } } const [{ item }] = [new Box()]; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return original; } } const { ...rest } = new Box(); return rest;',
+      expected: false,
+    },
+    {
+      body: 'class Box { get item() { return original; } } function make() { return new Box(); } const { item: answer } = make(); return answer;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return {}; } } let { item } = new Box(); item = original; return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return original; } } const { [flag]: item } = new Box(); return item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get item() { return { value: original }; } } const { item: { value } } = new Box(); return value;',
+      expected: true,
+    },
+    {
       body: 'class Box { get item() { return original; } } return new Box().item;',
       expected: true,
     },
@@ -2328,6 +2388,81 @@ describe('writes on the observed instance of a getter', () => {
   });
 });
 
+describe('origin writes from methods called on an existing instance', () => {
+  const box = 'class Box { item = {}; initialize() { this.item = original; } }';
+  const setup = `${box} const box = new Box();`;
+
+  it.each([
+    { source: `${setup} box.initialize(); return box.item;`, deep: false, expected: true },
+    { source: `${setup} box.initialize(); return box;`, deep: true, expected: true },
+    { source: `${setup} return box;`, deep: true, expected: false },
+    {
+      source: `${setup} const alias = box; alias["initialize"](); return box.item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source: `${setup} const before = box.item; box.initialize(); return before;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source: `${setup} const other = new Box(); other.initialize(); return box.item;`,
+      deep: false,
+      expected: false,
+    },
+    {
+      source:
+        'class Box { item = {}; initialize(value) { this.item = value; } } const box = new Box(); box.initialize({}); return box.item;',
+      deep: false,
+      expected: false,
+    },
+    {
+      source:
+        'class Box { item = {}; initialize(value) { this.item = value; } } const box = new Box(); box.initialize(original); return box.item;',
+      deep: false,
+      expected: true,
+    },
+    {
+      source:
+        'class Box { item = {}; initialize() { this.item.detail = original; } } const box = new Box(); box.initialize(); return box.item;',
+      deep: true,
+      expected: true,
+    },
+    {
+      source:
+        'class Box { item = {}; initialize() { this.item.detail = original; } } const box = new Box(); box.initialize(); return box.item;',
+      deep: false,
+      expected: false,
+    },
+    {
+      source:
+        'class Box { item = {}; initialize() { this.item.detail = original; } } const box = new Box(); (box).initialize(); const alias = (box); return alias.item;',
+      deep: false,
+      expected: false,
+    },
+    {
+      source:
+        'class Box { saved = {}; initialize() { this.saved = original; } get item() { return this.saved; } } const box = new Box(); box.initialize(); return box.item;',
+      deep: false,
+      expected: true,
+    },
+  ])('traces $source at deep=$deep', ({ source, deep, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'after-construction-method-writes.ts',
+      `export function outer(original) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
+  });
+});
+
 describe('ordinary data beside a selected prototype getter', () => {
   it.each([
     {
@@ -2490,6 +2625,64 @@ describe('getter answers on directly selected receivers', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('origins of wrapped setter inputs', () => {
+  it.each([
+    {
+      what: 'a fresh literal in a wrapped field',
+      write: 'this.item = {};',
+      setters: 'set item(input) { this.payload = { entry: input }; }',
+      expected: false,
+    },
+    {
+      what: 'a captured formal in a wrapped field',
+      write: 'this.item = original;',
+      setters: 'set item(input) { this.payload = { entry: input }; }',
+      expected: true,
+    },
+    {
+      what: 'a fresh value through a local alias and an array',
+      write: 'this.item = {};',
+      setters: 'set item(input) { const saved = input; this.payload = [saved]; }',
+      expected: false,
+    },
+    {
+      what: 'a formal assigned within the setter after a fresh input',
+      write: 'this.item = {};',
+      setters: 'set item(input) { input = original; this.payload = { entry: input }; }',
+      expected: true,
+    },
+    {
+      what: 'a wrapped value forwarded through two setters',
+      write: 'this.item = {};',
+      setters: `set item(input) { this.stage = { entry: input }; }
+        set stage(input) { this.payload = { saved: input }; }`,
+      expected: false,
+    },
+    {
+      what: 'the captured actual of one of two invocations of the same setter',
+      write: 'this.item = original; this.item = {};',
+      setters: 'set item(input) { this.payload = { entry: input }; }',
+      expected: true,
+    },
+  ])('tracks $what', ({ write, setters, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'wrapped-setter-inputs.ts',
+      `export function outer(original) {
+        class Box { constructor() { ${write} } ${setters} }
+        return new Box();
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, true, CALLEES)).toBe(expected);
   });
 });
 

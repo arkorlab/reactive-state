@@ -14,6 +14,7 @@ import {
   isTaggedTemplateExpression,
   type NewExpression,
   type Node,
+  type ParameterDeclaration,
   type PropertyAccessExpression,
   type TaggedTemplateExpression,
   SyntaxKind,
@@ -25,6 +26,7 @@ import { bindingIdentifiers } from './scope.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { assignedTo, type Given, type Variable } from './write-declarations.ts';
 import type { Invocation } from './write-handed-formals.ts';
+import type { SetterInput } from './write-instance-helper-inputs.ts';
 
 /** Initial and assigned values of a lexical binding, beside separately indexed retained members. */
 export function declaredValues(
@@ -67,7 +69,8 @@ export type InstanceRead = PropertyAccessExpression | ElementAccessExpression;
 export interface InstanceReceiver {
   readonly site: NewExpression | CallExpression;
   readonly result: Expression;
-  readonly observation: InstanceRead;
+  readonly holder: Expression;
+  readonly observation: Expression;
 }
 
 export function isInstanceRead(node: Node | undefined): node is InstanceRead {
@@ -82,38 +85,52 @@ export interface Source {
   readonly deep: boolean;
   /** The class of a static read, or the observed instance on which a getter ran. */
   readonly receiver?: ClassLikeDeclaration | InstanceReceiver;
+  /** A forwarded setter input switches to its outer frame, or explicitly leaves setter scope. */
+  readonly setter?: SetterInput | null;
 }
 
 export function isInstanceReceiver(receiver: Source['receiver']): receiver is InstanceReceiver {
   return receiver !== undefined && !('kind' in receiver);
 }
 
-/** Each shallow or deep read is independent for each possible getter receiver. */
-export function visitedSource(
-  seen: Map<Source['receiver'], Set<Expression>>,
-  source: Source,
-  node: Expression,
-): boolean {
-  const nodes = seen.get(source.receiver) ?? new Set<Expression>();
+export type SourceVisits = Map<Source['receiver'], Map<SetterInput | undefined, Set<Expression>>>;
+
+/** Reads are independent for each observed receiver and each actual passed to a setter. */
+export function visitedSource(seen: SourceVisits, source: Source, node: Expression): boolean {
+  const frames = seen.get(source.receiver) ?? new Map<SetterInput | undefined, Set<Expression>>();
+  const setter = source.setter ?? undefined;
+  const nodes = frames.get(setter) ?? new Set<Expression>();
   if (nodes.has(node)) return true;
   nodes.add(node);
-  seen.set(source.receiver, nodes);
+  frames.set(setter, nodes);
+  seen.set(source.receiver, frames);
   return false;
 }
 
-/** A getter keeps its receiver through subexpressions until another getter binds its own. */
+/** Subexpressions keep the current receiver and setter scopes until a source explicitly changes them. */
 export function followSources(
   pending: Source[],
   sources: readonly Source[],
   current: Source,
 ): void {
+  const setter = current.setter ?? undefined;
+  const { receiver } = current;
   for (const source of sources) {
-    pending.push(
-      current.receiver === undefined || source.receiver !== undefined
-        ? source
-        : { ...source, receiver: current.receiver },
-    );
+    const useReceiver = receiver !== undefined && source.receiver === undefined;
+    const useSetter = setter !== undefined && source.setter === undefined;
+    const scoped = useReceiver ? { ...source, receiver } : source;
+    pending.push(useSetter ? { ...scoped, setter } : scoped);
   }
+}
+
+/** A setter formal reads its actual in the caller's frame. */
+export function setterActual(parameter: ParameterDeclaration, source: Source): Source | undefined {
+  const setter = source.setter ?? undefined;
+  if (setter === undefined || !Object.is(setter.declaration, parameter.parent)) return undefined;
+  return {
+    ...elementSource(setter.value, source.deep || !isIdentifier(parameter.name)),
+    setter: setter.outer ?? null,
+  };
 }
 
 /** The operators whose expression may be either operand. */
@@ -144,17 +161,18 @@ export function addFieldSources(
   made: Constructible,
   fields: readonly InstanceField[],
   scopes: Map<Node, Source[]>,
-): Map<Expression, readonly Expression[]> {
-  const defaults = new Map<Expression, Expression[]>();
-  for (const { owner = made, value, fromDefault } of fields) {
+): Map<Expression, readonly Source[]> {
+  const defaults = new Map<Expression, Source[]>();
+  for (const { owner = made, value, fromDefault, setter } of fields) {
+    const source = { ...elementSource(value), ...(setter !== undefined && { setter }) };
     if (fromDefault !== undefined) {
       const values = defaults.get(fromDefault) ?? [];
-      values.push(value);
+      values.push(source);
       defaults.set(fromDefault, values);
       continue;
     }
     const sources = scopes.get(owner) ?? [];
-    sources.push(elementSource(value));
+    sources.push(source);
     scopes.set(owner, sources);
   }
   return defaults;

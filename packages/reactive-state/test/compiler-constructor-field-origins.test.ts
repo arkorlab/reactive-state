@@ -1539,3 +1539,125 @@ describe('own receiver setters executed during instance construction', () => {
     ]).toStrictEqual(expected);
   });
 });
+
+describe('own data definitions before constructor setter dispatch', () => {
+  const descriptor = '{ value: {}, writable: true }';
+  const define = (receiver: string, key: string): string =>
+    `Object.defineProperty(${receiver}, ${key}, ${descriptor});`;
+  const setter = 'set item(value) { this.payload = captured; }';
+
+  it.each([
+    {
+      what: 'a direct own definition shadows the later setter',
+      body: `${define('this', "'item'")} this.item = original;`,
+      expected: [
+        ['item', '{}'],
+        ['item', 'original'],
+      ],
+    },
+    {
+      what: 'the earlier setter still runs before the own definition',
+      body: `this.item = original; ${define('this', "'item'")}`,
+      expected: [
+        ['payload', 'captured'],
+        ['item', '{}'],
+      ],
+    },
+    {
+      what: 'a conditional definition retains both writes after the branch',
+      body: `if (flag) { ${define('this', "'item'")} } this.item = original;`,
+      expected: [
+        ['item', '{}'],
+        ['item', 'original'],
+        ['payload', 'captured'],
+      ],
+    },
+    {
+      what: 'an unresolved definition key retains both kinds of write',
+      body: `${define('this', 'key')} this.item = original;`,
+      expected: [
+        [undefined, '{}'],
+        ['item', 'original'],
+        ['payload', 'captured'],
+      ],
+    },
+    {
+      what: 'a definition on the same branch dominates a later write on that branch',
+      body: `if (flag) { ${define('this', "'item'")} this.item = original; }`,
+      expected: [
+        ['item', '{}'],
+        ['item', 'original'],
+      ],
+    },
+    {
+      what: 'a definition in the other branch cannot shadow this assignment',
+      body: `if (flag) { ${define('this', "'item'")} } else { this.item = original; }`,
+      expected: [
+        ['item', '{}'],
+        ['payload', 'captured'],
+      ],
+    },
+    {
+      what: 'a definition on another receiver leaves the setter selected',
+      body: `const other = {}; ${define('other', "'item'")} this.item = original;`,
+      expected: [['payload', 'captured']],
+    },
+    {
+      what: 'a definition of another public key leaves the setter selected',
+      body: `${define('this', "'other'")} this.item = original;`,
+      expected: [
+        ['other', '{}'],
+        ['payload', 'captured'],
+      ],
+    },
+    {
+      what: 'an unchecked reflected definition preserves a possible setter',
+      body: `${define('this', "'payload'")} Object.preventExtensions(this);
+        Reflect.defineProperty(this, 'item', ${descriptor});
+        this.item = original;`,
+      expected: [
+        ['payload', '{}'],
+        ['item', '{}'],
+        ['item', 'original'],
+        ['payload', 'captured'],
+      ],
+    },
+    {
+      what: 'the earlier definition also dominates a followed helper assignment',
+      body: `${define('this', "'item'")} this.write();`,
+      expected: [
+        ['item', '{}'],
+        ['item', 'original'],
+      ],
+    },
+    {
+      what: 'an alias of the constructor receiver sees the same own property',
+      body: `const box = this; ${define('box', "'item'")} this.item = original;`,
+      expected: [
+        ['item', '{}'],
+        ['item', 'original'],
+      ],
+    },
+    {
+      what: 'a deleted own property allows the setter to run again',
+      body: `Object.defineProperty(this, 'item', { value: {}, writable: true, configurable: true });
+        delete this.item; this.item = original;`,
+      expected: [
+        ['item', '{}'],
+        ['payload', 'captured'],
+      ],
+    },
+  ])('$what', ({ body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'own-data-constructor-setter.ts',
+      `class Box { constructor() { ${body} } ${setter} write() { this.item = original; } }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+    const values = instanceFields(node)?.map(({ keys, value }) => [keys[0], value.getText()]);
+
+    expect(values).toStrictEqual(expected);
+  });
+});

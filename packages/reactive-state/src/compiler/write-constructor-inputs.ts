@@ -35,6 +35,7 @@ import { bindingIdentifiers } from './scope.ts';
 import { bindingMemberName, takenApart } from './write-binding-paths.ts';
 import { type Given, memberName } from './write-declarations.ts';
 import { type Invocation, isCallable, sameNode } from './write-handed-formals.ts';
+import type { Source } from './write-origin-values.ts';
 
 /** A large spread keeps defaults beyond its proved prefix possible. */
 const DEFAULT_PREFIX = 16;
@@ -59,7 +60,7 @@ export interface ConstructedInstance {
   readonly bases: readonly Constructible[];
   readonly supplied: readonly ConstructorInputs[];
   readonly sites: Set<Node>;
-  readonly defaultFields: Map<Expression, readonly Expression[]>;
+  readonly defaultFields: Map<Expression, readonly Source[]>;
 }
 
 /** The fixed argument prefix of a direct, bound or reflected construction. */

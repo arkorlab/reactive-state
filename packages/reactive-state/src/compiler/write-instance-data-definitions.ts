@@ -1,0 +1,185 @@
+import {
+  type Expression,
+  isBlock,
+  isCallExpression,
+  isConditionalExpression,
+  isDeleteExpression,
+  isExpressionStatement,
+  isIfStatement,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isSourceFile,
+  type Node,
+  SyntaxKind,
+} from 'typescript/ast';
+
+import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
+import { executionOwner } from './framed-array-mutations.ts';
+import { repeatedFrameRead } from './framed-writes.ts';
+import { outermost } from './framed-written-targets.ts';
+import type { InstanceHelper } from './write-instance-helper-inputs.ts';
+import { memberName } from './write-member-names.ts';
+import { definesOwnData, nativeMemberDefinitions } from './write-members.ts';
+import { directPropertyDeletions } from './write-property-deletions.ts';
+
+export type OwnData = 'absent' | 'possible' | 'data' | 'readonly';
+type Effect = 'remove' | 'possible-removal' | 'change' | 'data' | 'readonly';
+type Frame = InstanceHelper | undefined;
+
+interface OwnEffect {
+  readonly key: string | undefined;
+  readonly site: Node;
+  readonly frame: Frame;
+  readonly effect: Effect;
+  readonly order: number;
+}
+
+interface InstanceDataDefinitions {
+  observe(node: Node, frame: Frame): void;
+  before(site: Expression, frame: Frame, key: string): OwnData;
+}
+
+interface PropertyEffect {
+  readonly receiver: Expression;
+  readonly key: string | undefined;
+  readonly effect: Effect;
+}
+
+/** Record own-property changes in the order the construction walk observes them. */
+export function instanceDataDefinitions(
+  ownReceiver: (receiver: Expression) => boolean,
+): InstanceDataDefinitions {
+  const effects = new Map<string | undefined, OwnEffect[]>();
+  let order = 0;
+  function record(key: string | undefined, site: Node, frame: Frame, effect: Effect): void {
+    const values = effects.get(key) ?? [];
+    values.push({ key, site, frame, effect, order });
+    effects.set(key, values);
+    order += 1;
+  }
+  return {
+    observe(node, frame) {
+      const observed = propertyEffects(node);
+      for (const { receiver, key, effect } of observed)
+        if (ownReceiver(receiver)) record(key, node, frame, effect);
+    },
+    before(site, frame, key) {
+      const named = effects.get(key);
+      const unknown = effects.get(undefined);
+      if (named === undefined && unknown === undefined) return 'absent';
+      const points = executionPoints(site, frame);
+      const prior = [...(named ?? []), ...(unknown ?? [])].toSorted((a, b) => a.order - b.order);
+      let state: OwnData = 'absent';
+      for (const effect of prior) {
+        const { written, read } = commonExecution(effect, points);
+        if (otherBranch(written, read)) continue;
+        const definite =
+          effect.key === key && written === effect.site && inEarlierStatement(written, read);
+        state = afterEffect(state, effect.effect, definite);
+      }
+      return state;
+    },
+  };
+}
+
+function propertyEffects(node: Node): readonly PropertyEffect[] {
+  const removals = directPropertyDeletions(node);
+  if (removals !== undefined && removals.length > 0) {
+    const effect = isDeleteExpression(node) ? 'remove' : 'possible-removal';
+    return removals.flatMap(({ receiver, names }) =>
+      (names ?? [undefined]).map((key) => ({ receiver, key, effect })),
+    );
+  }
+  if (!isCallExpression(node)) return [];
+  const definitions = nativeMemberDefinitions(node);
+  const exact =
+    definitions.length > 0 &&
+    definesOwnData(node) &&
+    globalPathOf(unwrapped(node.expression))?.join('.') !== 'Reflect.defineProperty';
+  return definitions.map(({ receiver, key, descriptor }) => {
+    const effect = exact ? writableData(descriptor) : 'change';
+    return { receiver, key, effect };
+  });
+}
+
+function writableData(descriptor: Expression): Effect {
+  const data = unwrapped(descriptor);
+  if (!isObjectLiteralExpression(data)) return 'data';
+  const writable = data.properties.findLast(
+    (entry) => isPropertyAssignment(entry) && memberName(entry.name) === 'writable',
+  );
+  return writable !== undefined &&
+    isPropertyAssignment(writable) &&
+    unwrapped(writable.initializer).kind === SyntaxKind.FalseKeyword
+    ? 'readonly'
+    : 'data';
+}
+
+function executionPoints(site: Node, frame: Frame): ReadonlyMap<Frame, Node> {
+  const points = new Map<Frame, Node>();
+  let point = site;
+  for (let owner = frame; owner !== undefined; owner = owner.caller) {
+    points.set(owner, point);
+    point = owner.site;
+  }
+  points.set(undefined, point);
+  return points;
+}
+
+function commonExecution(
+  { site, frame }: OwnEffect,
+  points: ReadonlyMap<Frame, Node>,
+): { readonly written: Node; readonly read: Node } {
+  let written = site;
+  for (let owner = frame; owner !== undefined; owner = owner.caller) {
+    const read = points.get(owner);
+    if (read !== undefined) return { written, read };
+    written = owner.site;
+  }
+  return { written, read: points.get(undefined) ?? written };
+}
+
+/** An earlier statement in the same reached block runs before this assignment. */
+function inEarlierStatement(change: Node, read: Node): boolean {
+  const statement = outermost(change).parent;
+  if (!isExpressionStatement(statement) || !isBlock(statement.parent)) return false;
+  const owner = executionOwner(read);
+  if (executionOwner(change) !== owner) return false;
+  for (let part = read; part !== owner && !isSourceFile(part); part = part.parent)
+    if (part.parent === statement.parent) return statement.end <= part.pos;
+  return false;
+}
+
+function contains(part: Node | undefined, node: Node): boolean {
+  return part !== undefined && part.pos <= node.pos && node.end <= part.end;
+}
+
+function opposingArm(part: Node): Node | undefined {
+  const branch = part.parent;
+  if (isIfStatement(branch)) {
+    if (Object.is(part, branch.thenStatement)) return branch.elseStatement;
+    return Object.is(part, branch.elseStatement) ? branch.thenStatement : undefined;
+  }
+  if (!isConditionalExpression(branch)) return undefined;
+  if (Object.is(part, branch.whenTrue)) return branch.whenFalse;
+  return Object.is(part, branch.whenFalse) ? branch.whenTrue : undefined;
+}
+
+/** Separate arms cannot share changes in one pass, but can on later loop iterations. */
+function otherBranch(change: Node, read: Node): boolean {
+  const owner = executionOwner(change);
+  if (executionOwner(read) !== owner) return false;
+  for (let part = change; part !== owner && !isSourceFile(part); part = part.parent)
+    if (contains(opposingArm(part), read)) return !repeatedFrameRead(change, read, owner, owner);
+  return false;
+}
+
+function afterEffect(state: OwnData, effect: Effect, definite: boolean): OwnData {
+  if (effect === 'remove' && definite) return 'absent';
+  if (effect === 'remove' || effect === 'possible-removal')
+    return state === 'absent' ? state : 'possible';
+  if (effect === 'change') return 'possible';
+  if (definite) return effect;
+  return state === 'data' || state === 'readonly' ? 'data' : 'possible';
+}

@@ -1,5 +1,9 @@
 import {
   type ClassLikeDeclaration,
+  type Expression,
+  type Node,
+  SyntaxKind,
+  isArrowFunction,
   type GetAccessorDeclaration,
   type Identifier,
   isCallExpression,
@@ -15,7 +19,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
-import { keyOf } from './class-member-entries.ts';
+import { keyOf, thisOwner } from './class-member-entries.ts';
 import { basesOf, constructorOf, instanceFields } from './instance-fields.ts';
 import { answersOf } from './kept-code.ts';
 import { membersGiven, prototypesGiven } from './write-members.ts';
@@ -23,11 +27,28 @@ import type { InstanceReceiver } from './write-origin-values.ts';
 
 const DATA_KEYS = new WeakMap<ClassLikeDeclaration, ReadonlySet<string | undefined>>();
 
+/** A getter and its lexical arrows share this; an ordinary nested function binds its own. */
+export function getterOwnsThis(at: Expression, answer: Node | undefined): boolean {
+  return at.kind === SyntaxKind.ThisKeyword && getterScope(at, answer) !== undefined;
+}
+
+export function getterScope(
+  at: Expression,
+  answer: Node | undefined,
+): GetAccessorDeclaration | undefined {
+  if (answer === undefined) return undefined;
+  const owner = thisOwner(at);
+  if (owner === undefined || !isGetAccessorDeclaration(owner)) return undefined;
+  return owner === answer || (isArrowFunction(answer) && thisOwner(answer) === owner)
+    ? owner
+    : undefined;
+}
+
 /** A definite named getter supplies the whole answer unless an ordinary data property can also win. */
 export function onlyInstanceGetter(
   key: string | undefined,
   getters: readonly GetAccessorDeclaration[],
-  { site, observation }: InstanceReceiver,
+  { site, holder }: InstanceReceiver,
 ): boolean {
   if (key === undefined || getters.every((getter) => keyOf(getter.name) !== key)) return false;
   const target = isCallExpression(site) ? site.arguments[0] : site.expression;
@@ -37,7 +58,7 @@ export function onlyInstanceGetter(
   const [actual] = values;
   if (unresolved || actual === undefined || values.length !== 1) return false;
   if (!isClassDeclaration(actual) && !isClassExpression(actual)) return false;
-  const alias = unwrapped(observation.expression);
+  const alias = unwrapped(holder);
   if (isIdentifier(alias) && changesMember(alias, key)) return false;
   const local = site.parent;
   if (isVariableDeclaration(local) && isIdentifier(local.name) && changesMember(local.name, key))

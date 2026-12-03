@@ -24,6 +24,7 @@ import { instanceHomeOf } from './class-instance-home.ts';
 import { instanceFieldBodies, keyOf } from './class-member-entries.ts';
 import { privateSelector } from './class-private-names.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { instanceDataDefinitions, type OwnData } from './write-instance-data-definitions.ts';
 import {
   type FollowedSetters,
   helperAt,
@@ -399,6 +400,7 @@ function targetSetters(
   target: Expression,
   ownReceiver: OwnReceiver,
   context: ReceiverPhase,
+  priorData: (site: Expression, key: string) => OwnData,
 ): SetterLookup {
   if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return NO_SETTERS;
   const receiver = unwrapped(target.expression);
@@ -419,8 +421,13 @@ function targetSetters(
     const bodies = names.flatMap((name) => [...lookupSetter(context, name).bodies]);
     return { bodies, handled: false };
   }
+  const own = priorData(target, key);
+  if (own === 'data' || own === 'readonly') return { bodies: [], handled: own === 'readonly' };
   const found = lookupSetter(context, key);
-  return { bodies: [...found.bodies], handled: !found.other && found.bodies.size > 0 };
+  return {
+    bodies: [...found.bodies],
+    handled: own === 'absent' && !found.other && found.bodies.size > 0,
+  };
 }
 
 interface SelectedSetters {
@@ -429,6 +436,7 @@ interface SelectedSetters {
 }
 
 export interface InstanceHelperSites {
+  observe(node: Node, current: InstanceHelper | undefined): void;
   calls(call: CallExpression, current: InstanceHelper | undefined): readonly InstanceHelper[];
   setters(
     target: Expression,
@@ -446,8 +454,12 @@ export function instanceHelperSites(
 ): InstanceHelperSites {
   const seen = new Map<CallExpression, Set<Node>>();
   const seenSetters = new WeakMap<Expression, FollowedSetters>();
+  const definitions = instanceDataDefinitions(ownReceiver);
   const context = { root: receiverClass, phase: declared, before: beforeField };
   return {
+    observe(node, current) {
+      definitions.observe(node, current);
+    },
     calls(call, current) {
       const target = unwrapped(call.expression);
       if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return [];
@@ -458,7 +470,12 @@ export function instanceHelperSites(
       return values.flatMap((fn) => helperAt(fn, call, current, followed));
     },
     setters(target, source, caller) {
-      const { bodies, handled } = targetSetters(unwrapped(target), ownReceiver, context);
+      const { bodies, handled } = targetSetters(
+        unwrapped(target),
+        ownReceiver,
+        context,
+        (site, key) => definitions.before(site, caller, key),
+      );
       if (bodies.length === 0) return { helpers: [], handled };
       const followed =
         seenSetters.get(target) ?? new Map<Node, Map<Expression, Set<SetterInput | undefined>>>();

@@ -54,7 +54,7 @@ export function propertyDeletions(file: SourceFile): PropertyDeletions {
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;
     if (isCallExpression(node)) calls.push(node);
-    const uses = writtenDeletions(node);
+    const uses = directPropertyDeletions(node);
     if (uses !== undefined && framedPossibleBranch(node)) found.push(...uses);
     node.forEachChild((child) => {
       pending.push(child);
@@ -68,7 +68,8 @@ export function propertyDeletions(file: SourceFile): PropertyDeletions {
   return result;
 }
 
-function writtenDeletions(node: Node): readonly PropertyDeletion[] | undefined {
+/** Own-property deletions written at this operation, including native Reflect deletion. */
+export function directPropertyDeletions(node: Node): readonly PropertyDeletion[] | undefined {
   if (isDeleteExpression(node)) {
     const slot = unwrapped(node.expression);
     if (isPropertyAccessExpression(slot) && isPrivateIdentifier(slot.name)) return undefined;

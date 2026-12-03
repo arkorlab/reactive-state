@@ -66,8 +66,7 @@ import {
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { getterReceiverSources, instanceGetterOrigins } from './write-instance-accessor-sources.ts';
-import { instanceGetterRead } from './write-instance-getter-reads.ts';
-import { membersGiven } from './write-members.ts';
+import { type GetterRead, instanceGetterRead } from './write-instance-getter-reads.ts';
 import {
   addFieldSources,
   assignedOrigins,
@@ -76,7 +75,9 @@ import {
   elementSource,
   handedSources,
   operandSources,
+  setterActual,
   type Source,
+  type SourceVisits,
 } from './write-origin-values.ts';
 import {
   type AnswerContext,
@@ -86,6 +87,7 @@ import {
   readAnswer,
 } from './write-recursive-answers.ts';
 import { constructorBindingSources, staticReadSources } from './write-static-reads.ts';
+import { bindingGetterRead, variableSources, withMemberSources } from './write-variable-origins.ts';
 
 /**
  * Whether what a write through a name lands in may be what a formal holds (`write-handed-climb.ts`),
@@ -177,8 +179,8 @@ function traced(
 /** Read each scoped source once in each mode. */
 function tracedValues({ owner, sources }: ScopedSources, trace: Trace): Reached {
   let reached: Reached = 'none';
-  const shallow = new Map<Source['receiver'], Set<Expression>>();
-  const deep = new Map<Source['receiver'], Set<Expression>>();
+  const shallow: SourceVisits = new Map();
+  const deep: SourceVisits = new Map();
   const pending = [...sources];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     const at = unwrapped(each.node);
@@ -198,20 +200,11 @@ function onTo(sources: readonly Source[]): Step {
 }
 
 /** What `at`, a value a function answers or what a constructed field holds, is or holds next. */
-function stepOf(
-  at: Expression,
-  { deep, receiver }: Source,
-  field: Node | undefined,
-  trace: Trace,
-): Step {
-  if (isIdentifier(at)) return namedStep(at, deep, field, trace);
+function stepOf(at: Expression, source: Source, field: Node | undefined, trace: Trace): Step {
+  const { deep, receiver } = source;
+  if (isIdentifier(at)) return namedStep(at, source, field, trace);
   const lookup = instanceGetterRead(at, trace.proof.callees, receiver, trace.answer);
-  const getter = instanceGetterOrigins(
-    lookup,
-    deep,
-    trace.proof.callees,
-    (fn, actual) => answered(fn, deep, trace, { receiver: actual }) === 'formal',
-  );
+  const getter = getterOrigins(lookup, deep, trace);
   if (getter !== undefined) return getter;
   const instance = getterReceiverSources(at, deep, receiver, trace.answer);
   if (instance !== undefined) return onTo(instance);
@@ -222,6 +215,19 @@ function stepOf(
   if (isCallExpression(at) || isNewExpression(at)) return callStep(at, deep, trace, receiver);
   if (isTaggedTemplateExpression(at)) return tagStep(at, deep, trace, receiver);
   return composedStep(at, deep, trace);
+}
+
+function getterOrigins(
+  lookup: GetterRead | undefined,
+  deep: boolean,
+  trace: Trace,
+): Step | undefined {
+  return instanceGetterOrigins(
+    lookup,
+    deep,
+    trace.proof.callees,
+    (fn, actual) => answered(fn, deep, trace, { receiver: actual }) === 'formal',
+  );
 }
 
 /** A constructor's own inputs are already followed at `new`; an answer's are followed at its call. */
@@ -250,12 +256,13 @@ function composedStep(at: Expression, deep: boolean, trace: Trace): Step {
 }
 
 /** What a name may be or hold, including the members assigned on a declared function. */
-function namedStep(at: Identifier, deep: boolean, field: Node | undefined, trace: Trace): Step {
+function namedStep(at: Identifier, source: Source, field: Node | undefined, trace: Trace): Step {
+  const { deep } = source;
   const binding = frameDeclarationOf(at);
   // `arguments` holds what a call hands the function.
   if (binding === undefined) return at.text === 'arguments' ? FORMAL : NONE;
-  if (isParameterDeclaration(binding)) return parameterStep(binding, at, { deep, field }, trace);
-  if (isVariableDeclaration(binding)) return variableStep(binding, at, deep);
+  if (isParameterDeclaration(binding)) return parameterStep(binding, at, { source, field }, trace);
+  if (isVariableDeclaration(binding)) return variableStep(binding, at, source, trace);
   if (isClassDeclaration(binding)) return onTo(constructorBindingSources(binding, deep));
   if (!isFunctionDeclaration(binding)) return NONE;
   const replacements = assignedOrigins(binding, at, deep).map(({ value, keys }) =>
@@ -267,16 +274,20 @@ function namedStep(at: Identifier, deep: boolean, field: Node | undefined, trace
 function parameterStep(
   parameter: ParameterDeclaration,
   at: Identifier,
-  { deep, field }: { readonly deep: boolean; readonly field: Node | undefined },
+  { source, field }: { readonly source: Source; readonly field: Node | undefined },
   trace: Trace,
 ): Step {
-  const reached = scopedStep(parameter.parent, field, trace.answer).reached;
+  const { deep } = source;
+  const actual = setterActual(parameter, source);
+  const reached =
+    actual === undefined ? scopedStep(parameter.parent, field, trace.answer).reached : 'none';
   if (reached === 'formal') return FORMAL;
   const constructorField = parameter.parent === field;
   const part = deep || constructorField || !isIdentifier(parameter.name);
   const sources = assignedOrigins(parameter, at, deep).map(({ value, keys }) =>
     elementSource(value, part || keys.length > 0),
   );
+  if (actual !== undefined) sources.push(actual);
   const defaults =
     constructorField || trace.answerDefaults.size > 0
       ? bindingDefaultOrigins(parameter, at.text)
@@ -318,36 +329,25 @@ function queueDefaults(values: Iterable<Expression>, owner: Node, trace: Trace):
  * it, of which a pattern's name holds a part; with `deep`, what code assigns its members. What a
  * `catch` catches, or a loop's head assigns, may be anything.
  */
-function variableStep(declaration: VariableDeclaration, at: Identifier, deep: boolean): Step {
+function variableStep(
+  declaration: VariableDeclaration,
+  at: Identifier,
+  { deep, receiver }: Source,
+  trace: Trace,
+): Step {
   const { parent } = declaration;
   if (isCatchClause(parent) || loopAssigned(declaration)) return FORMAL;
   const loop = parent.parent;
   if (isForOfStatement(loop) && loop.initializer === parent)
     return onTo([{ node: loop.expression, deep: true }]);
   if (isForInStatement(loop) && loop.initializer === parent) return NONE;
-  const part = deep || !isIdentifier(declaration.name);
-  const { initializer } = declaration;
-  const sources: Source[] = initializer === undefined ? [] : [{ node: initializer, deep: part }];
-  for (const given of assignedOrigins(declaration, at, deep))
-    sources.push({ node: given.value, deep: part || given.keys.length > 0 });
-  if (!isIdentifier(declaration.name)) {
-    for (const origin of bindingDefaultOrigins(declaration, at.text))
-      if (deep || !origin.rest) sources.push(elementSource(origin.value, deep || origin.deep));
-  }
-  return withMemberSources(at, deep, sources);
-}
-
-/** A deep read may reach any member, including one written through a descendant path. */
-function withMemberSources(
-  at: Identifier,
-  deep: boolean,
-  sources: Source[],
-  reached: Reached = 'none',
-): Step {
-  if (deep) {
-    for (const given of membersGiven(at)) sources.push({ node: given.value, deep: true });
-  }
-  return { sources, reached };
+  const lookup = bindingGetterRead(declaration, at.text, trace.proof.callees, {
+    receiver,
+    answer: trace.answer,
+  });
+  const getter = getterOrigins(lookup, deep, trace);
+  if (getter?.reached === 'formal') return getter;
+  return withMemberSources(at, deep, variableSources(declaration, at, deep, getter?.sources));
 }
 
 /**
@@ -457,7 +457,7 @@ function noteConstructorDefaults(
   for (const value of defaults) {
     const fields = defaultFields.get(value);
     if (fields !== undefined) {
-      queueDefaults(fields, ctor, trace);
+      trace.pending.push({ owner: ctor, sources: fields });
       defaultFields.delete(value);
     }
     if (trace.possibleDefaults.has(value)) continue;

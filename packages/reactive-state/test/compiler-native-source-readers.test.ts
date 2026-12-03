@@ -48,6 +48,85 @@ describe('a native pipe with a positional invocation wrapper', () => {
   });
 });
 
+describe('native pipe destinations across repeated bindings', () => {
+  it.each([
+    {
+      what: 'the first destination captured before another bind',
+      source: `const pipe = ReadableStream.prototype.pipeTo.bind(stream, sink);
+        const again = pipe.bind(null);
+        again();`,
+      expected: ['sink'],
+    },
+    {
+      what: 'a native alias and a destination first captured by a later bind',
+      source: `const native = ReadableStream.prototype.pipeTo;
+        const pipe = native.bind(stream);
+        const alias = pipe;
+        const again = alias.bind(ignoredReceiver, sink);
+        again(ignoredValue);`,
+      expected: ['sink'],
+    },
+    {
+      what: 'the earliest capture when multiple binds and call pass other values',
+      source: `const pipe = ReadableStream.prototype.pipeTo.bind(stream, sink);
+        const again = pipe.bind(ignoredReceiver, ignoredFirst);
+        const last = again.bind(ignoredReceiver, ignoredSecond);
+        last.call(ignoredReceiver, ignoredThird);`,
+      expected: ['sink'],
+    },
+    {
+      what: 'the first supplied argument of an apply after empty captures',
+      source: `const pipe = ReadableStream.prototype.pipeTo.bind(stream);
+        const again = pipe.bind(ignoredReceiver);
+        again.apply(ignoredReceiver, [sink, ignoredValue]);`,
+      expected: ['sink'],
+    },
+    {
+      what: 'an opaque applied list when neither bind fixes a destination',
+      source: `const pipe = ReadableStream.prototype.pipeTo.bind(stream);
+        const again = pipe.bind(ignoredReceiver);
+        again.apply(ignoredReceiver, entries);`,
+      expected: ['entries'],
+    },
+    {
+      what: 'a fixed destination ahead of an opaque applied list',
+      source: `const pipe = ReadableStream.prototype.pipeTo.bind(stream, sink);
+        const again = pipe.bind(ignoredReceiver);
+        again.apply(ignoredReceiver, entries);`,
+      expected: ['sink'],
+    },
+    {
+      what: 'a captured pair’s writable member through Reflect.apply',
+      source: `const pipe = ReadableStream.prototype.pipeThrough.bind(stream, { writable: sink, readable });
+        const again = pipe.bind(ignoredReceiver, { writable: ignoredValue });
+        Reflect.apply(again, ignoredReceiver, [opaque]);`,
+      expected: ['sink'],
+    },
+    {
+      what: 'an unread earlier spread and the next definite destination',
+      source: `const pipe = ReadableStream.prototype.pipeTo.bind(stream, ...entries);
+        const again = pipe.bind(ignoredReceiver, sink);
+        again(ignoredValue);`,
+      expected: ['entries', 'sink'],
+    },
+    {
+      what: 'a source-written method with the same name',
+      source: `const local = { pipeTo(value) {} };
+        const pipe = local.pipeTo.bind(stream, sink);
+        const again = pipe.bind(ignoredReceiver);
+        again();`,
+      expected: [],
+    },
+  ])('reads $what', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'rebound-pipe.ts', source);
+
+    expect(
+      nativePipeWrites(lastValue(parsed.sourceFile)).map((value) => value.getText()),
+    ).toStrictEqual(expected);
+  });
+});
+
 describe('the first bound receiver of a source generator', () => {
   it.each([
     { body: 'yield first; yield second;', call: 'bind(...values())', expected: ['first'] },

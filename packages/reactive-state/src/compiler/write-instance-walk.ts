@@ -8,6 +8,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isDeleteExpression,
   isForOfStatement,
   isIdentifier,
   type Node,
@@ -52,7 +53,8 @@ export function ownNodes(root: Node, visit: VisitNode): void {
     }
     for (const fallback of unusedAssignmentDefaults(node, framedQuietData))
       unusedDefaults.add(fallback);
-    if (isBinaryExpression(node) || isCallExpression(node)) pending.push({ ...step, after: true });
+    if (isBinaryExpression(node) || isCallExpression(node) || isDeleteExpression(node))
+      pending.push({ ...step, after: true });
     ownChildren(node, children);
     for (let child = children.pop(); child !== undefined; child = children.pop())
       pending.push({ ...step, node: child });

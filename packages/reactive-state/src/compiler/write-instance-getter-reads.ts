@@ -5,7 +5,6 @@ import {
   type GetAccessorDeclaration,
   type MethodDeclaration,
   type SetAccessorDeclaration,
-  isArrowFunction,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -22,7 +21,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
-import { keyOf, thisOwner } from './class-member-entries.ts';
+import { keyOf } from './class-member-entries.ts';
 import { constantKey } from './framed-bindings.ts';
 import { constantOrigin } from './framed-sources.ts';
 import {
@@ -37,7 +36,11 @@ import { constructorDefinitions } from './write-constructor-definitions.ts';
 import { isStatic } from './write-handed-classes.ts';
 import { type Callees, invocationsOf } from './write-handed-formals.ts';
 import { instanceFieldDeletions } from './write-instance-field-deletions.ts';
-import { onlyInstanceGetter } from './write-instance-getter-dispatch.ts';
+import {
+  getterOwnsThis,
+  getterScope,
+  onlyInstanceGetter,
+} from './write-instance-getter-dispatch.ts';
 import { constructionReceivers, observedInstance } from './write-instance-receivers.ts';
 import {
   isInstanceRead,
@@ -100,18 +103,11 @@ interface FieldCheck {
   readonly removed: RemovedFields;
 }
 
-/** A getter and its lexical arrows share this; an ordinary nested function binds its own. */
-export function getterOwnsThis(at: Expression, answer: Node | undefined): boolean {
-  return at.kind === SyntaxKind.ThisKeyword && getterScope(at, answer) !== undefined;
-}
-
-function getterScope(at: Expression, answer: Node | undefined): GetAccessorDeclaration | undefined {
-  if (answer === undefined) return undefined;
-  const owner = thisOwner(at);
-  if (owner === undefined || !isGetAccessorDeclaration(owner)) return undefined;
-  return owner === answer || (isArrowFunction(answer) && thisOwner(answer) === owner)
-    ? owner
-    : undefined;
+interface GetterSelection {
+  readonly holder: Expression;
+  readonly key: string | undefined;
+  readonly observation: Expression;
+  readonly privateName?: boolean;
 }
 
 /** Bind getter answers to the construction site at which their receiver was observed. */
@@ -122,12 +118,9 @@ export function instanceGetterRead(
   answer: Node | undefined,
 ): GetterRead | undefined {
   if (!isInstanceRead(read)) return undefined;
-  const source = constantOrigin(read.expression);
-  if (source === undefined) return undefined;
   if (isInstanceReceiver(actual)) {
-    if (source.kind === SyntaxKind.SuperKeyword) {
-      const inherited = instanceSuperGetters(read, answer);
-      if (inherited === undefined) return undefined;
+    const inherited = instanceSuperGetters(read, answer);
+    if (inherited !== undefined) {
       const answers = inherited.getters.map((getter) => ({ getter, receiver: actual }));
       return {
         answers,
@@ -137,13 +130,35 @@ export function instanceGetterRead(
         exclusive: true,
       };
     }
-    if (getterOwnsThis(source, answer))
-      return { ...getterAnswers(read, actual, callees), unread: false, autoAccessors: [] };
   }
+  return selectedGetterRead(
+    {
+      holder: read.expression,
+      observation: read,
+      key: readKey(read),
+      privateName: isPropertyAccessExpression(read) && isPrivateIdentifier(read.name),
+    },
+    callees,
+    actual,
+    answer,
+  );
+}
+
+/** Resolve a member selected by a written access or by an object binding at its observation. */
+export function selectedGetterRead(
+  selection: GetterSelection,
+  callees: Callees,
+  actual: Source['receiver'],
+  answer: Node | undefined,
+): GetterRead | undefined {
+  const source = constantOrigin(selection.holder);
+  if (source === undefined) return undefined;
+  if (isInstanceReceiver(actual) && getterOwnsThis(source, answer))
+    return { ...getterAnswers(selection, actual, callees), unread: false, autoAccessors: [] };
   const { sites, unread, other } = constructionReceivers(source, callees);
   if (sites.length === 0) return undefined;
   const branches = sites.map((site) =>
-    getterAnswers(read, observedInstance(read, site, source), callees),
+    getterAnswers(selection, observedInstance(selection, site, source), callees),
   );
   return {
     answers: branches.flatMap((branch) => branch.answers),
@@ -183,19 +198,19 @@ function readKey(read: InstanceRead): string | undefined {
 }
 
 function getterAnswers(
-  read: InstanceRead,
+  selection: GetterSelection,
   receiver: InstanceReceiver,
   callees: Callees,
 ): SiteGetters {
-  const getters = gettersFromConstruction(read, receiver, callees);
+  const getters = gettersFromConstruction(selection, receiver, callees);
   return {
     answers: getters.map((getter) => ({ getter, receiver })),
-    exclusive: onlyInstanceGetter(readKey(read), getters, receiver),
+    exclusive: onlyInstanceGetter(selection.key, getters, receiver),
   };
 }
 
 function gettersFromConstruction(
-  read: InstanceRead,
+  { holder, key, privateName }: GetterSelection,
   { site, result, observation }: InstanceReceiver,
   callees: Callees,
 ): readonly GetAccessorDeclaration[] {
@@ -203,10 +218,8 @@ function gettersFromConstruction(
   if (invocation?.callee === undefined) return [];
   const { callee } = invocation;
   const classes = sourceClasses(callee, callees);
-  if (isPropertyAccessExpression(read) && isPrivateIdentifier(read.name))
-    return installedPrivateGetters(classes, keyOf(read.name));
-  const key = readKey(read);
-  const immediate = key !== undefined && Object.is(site, unwrapped(read.expression));
+  if (privateName === true) return installedPrivateGetters(classes, key);
+  const immediate = key !== undefined && Object.is(site, unwrapped(holder));
   const prototypeOwner = isCallExpression(site) ? site.arguments[2] : undefined;
   if (prototypeOwner === undefined)
     return classes.flatMap((owner) => {

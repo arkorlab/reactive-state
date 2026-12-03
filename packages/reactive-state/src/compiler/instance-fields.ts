@@ -287,6 +287,7 @@ function writtenFields(
       : undefined;
   const context: FieldContext = { fields: [], owner, following };
   ownNodes(root, (node, helper) => {
+    following?.observe(node, helper);
     return [
       ...directFieldWrites(node, owner).flatMap((field) => followField(field, helper, context)),
       ...(isCallExpression(node) ? (following?.calls(node, helper) ?? []) : []),
@@ -325,7 +326,7 @@ function followField(
   return pending;
 }
 
-function directFieldWrites(node: Node, owner?: ConstructorLike): readonly FieldWrite[] {
+export function directFieldWrites(node: Node, owner?: ConstructorLike): readonly FieldWrite[] {
   if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind)) return assignedFields(node);
   if (isForOfStatement(node)) return patternFields(node);
   return isCallExpression(node) ? calledFieldWrites(node, owner) : [];
