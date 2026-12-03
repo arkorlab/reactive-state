@@ -25,8 +25,8 @@ import { assignedTo, declaringOf, type Given, initializedBy } from './write-decl
 /**
  * Every value a class value may be, through lexical aliases, conditions and the replacements of a
  * binding, as base lookups read it (`cross-inheritance.ts`, `cross-targets.ts`): the classes it may
- * name, what else it may be, which the code does not show to be a class, and whether a pattern gives
- * a binding on the way a value the code does not show (`unresolved`).
+ * name, what else it may be, which the code does not show to be a class, and whether a pattern or
+ * caller can supply a value the code does not show (`unresolved`).
  */
 
 /** The values a class value may be, and whether one a pattern gives a binding stays unread. */
@@ -101,12 +101,13 @@ function patternValues(value: Node): Candidates | undefined {
   const initial = initializedBy(declared, value.text);
   const [source] = initial;
   const assigned = assignedTo(declared, value);
+  let supplied = initial;
   if (source !== undefined && source.value === declared.initializer) {
     const chosen = selectionOf(source);
-    if (chosen !== undefined && isClassExpression(unwrapped(chosen)))
-      return givenValues([source, ...assigned]);
+    if (chosen !== undefined && isClassExpression(unwrapped(chosen))) supplied = [source];
   }
-  return givenValues([...initial, ...assigned]);
+  const candidates = givenValues([...supplied, ...assigned]);
+  return isParameterDeclaration(declared) ? { ...candidates, unresolved: true } : candidates;
 }
 
 /** The value an assignment gives, or what its pattern selects of it; none the code does not show. */
@@ -135,7 +136,8 @@ export function candidatesOf(value: Node): Candidates {
     const assigned = isBinding(at)
       ? givenValues(assignedTo(at))
       : { values: [], unresolved: false };
-    unresolved ||= assigned.unresolved || pattern?.unresolved === true;
+    unresolved ||=
+      isParameterDeclaration(at) || assigned.unresolved || pattern?.unresolved === true;
     if (isClassDeclaration(at) || isClassExpression(at) || isFunctionDeclaration(at)) {
       values.push(at);
       pending.push(...assigned.values);

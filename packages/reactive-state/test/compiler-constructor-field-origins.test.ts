@@ -1103,3 +1103,148 @@ describe('writes while evaluating destructuring assignment defaults', () => {
     );
   });
 });
+
+describe('source helpers during construction', () => {
+  it.each([
+    {
+      scenario: 'an installed field with a constant computed key',
+      declarations: `const key = 'make';
+        class Parent { make() { this.item = inherited; } }
+        class Box extends Parent {
+          [key] = () => { this.item = actual; };
+          ready = this.make();
+        }`,
+      actor: 'Box',
+      values: ['actual'],
+    },
+    {
+      scenario: 'a possible computed shadow',
+      declarations: `class Parent { make() { this.item = inherited; } }
+        class Box extends Parent {
+          [key] = () => { this.item = actual; };
+          ready = this.make();
+        }`,
+      actor: 'Box',
+      values: ['actual', 'inherited'],
+    },
+    {
+      scenario: 'a later fixed field after a possible shadow',
+      declarations: `class Parent { make() { this.item = inherited; } }
+        class Box extends Parent {
+          [key] = () => { this.item = discarded; };
+          make = () => { this.item = actual; };
+          ready = this.make();
+        }`,
+      actor: 'Box',
+      values: ['actual'],
+    },
+    {
+      scenario: 'a derived private method before installation',
+      declarations: `class Parent { constructor() { this.begin(); } begin() {} }
+        class Box extends Parent {
+          begin() { this.#write(); }
+          #write() { this.item = unavailable; }
+        }`,
+      actor: 'Parent',
+      values: [],
+    },
+    {
+      scenario: 'a derived private method after installation',
+      declarations: `class Parent {}
+        class Box extends Parent {
+          constructor() { super(); this.#write(); }
+          #write() { this.item = actual; }
+        }`,
+      actor: 'Box',
+      values: ['actual'],
+    },
+    {
+      scenario: 'a private method referenced in nested class heritage',
+      declarations: `class Box {
+          constructor() { class Inner extends this.#base() { #base() {} } }
+          #base() { this.item = actual; return class {}; }
+        }`,
+      actor: 'Box',
+      values: ['actual'],
+    },
+    {
+      scenario: 'an own override followed by an empty statement',
+      declarations: `class Box {
+          constructor() { this.make = () => { this.item = actual; }; ; this.make(); }
+          make() { this.item = inherited; }
+        }`,
+      actor: 'Box',
+      values: ['actual'],
+    },
+  ])('finds the possible helper writes for $scenario', ({ declarations, actor, values }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'construction-helpers.ts',
+      `function run(key: string) { ${declarations} return new Box().item; }`,
+    );
+    const [run] = parsed.sourceFile.statements;
+    assert(run !== undefined && isFunctionDeclaration(run));
+    const classes = run.body?.statements.filter((statement) => isClassDeclaration(statement));
+    const declared = classes?.find((candidate) => candidate.name?.text === actor);
+    const receiver = classes?.find((candidate) => candidate.name?.text === 'Box');
+    assert(declared !== undefined && receiver !== undefined);
+
+    const writes = instanceFields(declared, receiver)?.filter(({ keys }) => keys[0] === 'item');
+
+    expect(
+      writes
+        ?.map(({ value }) => value.getText())
+        .toSorted((left, right) => left.localeCompare(right)),
+    ).toStrictEqual(values);
+  });
+});
+
+describe('iteration targets and evaluated pattern effects', () => {
+  it.each([
+    {
+      what: 'a sparse literal assigns once for its hole',
+      statement: 'for (this.item of [,]) {}',
+      keys: ['item'],
+    },
+    {
+      what: 'an empty literal never assigns its iteration target',
+      statement: 'for (this.item of []) {}',
+      keys: [],
+    },
+    {
+      what: 'an empty literal spread still never assigns its iteration target',
+      statement: 'for (this.item of [...[]]) {}',
+      keys: [],
+    },
+    {
+      what: 'a prior getter may change the selected value before a default',
+      statement:
+        '({ early: ignored, item: choice = (this.saved = original) } = { get early() { this.item = undefined; return 0; }, item: {} as object | undefined })',
+      keys: ['saved'],
+    },
+    {
+      what: 'a simple getter that cannot change the selected value',
+      statement:
+        '({ early: ignored, item: choice = (this.saved = original) } = { get early() { return 0; }, item: {} })',
+      keys: [],
+    },
+    {
+      what: 'a quiet preceding property leaves a defined value selected',
+      statement:
+        '({ early: ignored, item: choice = (this.saved = original) } = { early: 1, item: {} })',
+      keys: [],
+    },
+  ])('$what', ({ statement, keys }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'pattern-effects.ts',
+      `class Holder { constructor(original) { let ignored, choice; ${statement}; } }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+
+    expect(instanceFields(node)?.flatMap(({ keys: path }) => path[0] ?? [])).toStrictEqual(keys);
+  });
+});

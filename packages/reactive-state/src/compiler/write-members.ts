@@ -317,13 +317,13 @@ export function nativeMemberDefinitions(call: CallExpression): readonly MemberDe
   });
 }
 
-/** Definition values enter the normal member index under the descriptor's `value` key. */
+/** Definition values use the member index's unknown path key in place of the framed sentinel. */
 function definedMembers(call: CallExpression): readonly DefinedMember[] {
   return nativeMemberDefinitions(call).flatMap(({ receiver, key, descriptor, descriptorPath }) => {
     const target = memberOf(receiver, [key]);
-    return target === undefined
-      ? []
-      : [{ ...target, defined: true, value: descriptor, keys: descriptorPath }];
+    if (target === undefined) return [];
+    const keys = descriptorPath.map((part) => (part === ANY_FIELD ? undefined : part));
+    return [{ ...target, defined: true, value: descriptor, keys }];
   });
 }
 

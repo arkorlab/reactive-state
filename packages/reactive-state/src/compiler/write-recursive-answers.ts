@@ -18,7 +18,9 @@ import {
   framedQuietInputs,
   framedQuietPrimitive,
 } from './framed-native-evaluation.ts';
+import { answersOf } from './kept-code.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
+import type { Source } from './write-origin-values.ts';
 
 /** The same source function can return a fresh shell whose members still carry an input. */
 const FRESH_RECURSION = {
@@ -88,7 +90,7 @@ function freshTerminal(value: Expression, deep: boolean): boolean {
 }
 
 /** Read the fixed recursive result once in each mode, including a failed proof. */
-export function freshRecursiveAnswers(fn: Node, deep: boolean): boolean {
+function freshRecursiveAnswers(fn: Node, deep: boolean): boolean {
   const cache = deep ? FRESH_RECURSION.deep : FRESH_RECURSION.shallow;
   const cached = cache.get(fn);
   if (cached !== undefined) return cached;
@@ -96,4 +98,69 @@ export function freshRecursiveAnswers(fn: Node, deep: boolean): boolean {
   const fresh = answer !== undefined && freshAnswerArms(fn, answer, deep);
   cache.set(fn, fresh);
   return fresh;
+}
+
+/** A read reaches a formal outside the answer, one of its own inputs, or neither. */
+export type Reached = 'formal' | 'own' | 'none';
+
+interface AnswerReads {
+  readonly active: Set<Node>;
+  readonly complete: Map<Node, Map<Source['receiver'], Map<string, Reached>>>;
+}
+
+/** Each proof reuses complete answers while keeping whole and member reads independent. */
+export interface AnswerProof {
+  readonly shallow: AnswerReads;
+  readonly deep: AnswerReads;
+  recursiveFallbacks: number;
+}
+
+export interface AnswerContext {
+  readonly self?: boolean;
+  readonly defaults?: readonly Expression[];
+  readonly receiver?: Source['receiver'];
+}
+
+/** Reuse a complete read only for the same defaults, receiver, and whole or member mode. */
+export function readAnswer(
+  fn: Node,
+  deep: boolean,
+  {
+    proof,
+    self = false,
+    defaults = [],
+    receiver,
+  }: AnswerContext & {
+    readonly proof: AnswerProof;
+  },
+  trace: (answers: readonly Source[], defaults: readonly Expression[]) => Reached,
+): Reached {
+  const { active, complete } = deep ? proof.deep : proof.shallow;
+  if (active.has(fn)) {
+    if (self && freshRecursiveAnswers(fn, deep)) return 'none';
+    // Keep possible forwarding without another frame, but don't record it as a complete proof.
+    proof.recursiveFallbacks += 1;
+    return defaults.some((value) => !framedQuietData(value)) ? 'formal' : 'own';
+  }
+  const receivers = complete.get(fn) ?? new Map<Source['receiver'], Map<string, Reached>>();
+  const summaries = receivers.get(receiver) ?? new Map<string, Reached>();
+  const selected = defaults.map((value) => value.pos).join(',');
+  const cached = summaries.get(selected);
+  if (cached !== undefined) return cached;
+  const { recursiveFallbacks } = proof;
+  active.add(fn);
+  try {
+    const answers = answersOf(fn).map((node) =>
+      receiver === undefined ? { node, deep } : { node, deep, receiver },
+    );
+    const result = trace(answers, defaults);
+    // A fallback anywhere below this answer may make its result depend on the active callers.
+    if (recursiveFallbacks === proof.recursiveFallbacks) {
+      summaries.set(selected, result);
+      complete.set(fn, receivers.set(receiver, summaries));
+    }
+    return result;
+  } finally {
+    active.delete(fn);
+  }
 }

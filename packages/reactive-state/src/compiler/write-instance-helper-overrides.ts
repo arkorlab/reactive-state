@@ -11,6 +11,7 @@ import {
   isClassDeclaration,
   isConstructorDeclaration,
   isElementAccessExpression,
+  isEmptyStatement,
   isExpressionStatement,
   isExpressionWithTypeArguments,
   isFunctionExpression,
@@ -195,6 +196,7 @@ export function constructorHelperOverride(
   let selected: Node | undefined;
   let reached = before === undefined;
   for (const statement of statements) {
+    if (isEmptyStatement(statement)) continue;
     if (!isExpressionStatement(statement)) return undefined;
     const expression = unwrapped(statement.expression);
     if (sameNode(expression, before)) {

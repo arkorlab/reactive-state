@@ -70,7 +70,10 @@ export function patternMemberWrites(node: Node): readonly MemberWrite[] {
 }
 
 /** Only an assignment's selected values can prove that its nested defaults do not run. */
-export function unusedAssignmentDefaults(node: Node): readonly Expression[] {
+export function unusedAssignmentDefaults(
+  node: Node,
+  quietSource: (source: Expression) => boolean,
+): readonly Expression[] {
   if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken)
     return NO_DEFAULTS;
   const target = unwrapped(node.left);
@@ -79,7 +82,8 @@ export function unusedAssignmentDefaults(node: Node): readonly Expression[] {
     assignmentPatternDefault(node)
   )
     return NO_DEFAULTS;
-  return patternWritesOf(node)?.unusedDefaults ?? NO_DEFAULTS;
+  const unused = patternWritesOf(node)?.unusedDefaults ?? NO_DEFAULTS;
+  return unused.length > 0 && quietSource(node.right) ? unused : NO_DEFAULTS;
 }
 
 /** Read member writes and their defaults once from the same pattern selection. */

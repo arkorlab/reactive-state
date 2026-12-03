@@ -124,6 +124,22 @@ describe('origins retained through multiple call contexts', () => {
       expected: true,
     },
     {
+      body: 'class Replacement { constructor() { return { item: {} }; } } class Empty {} function make(Base = Replacement) { class Box extends Base { get item() { return original; } } return new Box().item; } return make(Empty);',
+      expected: true,
+    },
+    {
+      body: 'class Replacement { constructor() { return { item: {} }; } } class Empty {} function make(Base = Replacement) { const Actual = Base; class Box extends Actual { get item() { return original; } } return Reflect.construct(Box, []).item; } return make(Empty);',
+      expected: true,
+    },
+    {
+      body: 'class Replacement { constructor() { return { item: {} }; } } class Empty {} function make({ Base = Replacement } = {}) { class Box extends Base { get item() { return original; } } return new Box().item; } return make({ Base: Empty });',
+      expected: true,
+    },
+    {
+      body: 'class Replacement { constructor() { return { item: {} }; } } const Base = Replacement; class Box extends Base { get item() { return original; } } return new Box().item;',
+      expected: false,
+    },
+    {
       body: 'class Box { get item() { return original; } } return new Box().item;',
       expected: true,
     },
@@ -154,6 +170,50 @@ describe('origins retained through multiple call contexts', () => {
     {
       body: 'class Box { get item() { return original; } } const box = new Box(); const alias = box; return alias.item;',
       expected: true,
+    },
+    {
+      body: 'class View {} class Box { get #item() { return original; } static get result() { return Reflect.construct(Box, [], View).#item; } } return Box.result;',
+      expected: true,
+    },
+    {
+      body: 'class Box { get #item() { return {}; } static get result() { return Reflect.construct(Box, [], View).#item; } } class View { get #item() { return original; } } return Box.result;',
+      expected: false,
+    },
+    {
+      body: 'class View {} class Parent { constructor() { return {}; } } class Box extends Parent { get #item() { return original; } static get result() { return Reflect.construct(Box, [], View).#item; } } return Box.result;',
+      expected: true,
+    },
+    {
+      body: 'class View {} class Box { constructor() { return {}; } get #item() { return original; } static get result() { return Reflect.construct(Box, [], View).#item; } } return Box.result;',
+      expected: false,
+    },
+    {
+      body: "class Box { item = 0; constructor() { Reflect.deleteProperty(this, 'item'); } } class View { get item() { return original; } } return Reflect.construct(Box, [], View).item;",
+      expected: true,
+    },
+    {
+      body: 'class Parent { item = 0; get item() { return original; } } class Box extends Parent { constructor() { super(); delete this.item; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { item = 0; get item() { return original; } } class Box extends Parent { constructor() { super(); delete this.other; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = 0; } const box = new Box(); const alias = box; delete alias.item; return box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Box { item = 0; constructor() { const other = {}; delete other.item; } } class View { get item() { return original; } } return Reflect.construct(Box, [], View).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box { item = 0; constructor() { if (false) delete this.item; } } class View { get item() { return original; } } return Reflect.construct(Box, [], View).item;',
+      expected: false,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {} }); } get item() { return original; } } const box = new Box(); Reflect.deleteProperty(box, 'item'); return box.item;",
+      expected: false,
     },
     {
       body: 'class Box { get item() { return original; } } return Reflect.construct(Box, []).item;',
@@ -212,6 +272,22 @@ describe('origins retained through multiple call contexts', () => {
       expected: true,
     },
     {
+      body: 'class Base { static slot = {}; static get value() { const pick = () => this.slot; return pick(); } } class Derived extends Base { static slot = original; } return Derived.value;',
+      expected: true,
+    },
+    {
+      body: 'class Base { static slot = original; static get value() { const pick = () => this.slot; const relay = () => pick(); return relay(); } } class Derived extends Base { static slot = {}; } return Derived.value;',
+      expected: false,
+    },
+    {
+      body: 'class Base { static slot = {}; static get value() { const pick = () => this.slot; return pick(); } } class Filled extends Base { static slot = original; } class Empty extends Base {} return flag ? Filled.value : Empty.value;',
+      expected: true,
+    },
+    {
+      body: 'class Base { static slot = {}; static get value() { const pick = () => this.slot; const holder = { pick }; return holder.pick(); } } class Derived extends Base { static slot = original; } return Derived.value;',
+      expected: true,
+    },
+    {
       body: 'class Box { static get item() { return this.item; } } return Box.item;',
       expected: false,
     },
@@ -229,6 +305,50 @@ describe('origins retained through multiple call contexts', () => {
     },
     {
       body: 'class Base { static item = original; } class Box extends Base { static item = {}; } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } delete Child.item; return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static get item() { return original; } } class Child extends Parent { static item = {}; } if (flag) delete Child.item; return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; static other = {}; } delete Child.other; return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } { class Child { static item = {}; } delete Child.item; } return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } const Alias = Child; delete Alias.item; return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } const Child = class extends Parent { static item = {}; }; delete Child["item"]; return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } delete Child[flag]; return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = { part: {} }; } delete Child.item.part; return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; static { delete this.item; } } return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } Reflect.deleteProperty(Child, "item"); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } if (false) delete Child.item; return Child.item;',
       expected: false,
     },
     {
@@ -1740,6 +1860,8 @@ describe('origins copied onto an instance through a spread', () => {
   it.each([
     { installation: 'Object.assign(this, ...original)', expected: true },
     { installation: 'Object.assign(this, ...[{}, ...original])', expected: true },
+    { installation: 'Object.assign(...[this, { item: original }])', expected: true },
+    { installation: 'Object.assign(...[this, ...original])', expected: true },
     {
       installation:
         'const parts = []; parts.push({ item: original }); Object.assign(this, ...parts);',
@@ -1751,6 +1873,10 @@ describe('origins copied onto an instance through a spread', () => {
     },
     {
       installation: 'Object.assign(elsewhere, ...original)',
+      expected: false,
+    },
+    {
+      installation: 'Object.assign(...[elsewhere, { item: original }])',
       expected: false,
     },
     {

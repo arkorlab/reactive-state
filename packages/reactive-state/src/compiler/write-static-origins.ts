@@ -4,6 +4,8 @@ import {
   type Expression,
   type GetAccessorDeclaration,
   type Identifier,
+  isClassDeclaration,
+  isClassExpression,
   isExpression,
   isGetAccessorDeclaration,
   isIdentifier,
@@ -15,9 +17,12 @@ import {
   type MethodDeclaration,
   type PropertyDeclaration,
   type SetAccessorDeclaration,
+  type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
+import { candidatesOf } from './class-candidates.ts';
 import { keyOf } from './class-member-entries.ts';
 import { outermost } from './framed-written-targets.ts';
 import { basesOf } from './instance-fields.ts';
@@ -25,6 +30,8 @@ import { answersOf } from './kept-code.ts';
 import { extendsExpressionOf } from './statement-call-scopes.ts';
 import { memberName } from './write-declarations.ts';
 import { membersGiven, staticMembersGiven } from './write-members.ts';
+import { type PropertyDeletion, propertyDeletions } from './write-property-deletions.ts';
+import { staticOwner } from './write-statics.ts';
 
 type Key = string | undefined;
 type StaticMember =
@@ -45,6 +52,8 @@ const OWN_ORIGINS = new WeakMap<ClassLikeDeclaration, ClassOrigins>();
 const SHALLOW_ORIGINS = new WeakMap<ClassLikeDeclaration, Map<Key, readonly Expression[]>>();
 const DEEP_ORIGINS = new WeakMap<ClassLikeDeclaration, Map<Key, readonly Expression[]>>();
 const GETTER_OWNERS = new WeakMap<Expression, ClassLikeDeclaration>();
+type RemovedKeys = ReadonlyMap<ClassLikeDeclaration, ReadonlySet<Key>>;
+const REMOVED = new WeakMap<SourceFile, RemovedKeys>();
 
 /** The source values a written static key, or an unknown key, may expose. */
 export function staticOriginValues(
@@ -156,7 +165,8 @@ function ownOrigins(owner: ClassLikeDeclaration): ClassOrigins {
     bases: bases?.classes ?? [],
     unreadBase: unread !== undefined && isExpression(unread) ? unread : undefined,
   };
-  for (const member of owner.members) recordDeclared(owner, member, origin);
+  const removed = staticDeletions(owner.getSourceFile()).get(owner);
+  for (const member of owner.members) recordDeclared(owner, member, origin, removed);
   recordWrites(owner, origin);
   OWN_ORIGINS.set(owner, origin);
   return origin;
@@ -166,16 +176,46 @@ function recordDeclared(
   owner: ClassLikeDeclaration,
   member: ClassElement,
   origin: ClassOrigins,
+  removed: ReadonlySet<Key> | undefined,
 ): void {
   if (!runtimeStatic(member)) return;
-  const key = isPrivateIdentifier(member.name) ? keyOf(member.name) : memberName(member.name);
-  if (key !== undefined) origin.shadows.add(key);
+  const privateName = isPrivateIdentifier(member.name);
+  const key = privateName ? keyOf(member.name) : memberName(member.name);
+  const deletable =
+    !privateName && (removed?.has(key) === true || removed?.has(undefined) === true);
+  if (key !== undefined && !deletable) origin.shadows.add(key);
   if (isPropertyDeclaration(member) && member.initializer !== undefined)
     record(origin.values, key, member.initializer);
   if (!isGetAccessorDeclaration(member)) return;
   for (const answer of answersOf(member)) {
     GETTER_OWNERS.set(answer, owner);
     record(origin.values, key, answer);
+  }
+}
+
+/** Index possible own property removals once, by the actual lexical class receiver. */
+function staticDeletions(file: SourceFile): RemovedKeys {
+  const cached = REMOVED.get(file);
+  if (cached !== undefined) return cached;
+  const found = new Map<ClassLikeDeclaration, Set<Key>>();
+  for (const use of propertyDeletions(file)) indexDeletion(use, found);
+  REMOVED.set(file, found);
+  return found;
+}
+
+function indexDeletion(
+  { receiver, names }: PropertyDeletion,
+  found: Map<ClassLikeDeclaration, Set<Key>>,
+): void {
+  const target = unwrapped(receiver);
+  const owner = target.kind === SyntaxKind.ThisKeyword ? staticOwner(target) : undefined;
+  const candidates = owner === undefined ? candidatesOf(target).values : [owner];
+  const removed = names ?? [undefined];
+  for (const each of candidates) {
+    if (!isClassDeclaration(each) && !isClassExpression(each)) continue;
+    const keys = found.get(each) ?? new Set<Key>();
+    for (const key of removed) keys.add(key);
+    found.set(each, keys);
   }
 }
 

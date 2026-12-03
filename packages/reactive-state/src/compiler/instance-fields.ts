@@ -193,7 +193,8 @@ function ownNodes(root: Node, visit: VisitNode, following?: FollowMethod): void 
       visitIteration(node, step, pending);
       continue;
     }
-    for (const fallback of unusedAssignmentDefaults(node)) unusedDefaults.add(fallback);
+    for (const fallback of unusedAssignmentDefaults(node, framedQuietData))
+      unusedDefaults.add(fallback);
     if (isBinaryExpression(node) || isCallExpression(node)) pending.push({ ...step, after: true });
     ownChildren(node, children);
     for (let child = children.pop(); child !== undefined; child = children.pop())
@@ -472,10 +473,17 @@ function copiedFieldValues(call: CallExpression): readonly Expression[] {
   if (sources.every((source) => !isSpreadElement(source))) return sources;
   const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
   if (!prefix.unknown && prefix.alternatives === undefined) return prefix.values.slice(1);
+  return [...possibleCopySources(sources, prefix)];
+}
+
+function possibleCopySources(
+  sources: readonly Expression[],
+  prefix: ReturnType<typeof framedArgumentPrefix>,
+): Set<Expression> {
   const possible = new Set(sources.flatMap((source) => possibleCopySource(source)));
   for (const source of prefix.values.slice(1)) possible.add(source);
   for (const source of framedPossibleArguments(prefix)) possible.add(source);
-  return [...possible];
+  return possible;
 }
 
 function possibleCopySource(source: Expression): readonly Expression[] {
@@ -490,11 +498,23 @@ function assignSources(call: CallExpression): readonly Expression[] {
   const [target] = call.arguments;
   if (
     target === undefined ||
-    receiverPath(target)?.length !== 0 ||
     globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.assign'
   )
     return [];
-  return call.arguments.slice(1);
+  if (isSpreadElement(target)) return spreadReceiverCopies(call);
+  return receiverPath(target)?.length === 0 ? call.arguments.slice(1) : [];
+}
+
+/** A spread can supply a proved receiver before its remaining argument positions become unread. */
+function spreadReceiverCopies(call: CallExpression): readonly Expression[] {
+  const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
+  const receiver = prefix.values[0];
+  if (receiver === undefined || prefix.knownLength === 0 || receiverPath(receiver)?.length !== 0)
+    return [];
+  if (!prefix.unknown && prefix.alternatives === undefined) return prefix.values.slice(1);
+  const possible = possibleCopySources(call.arguments, prefix);
+  possible.delete(receiver);
+  return [...possible];
 }
 
 /** The member path `expression` writes of `this`, where it is one: `['box']` of `this.box`. */

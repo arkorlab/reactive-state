@@ -4,6 +4,8 @@ import {
   type ClassLikeDeclaration,
   type Expression,
   type GetAccessorDeclaration,
+  type MethodDeclaration,
+  type SetAccessorDeclaration,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -11,6 +13,7 @@ import {
   isGetAccessorDeclaration,
   isMethodDeclaration,
   isNewExpression,
+  isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
@@ -36,10 +39,12 @@ import { extendsExpressionOf } from './statement-call-scopes.ts';
 import { constructorDefinitions } from './write-constructor-definitions.ts';
 import { isStatic } from './write-handed-classes.ts';
 import { type Callees, invocationsOf } from './write-handed-formals.ts';
+import { instanceFieldDeletions } from './write-instance-field-deletions.ts';
 
 /** Declared accessors and definite shadows do not depend on the individual construction site. */
 interface ClassGetters {
   readonly fields: Set<string>;
+  readonly privateGetters: Map<string, GetAccessorDeclaration>;
   readonly prototype: Map<string, GetAccessorDeclaration | null>;
   readonly computed: GetAccessorDeclaration[];
   readonly bases: Bases | undefined;
@@ -56,6 +61,12 @@ const PROTOTYPES = new WeakMap<
   Map<string | undefined, readonly GetAccessorDeclaration[]>
 >();
 const MAX_REFLECT_ARGUMENTS = 3;
+type RemovedFields = ReadonlySet<string | undefined>;
+
+interface FieldCheck {
+  readonly immediate: boolean;
+  readonly removed: RemovedFields;
+}
 
 /** Getter bodies that can supply a member read from a visible source construction. */
 export function instanceGettersOf(
@@ -68,14 +79,18 @@ export function instanceGettersOf(
   const invocation = invocationsOf(holder, callees)[0];
   if (invocation?.callee === undefined) return [];
   const { callee } = invocation;
+  const classes = sourceClasses(callee, callees);
+  if (isPropertyAccessExpression(read) && isPrivateIdentifier(read.name))
+    return installedPrivateGetters(classes, keyOf(read.name));
   const key = isPropertyAccessExpression(read)
     ? keyOf(read.name)
     : constantKey(read.argumentExpression);
-  const classes = sourceClasses(callee, callees);
   const immediate = key !== undefined && Object.is(holder, unwrapped(read.expression));
   const prototypeOwner = isCallExpression(holder) ? holder.arguments[2] : undefined;
   if (prototypeOwner === undefined)
-    return classes.flatMap((owner) => directGetters(owner, key, immediate));
+    return classes.flatMap((owner) =>
+      directGetters(owner, key, { immediate, removed: instanceFieldDeletions(owner, holder) }),
+    );
   const explicit = constantOrigin(prototypeOwner);
   if (
     !callees.classesAlone(prototypeOwner) &&
@@ -86,7 +101,32 @@ export function instanceGettersOf(
   const functions = invocation.resolved.functions.filter((each) => isConstructible(each));
   const targets = new Set<Constructible>(classes);
   for (const fn of functions) targets.add(fn);
-  return [...targets].flatMap((target) => alternateGetters(target, owners, key, immediate));
+  return [...targets].flatMap((target) => {
+    const removed = instanceFieldDeletions(target, holder);
+    return alternateGetters(target, owners, key, { immediate, removed });
+  });
+}
+
+/** Private accessors are installed by the actual constructor, independent of its public prototype. */
+function installedPrivateGetters(
+  classes: readonly ClassLikeDeclaration[],
+  key: string | undefined,
+): readonly GetAccessorDeclaration[] {
+  if (key === undefined) return [];
+  const found = new Set<GetAccessorDeclaration>();
+  const seen = new Set<ClassLikeDeclaration>();
+  const pending = [...classes];
+  for (let owner = pending.pop(); owner !== undefined; owner = pending.pop()) {
+    if (seen.has(owner)) continue;
+    seen.add(owner);
+    if (instanceFields(owner) === undefined) continue;
+    const { privateGetters, bases } = declaredGetters(owner);
+    const getter = privateGetters.get(key);
+    if (getter !== undefined) found.add(getter);
+    const inherited = bases?.classes ?? [];
+    pending.push(...inherited);
+  }
+  return [...found];
 }
 
 function sourceClasses(value: Expression, callees: Callees): readonly ClassLikeDeclaration[] {
@@ -115,16 +155,14 @@ function alternateGetters(
   target: Constructible,
   owners: readonly ClassLikeDeclaration[],
   key: string | undefined,
-  immediate: boolean,
+  fields: FieldCheck,
 ): readonly GetAccessorDeclaration[] {
-  if (!originalPrototypeMayRemain(target, key, immediate)) return [];
+  if (!originalPrototypeMayRemain(target, key, fields)) return [];
   return owners.flatMap((owner) => {
-    if (Object.is(target, owner)) return directGetters(owner, key, immediate);
-    const getters = selected(owner, key, false);
+    if (Object.is(target, owner)) return directGetters(owner, key, fields);
+    const getters = selected(owner, key);
     return key === undefined
-      ? getters.filter((getter) =>
-          originalPrototypeMayRemain(target, keyOf(getter.name), immediate),
-        )
+      ? getters.filter((getter) => originalPrototypeMayRemain(target, keyOf(getter.name), fields))
       : getters;
   });
 }
@@ -132,9 +170,9 @@ function alternateGetters(
 function directGetters(
   owner: ClassLikeDeclaration,
   key: string | undefined,
-  immediate: boolean,
+  { immediate, removed }: FieldCheck,
 ): readonly GetAccessorDeclaration[] {
-  const getters = selected(owner, key, true);
+  const getters = selected(owner, key, removed);
   if (!immediate || getters.length === 0) return getters;
   const final = constructorDefinitions(owner).final;
   return getters.filter((getter) => {
@@ -147,7 +185,7 @@ function directGetters(
 function originalPrototypeMayRemain(
   ctor: Constructible,
   key: string | undefined,
-  immediate: boolean,
+  { immediate, removed }: FieldCheck,
 ): boolean {
   if (immediate && key !== undefined && constructorDefinitions(ctor).final.has(key)) return false;
   const seen = new Set<Constructible>();
@@ -155,7 +193,7 @@ function originalPrototypeMayRemain(
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (seen.has(each)) continue;
     seen.add(each);
-    if (!constructorKeepsKey(each, key)) continue;
+    if (!constructorKeepsKey(each, key, removed)) continue;
     if (!isSourceClass(each)) return true;
     const { bases, unreadBase } = declaredGetters(each);
     if (bases === undefined || unreadBase || bases.constructibles.length === 0) return true;
@@ -164,14 +202,24 @@ function originalPrototypeMayRemain(
   return false;
 }
 
-function constructorKeepsKey(ctor: Constructible, key: string | undefined): boolean {
-  return instanceFields(ctor) !== undefined && (key === undefined || !hasOwnDefinition(ctor, key));
+function constructorKeepsKey(
+  ctor: Constructible,
+  key: string | undefined,
+  removed: RemovedFields,
+): boolean {
+  return (
+    instanceFields(ctor) !== undefined &&
+    (key === undefined || !hasOwnDefinition(ctor, key, removed))
+  );
 }
 
-function hasOwnDefinition(ctor: Constructible, key: string): boolean {
+function hasOwnDefinition(ctor: Constructible, key: string, removed: RemovedFields): boolean {
   return (
     constructorDefinitions(ctor).permanent.has(key) ||
-    (isSourceClass(ctor) && declaredGetters(ctor).fields.has(key))
+    (isSourceClass(ctor) &&
+      declaredGetters(ctor).fields.has(key) &&
+      !removed.has(key) &&
+      !removed.has(undefined))
   );
 }
 
@@ -182,20 +230,31 @@ function isSourceClass(ctor: Constructible): ctor is ClassLikeDeclaration {
 function selected(
   owner: ClassLikeDeclaration,
   key: string | undefined,
-  ownFields: boolean,
+  removed?: RemovedFields,
 ): readonly GetAccessorDeclaration[] {
-  const cache = ownFields ? SELECTED : PROTOTYPES;
+  if (removed !== undefined && removed.size > 0) return selectGetters(owner, key, removed);
+  const cache = removed === undefined ? PROTOTYPES : SELECTED;
   const reads =
     cache.get(owner) ?? new Map<string | undefined, readonly GetAccessorDeclaration[]>();
   const cached = reads.get(key);
   if (cached !== undefined) return cached;
-  const getters =
-    ownFields && !originalPrototypeMayRemain(owner, key, false)
-      ? []
-      : inheritedGetters(owner, key, ownFields);
+  const getters = selectGetters(owner, key, removed);
   reads.set(key, getters);
   cache.set(owner, reads);
   return getters;
+}
+
+function selectGetters(
+  owner: ClassLikeDeclaration,
+  key: string | undefined,
+  removed: RemovedFields | undefined,
+): readonly GetAccessorDeclaration[] {
+  if (
+    removed !== undefined &&
+    !originalPrototypeMayRemain(owner, key, { immediate: false, removed })
+  )
+    return [];
+  return inheritedGetters(owner, key, removed);
 }
 
 interface Selection {
@@ -207,7 +266,7 @@ interface Selection {
 function inheritedGetters(
   root: ClassLikeDeclaration,
   key: string | undefined,
-  ownFields: boolean,
+  removed: RemovedFields | undefined,
 ): readonly GetAccessorDeclaration[] {
   const found = new Set<GetAccessorDeclaration>();
   const seen = new Map<ClassLikeDeclaration, Set<Selection['nearest']>>();
@@ -217,7 +276,7 @@ function inheritedGetters(
     const visited = seen.get(owner) ?? new Set<Selection['nearest']>();
     if (visited.has(nearest)) continue;
     seen.set(owner, visited.add(nearest));
-    pending.push(...getterBases(each, key, found, ownFields));
+    pending.push(...getterBases(each, key, found, removed));
   }
   return [...found];
 }
@@ -226,20 +285,21 @@ function getterBases(
   { owner, nearest }: Selection,
   key: string | undefined,
   found: Set<GetAccessorDeclaration>,
-  ownFields: boolean,
+  removed: RemovedFields | undefined,
 ): readonly Selection[] {
   const entries = declaredGetters(owner);
   const { prototype, computed, bases } = entries;
-  if (ownFields && !constructorKeepsKey(owner, key)) return [];
+  if (removed !== undefined && !constructorKeepsKey(owner, key, removed)) return [];
   const parents = bases?.classes ?? [];
   if (nearest === undefined) for (const getter of computed) found.add(getter);
   if (key === undefined) {
     for (const [name, getter] of prototype)
-      if (getter !== null && (!ownFields || !hasOwnDefinition(owner, name))) found.add(getter);
+      if (getter !== null && (removed === undefined || !hasOwnDefinition(owner, name, removed)))
+        found.add(getter);
     return parents.map((base) => ({ owner: base }));
   }
   const target = nearest === undefined ? prototype.get(key) : nearest;
-  if (target !== null && target !== undefined && canFinishAt(entries, key, ownFields))
+  if (target !== null && target !== undefined && canFinishAt(entries, key, removed))
     found.add(target);
   return parents.map((base) => ({ owner: base, nearest: target }));
 }
@@ -247,13 +307,15 @@ function getterBases(
 function canFinishAt(
   { bases, unreadBase }: ClassGetters,
   key: string,
-  ownFields: boolean,
+  removed: RemovedFields | undefined,
 ): boolean {
   if (bases === undefined) return true;
-  if (!ownFields) return bases.other || bases.classes.length === 0;
+  if (removed === undefined) return bases.other || bases.classes.length === 0;
   return (
     unreadBase ||
-    bases.constructibles.some((base) => !isSourceClass(base) && constructorKeepsKey(base, key))
+    bases.constructibles.some(
+      (base) => !isSourceClass(base) && constructorKeepsKey(base, key, removed),
+    )
   );
 }
 
@@ -263,6 +325,7 @@ function declaredGetters(owner: ClassLikeDeclaration): ClassGetters {
   const bases = basesOf(owner);
   const entries: ClassGetters = {
     fields: new Set(),
+    privateGetters: new Map(),
     prototype: new Map(),
     computed: [],
     bases,
@@ -296,8 +359,19 @@ function indexMember(entries: ClassGetters, member: ClassElement): void {
     !isSetAccessorDeclaration(member)
   )
     return;
-  if (member.body === undefined) return;
+  if (member.body !== undefined) indexPrototype(entries, member);
+}
+
+function indexPrototype(
+  entries: ClassGetters,
+  member: GetAccessorDeclaration | MethodDeclaration | SetAccessorDeclaration,
+): void {
   const key = keyOf(member.name);
+  if (isPrivateIdentifier(member.name)) {
+    if (key !== undefined && isGetAccessorDeclaration(member))
+      entries.privateGetters.set(key, member);
+    return;
+  }
   if (key === undefined) {
     if (isGetAccessorDeclaration(member)) entries.computed.push(member);
   } else if (!isSetAccessorDeclaration(member) || !entries.prototype.has(key)) {

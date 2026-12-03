@@ -35,7 +35,6 @@ import {
   type Node,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
-  type PrivateIdentifier,
   type PropertyDeclaration,
   type PropertyName,
   type SetAccessorDeclaration,
@@ -43,6 +42,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { privateSelector } from './class-private-names.ts';
 import { declarationOf, initializerOf } from './framed.ts';
 import { receiverOf } from './this-aliases.ts';
 
@@ -167,7 +167,7 @@ export function keyOf(name: PropertyName | undefined): string | undefined {
     return undefined;
   }
   if (isPrivateIdentifier(name)) {
-    return privateName(name);
+    return privateSelector(name)?.key;
   }
   if (isComputedPropertyName(name)) {
     return literalKey(unwrapped(name.expression));
@@ -560,13 +560,4 @@ function memberFunction(member: MethodDeclaration | PropertyDeclaration): Node |
   return value !== undefined && (isArrowFunction(value) || isFunctionExpression(value))
     ? value
     : undefined;
-}
-
-/** Private names belong to their declaring class rather than shadowing a base's same spelling. */
-function privateName(name: PrivateIdentifier): string {
-  let owner: Node = name.parent;
-  while (!isClassDeclaration(owner) && !isClassExpression(owner)) {
-    owner = owner.parent;
-  }
-  return `${name.text}@${owner.pos}`;
 }

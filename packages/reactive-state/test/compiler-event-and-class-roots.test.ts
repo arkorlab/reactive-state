@@ -5,6 +5,7 @@ import {
   isFunctionDeclaration,
   isIdentifier,
   isNewExpression,
+  isPrivateIdentifier,
   isPropertyAccessExpression,
 } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
@@ -12,6 +13,7 @@ import { assert, describe, expect, it } from 'vitest';
 import { accessorClassRoots } from '../src/compiler/array-accessor-classes.ts';
 import { accessorHelperDefaults } from '../src/compiler/array-accessor-defaults.ts';
 import { accessorExecutions } from '../src/compiler/array-accessor-execution.ts';
+import { keyOf as prototypeKey } from '../src/compiler/class-member-entries.ts';
 import {
   seenBoundUse,
   seenContainerUse,
@@ -22,6 +24,7 @@ import {
   eventSubclassConstructor,
   quietEventSubclassRead,
 } from '../src/compiler/event-subclass-clock.ts';
+import { keyOf as heldKey } from '../src/compiler/held-class-methods.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 /** Look up a written fixture expression in its original source tree. */
@@ -211,6 +214,124 @@ describe('class definition and helper defaults', () => {
       expect(calls).toStrictEqual(expected);
     },
   );
+
+  it.each([
+    {
+      setup:
+        'const { run } = { run() { JSON.parse(text); install(); } }; try { run(); } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup: 'function run() { install(); JSON.parse(text); } try { run(); } catch {} dispatch();',
+      complete: true,
+    },
+    { setup: 'function run() { JSON.parse(text); install(); } run(); dispatch();', complete: true },
+    {
+      setup: 'function run() { JSON.parse(text); install(); } try { run(); dispatch(); } catch {}',
+      complete: true,
+    },
+    {
+      setup:
+        'function run() { JSON.parse(text); install(); } try { run(); } catch (e) { throw e; } dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'function inner() { JSON.parse(text); install(); } function run() { inner(); } try { run(); } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup: 'function tag() { JSON.parse(text); install(); } try { tag``; } catch {} dispatch();',
+      complete: false,
+    },
+    { setup: 'try { JSON.parse(text); install(); } catch {} dispatch();', complete: false },
+    { setup: 'try { JSON.parse(text); install(); dispatch(); } catch {}', complete: true },
+    {
+      setup: 'try { do { JSON.parse(text); } while (install()); } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'function run() { try { JSON.parse(text); } catch {} install(); } try { run(); } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup: 'function run() { install(); } try { run(JSON.parse(text)); } catch {} dispatch();',
+      complete: false,
+    },
+    { setup: 'function run() { install(); } try { run(1); } catch {} dispatch();', complete: true },
+    {
+      setup:
+        'function run(value = JSON.parse(text)) { install(); } try { run(); } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'function run(value = JSON.parse(text)) { install(); } try { run(1); } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'function run() { try { JSON.parse(text); install(); } finally { return; } } run(); dispatch();',
+      complete: false,
+    },
+    {
+      setup:
+        'function run() { try { JSON.parse(text); install(); } finally {} } run(); dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'function run() { JSON.parse(text); install(); } try { run(); } finally { dispatch(); }',
+      complete: false,
+    },
+  ])('checks handler recovery before dispatch in $setup', ({ setup, complete }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'caught-helper.ts', setup);
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const install = lastNode(parsed.sourceFile, 'install()');
+    assert(isCallExpression(install));
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+
+    expect(reached.get(install)?.complete).toBe(complete);
+  });
+
+  it.each([
+    { body: 'class Reader { read(o) { return o.#value; } }', owners: ['Outer'] },
+    { body: 'class Reader { #value; read(o) { return o.#value; } }', owners: ['Reader'] },
+    {
+      body: 'class Reader extends obj.#value { #value; read(o) { return o.#value; } }',
+      owners: ['Outer', 'Reader'],
+    },
+    {
+      body: 'class Reader { [obj.#value]() {} read(o) { class Nested { read(n) { return n.#value; } } } }',
+      owners: ['Outer', 'Outer'],
+    },
+  ])('uses the declaring class of private reads in $body', ({ body, owners }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'private-reads.ts',
+      `class Outer { get #value() { return 1; } read(obj) { ${body} } }`,
+    );
+    const declared = new Map<string, Node>();
+    const reads: (string | undefined)[] = [];
+    const held: (string | undefined)[] = [];
+    const visit = (node: Node): void => {
+      if (isClassDeclaration(node) && node.name !== undefined) declared.set(node.name.text, node);
+      if (isPropertyAccessExpression(node) && isPrivateIdentifier(node.name)) {
+        reads.push(prototypeKey(node.name));
+        held.push(heldKey(node.name));
+      }
+      node.forEachChild(visit);
+    };
+    visit(parsed.sourceFile);
+
+    const keys = owners.map((owner) => `#value@${declared.get(owner)?.pos}`);
+
+    expect(reads).toStrictEqual(keys);
+    expect(held).toStrictEqual(keys);
+  });
 
   it('visits keys before static work and keeps blocks and fields in execution order', () => {
     using api = openTypeScript();
@@ -632,5 +753,168 @@ describe('event clocks and executor-owned holders', () => {
     const uses = { executor: fn, frames: () => [], resolvers: new Set<Node>() };
 
     expect(seenStored(name, name.parent, uses, followed())).toBe(held);
+  });
+});
+
+describe('early failures in catch bindings', () => {
+  it.each([
+    {
+      what: 'an object binding default before the inner handler body',
+      statement: 'try { throw {}; } catch ({ code = readCode() }) {}',
+      possible: true,
+    },
+    {
+      what: 'an array binding of the exception',
+      statement: 'try { throw supplied; } catch ([code]) {}',
+      possible: true,
+    },
+    {
+      what: 'a throwing binding with a normally completing finalizer',
+      statement: 'try { throw supplied; } catch ({ code }) {} finally {}',
+      possible: true,
+    },
+    {
+      what: 'an ordinary exception binding',
+      statement: 'try { throw supplied; } catch (error) {}',
+      possible: false,
+    },
+    {
+      what: 'a handler that has no binding',
+      statement: 'try { throw supplied; } catch {}',
+      possible: false,
+    },
+    {
+      what: 'a destructured binding whose handler never runs',
+      statement: 'try {} catch ({ code }) {}',
+      possible: false,
+    },
+    {
+      what: 'an abrupt finalizer that replaces the binding failure',
+      statement: 'try { throw supplied; } catch ({ code }) {} finally { return; }',
+      possible: false,
+    },
+  ])('$what', ({ statement, possible }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'catch-binding.ts',
+      `function prepare() {
+        try {
+          do { ${statement} } while (false);
+        } catch { install(); }
+      }
+      prepare(); dispatch();`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+    const installations = [...reached]
+      .filter(([call]) => call.expression.getText() === 'install')
+      .map(([, execution]) => execution.complete);
+
+    expect(installations).toStrictEqual(possible ? [false] : []);
+  });
+});
+
+describe('execution of catch bindings and switch selectors', () => {
+  it.each([
+    {
+      what: 'an incompatible object catch binding',
+      code: 'try { throw null; } catch ({ item }) { skipped(); } install();',
+      expected: [],
+    },
+    {
+      what: 'an incompatible array catch binding',
+      code: 'try { throw undefined; } catch ([item]) { skipped(); } install();',
+      expected: [],
+    },
+    {
+      what: 'an outer catch and intervening finally for an incompatible binding',
+      code: 'try { try { throw null; } catch ({ item }) { skipped(); } finally { cleanup(); } } catch { install(); }',
+      expected: ['cleanup', 'install'],
+    },
+    {
+      what: 'an identifier catch binding still accepts null',
+      code: 'try { throw null; } catch (item) { cleanup(); } install();',
+      expected: ['cleanup', 'install'],
+    },
+    {
+      what: 'fallthrough skips a later selector but reaches its statements',
+      code: 'switch (1) { case 1: case skipped(): install(); break; }',
+      expected: ['install'],
+    },
+    {
+      what: 'a selector before the first known match can still run',
+      code: 'switch (1) { case cleanup(): break; case 1: case skipped(): install(); break; }',
+      expected: ['cleanup', 'install'],
+    },
+    {
+      what: 'a selector after default is searched before choosing the default',
+      code: 'switch (1) { default: install(); break; case cleanup(): break; }',
+      expected: ['cleanup', 'install'],
+    },
+    {
+      what: 'an earlier possible match cannot suppress a later possible selector',
+      code: 'switch (supplied) { case 1: break; case cleanup(): break; }',
+      expected: ['cleanup'],
+    },
+    {
+      what: 'written selectors use strict primitive equality',
+      code: 'switch (1) { case "1": skipped(); break; case 1: install(); break; }',
+      expected: ['install'],
+    },
+    {
+      what: 'an earlier break prevents fallthrough to an unselected case body',
+      code: 'switch (1) { case 1: install(); break; case 2: skipped(); }',
+      expected: ['install'],
+    },
+  ])('$what', ({ code, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'execution-branches.ts',
+      `function prepare() { ${code} } prepare(); dispatch();`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+    const names = new Set(['cleanup', 'install', 'skipped']);
+    const selected = Array.from(reached.keys(), (call) => call.expression.getText())
+      .filter((call) => names.has(call))
+      .toSorted((left, right) => left.localeCompare(right));
+
+    expect(selected).toStrictEqual(expected);
+  });
+});
+
+describe('exceptions from earlier expressions in the same statement', () => {
+  it.each([
+    { code: 'consume(readTitle(), install());', complete: false },
+    { code: 'consume("title", install());', complete: true },
+    { code: 'consume(readTitle(), install());', completesInTry: true, complete: true },
+    { code: 'new Holder(readTitle(), install());', complete: false },
+    { code: 'new Holder(1, install());', complete: true },
+    { code: '(readTitle(), install());', complete: false },
+    { code: '(1, install());', complete: true },
+    { code: 'const title = readTitle(), registered = install();', complete: false },
+    { code: 'const title = "title", registered = install();', complete: true },
+    { code: 'const { title } = record, registered = install();', complete: false },
+    { code: 'const items = [readTitle(), install()];', complete: false },
+    { code: 'const items = [0, , install()];', complete: true },
+    { code: 'const items = [...itemsOf(record), install()];', complete: false },
+  ])('tracks preceding expressions in $code', ({ code, completesInTry = false, complete }) => {
+    using api = openTypeScript();
+    const call = completesInTry
+      ? 'try { run(); dispatch(); } catch {}'
+      : 'try { run(); } catch {} dispatch();';
+    using parsed = parseModule(
+      api,
+      'ordered-handler-edges.ts',
+      `function run() { ${code} } ${call}`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const install = lastNode(parsed.sourceFile, 'install()');
+    assert(isCallExpression(install));
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+
+    expect(reached.get(install)?.complete).toBe(complete);
   });
 });

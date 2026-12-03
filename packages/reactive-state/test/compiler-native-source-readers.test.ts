@@ -1,6 +1,7 @@
 import { type SourceFile, isCallExpression, isExpressionStatement } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
+import { functionNodes } from '../src/compiler/cross-functions.ts';
 import { nativePipeWrites } from '../src/compiler/native-pipe-writes.ts';
 import { generatorReaderReceivers } from '../src/compiler/native-reader-generator-receivers.ts';
 import { sourceCallableHolder } from '../src/compiler/native-source-callable.ts';
@@ -82,6 +83,43 @@ describe('a source-written callable holder', () => {
     using parsed = parseModule(api, 'callable.ts', source);
 
     expect(sourceCallableHolder(lastValue(parsed.sourceFile), keys)).toBe(callable);
+  });
+});
+
+describe('callables installed from native descriptor maps', () => {
+  it.each([
+    {
+      before: 'descriptors.enabled = { value: true };',
+      target: 'holder',
+      name: 'run',
+      found: true,
+    },
+    {
+      before: 'const alias = descriptors; alias.enabled = { value: true };',
+      target: 'holder',
+      name: 'run',
+      found: true,
+    },
+    { before: '', target: 'holder', name: 'run', found: true },
+    { before: '', target: 'holder', name: 'separate', found: false },
+    { before: '', target: 'elsewhere', name: 'run', found: false },
+  ])('reads the installed $name on $target after $before', ({ before, target, name, found }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'descriptor-callable.ts',
+      `const holder = {};
+       const descriptors: PropertyDescriptorMap = { run: { value: () => install() } };
+       ${before}
+       Object.defineProperties(${target}, descriptors);
+       holder.${name}();`,
+    );
+    const invocation = lastValue(parsed.sourceFile);
+    assert(isCallExpression(invocation));
+
+    const callbacks = functionNodes(invocation.expression).map((value) => value.getText());
+
+    expect(callbacks).toStrictEqual(found ? ['() => install()'] : []);
   });
 });
 

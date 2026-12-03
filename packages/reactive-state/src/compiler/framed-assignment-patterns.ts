@@ -98,7 +98,6 @@ export function iteratedFrameSources(iterable: Expression): readonly AssignedFra
       continue;
     }
     for (const element of value.elements) {
-      if (isOmittedExpression(element)) continue;
       if (isSpreadElement(element)) pending.push(element.expression);
       else sources.push({ value: element, keys: [] });
     }
@@ -552,12 +551,14 @@ function defaultTarget(
   return { target, sources: present, unusedDefault: fallback };
 }
 
-/** A native undefined or void result selects its default rather than the original value. */
+/** A hole, native undefined or void result selects its default rather than the original value. */
 function knownUndefined(source: AssignedFrameSource): boolean {
   const value = unwrapped(source.value);
   return (
     source.keys.length === 0 &&
-    (isVoidExpression(value) || globalPathOf(value)?.join('.') === 'undefined')
+    (isOmittedExpression(value) ||
+      isVoidExpression(value) ||
+      globalPathOf(value)?.join('.') === 'undefined')
   );
 }
 

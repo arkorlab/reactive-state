@@ -17,6 +17,7 @@ import {
   isSourceFile,
   isSpreadAssignment,
   isTaggedTemplateExpression,
+  isTemplateExpression,
   isVariableDeclaration,
   type NewExpression,
   type Node,
@@ -29,10 +30,12 @@ import {
 import { answersLater, isAnswering } from './answers.ts';
 import { accessorCallbacks } from './array-accessor-callbacks.ts';
 import { accessorClassRoots } from './array-accessor-classes.ts';
+import { accessorExpressionMayThrow } from './array-accessor-completion.ts';
 import { accessorConstructions } from './array-accessor-constructions.ts';
 import { accessorChainReach, accessorExecutionChildren } from './array-accessor-control.ts';
 import { accessorHelperDefaults } from './array-accessor-defaults.ts';
 import { accessorEnumerationGetters } from './array-accessor-enumerations.ts';
+import { childHandler, handlerAtOperation, type HandlerPath } from './array-accessor-handlers.ts';
 import { accessorJsonCallbacks } from './array-accessor-json.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
@@ -60,6 +63,7 @@ interface Reading {
   readonly anchor: number | undefined;
   readonly complete: boolean;
   readonly eagerRoot?: true;
+  readonly caught?: boolean;
 }
 
 type ClassDefinition = ClassDeclaration | ClassExpression;
@@ -76,6 +80,7 @@ type ExecutionAnchor =
 interface Site<T extends Node> {
   readonly node: T;
   readonly complete: boolean;
+  readonly path: HandlerPath;
 }
 
 const CALLS = new WeakMap<Node, readonly Site<ExecutionAnchor>[]>();
@@ -100,16 +105,19 @@ export function accessorExecutions(
   ];
   if (!isSourceFile(owner))
     pending.push({ owner: source, limit: Infinity, phase: 0, anchor: undefined, complete: true });
-  const seen = new Map<Node, Map<boolean | number, readonly number[]>>();
+  const ordinary = new Map<Node, Map<boolean | number, readonly number[]>>();
+  const protectedCalls = new Map<Node, Map<boolean | number, readonly number[]>>();
+  const observation = { source, canResume: handlerAtOperation(operation) };
   for (let reading = pending.pop(); reading !== undefined; reading = pending.pop()) {
     const order = reading.anchor === undefined ? [reading.phase] : [reading.phase, reading.anchor];
+    const seen = reading.caught === true ? protectedCalls : ordinary;
     const states = seen.get(reading.owner) ?? new Map<boolean | number, readonly number[]>();
     const state = reading.eagerRoot === true ? reading.limit : reading.complete;
     const old = states.get(state);
     if (old !== undefined && compareAccessorOrder(old, order) >= 0) continue;
     states.set(state, order);
     seen.set(reading.owner, states);
-    reachCalls(reading, source, found, pending);
+    reachCalls(reading, observation, found, pending);
   }
   cached.set(operation, found);
   REACHED.set(source, cached);
@@ -119,17 +127,41 @@ export function accessorExecutions(
 /** A reached source callee contributes its body, never an uninvoked function merely read here. */
 function reachCalls(
   parent: Reading,
-  source: SourceFile,
+  {
+    source,
+    canResume,
+  }: { readonly source: SourceFile; readonly canResume: ReturnType<typeof handlerAtOperation> },
   found: Map<CallExpression, AccessorExecution>,
   pending: Reading[],
 ): void {
-  const possible = parent.complete ? { ...parent, complete: false } : parent;
-  for (const { node: call, complete } of callsOf(parent.owner)) {
-    const reading = complete ? parent : possible;
+  const inherited = parent.caught === true;
+  for (const { node: call, complete, path } of callsOf(parent.owner)) {
+    const caught = canResume(path.handler, inherited);
+    const certain =
+      parent.complete &&
+      complete &&
+      (path.skippedBy === undefined || !canResume(path.skippedBy, inherited));
+    const reading = { ...parent, caught, complete: certain };
     if (!reachedInvocation(call, reading, pending)) continue;
-    if (!isTaggedTemplateExpression(call)) reachCall(call, reading, found, pending);
-    if (!isNewExpression(call)) reachHelpers(call, reading, source, pending);
+    const invocation =
+      caught && reading.complete && argumentsMayThrow(call)
+        ? { ...reading, complete: false }
+        : reading;
+    if (!isTaggedTemplateExpression(call)) reachCall(call, invocation, found, pending);
+    if (!isNewExpression(call)) reachHelpers(call, invocation, source, pending);
   }
+}
+
+/** Each invocation evaluates its written arguments before entering the callee. */
+function argumentsMayThrow(
+  call: CallExpression | NewExpression | TaggedTemplateExpression,
+): boolean {
+  if (!isTaggedTemplateExpression(call))
+    return call.arguments?.some((argument) => accessorExpressionMayThrow(argument)) === true;
+  return (
+    isTemplateExpression(call.template) &&
+    call.template.templateSpans.some((span) => accessorExpressionMayThrow(span.expression))
+  );
 }
 
 /** Collect class and getter work at the cutoff and select invocations evaluated before it. */
@@ -259,7 +291,8 @@ function reachHelpers(
 ): void {
   for (const { fn, wrapped, definite } of helperFunctions(call)) {
     if (!isAnswering(fn) || fn.body === undefined || fn.getSourceFile() !== source) continue;
-    for (const root of accessorHelperDefaults(call, fn, wrapped)) {
+    const defaults = accessorHelperDefaults(call, fn, wrapped);
+    for (const root of defaults) {
       pending.push({
         owner: root,
         limit: Infinity,
@@ -274,7 +307,12 @@ function reachHelpers(
       limit: Infinity,
       phase: reading.phase,
       anchor: reading.anchor ?? call.end,
-      complete: reading.complete && definite && !answersLater(fn),
+      complete:
+        reading.complete &&
+        definite &&
+        !answersLater(fn) &&
+        !(reading.caught === true && defaults.some((value) => accessorExpressionMayThrow(value))),
+      caught: reading.caught === true,
     });
   }
 }
@@ -394,14 +432,15 @@ function callsOf(owner: Node): readonly Site<ExecutionAnchor>[] {
   const cached = CALLS.get(owner);
   if (cached !== undefined) return cached;
   const body = isAnswering(owner) ? owner.body : owner;
-  const pending: Site<Node>[] = body === undefined ? [] : [{ node: body, complete: true }];
+  const pending: Site<Node>[] =
+    body === undefined ? [] : [{ node: body, complete: true, path: { handler: 'caller' } }];
   const found: Site<ExecutionAnchor>[] = [];
   const skips = browserOnlyIn(owner.getSourceFile());
   for (let site = pending.pop(); site !== undefined; site = pending.pop()) {
-    const { node, complete } = site;
+    const { node, complete, path } = site;
     if (skips(node) || isTypeOnly(node)) continue;
     if (isClassDefinition(node)) {
-      found.push({ node, complete });
+      found.push({ node, complete, path });
       continue;
     }
     if (
@@ -414,10 +453,14 @@ function callsOf(owner: Node): readonly Site<ExecutionAnchor>[] {
       isVariableDeclaration(node)
     ) {
       const reach = accessorChainReach(node);
-      if (reach !== 'never') found.push({ node, complete: complete && reach === 'always' });
+      if (reach !== 'never') found.push({ node, complete: complete && reach === 'always', path });
     }
-    accessorExecutionChildren(node, (child, certain) => {
-      pending.push({ node: child, complete: complete && certain });
+    accessorExecutionChildren(node, (child, certain, afterPossibleThrow = false) => {
+      pending.push({
+        node: child,
+        complete: complete && certain,
+        path: childHandler(node, child, path, afterPossibleThrow),
+      });
     });
   }
   CALLS.set(owner, found);

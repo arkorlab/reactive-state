@@ -10,6 +10,7 @@ import {
   isArrowFunction,
   isClassDeclaration,
   isClassExpression,
+  isComputedPropertyName,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
@@ -22,7 +23,6 @@ import {
   isPropertyAccessExpression,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
-  isSourceFile,
   type MethodDeclaration,
   type Node,
   type PrivateIdentifier,
@@ -37,7 +37,8 @@ import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { instanceHomeOf } from './class-instance-home.ts';
 import { instanceFieldBodies, keyOf, memberEntries } from './class-member-entries.ts';
-import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { privateSelector } from './class-private-names.ts';
+import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { immediateBody } from './immediate-body.ts';
 import { metadataArguments, metadataParameters } from './input-bindings.ts';
@@ -93,21 +94,22 @@ interface FieldEntry {
   readonly bodies: Bodies;
 }
 
-const OWN_FIELDS = new WeakMap<ClassLikeDeclaration, ReadonlyMap<string, readonly FieldEntry[]>>();
+type FieldIndex = ReadonlyMap<string | undefined, readonly FieldEntry[]>;
+const OWN_FIELDS = new WeakMap<ClassLikeDeclaration, FieldIndex>();
 const OWN_METHODS = new WeakMap<ClassLikeDeclaration, Entries>();
 const HELPER_METHODS = new WeakMap<ClassLikeDeclaration, WeakMap<Node, Map<string, Bodies>>>();
 
 /** An own field can shadow the prototype even when it has no known callable body. */
-function indexedFields(declared: ClassLikeDeclaration): ReadonlyMap<string, readonly FieldEntry[]> {
+function indexedFields(declared: ClassLikeDeclaration): FieldIndex {
   const cached = OWN_FIELDS.get(declared);
   if (cached !== undefined) return cached;
-  const found = new Map<string, FieldEntry[]>();
+  const found = new Map<string | undefined, FieldEntry[]>();
   for (const member of declared.members) {
     if (!isPropertyDeclaration(member)) continue;
-    const key = keyOf(member.name);
-    if (key === undefined) continue;
     const bodies = instanceFieldBodies(member);
     if (bodies === undefined) continue;
+    const { name } = member;
+    const key = isComputedPropertyName(name) ? constantKey(name.expression) : keyOf(name);
     const entries = found.get(key) ?? [];
     entries.push({ position: member.pos, bodies });
     found.set(key, entries);
@@ -117,13 +119,8 @@ function indexedFields(declared: ClassLikeDeclaration): ReadonlyMap<string, read
 }
 
 /** The last own entry installed before the field currently being evaluated. */
-function ownFieldAt(
-  declared: ClassLikeDeclaration,
-  key: string,
-  before?: PropertyDeclaration,
-): Bodies | undefined {
-  const entries = indexedFields(declared).get(key);
-  if (entries === undefined || before === undefined) return entries?.at(-1)?.bodies;
+function lastFieldBefore(entries: readonly FieldEntry[], before?: PropertyDeclaration): number {
+  if (before === undefined) return entries.length - 1;
   let low = 0;
   let high = entries.length;
   while (low < high) {
@@ -132,7 +129,33 @@ function ownFieldAt(
     if (position < before.pos) low = middle + 1;
     else high = middle;
   }
-  return entries[low - 1]?.bodies;
+  return low - 1;
+}
+
+function ownFieldAt(
+  declared: ClassLikeDeclaration,
+  key: string,
+  before?: PropertyDeclaration,
+): FieldEntry | undefined {
+  const entries = indexedFields(declared).get(key);
+  return entries === undefined ? undefined : entries[lastFieldBefore(entries, before)];
+}
+
+/** An installed computed field can supply the method when its key is still unread. */
+function possibleComputedFields(
+  declared: ClassLikeDeclaration,
+  definite: FieldEntry | undefined,
+  before: PropertyDeclaration | undefined,
+  found: Set<Node>,
+): void {
+  const entries = indexedFields(declared).get(undefined);
+  if (entries === undefined) return;
+  for (let index = lastFieldBefore(entries, before); index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry === undefined || (definite !== undefined && entry.position <= definite.position))
+      break;
+    for (const fn of entry.bodies) found.add(fn);
+  }
 }
 
 /** A sentinel distinguishes an absent prototype entry from a written non-callable shadow. */
@@ -226,11 +249,16 @@ function installedField(
   selection: Selection,
   key: string,
   { root, phase, before }: ReceiverPhase,
+  found: Set<Node>,
 ): Bodies | undefined {
   const { declared, installed } = selection;
   if (!installed && declared !== phase) return undefined;
   const override = installed ? constructorHelperOverride(declared, key, root) : undefined;
-  return override ?? ownFieldAt(declared, key, declared === phase ? before : undefined);
+  if (override !== undefined) return override;
+  const point = declared === phase ? before : undefined;
+  const field = ownFieldAt(declared, key, point);
+  possibleComputedFields(declared, field, point, found);
+  return field?.bodies;
 }
 
 /** The receiver's methods are already visible. Fields from classes above the current phase are not. */
@@ -251,7 +279,7 @@ function inheritedBodies(
     const visited = seen.get(declared) ?? new Set<Bodies | undefined>();
     if (visited.has(prototype)) continue;
     seen.set(declared, visited.add(prototype));
-    const field = installedField(next, key, { root, phase, before });
+    const field = installedField(next, key, { root, phase, before }, found);
     if (field !== undefined) {
       for (const fn of field) found.add(fn);
       continue;
@@ -308,9 +336,11 @@ function targetMethods(
   ownReceiver: OwnReceiver,
   { root, phase, before }: ReceiverPhase,
 ): Bodies {
-  const key = helperSelector(target);
-  if (key === undefined) return [];
   const receiver = target.expression;
+  if (isPropertyAccessExpression(target) && isPrivateIdentifier(target.name))
+    return ownReceiver(receiver) ? privateInstanceMethods(target.name, phase, before) : [];
+  const key = frameMemberName(target);
+  if (key === undefined) return [];
   if (receiver.kind === SyntaxKind.SuperKeyword) {
     const home = instanceHomeOf(receiver);
     return home === undefined ? [] : superMethods(home.owner, key);
@@ -341,43 +371,33 @@ export function instanceHelperSites(
   };
 }
 
-const PRIVATE_SELECTORS = new WeakMap<ClassLikeDeclaration, ReadonlyMap<string, string>>();
+const BRANDED_PHASES = new WeakMap<ClassLikeDeclaration, ReadonlySet<ClassLikeDeclaration>>();
 
-function privateSelectors(declared: ClassLikeDeclaration): ReadonlyMap<string, string> {
-  const known = PRIVATE_SELECTORS.get(declared);
+/** Private methods are installed by the current construction phase or a source base already entered. */
+function brandedIn(phase: ClassLikeDeclaration): ReadonlySet<ClassLikeDeclaration> {
+  const known = BRANDED_PHASES.get(phase);
   if (known !== undefined) return known;
-  const keys = new Map<string, string>();
-  for (const member of declared.members) {
-    if (
-      !isPropertyDeclaration(member) &&
-      !isMethodDeclaration(member) &&
-      !isGetAccessorDeclaration(member) &&
-      !isSetAccessorDeclaration(member)
-    )
-      continue;
-    const { name } = member;
-    if (!isPrivateIdentifier(name)) continue;
-    const key = keyOf(name);
-    if (key !== undefined) keys.set(name.text, key);
+  const found = new Set<ClassLikeDeclaration>();
+  const pending = [phase];
+  for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
+    if (found.has(declared)) continue;
+    found.add(declared);
+    pending.push(...helperBases(declared).classes);
   }
-  PRIVATE_SELECTORS.set(declared, keys);
-  return keys;
+  BRANDED_PHASES.set(phase, found);
+  return found;
 }
 
-/** Private helper dispatch uses the nearest lexical declaration of the private name. */
-function privateSelector(name: PrivateIdentifier): string | undefined {
-  for (let owner = name.parent; !isSourceFile(owner); owner = owner.parent) {
-    if (!isClassDeclaration(owner) && !isClassExpression(owner)) continue;
-    const key = privateSelectors(owner).get(name.text);
-    if (key !== undefined) return key;
-  }
-  return undefined;
-}
-
-function helperSelector(target: Expression): string | undefined {
-  return isPropertyAccessExpression(target) && isPrivateIdentifier(target.name)
-    ? privateSelector(target.name)
-    : frameMemberName(target);
+function privateInstanceMethods(
+  name: PrivateIdentifier,
+  phase: ClassLikeDeclaration,
+  before: PropertyDeclaration | undefined,
+): Bodies {
+  const selected = privateSelector(name);
+  if (selected === undefined || !brandedIn(phase).has(selected.owner)) return [];
+  const { key, owner } = selected;
+  const installed = ownFieldAt(owner, key, owner === phase ? before : undefined);
+  return installed?.bodies ?? ownPrototypeEntries(owner).get(key) ?? [];
 }
 
 function helperAt(

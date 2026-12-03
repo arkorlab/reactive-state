@@ -3,6 +3,7 @@ import {
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
+  isArrowFunction,
   isAwaitExpression,
   isBinaryExpression,
   isCallExpression,
@@ -36,7 +37,6 @@ import {
 import { unwrapped } from './bounded.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
-import { framedQuietData } from './framed-native-evaluation.ts';
 import {
   basesOf,
   type Constructible,
@@ -46,7 +46,6 @@ import {
   isConstructible,
   superCalls,
 } from './instance-fields.ts';
-import { answersOf } from './kept-code.ts';
 import {
   applicableParameterDefaults,
   bindingDefaultOrigins,
@@ -78,7 +77,13 @@ import {
   operandSources,
   type Source,
 } from './write-origin-values.ts';
-import { callsSelf, freshRecursiveAnswers } from './write-recursive-answers.ts';
+import {
+  type AnswerContext,
+  type AnswerProof,
+  callsSelf,
+  type Reached,
+  readAnswer,
+} from './write-recursive-answers.ts';
 import { constructorBindingSources, staticReadSources } from './write-static-reads.ts';
 
 /**
@@ -86,13 +91,6 @@ import { constructorBindingSources, staticReadSources } from './write-static-rea
  * read back through every value the name may take: its initializer, what code assigns it, what a
  * pattern or a loop takes it from, a branch of a condition, what a call answers.
  */
-
-/**
- * What the values a trace reads reach: a formal, `this` or what code the trace does not read hands
- * (`formal`); a formal or the `this` of the function whose answers it reads, which a call of it
- * hands it (`own`); neither.
- */
-type Reached = 'formal' | 'own' | 'none';
 
 /** What a value is or holds next: the values it may be, and what it reaches itself. */
 interface Step {
@@ -115,18 +113,8 @@ interface ScopedSources {
   readonly sources: readonly Source[];
 }
 
-/** Active and complete answers of one read mode in a proof. */
-interface AnswerReads {
-  readonly active: Set<Node>;
-  readonly complete: Map<Node, Map<string, Reached>>;
-}
-
-/** Each proof reuses complete answers while keeping whole and member reads independent. */
-interface Proof {
+interface Proof extends AnswerProof {
   readonly callees: Callees;
-  readonly shallow: AnswerReads;
-  readonly deep: AnswerReads;
-  recursiveFallbacks: number;
 }
 
 /** Each answer keeps its own pending field origins and visits each construction once. */
@@ -226,8 +214,8 @@ function stepOf(
   if (statics !== undefined) return onTo(statics);
   if (at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword)
     return scopedStep(thisOwner(at), field, trace.answer);
-  if (isCallExpression(at) || isNewExpression(at)) return callStep(at, deep, trace);
-  if (isTaggedTemplateExpression(at)) return tagStep(at, deep, trace);
+  if (isCallExpression(at) || isNewExpression(at)) return callStep(at, deep, trace, receiver);
+  if (isTaggedTemplateExpression(at)) return tagStep(at, deep, trace, receiver);
   return composedStep(at, deep, trace);
 }
 
@@ -367,7 +355,12 @@ function withMemberSources(
  * construction makes can hold what it is handed or what its source code installs in fields.
  * A constructor's answer can replace the new instance. A module's namespace holds none.
  */
-function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Trace): Step {
+function callStep(
+  call: CallExpression | NewExpression,
+  deep: boolean,
+  trace: Trace,
+  receiver: Source['receiver'],
+): Step {
   if (call.expression.kind === SyntaxKind.ImportKeyword) return NONE;
   const { callees } = trace.proof;
   const path = callees.nativePathOf(call.expression);
@@ -385,6 +378,7 @@ function callStep(call: CallExpression | NewExpression, deep: boolean, trace: Tr
       unread: resolved.unread || construction !== undefined,
       handed: handedSources(call, construction, reflected),
       construction,
+      receiver,
     },
     deep,
     trace,
@@ -399,9 +393,11 @@ function callAnswerStep(
     unread,
     handed,
     construction,
+    receiver,
   }: Resolved & {
     readonly handed: readonly Source[];
     readonly construction?: Invocation | undefined;
+    readonly receiver?: Source['receiver'];
   },
   deep: boolean,
   trace: Trace,
@@ -410,7 +406,11 @@ function callAnswerStep(
   for (const fn of functions) {
     const self = fn === trace.answer && isCallExpression(call) && callsSelf(call, fn);
     const defaults = callParameterDefaults(fn, call, construction);
-    const reached = answered(fn, deep, trace, { self, defaults });
+    const lexical =
+      receiver !== undefined && isArrowFunction(fn) && thisOwner(fn) === thisOwner(call)
+        ? receiver
+        : undefined;
+    const reached = answered(fn, deep, trace, { self, defaults, receiver: lexical });
     if (reached === 'formal') return FORMAL;
     hands ||= reached === 'own';
   }
@@ -418,14 +418,19 @@ function callAnswerStep(
 }
 
 /** A tag receives the template strings, its substitutions and a member tag's receiver. */
-function tagStep(tag: TaggedTemplateExpression, deep: boolean, trace: Trace): Step {
+function tagStep(
+  tag: TaggedTemplateExpression,
+  deep: boolean,
+  trace: Trace,
+  receiver: Source['receiver'],
+): Step {
   const { callees } = trace.proof;
   const path = callees.nativePathOf(tag.tag);
   if (path !== undefined && (path === 'String.raw' || freshNative(path))) return NONE;
   const invocation = taggedInvocation(tag, callees);
   const handed = handedSources(tag, invocation);
   return path === undefined
-    ? callAnswerStep(tag, { ...invocation.resolved, handed }, deep, trace)
+    ? callAnswerStep(tag, { ...invocation.resolved, handed, receiver }, deep, trace)
     : onTo(handed);
 }
 
@@ -541,42 +546,11 @@ function nativeHands(call: CallExpression | NewExpression, path: string, deep: b
   return isNewExpression(call) ? deep || path === 'Proxy' : !freshNative(path);
 }
 
-/** What `fn`'s answers — `deep`, what they hold — reach. */
-function answered(
-  fn: Node,
-  deep: boolean,
-  trace: Trace,
-  {
-    self = false,
-    defaults = [],
-  }: { readonly self?: boolean; readonly defaults?: readonly Expression[] } = {},
-): Reached {
-  const { proof } = trace;
-  const { active, complete } = deep ? proof.deep : proof.shallow;
-  if (active.has(fn)) {
-    if (self && freshRecursiveAnswers(fn, deep)) return 'none';
-    // Keep possible forwarding without another frame, but don't record it as a complete proof.
-    proof.recursiveFallbacks += 1;
-    return defaults.some((value) => !framedQuietData(value)) ? 'formal' : 'own';
-  }
-  const summaries = complete.get(fn) ?? new Map<string, Reached>();
-  const selected = defaults.map((value) => value.pos).join(',');
-  const cached = summaries.get(selected);
-  if (cached !== undefined) return cached;
-  const { recursiveFallbacks } = proof;
-  active.add(fn);
-  try {
-    const answers = answersOf(fn).map((node) => ({ node, deep }));
-    const result = traced(answers, fn, proof, defaults);
-    // A fallback anywhere below this answer may make its result depend on the active callers.
-    if (recursiveFallbacks === proof.recursiveFallbacks) {
-      summaries.set(selected, result);
-      complete.set(fn, summaries);
-    }
-    return result;
-  } finally {
-    active.delete(fn);
-  }
+/** What `fn`'s answers reach, in its own lexical scope. */
+function answered(fn: Node, deep: boolean, trace: Trace, context: AnswerContext = {}): Reached {
+  return readAnswer(fn, deep, { ...context, proof: trace.proof }, (answers, defaults) =>
+    traced(answers, fn, trace.proof, defaults),
+  );
 }
 
 /** What an object or an array the code makes holds: its members' and its elements' values, and what its getters answer. */

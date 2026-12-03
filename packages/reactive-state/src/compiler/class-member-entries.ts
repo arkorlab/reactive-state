@@ -21,7 +21,6 @@ import {
   isStringLiteral,
   type MethodDeclaration,
   type Node,
-  type PrivateIdentifier,
   type PropertyDeclaration,
   type PropertyName,
   type SetAccessorDeclaration,
@@ -29,6 +28,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { privateSelector } from './class-private-names.ts';
 import { functionSources } from './cross-functions.ts';
 import { knownMethodNames, methodUncertaintyOf, uncertainMethods } from './method-uncertainty.ts';
 
@@ -190,7 +190,7 @@ export function keyOf(name: PropertyName | undefined): string | undefined {
     return undefined;
   }
   if (isPrivateIdentifier(name)) {
-    return privateName(name);
+    return privateSelector(name)?.key;
   }
   if (isComputedPropertyName(name)) {
     const value = unwrapped(name.expression);
@@ -201,15 +201,6 @@ export function keyOf(name: PropertyName | undefined): string | undefined {
   }
   if (isNumericLiteral(name)) return String(Number(name.text));
   return isIdentifier(name) || isStringLiteral(name) ? name.text : undefined;
-}
-
-/** Private names belong to their declaring class rather than shadowing a base's same spelling. */
-function privateName(name: PrivateIdentifier): string {
-  let owner: Node = name.parent;
-  while (!isClassDeclaration(owner) && !isClassExpression(owner)) {
-    owner = owner.parent;
-  }
-  return `${name.text}@${owner.pos}`;
 }
 
 /** Whether `node` is code of a `this` of its own: a function but an arrow, a class. */
