@@ -116,7 +116,7 @@ export function metadataParameters(node: {
 /** Actual arguments, including defaults and the fresh array a rest parameter constructs. */
 export function metadataArguments(
   fn: { readonly parameters: readonly ParameterDeclaration[] },
-  given: readonly Expression[],
+  given: readonly (Expression | undefined)[],
   outer: MetadataSource['bindings'],
 ): MetadataSource['bindings'] {
   const bindings = new Map(outer);

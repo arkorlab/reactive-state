@@ -29,7 +29,11 @@ import { bindingProjection } from './input-selections.ts';
 import type { Constructible, InstanceField } from './instance-fields.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { takenApart } from './write-binding-paths.ts';
-import { bindingDefaultOrigins, type ConstructorInputs } from './write-constructor-inputs.ts';
+import {
+  bindingDefaultOrigins,
+  type ConstructorInputs,
+  type UnresolvedArguments,
+} from './write-constructor-inputs.ts';
 import { assignedTo, type Given, type Variable } from './write-declarations.ts';
 import type { Invocation } from './write-handed-formals.ts';
 import type { SetterInput } from './write-instance-helper-inputs.ts';
@@ -145,14 +149,9 @@ export function setterInputSources(
   if (setter === undefined) return undefined;
   const actuals =
     setter.helper === undefined
-      ? [setter.value]
-      : helperActuals(setter.helper, parameter, { name, deep });
-  const sources: Source[] = actuals.map((value) => {
-    return {
-      ...elementSource(value, deep || !isIdentifier(parameter.name) || isSpreadElement(value)),
-      setter: setter.outer ?? null,
-    };
-  });
+      ? [elementSource(setter.value, deep || !isIdentifier(parameter.name))]
+      : helperInputSources(setter.helper, parameter, { name, deep });
+  const sources: Source[] = actuals.map((source) => ({ ...source, setter: setter.outer ?? null }));
   if (setter.defaults.size === 0) return sources;
   for (const origin of bindingDefaultOrigins(parameter, name)) {
     if ((deep || !origin.rest) && setter.defaults.has(origin.initializer))
@@ -167,56 +166,74 @@ interface HelperRead {
 }
 
 /** A rest parameter's array is fresh, while a binding taken from it can be an actual argument. */
-function helperActuals(
+function helperInputSources(
   { declaration, inputs }: NonNullable<SetterInput['helper']>,
   parameter: ParameterDeclaration,
   read: HelperRead,
-): readonly Expression[] {
+): readonly Source[] {
   const index = metadataParameters(declaration).indexOf(parameter);
   if (index === -1) return [];
-  if (parameter.dotDotDotToken === undefined) return argumentValues(inputs, index, false);
-  if (isIdentifier(parameter.name)) return read.deep ? argumentValues(inputs, index, true) : [];
-  return destructuredRestValues(inputs, parameter.name, index, read);
+  const rest = parameter.dotDotDotToken !== undefined;
+  const name = parameter.name;
+  if (rest && !isIdentifier(name)) return destructuredRestSources(inputs, name, index, read);
+  if (rest && !read.deep) return [];
+  return actualSources(argumentValues(inputs, index, rest), read.deep || !isIdentifier(name));
 }
 
-/** Map the first binding key into the actual argument list, then select within that value. */
-function destructuredRestValues(
+function actualSources(
+  { values, carriers }: UnresolvedArguments,
+  deep: boolean,
+): readonly Source[] {
+  return [
+    ...values.map((value) => elementSource(value, deep || isSpreadElement(value))),
+    ...carriers.map((value) => elementSource(value, true)),
+  ];
+}
+
+/** Exact selections keep their requested depth. An unread projection keeps its source carrier. */
+function destructuredRestSources(
   inputs: ConstructorInputs,
   binding: ParameterDeclaration['name'],
   start: number,
   { name, deep }: HelperRead,
-): readonly Expression[] {
+): readonly Source[] {
   const projection = bindingProjection(binding, name, []);
-  if (projection === undefined) return argumentValues(inputs, start, true);
+  if (projection === undefined) return actualSources(argumentValues(inputs, start, true), true);
   if (!deep && projection.fresh) return [];
   const [position, ...path] = projection.steps;
   const offset = Number(position?.key);
   if (!Number.isSafeInteger(offset) || offset < 0 || String(offset) !== position?.key)
-    return argumentValues(inputs, start, true);
+    return actualSources(argumentValues(inputs, start, true), true);
   const values = argumentValues(inputs, start + offset, projection.fresh && path.length === 0);
-  if (path.length === 0 || projection.fresh) return values;
+  if (path.length === 0 || projection.fresh) return actualSources(values, deep);
   const keys = path.map(({ key }) => key ?? ANY_FIELD);
-  return values.flatMap((value) =>
-    selectedValues(value, keys, inputs.site).map((entry) => entry.value),
-  );
+  const selected = values.values.flatMap((value) => {
+    if (isSpreadElement(value)) return [elementSource(value, true)];
+    return selectedValues(value, keys, inputs.site).map((entry) =>
+      elementSource(entry.value, deep || entry.keys.length > 0),
+    );
+  });
+  return [...selected, ...values.carriers.map((value) => elementSource(value, true))];
 }
 
 /** Read proved positions, leaving arguments after an unknown spread possible. */
 function argumentValues(
-  { given, site, unknownFrom, supplied }: ConstructorInputs,
+  { given, site, unknownFrom, supplied, unresolved }: ConstructorInputs,
   index: number,
   rest: boolean,
-): readonly Expression[] {
-  const fixed = rest ? given.slice(index) : given.slice(index, index + 1);
-  if (unknownFrom === undefined || (!rest && index < unknownFrom)) return fixed;
+): UnresolvedArguments {
+  const end = rest ? given.length : index + 1;
+  const fixed = given.slice(index, end).filter((value) => value !== undefined);
+  if (unknownFrom === undefined || (!rest && index < unknownFrom))
+    return { values: fixed, carriers: [] };
+  if (unresolved !== undefined)
+    return { values: [...fixed, ...unresolved.values], carriers: unresolved.carriers };
   const args = supplied ?? site.arguments ?? [];
   const prefix = framedArgumentPrefix(site, args, Infinity);
-  return [
-    ...fixed,
-    ...prefix.values.slice(unknownFrom),
-    ...framedPossibleArguments(prefix),
-    ...args.filter((each) => isSpreadElement(each)),
-  ];
+  return {
+    values: [...fixed, ...prefix.values.slice(unknownFrom), ...framedPossibleArguments(prefix)],
+    carriers: args.filter((each) => isSpreadElement(each)),
+  };
 }
 
 /** The operators whose expression may be either operand. */

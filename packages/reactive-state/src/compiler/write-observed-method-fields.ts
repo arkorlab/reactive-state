@@ -8,6 +8,7 @@ import {
   isClassDeclaration,
   isClassExpression,
   isNewExpression,
+  isObjectLiteralExpression,
   isVariableDeclaration,
   isVoidExpression,
   type NewExpression,
@@ -16,10 +17,12 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { globalPathOf } from './code-globals.ts';
+import { presentArrayLikeEntries, writtenArrayLike } from './environment-arraylike-inputs.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
@@ -32,10 +35,11 @@ import {
   instanceFields,
   invokedMethodFields,
 } from './instance-fields.ts';
+import { sourceKeepsNativeBind } from './native-bind-sight.ts';
 import { isTypeOnly } from './scope.ts';
 import { useOf } from './uses.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
-import { forwardedCall } from './write-forwarded-inputs.ts';
+import { type CapturedInputs, capturedInputs, forwardedCall } from './write-forwarded-inputs.ts';
 import { observationPrecedesWrite } from './write-observation-order.ts';
 import { observedCallSites } from './write-observed-call-sites.ts';
 import { elementSource, isInstanceRead, type Source } from './write-origin-values.ts';
@@ -44,7 +48,7 @@ import {
   type DeletionOrder,
   statementSequencePoint,
 } from './write-property-deletions.ts';
-import { spreadValues } from './write-spread-elements.ts';
+import { spreadElements } from './write-spread-elements.ts';
 
 interface ReceiverCall {
   readonly call: CallExpression;
@@ -70,9 +74,11 @@ interface ObservedSite {
 const CALLS = new WeakMap<SourceFile, ReadonlyMap<NewExpression, readonly ReceiverCall[]>>();
 const EFFECTS = new WeakMap<NewExpression, readonly ObservedField[]>();
 const METHODS = new WeakMap<NewExpression, ReadonlyMap<string, readonly Node[]>>();
+const BOUND_METHODS = new WeakMap<CallExpression, BoundMethod | null>();
 const NO_METHODS: ReadonlyMap<string, readonly Node[]> = new Map();
 
 const WRAPPER = { call: 1, apply: 2, reflect: 3 } as const;
+const ARRAY_LIKE_LIMIT = 64;
 
 /** Source-method writes on this allocation which may precede the selected observation. */
 export function observedMethodFields(
@@ -138,7 +144,9 @@ function recordCall(call: CallExpression, calls: Map<NewExpression, ReceiverCall
     recordReceiverCall(calls, direct.allocation, { call, methods: direct.methods });
     return;
   }
-  const wrapped = borrowedMethod(call, target);
+  const bound = boundMethod(target);
+  const wrapped =
+    bound === undefined ? borrowedMethod(call, target) : applyBound(bound, writtenInputs(call));
   if (wrapped !== undefined) recordBorrowedCall(call, wrapped, calls);
 }
 
@@ -174,6 +182,12 @@ interface BorrowedMethod {
   readonly inputs: ConstructorInputs;
 }
 
+interface BoundMethod {
+  readonly selected: SelectedMethod;
+  readonly receiver: Expression | undefined;
+  readonly captured: CapturedInputs;
+}
+
 /** The source supplies the function and only the wrapper supplies a dynamic receiver. */
 function recordBorrowedCall(
   call: CallExpression,
@@ -202,27 +216,94 @@ function recordBorrowedCall(
 function borrowedMethod(call: CallExpression, target: Expression): BorrowedMethod | undefined {
   if (globalPathOf(target)?.join('.') === 'Reflect.apply') {
     const [source, receiver, list] = wrapperArguments(call, WRAPPER.reflect) ?? [];
-    const selected = source === undefined ? undefined : borrowedSource(source);
-    return selected === undefined || list === undefined
-      ? undefined
-      : { selected, receiver, inputs: appliedInputs(call, list) };
+    if (source === undefined || list === undefined) return undefined;
+    return borrowedFrom(source, receiver, () => appliedInputs(call, list));
   }
   if (!isInstanceRead(target)) return undefined;
   const name = frameMemberName(target);
   if (name !== 'call' && name !== 'apply') return undefined;
-  const selected = borrowedSource(target.expression);
-  if (selected === undefined) return undefined;
   const supplied = wrapperArguments(call, WRAPPER[name]);
   if (supplied === undefined) return undefined;
   const [receiver, list] = supplied;
-  const inputs = name === 'call' ? borrowedCallInputs(call) : appliedInputs(call, list);
-  return { selected, receiver, inputs };
+  return borrowedFrom(target.expression, receiver, () =>
+    name === 'call' ? borrowedCallInputs(call) : appliedInputs(call, list),
+  );
 }
 
-/** Prove that the callable is source-known before reading a possibly exposed application list. */
+/** Only source-known callables need their wrapper's potentially exposed argument list read. */
+function borrowedFrom(
+  source: Expression,
+  receiver: Expression | undefined,
+  inputs: () => ConstructorInputs,
+): BorrowedMethod | undefined {
+  const bound = boundMethod(source);
+  if (bound !== undefined) return applyBound(bound, inputs());
+  const selected = borrowedSource(source);
+  return selected === undefined ? undefined : { selected, receiver, inputs: inputs() };
+}
+
 function borrowedSource(source: Expression): SelectedMethod | undefined {
   const selected = sourceMethod(constantOrigin(source));
   return selected?.methods.length === 0 ? undefined : selected;
+}
+
+function boundMethod(source: Expression): BoundMethod | undefined {
+  const binding = constantOrigin(source);
+  if (binding === undefined || !isCallExpression(binding)) return undefined;
+  const known = BOUND_METHODS.get(binding);
+  if (known !== undefined) return known ?? undefined;
+  const resolved = boundSource(binding);
+  BOUND_METHODS.set(binding, resolved ?? null);
+  return resolved;
+}
+
+/** A bound method's first receiver survives and each binder contributes its own captured arguments. */
+function boundSource(binding: CallExpression): BoundMethod | undefined {
+  const seen = new Set<CallExpression>();
+  let target: Expression = binding;
+  while (isCallExpression(target)) {
+    const next = boundCallOf({ expression: target });
+    if (next === undefined || seen.has(next.binding)) return undefined;
+    seen.add(next.binding);
+    const resolved = constantOrigin(next.source);
+    if (resolved === undefined) return undefined;
+    target = resolved;
+  }
+  const selected = borrowedSource(target);
+  if (selected === undefined || !sourceKeepsNativeBind(binding)) return undefined;
+  const ordered = [...seen].toReversed();
+  const [first] = ordered;
+  if (first === undefined) return undefined;
+  return {
+    selected,
+    receiver: wrapperArguments(first, WRAPPER.call)?.[0],
+    captured: capturedInputs(ordered),
+  };
+}
+
+function applyBound(
+  { selected, receiver, captured: { fixed, possible, uncertain } }: BoundMethod,
+  { site, given, unknownFrom, supplied, unresolved }: ConstructorInputs,
+): BorrowedMethod {
+  const argumentsGiven = uncertain ? fixed : [...fixed, ...given];
+  let inputs: ConstructorInputs = { site, given: argumentsGiven };
+  if (uncertain || unknownFrom !== undefined) {
+    const firstUnread = fixed.length + (uncertain ? 0 : (unknownFrom ?? 0));
+    const present = given.filter((value) => value !== undefined);
+    if (unresolved === undefined) {
+      inputs = {
+        ...inputs,
+        unknownFrom: firstUnread,
+        supplied: [...fixed, ...possible, ...(supplied ?? present)],
+      };
+    } else {
+      const values = uncertain
+        ? [...possible, ...present, ...unresolved.values]
+        : unresolved.values;
+      inputs = { ...inputs, unknownFrom: firstUnread, unresolved: { ...unresolved, values } };
+    }
+  }
+  return { selected, receiver, inputs };
 }
 
 function wrapperArguments(call: CallExpression, limit: number): readonly Expression[] | undefined {
@@ -253,9 +334,26 @@ function appliedInputs(call: CallExpression, list: Expression | undefined): Cons
   )
     return writtenInputs(call, []);
   const given = framedAppliedArguments(call, list);
-  return given === undefined
-    ? { site: call, given: [], unknownFrom: 0, supplied: spreadValues(list) }
-    : writtenInputs(call, given);
+  if (given !== undefined) return writtenInputs(call, given);
+  const arrayLike = isObjectLiteralExpression(value) ? writtenArrayLike(value) : undefined;
+  if (arrayLike === undefined) {
+    return {
+      site: call,
+      given: [],
+      unknownFrom: 0,
+      unresolved: { values: spreadElements(list), carriers: [list] },
+    };
+  }
+  const length = Math.min(arrayLike.length, ARRAY_LIKE_LIMIT);
+  const fixed = Array.from({ length }, (_, index) => arrayLike.fields.get(String(index)));
+  if (length === arrayLike.length) return { site: call, given: fixed };
+  const values = presentArrayLikeEntries(arrayLike, length).map(([, entry]) => entry);
+  return {
+    site: call,
+    given: fixed,
+    unknownFrom: length,
+    unresolved: { values, carriers: [] },
+  };
 }
 
 function methodFields(allocation: NewExpression): readonly ObservedField[] {

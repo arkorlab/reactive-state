@@ -40,13 +40,20 @@ import type { Source } from './write-origin-values.ts';
 /** A large spread keeps defaults beyond its proved prefix possible. */
 const DEFAULT_PREFIX = 16;
 
+/** Values that may supply unread positions, and original carriers whose members remain unread. */
+export interface UnresolvedArguments {
+  readonly values: readonly Expression[];
+  readonly carriers: readonly Expression[];
+}
+
 /** A constructor's fixed argument prefix and the first position a spread may supply. */
 export interface ConstructorInputs {
   readonly site: CallExpression | NewExpression;
-  readonly given: readonly Expression[];
+  readonly given: readonly (Expression | undefined)[];
   readonly unknownFrom?: number | undefined;
   /** Arguments after native invocation normalization, when an unresolved spread still needs them. */
   readonly supplied?: readonly Expression[];
+  readonly unresolved?: UnresolvedArguments;
 }
 
 /** A source constructor runs against the receiver selected at the original construction. */

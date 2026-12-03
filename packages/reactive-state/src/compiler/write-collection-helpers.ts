@@ -4,6 +4,7 @@ import {
   type Identifier,
   isArrowFunction,
   isCallExpression,
+  isClassDeclaration,
   isClassExpression,
   isElementAccessExpression,
   isFunctionExpression,
@@ -32,6 +33,7 @@ import { framedQuietSource } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { instanceMethods } from './held-class-methods.ts';
 import { definedArgument, type MetadataSource } from './input-bindings.ts';
+import { sourceKeepsNativeBind } from './native-bind-sight.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
 import { declaringOf, type Keys } from './write-declarations.ts';
@@ -228,8 +230,10 @@ function nativeHelperBinder(target: Expression): boolean {
   const selected = helperTarget(value);
   if (selected === undefined) return false;
   const { value: holder, keys } = selected;
+  if (isNewExpression(holder)) return sourceKeepsNativeBind(holder);
   if (!isIdentifier(holder)) return isObjectLiteralExpression(holder);
   const binding = frameDeclarationOf(holder);
+  if (binding !== undefined && isClassDeclaration(binding)) return sourceKeepsNativeBind(holder);
   if (binding === undefined || !isVariableDeclaration(binding)) return false;
   const writes = framedMemberWritesOf(holder.getSourceFile(), framedHeldVariable(binding));
   return !writes.some(({ path }) => {

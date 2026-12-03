@@ -132,6 +132,11 @@ export function nativeBindInSight(node: Node): boolean {
   return SIGHT.get(node.getSourceFile()) === true;
 }
 
+/** A local source does not replace a binder or open the native bind prototype. */
+export function sourceKeepsNativeBind(node: Node): boolean {
+  return !opens(node.getSourceFile());
+}
+
 /** Whether the module `source` may write `Function.prototype` or its `bind` (`opensAt`). */
 function opens(source: SourceFile): boolean {
   const known = OPENS.get(source);

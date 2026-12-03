@@ -151,8 +151,7 @@ export function selectedGetterRead(
   actual: Source['receiver'],
   answer: Node | undefined,
 ): GetterRead | undefined {
-  const source = constantOrigin(selection.holder);
-  if (source === undefined) return undefined;
+  const source = constantOrigin(selection.holder) ?? unwrapped(selection.holder);
   if (isInstanceReceiver(actual) && getterOwnsThis(source, answer))
     return { ...getterAnswers(selection, actual, callees), unread: false, autoAccessors: [] };
   const { sites, unread, other } = constructionReceivers(source, callees);

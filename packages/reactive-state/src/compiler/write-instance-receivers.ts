@@ -3,6 +3,7 @@ import {
   type CallExpression,
   type ConditionalExpression,
   type Expression,
+  type Identifier,
   isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
@@ -10,6 +11,7 @@ import {
   isClassExpression,
   isConditionalExpression,
   isExpression,
+  isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
   isSpreadElement,
@@ -21,9 +23,11 @@ import {
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
+import { framedHeldValues } from './framed-held-members.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin, framedCondition, framedSourceValues } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
+import { selectedValue } from './middleware-selections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import type { InstanceReceiver } from './write-origin-values.ts';
 
@@ -73,7 +77,7 @@ function directConstruction(holder: Expression, callees: Callees): holder is Ins
 /** Preserve each construction site reached through an explicit receiver choice or a local factory. */
 export function constructionReceivers(holder: Expression, callees: Callees): ConstructionReceivers {
   if (directConstruction(holder, callees)) return { sites: [holder], unread: false, other: false };
-  if (!isCallExpression(holder) && !receiverChoice(holder))
+  if (!isCallExpression(holder) && !isIdentifier(holder) && !receiverChoice(holder))
     return { sites: [], unread: false, other: true };
   const sites = new Set<InstanceConstruction>();
   const seen = new Set<Node>();
@@ -104,8 +108,23 @@ function visitReceiver(
     return undefined;
   }
   if (receiverChoice(value)) return addReceiverChoices(value, callees, pending);
+  if (isIdentifier(value)) return addBindingReceivers(value, pending);
   if (isCallExpression(value)) return addFactoryCandidates(value, pending) ? 'unread' : undefined;
   return closedOtherValue(value) ? 'other' : 'unread';
+}
+
+/** A mutable variable supplies the values that can still reach this use of its binding. */
+function addBindingReceivers(name: Identifier, pending: Node[]): 'unread' | undefined {
+  const values = framedHeldValues(name, [], name);
+  if (values === undefined) return 'unread';
+  const sources = values.initial === undefined ? values.held : [values.initial, ...values.held];
+  let unread = sources.length === 0;
+  for (const { value, keys } of sources) {
+    const selected = keys.length === 0 ? value : selectedValue(value, keys);
+    if (selected === undefined) unread = true;
+    else pending.push(selected);
+  }
+  return unread ? 'unread' : undefined;
 }
 
 function addFactoryCandidates(value: CallExpression, pending: Node[]): boolean {

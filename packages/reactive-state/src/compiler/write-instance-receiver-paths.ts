@@ -190,7 +190,9 @@ export function passedInstanceCall(call: CallExpression, frame: Frame): PassedCa
     !immediate &&
     !ownThis &&
     possibleReceivers.length === 0 &&
-    inputs.given.every((actual) => receiverPath(actual, frame) === undefined)
+    inputs.given.every(
+      (actual) => actual === undefined || receiverPath(actual, frame) === undefined,
+    )
   )
     return undefined;
   return {

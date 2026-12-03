@@ -164,6 +164,47 @@ describe('collection writes through a source helper', () => {
       calls: 'const run = tools.populate.bind(null, items); run();',
     },
     {
+      what: 'an inline allocation with a bound collection helper',
+      helper: 'class Tools { populate(list: string[]) { list.push(original); } }',
+      calls: 'const run = new Tools().populate.bind(null, items); run();',
+    },
+    {
+      what: 'an inline allocation with an inherited bound helper',
+      helper: `class Base { populate(list: string[], value: string) { list.push(value); } }
+        class Tools extends Base {}`,
+      calls: 'new Tools().populate.bind(null, items)(original);',
+    },
+    {
+      what: 'an inline allocation whose initializer replaces an own method binder',
+      helper: `class Tools {
+        constructor() { this.populate.bind = () => () => {}; }
+        populate(list: string[]) { list.push(original); }
+      }`,
+      calls: 'new Tools().populate.bind(null, items)();',
+      retained: [],
+      absent: ['original'],
+    },
+    {
+      what: 'an inline allocation whose prototype method has a replacement binder',
+      helper: 'class Tools { populate(list: string[]) { list.push(original); } }',
+      calls: `Object.defineProperty(Tools.prototype.populate, 'bind', { value: () => () => {} });
+        new Tools().populate.bind(null, items)();`,
+      retained: [],
+      absent: ['original'],
+    },
+    {
+      what: 'a bound static source helper with an unchanged binder',
+      helper: 'class Tools { static populate(list: string[]) { list.push(original); } }',
+      calls: 'Tools.populate.bind(null, items)();',
+    },
+    {
+      what: 'a bound static source helper with a replacement binder',
+      helper: 'class Tools { static populate(list: string[]) { list.push(original); } }',
+      calls: 'Tools.populate.bind = () => () => {}; Tools.populate.bind(null, items)();',
+      retained: [],
+      absent: ['original'],
+    },
+    {
       what: 'a replacement binder on a source member helper',
       helper: 'const tools = { populate(list: string[]) { list.push(original); } };',
       calls: 'tools.populate.bind = () => () => {}; tools.populate.bind(null, items)();',

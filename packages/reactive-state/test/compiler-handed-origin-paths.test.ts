@@ -2707,6 +2707,101 @@ describe('borrowed methods writing to an observed instance', () => {
   });
 });
 
+describe('bound methods writing to an observed instance', () => {
+  const setup = 'class Box { item = {}; setItem(first, second) { this.item = second; } }';
+  const holder = `${setup} const box = new Box();`;
+  const pair = `${holder} const other = new Box();`;
+
+  it.each([
+    {
+      what: 'a bound instance method that captures its original input',
+      source:
+        'class Box { item = {}; initialize() { this.item = original; } } const box = new Box(); const initialize = box.initialize.bind(box); initialize(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'an immediately invoked binder with remaining actuals',
+      source: `${holder} box.setItem.bind(box, {})(original); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'an aliased bound method retains its fixed captured input',
+      source: `${holder} const write = box.setItem.bind(box, {}, original); const alias = write; alias(); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'an original binder retains the receiver across a second bind',
+      source: `${pair} const write = box.setItem.bind(other, {}); const next = write.bind(box, original); next(); return other.item;`,
+      expected: true,
+    },
+    {
+      what: 'a second binder cannot change the original receiver',
+      source: `${pair} const write = box.setItem.bind(other, {}); const next = write.bind(box, original); next(); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'call on a bound method preserves the effective receiver and argument order',
+      source: `${pair} const write = box.setItem.bind(other, {}); write.call(box, original); return other.item;`,
+      expected: true,
+    },
+    {
+      what: 'creating a bound method never runs its body',
+      source: `${holder} const write = box.setItem.bind(box, {}, original); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a replaced binder cannot invoke the original observed method',
+      source: `${holder} box.setItem.bind = () => () => {}; const write = box.setItem.bind(box, {}, original); write(); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'an unrelated bound first argument stays outside the selected field',
+      source: `${holder} const write = box.setItem.bind(box, original); write({}); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'an unread bound spread preserves arguments before it',
+      source: `${holder} const write = box.setItem.bind(box, {}, {}, ...args); write(original); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'an unread bound spread leaves a trailing actual possible',
+      source: `${holder} const write = box.setItem.bind(box, {}, ...args); write(original); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a read before the bound method invocation keeps the original field',
+      source: `${holder} const write = box.setItem.bind(box, {}); const before = box.item; write(original); return before;`,
+      expected: false,
+    },
+    {
+      what: 'an arrow field ignores the receiver its binder supplies',
+      source:
+        'class Box { item = {}; initialize = () => { this.item = original; }; } const box = new Box(); const other = new Box(); const initialize = box.initialize.bind(other); initialize(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'an arrow field cannot write to a different bound receiver',
+      source:
+        'class Box { item = {}; initialize = () => { this.item = original; }; } const box = new Box(); const other = new Box(); const initialize = box.initialize.bind(other); initialize(); return other.item;',
+      expected: false,
+    },
+  ])('$what', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'bound-instance-methods.ts',
+      `export function outer(original) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('method writes when an iterator resumes its source generator', () => {
   const box =
     'class Box { item = {}; initialize(value) { this.item = value; } } const box = new Box();';
@@ -2749,6 +2844,61 @@ describe('method writes when an iterator resumes its source generator', () => {
         'function* run() { box.initialize(original); } const iterator = run(); const other = { next() {} }; other.next();',
       answer: 'box.item',
       expected: false,
+    },
+    {
+      calls: 'function* run() { yield 0; box.initialize(original); } run().next();',
+      answer: 'box.item',
+      expected: false,
+    },
+    {
+      calls: 'function* run() { box.initialize(original); yield 0; } run().next();',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls: 'function* run() { yield box.initialize(original); } run().next();',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls:
+        'function* run() { yield 0; box.initialize(original); } const iterator = run(); const next = iterator; next.next();',
+      answer: 'box.item',
+      expected: false,
+    },
+    {
+      calls:
+        'function* run() { yield 0; box.initialize(original); } const iterator = run(); iterator.next(); iterator.next();',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls:
+        'function* run() { yield 0; box.initialize(original); } const iterator = run(); iterator.next(); const before = box.item; iterator.next();',
+      answer: 'before',
+      expected: false,
+    },
+    {
+      calls:
+        'function write() { box.initialize(original); } function* run() { yield 0; write(); } run().next();',
+      answer: 'box.item',
+      expected: false,
+    },
+    {
+      calls: 'function* run() { if (flag) yield 0; box.initialize(original); } run().next();',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls: 'function* run() { yield* []; box.initialize(original); } run().next();',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls:
+        'function* run() { yield 0; box.initialize(original); } const iterator = run(); advance(iterator); iterator.next();',
+      answer: 'box.item',
+      expected: true,
     },
   ])('traces $calls', ({ calls, answer, expected }) => {
     using api = openTypeScript();
@@ -2911,6 +3061,41 @@ describe('getter answers from alternative factory constructions', () => {
 
 describe('getter answers on directly selected receivers', () => {
   it.each([
+    {
+      what: 'the getter on a mutable instance binding',
+      source: 'let box = new Box(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a getter on a replacement instance assigned before the read',
+      source: 'let box = { item: {} }; if (flag) box = new Box(); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a getter on a captured mutable binding before its reassignment',
+      source: 'let box = new Box(); const saved = box; box = { item: {} }; return saved.item;',
+      expected: true,
+    },
+    {
+      what: 'a getter selected by unpacking a mutable instance',
+      source: 'let box = new Box(); const { item } = box; return item;',
+      expected: true,
+    },
+    {
+      what: 'an earlier getter replaced by a definite fresh object',
+      source: 'let box = new Box(); box = { item: {} }; return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a getter on an instance assigned only after the read',
+      source: 'let box = { item: {} }; const saved = box.item; box = new Box(); return saved;',
+      expected: false,
+    },
+    {
+      what: 'a different field on a mutable instance with a getter',
+      source: 'let box = new Box(); return box.other;',
+      expected: false,
+    },
     {
       what: 'a conditional between a constructed receiver and fresh data',
       source: 'const box = flag ? new Box() : { item: {} }; return box.item;',
@@ -4345,6 +4530,119 @@ describe('destructured rest inputs retained at their selected positions', () => 
       api,
       'destructured-helper-rest-origins.ts',
       `export function outer(original) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
+  });
+});
+
+describe('origins of selected helper arguments', () => {
+  const rest = 'class Box { item = {}; save(...[selected]) { this.item = selected; } }';
+  const nestedRest = 'class Box { item = {}; save(...[{ selected }]) { this.item = selected; } }';
+  const method = 'class Box { item = {}; save(value) { this.item = value; } }';
+  const second = 'class Box { item = {}; save(ignored, value) { this.item = value; } }';
+  const defaulted = 'class Box { item = {}; save(value = original) { this.item = value; } }';
+
+  it.each([
+    {
+      what: 'a shallow rest selection of a fresh argument',
+      box: rest,
+      invoke: 'box.save({ wrapped: original });',
+      deep: false,
+      expected: false,
+    },
+    {
+      what: 'a deep rest selection following what the fresh argument holds',
+      box: rest,
+      invoke: 'box.save({ wrapped: original });',
+      deep: true,
+      expected: true,
+    },
+    {
+      what: 'a shallow nested rest selection of a fresh member',
+      box: nestedRest,
+      invoke: 'box.save({ selected: { wrapped: original } });',
+      deep: false,
+      expected: false,
+    },
+    {
+      what: 'the first position of a Reflect.apply array-like literal',
+      box: method,
+      invoke: 'Reflect.apply(box.save, box, { 0: original, length: 1 });',
+      deep: false,
+      expected: true,
+    },
+    {
+      what: 'the second position following a missing index',
+      box: second,
+      invoke: 'Reflect.apply(box.save, box, { 1: original, length: 2 });',
+      deep: false,
+      expected: true,
+    },
+    {
+      what: 'a missing first index without shifting the next value',
+      box: method,
+      invoke: 'Reflect.apply(box.save, box, { 1: original, length: 2 });',
+      deep: true,
+      expected: false,
+    },
+    {
+      what: 'a default selected by a missing index',
+      box: defaulted,
+      invoke: 'Reflect.apply(box.save, box, { 1: {}, length: 2 });',
+      deep: false,
+      expected: true,
+    },
+    {
+      what: 'named properties and indices beyond the array-like length',
+      box: method,
+      invoke: 'Reflect.apply(box.save, box, { 0: {}, 1: original, label: original, length: 1 });',
+      deep: true,
+      expected: false,
+    },
+    {
+      what: 'an indexed argument after the bounded fixed prefix',
+      box: `class Box { item = {}; save(...[${','.repeat(64)} selected]) { this.item = selected; } }`,
+      invoke: 'Reflect.apply(box.save, box, { 64: original, length: 65 });',
+      deep: false,
+      expected: true,
+    },
+    {
+      what: 'a fixed early argument beside a retained input beyond the prefix',
+      box: method,
+      invoke: 'Reflect.apply(box.save, box, { 0: {}, 64: original, length: 65 });',
+      deep: true,
+      expected: false,
+    },
+    {
+      what: 'an unread array-like length retaining possible contents of the source carrier',
+      box: method,
+      invoke: 'Reflect.apply(box.save, box, { 0: original, length: readLength() });',
+      deep: false,
+      expected: true,
+    },
+    {
+      what: 'a native apply array-like argument after a bound prefix',
+      box: second,
+      invoke:
+        'const save = box.save.bind(box, {}); Reflect.apply(save, null, { 0: original, length: 1 });',
+      deep: false,
+      expected: true,
+    },
+  ])('traces $what', ({ box, invoke, deep, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'observed-selected-helper-arguments.ts',
+      `export function outer(original) {
+        ${box} const box = new Box();
+        ${invoke}
+        return box.item;
+      }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));

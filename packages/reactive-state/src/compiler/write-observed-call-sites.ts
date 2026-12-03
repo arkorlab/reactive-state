@@ -1,7 +1,9 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   isArrowFunction,
+  isBlock,
   isCallExpression,
   isElementAccessExpression,
   isExpressionStatement,
@@ -9,13 +11,19 @@ import {
   isFunctionExpression,
   isIdentifier,
   isPropertyAccessExpression,
+  isSourceFile,
   isVariableDeclaration,
+  isVariableDeclarationList,
   isVariableStatement,
+  isYieldExpression,
   type Node,
   type SourceFile,
   SyntaxKind,
+  type VariableDeclaration,
+  type VariableStatement,
 } from 'typescript/ast';
 
+import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { executionOwner } from './framed-array-mutations.ts';
@@ -23,47 +31,94 @@ import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { framedLocalCallable } from './framed-values.ts';
+import { hasSeparateRuntimeExport } from './native-prototype-globals.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 import { useOf } from './uses.ts';
 import { possibleCallbacks, runsOnCall } from './write-deletion-calls.ts';
+import { referencesOf } from './write-handed-references.ts';
 
 const INVOCATIONS = new WeakMap<SourceFile, ReadonlyMap<Node, readonly Node[]>>();
+const FIRST_NEXT = new WeakMap<CallExpression, CallExpression | null>();
+const FIRST_RESUMES = new WeakMap<Node, Node>();
+const FIRST_YIELD = new WeakMap<Node, number>();
 const PROJECTED = new WeakMap<Node, WeakMap<Node, readonly Node[]>>();
+const PROJECTED_AFTER_YIELD = new WeakMap<Node, WeakMap<Node, readonly Node[]>>();
 
 /** A nested callback contributes at the sites that may run it, where those sites can be read. */
 export function observedCallSites(call: CallExpression, allocation: Expression): readonly Node[] {
   const scope = executionOwner(call);
   const owner = executionOwner(allocation);
   if (scope === owner || !localCallableScope(scope)) return [call];
-  const scopes = PROJECTED.get(owner) ?? new WeakMap<Node, readonly Node[]>();
+  const afterYield = followsFirstYield(scope, call);
+  const projected = afterYield ? PROJECTED_AFTER_YIELD : PROJECTED;
+  const scopes = projected.get(owner) ?? new WeakMap<Node, readonly Node[]>();
   const known = scopes.get(scope);
   if (known !== undefined) return known;
-  const found = projectedCalls(scope, owner, sourceInvocations(call.getSourceFile()));
+  const found = projectedCalls(
+    { scope, afterYield },
+    owner,
+    sourceInvocations(call.getSourceFile()),
+  );
   scopes.set(scope, found);
-  PROJECTED.set(owner, scopes);
+  projected.set(owner, scopes);
   return found;
 }
 
+interface Execution {
+  readonly scope: Node;
+  readonly afterYield: boolean;
+}
+
 function projectedCalls(
-  scope: Node,
+  initial: Execution,
   owner: Node,
   invocations: ReadonlyMap<Node, readonly Node[]>,
 ): readonly Node[] {
   const found = new Set<Node>();
   const seen = new Set<Node>();
-  const pending = [scope];
+  const afterYield = new Set<Node>();
+  const pending = [initial];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (seen.has(each)) continue;
-    seen.add(each);
-    const calls = invocations.get(each);
-    if (calls === undefined) continue;
+    const visited = each.afterYield ? afterYield : seen;
+    if (visited.has(each.scope)) continue;
+    visited.add(each.scope);
+    const calls = invocations.get(each.scope) ?? [];
     for (const site of calls) {
+      if (each.afterYield && FIRST_RESUMES.get(site) === each.scope) continue;
       const caller = executionOwner(site);
-      if (caller === owner || !localCallableScope(caller)) found.add(site);
-      else pending.push(caller);
+      if (caller === owner || !localCallableScope(caller)) {
+        found.add(site);
+        continue;
+      }
+      pending.push({ scope: caller, afterYield: followsFirstYield(caller, site) });
     }
   }
   return [...found];
+}
+
+function followsFirstYield(scope: Node, at: Node): boolean {
+  return at.pos >= firstYield(scope);
+}
+
+function firstYield(scope: Node): number {
+  const known = FIRST_YIELD.get(scope);
+  if (known !== undefined) return known;
+  const end = firstYieldEnd(scope);
+  FIRST_YIELD.set(scope, end);
+  return end;
+}
+
+/** A written unconditional yield suspends before any subsequent statement in its frame. */
+function firstYieldEnd(scope: Node): number {
+  if (!isAnswering(scope) || runsOnCall(scope)) return Infinity;
+  const body = scope.body;
+  if (body === undefined || !isBlock(body)) return Infinity;
+  for (const statement of body.statements) {
+    if (!isExpressionStatement(statement)) continue;
+    const value = unwrapped(statement.expression);
+    if (isYieldExpression(value) && value.asteriskToken === undefined) return statement.end;
+  }
+  return Infinity;
 }
 
 /** Callable declarations without an opaque outer holder can be proved never to run. */
@@ -122,16 +177,109 @@ function recordInvoked(call: CallExpression, found: Map<Node, Node[]>): void {
 /** Only `.next()` on a known generator iterator records a possible body execution. */
 function resumedGenerator(call: CallExpression): Node | undefined {
   const target = unwrapped(call.expression);
-  if (
-    (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) ||
-    frameMemberName(target) !== 'next'
-  )
-    return undefined;
-  const acquired = constantOrigin(target.expression);
+  const receiver = nextReceiver(target);
+  if (receiver === undefined) return undefined;
+  const acquired = constantOrigin(receiver);
   if (acquired === undefined || !isCallExpression(acquired)) return undefined;
   const fn = framedLocalCallable(acquired.expression, frameDeclarationOf);
   if (fn === undefined || runsOnCall(fn)) return undefined;
+  if (firstYield(fn) === Infinity) return fn;
+  if (unwrapped(receiver) === acquired || firstResume(acquired) === call)
+    FIRST_RESUMES.set(call, fn);
   return fn;
+}
+
+function nextReceiver(target: Node): Expression | undefined {
+  return (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
+    frameMemberName(target) === 'next'
+    ? target.expression
+    : undefined;
+}
+
+interface IteratorBinding {
+  readonly declaration: VariableDeclaration;
+  readonly name: Identifier;
+  readonly statement: VariableStatement;
+}
+
+function iteratorBinding(source: Expression): IteratorBinding | undefined {
+  const { at, parent } = useOf(source);
+  if (!isVariableDeclaration(parent) || !isConstInitializer(at, parent)) return undefined;
+  if (hasSeparateRuntimeExport(parent)) return undefined;
+  const { name } = parent;
+  const statement = parent.parent.parent;
+  return isIdentifier(name) && isVariableStatement(statement)
+    ? { declaration: parent, name, statement }
+    : undefined;
+}
+
+function firstResume(acquired: CallExpression): CallExpression | undefined {
+  const known = FIRST_NEXT.get(acquired);
+  if (known !== undefined) return known ?? undefined;
+  const binding = iteratorBinding(acquired);
+  const first = binding === undefined ? undefined : firstLocalResume(binding);
+  FIRST_NEXT.set(acquired, first ?? null);
+  return first;
+}
+
+/** Within one block, immutable aliases and direct next calls prove the first resume at most once. */
+function firstLocalResume(binding: IteratorBinding): CallExpression | undefined {
+  const scope = binding.statement.parent;
+  if (!isBlock(scope) && !isSourceFile(scope)) return undefined;
+  const pending = [binding];
+  const seen = new Set<VariableDeclaration>();
+  let first: CallExpression | undefined;
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    if (seen.has(each.declaration)) continue;
+    seen.add(each.declaration);
+    const sites = localResumes(each, scope, pending);
+    if (sites === undefined) return undefined;
+    for (const next of sites) {
+      if (first === undefined || next.pos < first.pos) first = next;
+    }
+  }
+  return first;
+}
+
+function localResumes(
+  binding: IteratorBinding,
+  scope: Node,
+  aliases: IteratorBinding[],
+): readonly CallExpression[] | undefined {
+  const sites: CallExpression[] = [];
+  const reads = referencesOf({ ...binding, scope });
+  for (const read of reads) {
+    const alias = iteratorBinding(read);
+    if (alias?.statement.parent === scope) {
+      if (alias.statement.pos < binding.statement.end) return undefined;
+      aliases.push(alias);
+      continue;
+    }
+    const next = localNext(read, scope);
+    if (next === undefined || next.pos < binding.statement.end) return undefined;
+    sites.push(next);
+  }
+  return sites;
+}
+
+function localNext(reference: Identifier, scope: Node): CallExpression | undefined {
+  const { at, parent: member } = useOf(reference);
+  if (!Object.is(nextReceiver(member), at)) return undefined;
+  const { at: callee, parent: call } = useOf(member);
+  if (!isCallExpression(call) || call.expression !== callee) return undefined;
+  return resumeStatement(call)?.parent === scope ? call : undefined;
+}
+
+function resumeStatement(call: CallExpression): Node | undefined {
+  const { at, parent } = useOf(call);
+  if (isExpressionStatement(parent)) return parent;
+  if (!isVariableDeclaration(parent) || !Object.is(parent.initializer, at)) return undefined;
+  const declarations = parent.parent;
+  if (!isVariableDeclarationList(declarations)) return undefined;
+  const statement = declarations.parent;
+  return declarations.declarations.length === 1 && isVariableStatement(statement)
+    ? statement
+    : undefined;
 }
 
 function recordEscape(value: Expression, found: Map<Node, Node[]>): void {
