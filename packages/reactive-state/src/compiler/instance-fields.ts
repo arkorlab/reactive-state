@@ -365,18 +365,16 @@ function followField(
 ): InstanceHelper[] {
   const sources = helperFieldValues(field.value, helper);
   const pending: InstanceHelper[] = [];
-  const before = fields.length;
+  let ordinary = false;
   for (const source of sources) {
     const setters = target === undefined ? undefined : following?.setters(target, source, helper);
     if (setters !== undefined) pending.push(...setters.helpers);
-    if (setters?.handled === true || source.omitted === true) continue;
-    fields.push({
-      ...field,
-      ...(owner !== undefined && { owner }),
-      ...source,
-    });
+    if (setters?.handled === true) continue;
+    ordinary = true;
+    if (source.omitted !== true)
+      fields.push({ ...field, ...(owner !== undefined && { owner }), ...source });
   }
-  if (target !== undefined && fields.length > before) following?.writes(target, helper);
+  if (target !== undefined && ordinary) following?.writes(target, helper);
   return pending;
 }
 

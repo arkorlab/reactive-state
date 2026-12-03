@@ -34,6 +34,27 @@ export interface InstanceHome {
   readonly member: HomeMember;
 }
 
+/** A function or class that introduces its own this binding, excluding lexical arrows. */
+export function ownsThis(node: Node): boolean {
+  return (
+    isFunctionDeclaration(node) ||
+    isFunctionExpression(node) ||
+    isMethodDeclaration(node) ||
+    isGetAccessorDeclaration(node) ||
+    isSetAccessorDeclaration(node) ||
+    isConstructorDeclaration(node) ||
+    isClassDeclaration(node) ||
+    isClassExpression(node)
+  );
+}
+
+/** The nearest function or class that binds this, across any nested lexical arrows. */
+export function thisOwner(node: Node): Node | undefined {
+  for (let each = node.parent; each.kind !== SyntaxKind.SourceFile; each = each.parent)
+    if (ownsThis(each)) return each;
+  return undefined;
+}
+
 /** Original class instance homes are shared by lexical super and this, with caller kinds gated separately. */
 export function instanceHomeOf(node: Expression): InstanceHome | undefined {
   let child: Node = node;

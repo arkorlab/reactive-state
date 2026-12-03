@@ -24,8 +24,6 @@ import {
   isOmittedExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
-  isSourceFile,
-  type MethodDeclaration,
   type NewExpression,
   type Node,
   SyntaxKind,
@@ -37,7 +35,7 @@ import { unwrapped } from './bounded.ts';
 import { BUILT_INS } from './built-ins.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { instanceHomeOf } from './class-instance-home.ts';
-import { keyOf, ownsThis } from './class-member-entries.ts';
+import { keyOf } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
 import { functionNodes } from './cross-functions.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
@@ -52,8 +50,8 @@ import { framedCallReturns, framedLocalCallable } from './framed-values.ts';
 import { instanceMethods, memberMethods, superMethods } from './held-class-methods.ts';
 import { definedArgument, metadataParameters, omittedArgument } from './input-bindings.ts';
 import { type CallbackSite, callbackSiteOf } from './native-proto-callbacks.ts';
-import { isStatic } from './write-handed-classes.ts';
 import type { DeletionSite, PropertyDeletion } from './write-property-deletions.ts';
+import { staticThisMethod } from './write-statics.ts';
 
 interface FormalDeletion {
   readonly deletion: PropertyDeletion;
@@ -260,15 +258,6 @@ function returnedFormals(
   return [...formals];
 }
 
-/** A static method's lexical `this` is supplied by the member call, including inherited calls. */
-function staticThisMethod(value: Expression): MethodDeclaration | undefined {
-  for (let at: Node = value.parent; !isSourceFile(at); at = at.parent) {
-    if (!ownsThis(at)) continue;
-    return isMethodDeclaration(at) && isStatic(at) ? at : undefined;
-  }
-  return undefined;
-}
-
 /** Unknown callees do not establish a source invocation or introduce new receiver identities. */
 function retainCallDeletions(
   call: CallExpression,
@@ -445,7 +434,7 @@ function prototypeCallees(receiver: Expression, names: readonly string[]): reado
 }
 
 /** A prototype call bypasses instance fields, while calls on the class itself select statics. */
-function staticOrPrototypeMethods(
+export function staticOrPrototypeMethods(
   owner: ClassLikeDeclaration,
   names: readonly string[],
   mode: MethodMode,

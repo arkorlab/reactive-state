@@ -21,6 +21,7 @@ import {
   type VariableDeclaration,
 } from 'typescript/ast';
 
+import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { containedFunctionSources } from './cross-functions.ts';
 import { executionOwner } from './framed-array-mutations.ts';
@@ -36,6 +37,7 @@ import {
 } from './framed-sources.ts';
 import { repeatedFrameRead } from './framed-writes.ts';
 import { handedValues } from './generator-yields.ts';
+import { immediateBody } from './immediate-body.ts';
 import { answersOf } from './kept-code.ts';
 import { argumentValues } from './native-call-arguments.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
@@ -47,7 +49,6 @@ import {
   framedFormalValues,
 } from './write-collection-helpers.ts';
 import {
-  directMutationValues,
   framedValues,
   type IndexedWrite,
   type MutationIndex,
@@ -269,24 +270,56 @@ function indexWrite(
   }
 }
 
-/** A direct deep read retains native collection writes reached through its lexical aliases. */
-export function observedCollectionValues(read: Identifier): readonly Expression[] {
+/** A direct deep read retains native collection writes reached through lexical aliases and helpers. */
+export function observedCollectionValues(
+  read: Identifier,
+  frames?: CallFrame,
+): readonly UntracedValue[] {
   const binding = collectionBinding(read);
   if (binding === undefined) return [];
   const { holder, name } = binding;
   const bound = boundName(holder, name);
   if (bound === undefined) return [];
   const owner = executionOwner(read);
-  return directMutationValues(bound, mutationIndex(holder.getSourceFile()), (call, indexed) => {
-    const reachable =
+  const file = holder.getSourceFile();
+  const identity = (): CollectionIdentity => collectionIdentity(read);
+  const reachable = (call: CallExpression, scope: Node): boolean => {
+    if (!framedPossibleBranch(call)) return false;
+    if (scope !== file) return reachedHelperInput(call, scope);
+    return (
       executionOwner(call) === owner &&
       ((call.end <= read.pos && !framedOpposingBranches(call, read, owner)) ||
-        repeatedFrameRead(call, read, holder, owner)) &&
-      framedPossibleBranch(call);
-    return reachable && matchingCollection(call, collectionIdentity(read))
-      ? nativeMutationValues(call, indexed)
-      : [];
+        repeatedFrameRead(call, read, holder, owner))
+    );
+  };
+  const trace = mutationTrace(mutationIndex, frames, {
+    follows: (helper, scope) =>
+      reachable(helper.call, scope) && compatibleCollection(helper.actual, identity()),
+    values: ({ mutator, values }, scope) => {
+      if (mutator === undefined || !reachable(mutator, scope)) return [];
+      return matchingCollection(mutator, identity())
+        ? nativeMutationValues(mutator, values, scope !== file)
+        : [];
+    },
   });
+  return mutationInputs({ bound, scope: file, frames }, trace);
+}
+
+const HELPER_ROOTS = new WeakMap<Node, ReadonlySet<Node>>();
+
+/** A helper can write in a possible synchronous body or parameter initializer. */
+function reachedHelperInput(call: CallExpression, scope: Node): boolean {
+  if (executionOwner(call) !== scope || !isAnswering(scope) || scope.body === undefined)
+    return false;
+  let roots = HELPER_ROOTS.get(scope);
+  if (roots === undefined) {
+    const entered = new Set<Node>(scope.parameters);
+    for (const node of immediateBody(scope.body, 'possible')) entered.add(node);
+    roots = entered;
+    HELPER_ROOTS.set(scope, roots);
+  }
+  for (let at: Node = call; at !== scope; at = at.parent) if (roots.has(at)) return true;
+  return false;
 }
 
 /** Whole aliases keep the identifier of the selected pattern binding as well as its declaration. */
@@ -322,11 +355,16 @@ const COLLECTION_IDENTITIES = new WeakMap<Expression, CollectionIdentity>();
 function matchingCollection(call: CallExpression, read: CollectionIdentity): boolean {
   if (read.unread) return true;
   return (
-    mutatorCallInputs(call)?.receivers.some((receiver) => {
-      const target = collectionIdentity(receiver);
-      return target.unread || [...target.known].some((value) => read.known.has(value));
-    }) === true
+    mutatorCallInputs(call)?.receivers.some((receiver) => compatibleCollection(receiver, read)) ===
+    true
   );
+}
+
+/** The written receiver and observed binding may own the same collection at these two uses. */
+function compatibleCollection(receiver: Expression, read: CollectionIdentity): boolean {
+  if (read.unread) return true;
+  const target = collectionIdentity(receiver);
+  return target.unread || [...target.known].some((value) => read.known.has(value));
 }
 
 function freshCollection(value: Expression): boolean {

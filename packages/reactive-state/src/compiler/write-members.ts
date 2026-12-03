@@ -7,6 +7,7 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isIdentifier,
+  isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
   isObjectLiteralExpression,
@@ -17,6 +18,7 @@ import {
   isSpreadElement,
   isVariableDeclaration,
   isVariableDeclarationList,
+  type MethodDeclaration,
   type Node,
   type SourceFile,
   SyntaxKind,
@@ -26,7 +28,9 @@ import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { globalPathOf } from './code-globals.ts';
+import { executionOwner } from './framed-array-mutations.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
+import { framedPossibleBranch } from './framed-branches.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
@@ -37,12 +41,14 @@ import { declaringOf, type Given, type Keys, memberName } from './write-declarat
 import { memberPatternTargets } from './write-member-patterns.ts';
 import { prototypeArguments } from './write-prototype-arguments.ts';
 import { reflectedSetMembers } from './write-reflect-members.ts';
-import { staticOwner } from './write-statics.ts';
+import { staticOwner, staticThisMethod } from './write-statics.ts';
 import { includesApplication } from './written-evaluation.ts';
 
 /** A member the code assigns a value to, from its root outward: `current` of `holders.current = box`. */
 export interface MemberGiven extends Given {
   readonly path: Keys;
+  /** The executed assignment site of a receiver-relative source method write. */
+  readonly writtenAt?: Node;
   /** A native own-property definition, including data properties named `__proto__`. */
   readonly defined?: true;
   /** The invocation that installs this possible member origin. */
@@ -58,9 +64,12 @@ interface Giving extends MemberGiven {
   readonly root: Identifier;
 }
 
+type StaticReceiver = ClassLikeDeclaration | MethodDeclaration;
+
 interface MemberIndex {
   readonly named: ReadonlyMap<string, readonly Giving[]>;
-  readonly statics: ReadonlyMap<ClassLikeDeclaration, readonly MemberGiven[]>;
+  readonly statics: ReadonlyMap<StaticReceiver, readonly MemberGiven[]>;
+  readonly calls: readonly CallExpression[];
   /** What a global's function sets as the prototype of a root: `Object.setPrototypeOf(local, base)`. */
   readonly prototypes: ReadonlyMap<string, readonly Giving[]>;
 }
@@ -128,10 +137,12 @@ function literalDataMap(value: Expression): boolean {
 /** Each file's member assignments, indexed once by lexical spelling or static receiver. */
 const MEMBERS = new WeakMap<SourceFile, MemberIndex>();
 
-function staticRoot(at: Expression): ClassLikeDeclaration | undefined {
-  return at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword
-    ? staticOwner(at)
-    : undefined;
+function staticRoot(at: Expression): StaticReceiver | undefined {
+  if (at.kind === SyntaxKind.SuperKeyword) return staticOwner(at);
+  if (at.kind !== SyntaxKind.ThisKeyword) return undefined;
+  const method = staticThisMethod(at);
+  if (method === undefined) return staticOwner(at);
+  return executionOwner(at) === method && framedPossibleBranch(at) ? method : undefined;
 }
 
 /** The local receiver a whole immutable lexical alias names. */
@@ -162,7 +173,7 @@ function receiverRoot(name: Identifier): Identifier {
 function memberOf(
   value: Expression,
   installed: Keys = [],
-): { readonly root: Identifier | ClassLikeDeclaration; readonly path: Keys } | undefined {
+): { readonly root: Identifier | StaticReceiver; readonly path: Keys } | undefined {
   const path: (string | undefined)[] = [...installed];
   let at = unwrapped(value);
   while (isPropertyAccessExpression(at) || isElementAccessExpression(at)) {
@@ -188,54 +199,65 @@ function membersIn(sourceFile: SourceFile): MemberIndex {
   let members = MEMBERS.get(sourceFile);
   if (members === undefined) {
     const found = new Map<string, Giving[]>();
-    const statics = new Map<ClassLikeDeclaration, MemberGiven[]>();
+    const statics = new Map<StaticReceiver, MemberGiven[]>();
     const prototypes = new Map<string, Giving[]>();
+    const calls: CallExpression[] = [];
     const skips = browserOnlyIn(sourceFile);
     const visit = (node: Node): void => {
       if (skips(node)) return;
+      if (isCallExpression(node)) calls.push(node);
       recordDefinedMembers(node, found, statics);
       const set = isCallExpression(node) ? prototypeSet(node) : undefined;
       if (set !== undefined)
         prototypes.set(set.root.text, [...(prototypes.get(set.root.text) ?? []), set]);
-      if (
-        isBinaryExpression(node) &&
-        givesValue(node.operatorToken.kind) &&
-        !assignmentPatternDefault(node)
-      ) {
-        for (const selected of memberPatternTargets(node.left, node.right)) {
-          const target = memberOf(selected.target);
-          if (target === undefined) continue;
-          const { root, path } = target;
-          if (isIdentifier(root)) {
-            const given = found.get(root.text) ?? [];
-            given.push(...selected.values.map((value) => ({ ...value, path, root })));
-            found.set(root.text, given);
-          } else {
-            const given = statics.get(root) ?? [];
-            given.push(...selected.values.map((value) => ({ ...value, path })));
-            statics.set(root, given);
-          }
-        }
-      }
+      recordMemberAssignments(node, found, statics);
       node.forEachChild(visit);
     };
     sourceFile.forEachChild(visit);
-    members = { named: found, prototypes, statics };
+    members = { named: found, prototypes, statics, calls };
     MEMBERS.set(sourceFile, members);
   }
   return members;
 }
 
+function recordMemberAssignments(
+  node: Node,
+  named: Map<string, Giving[]>,
+  statics: Map<StaticReceiver, MemberGiven[]>,
+): void {
+  if (
+    !isBinaryExpression(node) ||
+    !givesValue(node.operatorToken.kind) ||
+    assignmentPatternDefault(node)
+  )
+    return;
+  for (const { target, values } of memberPatternTargets(node.left, node.right)) {
+    const member = memberOf(target);
+    if (member === undefined) continue;
+    const { root, path } = member;
+    if (isIdentifier(root)) {
+      const given = named.get(root.text) ?? [];
+      given.push(...values.map((value) => ({ ...value, path, root })));
+      named.set(root.text, given);
+      continue;
+    }
+    const given = statics.get(root) ?? [];
+    const site = isMethodDeclaration(root) ? { writtenAt: node } : {};
+    given.push(...values.map((value) => ({ ...value, ...site, path })));
+    statics.set(root, given);
+  }
+}
+
 /** A native data definition's selected receiver and descriptor value source. */
 interface DefinedMember extends MemberGiven {
-  readonly root: Identifier | ClassLikeDeclaration;
+  readonly root: Identifier | StaticReceiver;
 }
 
 /** Data descriptors add possible origins beside every existing assignment, never replacing one. */
 function recordDefinedMembers(
   node: Node,
   named: Map<string, Giving[]>,
-  statics: Map<ClassLikeDeclaration, MemberGiven[]>,
+  statics: Map<StaticReceiver, MemberGiven[]>,
 ): void {
   if (!isCallExpression(node)) return;
   const groups = [definedMembers(node), copiedMembers(node), reflectedMembers(node)];
@@ -457,6 +479,17 @@ export function staticMembersGiven(
   return beforeCopy === undefined
     ? members
     : members.filter(({ copiedAt }) => copiedAt !== beforeCopy);
+}
+
+/** Source calls and the receiver-relative method writes available to those calls. */
+export function staticMethodWrites(file: SourceFile): {
+  readonly calls: readonly CallExpression[];
+  readonly methods: ReadonlyMap<MethodDeclaration, readonly MemberGiven[]>;
+} {
+  const { calls, statics } = membersIn(file);
+  const methods = new Map<MethodDeclaration, readonly MemberGiven[]>();
+  for (const [owner, writes] of statics) if (isMethodDeclaration(owner)) methods.set(owner, writes);
+  return { calls, methods };
 }
 
 /** The keys left after a member assignment's target is selected by `path`, none where it differs. */

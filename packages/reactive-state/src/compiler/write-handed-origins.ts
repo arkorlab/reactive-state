@@ -46,6 +46,8 @@ import {
   superCalls,
 } from './instance-fields.ts';
 import { answersOf } from './kept-code.ts';
+import { frameInto } from './write-call-frames.ts';
+import { framedFormalValues } from './write-collection-helpers.ts';
 import {
   applicableParameterDefaults,
   bindingDefaultOrigins,
@@ -70,6 +72,7 @@ import { type GetterRead, instanceGetterRead } from './write-instance-getter-rea
 import {
   addFieldSources,
   assignedOrigins,
+  collectionSource,
   followSources,
   visitedSource,
   elementSource,
@@ -268,7 +271,7 @@ function namedStep(at: Identifier, source: Source, field: Node | undefined, trac
   const replacements = assignedOrigins(binding, at, deep).map(({ value, keys }) =>
     elementSource(value, deep || keys.length > 0),
   );
-  return withMemberSources(at, deep, replacements);
+  return withMemberSources(at, source, replacements);
 }
 
 function parameterStep(
@@ -278,7 +281,11 @@ function parameterStep(
   trace: Trace,
 ): Step {
   const { deep } = source;
-  const inputs = setterInputSources(parameter, at.text, source);
+  const collectionFrame = source.collectionFrame ?? undefined;
+  const inputs =
+    collectionFrame === undefined || frameInto(collectionFrame, parameter.parent) === undefined
+      ? setterInputSources(parameter, at.text, source)
+      : framedFormalValues(at, collectionFrame).map((each) => collectionSource(each, deep));
   const reached =
     inputs === undefined ? scopedStep(parameter.parent, field, trace.answer).reached : 'none';
   if (reached === 'formal') return FORMAL;
@@ -298,7 +305,7 @@ function parameterStep(
     else if ((deep || !origin.rest) && trace.answerDefaults.has(origin.initializer))
       sources.push(elementSource(origin.value, deep || origin.deep));
   }
-  return withMemberSources(at, deep, sources, reached);
+  return withMemberSources(at, source, sources, reached);
 }
 
 interface DefaultRead {
@@ -332,9 +339,10 @@ function queueDefaults(values: Iterable<Expression>, owner: Node, trace: Trace):
 function variableStep(
   declaration: VariableDeclaration,
   at: Identifier,
-  { deep, receiver }: Source,
+  source: Source,
   trace: Trace,
 ): Step {
+  const { deep, receiver } = source;
   const { parent } = declaration;
   if (isCatchClause(parent) || loopAssigned(declaration)) return FORMAL;
   const loop = parent.parent;
@@ -347,7 +355,7 @@ function variableStep(
   });
   const getter = getterOrigins(lookup, deep, trace);
   if (getter?.reached === 'formal') return getter;
-  return withMemberSources(at, deep, variableSources(declaration, at, deep, getter?.sources));
+  return withMemberSources(at, source, variableSources(declaration, at, deep, getter?.sources));
 }
 
 /**

@@ -47,7 +47,7 @@ const PROJECTED = new WeakMap<Node, WeakMap<Node, readonly Node[]>>();
 const PROJECTED_AFTER_YIELD = new WeakMap<Node, WeakMap<Node, readonly Node[]>>();
 
 /** A nested callback contributes at the sites that may run it, where those sites can be read. */
-export function observedCallSites(call: Node, allocation: Expression): readonly Node[] {
+export function observedCallSites(call: Node, allocation: Node): readonly Node[] {
   const scope = executionOwner(call);
   const owner = executionOwner(allocation);
   if (scope === owner || !localCallableScope(scope)) return [call];

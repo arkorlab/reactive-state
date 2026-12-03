@@ -3,12 +3,7 @@ import {
   type ClassLikeDeclaration,
   type GetAccessorDeclaration,
   isArrowFunction,
-  isClassDeclaration,
-  isClassExpression,
   isComputedPropertyName,
-  isConstructorDeclaration,
-  isFunctionDeclaration,
-  isFunctionExpression,
   isGetAccessorDeclaration,
   isIdentifier,
   isMethodDeclaration,
@@ -28,9 +23,12 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { ownsThis } from './class-instance-home.ts';
 import { privateSelector } from './class-private-names.ts';
 import { functionSources } from './cross-functions.ts';
 import { knownMethodNames, methodUncertaintyOf, uncertainMethods } from './method-uncertainty.ts';
+
+export { ownsThis, thisOwner } from './class-instance-home.ts';
 
 /**
  * The entries a class's own members give its prototype, its instances or itself, in runtime order,
@@ -201,25 +199,4 @@ export function keyOf(name: PropertyName | undefined): string | undefined {
   }
   if (isNumericLiteral(name)) return String(Number(name.text));
   return isIdentifier(name) || isStringLiteral(name) ? name.text : undefined;
-}
-
-/** Whether `node` is code of a `this` of its own: a function but an arrow, a class. */
-export function ownsThis(node: Node): boolean {
-  return (
-    isFunctionDeclaration(node) ||
-    isFunctionExpression(node) ||
-    isMethodDeclaration(node) ||
-    isGetAccessorDeclaration(node) ||
-    isSetAccessorDeclaration(node) ||
-    isConstructorDeclaration(node) ||
-    isClassDeclaration(node) ||
-    isClassExpression(node)
-  );
-}
-
-/** The nearest function or class that binds this, across any nested lexical arrows. */
-export function thisOwner(node: Node): Node | undefined {
-  for (let each = node.parent; !isSourceFile(each); each = each.parent)
-    if (ownsThis(each)) return each;
-  return undefined;
 }

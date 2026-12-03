@@ -66,20 +66,21 @@ interface AllocationChoices {
   readonly other: boolean;
 }
 
-interface FactoryFrame {
+interface AllocationCaller {
   readonly call: CallExpression;
   readonly fn: Node;
-  readonly outer: FactoryFrame | undefined;
+  readonly receiver: AllocationNode;
 }
 
-interface FactoryWork {
-  readonly source: Expression;
-  readonly frame: FactoryFrame | undefined;
+interface AllocationNode {
+  readonly allocations: Set<ObservedAllocation>;
+  readonly callers: AllocationCaller[];
+  other: boolean;
+  dependencies: number;
 }
 
 const ALLOCATIONS = new WeakMap<Expression, AllocationChoices>();
-const DIRECT = new WeakMap<NewExpression, ObservedAllocation>();
-const MADE_AT = new WeakMap<ObservedAllocation, WeakMap<CallExpression, ObservedAllocation>>();
+const INSTANCES = new WeakMap<NewExpression, WeakMap<Expression, ObservedAllocation>>();
 
 /** Repeated getter answers at the same observation and construction share their recursion and result caches. */
 export function observedInstance(
@@ -143,53 +144,106 @@ export function definitelyObservedAllocation(
   return !other && allocations.length === 1 && allocations[0] === allocation;
 }
 
+/** Summarize each returned expression in its own frame before projecting it into a caller. */
 function allocationChoices(holder: Expression): AllocationChoices {
   const known = ALLOCATIONS.get(holder);
   if (known !== undefined) return known;
-  const allocations = new Set<ObservedAllocation>();
-  const pending: FactoryWork[] = [{ source: holder, frame: undefined }];
-  let other = false;
-  for (let work = pending.pop(); work !== undefined; work = pending.pop()) {
-    const source = constantOrigin(work.source) ?? unwrapped(work.source);
-    const choices = constructionReceivers(source);
-    other ||= choices.other;
-    for (const site of choices.sites) {
-      if (isNewExpression(site)) allocations.add(allocationAt(site, work.frame));
-      else if (!enterFactory(site, work.frame, pending)) other = true;
+  const nodes = new Map<Expression, AllocationNode>();
+  const root = allocationNode(holder, nodes);
+  for (const [value, node] of nodes) readAllocation(value, node, nodes);
+  closeAllocationChoices(nodes);
+  propagateAllocations(nodes);
+  for (const [value, node] of nodes) ALLOCATIONS.set(value, finishedAllocation(node));
+  return ALLOCATIONS.get(holder) ?? finishedAllocation(root);
+}
+
+function finishedAllocation(node: AllocationNode): AllocationChoices {
+  return { allocations: [...node.allocations], other: node.other || node.dependencies > 0 };
+}
+
+function allocationNode(value: Expression, nodes: Map<Expression, AllocationNode>): AllocationNode {
+  const known = nodes.get(value);
+  if (known !== undefined) return known;
+  const node: AllocationNode = {
+    allocations: new Set(),
+    callers: [],
+    dependencies: 0,
+    other: false,
+  };
+  nodes.set(value, node);
+  return node;
+}
+
+function readAllocation(
+  value: Expression,
+  node: AllocationNode,
+  nodes: Map<Expression, AllocationNode>,
+): void {
+  const known = ALLOCATIONS.get(value);
+  if (known !== undefined) {
+    node.other = known.other;
+    for (const allocation of known.allocations) node.allocations.add(allocation);
+    return;
+  }
+  const choices = constructionReceivers(constantOrigin(value) ?? unwrapped(value));
+  node.other = choices.other;
+  for (const site of choices.sites) {
+    if (isNewExpression(site)) {
+      node.allocations.add(instanceAt(site, site));
+      continue;
+    }
+    const factory = receiverFactory(site);
+    if (factory === undefined || factory.returns.length === 0) {
+      node.other = true;
+      continue;
+    }
+    for (const answer of factory.returns) {
+      const returned = allocationNode(answer, nodes);
+      returned.callers.push({ call: site, fn: factory.fn, receiver: node });
+      node.dependencies += 1;
     }
   }
-  const result = { allocations: [...allocations], other };
-  ALLOCATIONS.set(holder, result);
-  return result;
 }
 
-/** Return values keep their original receiver when a factory forwards an argument or captured object. */
-function enterFactory(
-  call: CallExpression,
-  outer: FactoryFrame | undefined,
-  pending: FactoryWork[],
-): boolean {
-  const factory = receiverFactory(call);
-  if (factory === undefined || factory.returns.length === 0) return false;
-  const { fn, returns } = factory;
-  for (let current = outer; current !== undefined; current = current.outer)
-    if (current.fn === fn) return false;
-  const frame = { call, fn, outer };
-  for (const source of returns) pending.push({ source, frame });
-  return true;
-}
-
-function allocationAt(site: NewExpression, frame: FactoryFrame | undefined): ObservedAllocation {
-  let allocation = DIRECT.get(site) ?? { site, result: site };
-  DIRECT.set(site, allocation);
-  for (let current = frame; current !== undefined; current = current.outer) {
-    const { result } = allocation;
-    if (result.pos < current.fn.pos || result.end > current.fn.end) continue;
-    const uses = MADE_AT.get(allocation) ?? new WeakMap<CallExpression, ObservedAllocation>();
-    MADE_AT.set(allocation, uses);
-    allocation = uses.get(current.call) ?? { site, result: current.call };
-    uses.set(current.call, allocation);
+/** An unread return or a dependency cycle leaves its caller unable to prove a unique receiver. */
+function closeAllocationChoices(nodes: ReadonlyMap<Expression, AllocationNode>): void {
+  const complete: AllocationNode[] = [];
+  for (const node of nodes.values()) {
+    if (node.dependencies === 0) complete.push(node);
   }
+  for (let node = complete.pop(); node !== undefined; node = complete.pop()) {
+    for (const { receiver } of node.callers) {
+      receiver.other ||= node.other;
+      receiver.dependencies -= 1;
+      if (receiver.dependencies === 0) complete.push(receiver);
+    }
+  }
+}
+
+/** Each concrete constructor and result pair propagates once at each expression, including in cycles. */
+function propagateAllocations(nodes: ReadonlyMap<Expression, AllocationNode>): void {
+  const pending: { readonly node: AllocationNode; readonly allocation: ObservedAllocation }[] = [];
+  for (const node of nodes.values()) {
+    for (const allocation of node.allocations) pending.push({ node, allocation });
+  }
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const { site, result } = entry.allocation;
+    for (const { fn, call, receiver } of entry.node.callers) {
+      const answer =
+        result.pos >= fn.pos && result.end <= fn.end ? instanceAt(site, call) : entry.allocation;
+      if (receiver.allocations.has(answer)) continue;
+      receiver.allocations.add(answer);
+      pending.push({ node: receiver, allocation: answer });
+    }
+  }
+}
+
+/** One source allocation can produce distinct instances at separate factory invocations. */
+function instanceAt(site: NewExpression, result: Expression): ObservedAllocation {
+  const uses = INSTANCES.get(site) ?? new WeakMap<Expression, ObservedAllocation>();
+  INSTANCES.set(site, uses);
+  const allocation = uses.get(result) ?? { site, result };
+  uses.set(result, allocation);
   return allocation;
 }
 

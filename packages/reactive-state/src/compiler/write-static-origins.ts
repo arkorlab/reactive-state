@@ -35,6 +35,7 @@ import { extendsExpressionOf } from './statement-call-scopes.ts';
 import { memberName } from './write-declarations.ts';
 import { unreadActual } from './write-deletion-calls.ts';
 import { membersGiven, staticMembersGiven } from './write-members.ts';
+import { observationPrecedesWrite } from './write-observation-order.ts';
 import {
   addDeletion,
   deletionMayPrecede,
@@ -44,6 +45,7 @@ import {
   type PropertyDeletion,
   propertyDeletions,
 } from './write-property-deletions.ts';
+import { type CalledStaticWrite, calledStaticWrites } from './write-static-method-writes.ts';
 import { staticOwner } from './write-statics.ts';
 
 type Key = string | undefined;
@@ -74,6 +76,7 @@ interface ReadCache {
 
 interface ReadContext {
   readonly sequence: ReturnType<typeof statementSequencePoint>;
+  readonly read: Expression | undefined;
   sensitive: boolean;
 }
 
@@ -102,6 +105,7 @@ export function staticOriginValues(
   const found = new Set<Expression>();
   const context: ReadContext = {
     sequence: read === undefined ? undefined : statementSequencePoint(read),
+    read,
     sensitive: false,
   };
   if (key === undefined) readUnknownKey(owner, found, context);
@@ -135,6 +139,9 @@ function readKey(
       retain(index.get(key), found);
       retain(index.get(undefined), found);
     }
+    const invoked = calledStaticWrites(origin.owner);
+    retainInvoked(invoked?.get(key), origin.owner, found, { deep, context });
+    retainInvoked(invoked?.get(undefined), origin.owner, found, { deep, context });
     if (shadowsAt(origin, key, context)) return false;
     if (origin.unreadBase !== undefined) found.add(origin.unreadBase);
     return true;
@@ -153,14 +160,14 @@ function readUnknownKey(
   while (next !== undefined && !seen.has(next)) {
     seen.add(next);
     const origin = ownOrigins(next);
-    retainVisible(origin, shadowed, found);
+    retainVisible(origin, shadowed, found, context);
     for (const key of origin.shadows.keys()) if (shadowsAt(origin, key, context)) shadowed.add(key);
     if (origin.bases.length > 1) {
       // Only the common prefix's shadows are proved across every possible ancestry.
       visitClasses(
         origin.bases,
         (base) => {
-          retainVisible(base, shadowed, found);
+          retainVisible(base, shadowed, found, context);
           return true;
         },
         seen,
@@ -201,11 +208,39 @@ function retainVisible(
   origin: ClassOrigins,
   shadowed: ReadonlySet<string>,
   found: Set<Expression>,
+  context: ReadContext,
 ): void {
   for (const index of [origin.values, origin.descendants])
     for (const [key, values] of index)
       if (key === undefined || !shadowed.has(key)) retain(values, found);
+  const invoked = calledStaticWrites(origin.owner);
+  if (invoked !== undefined) {
+    for (const [key, writes] of invoked)
+      if (key === undefined || !shadowed.has(key))
+        retainInvoked(writes, origin.owner, found, { deep: true, context });
+  }
   if (origin.unreadBase !== undefined) found.add(origin.unreadBase);
+}
+
+function retainInvoked(
+  writes: readonly CalledStaticWrite[] | undefined,
+  owner: ClassLikeDeclaration,
+  found: Set<Expression>,
+  { deep, context }: { readonly deep: boolean; readonly context: ReadContext },
+): void {
+  if (writes === undefined) return;
+  context.sensitive = true;
+  const { read, sequence } = context;
+  for (const { write, sites } of writes) {
+    if (!deep && write.path.length > 1) continue;
+    const reached = sites.some(({ node, order }) => {
+      return (
+        deletionMayPrecede(order, sequence, owner) &&
+        (read === undefined || !observationPrecedesWrite(read, node, owner))
+      );
+    });
+    if (reached) found.add(write.value);
+  }
 }
 
 function retain(values: Set<Expression> | undefined, found: Set<Expression>): void {

@@ -348,6 +348,7 @@ export function mutatorCallInputs(call: CallExpression): CollectionCall | undefi
 export function nativeMutationValues(
   call: CallExpression,
   indexed: readonly Expression[],
+  forwarded = false,
 ): readonly Expression[] {
   const mutation = mutatorCallInputs(call);
   if (mutation === undefined || mutation.copiesMembers === true) return [];
@@ -359,7 +360,7 @@ export function nativeMutationValues(
       ? nativeArrayInputs(call, directMethod)
       : [];
   }
-  return boundInputsOf(unwrapped(call.expression)) === undefined ? [] : indexed;
+  return forwarded || boundInputsOf(unwrapped(call.expression)) !== undefined ? indexed : [];
 }
 
 /** A proven source function stored in the selected receiver's own slot replaces the native. */

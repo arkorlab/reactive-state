@@ -14,25 +14,42 @@ import {
   isShorthandPropertyAssignment,
   isSourceFile,
   type Node,
+  type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { browserOnlyIn } from './browser-only.ts';
 import { globalPathOf } from './code-globals.ts';
 import { executionOwner } from './framed-array-mutations.ts';
+import { framedPossibleBranch } from './framed-branches.ts';
 import { framedMemberNames } from './framed-keys.ts';
 import { repeatedFrameRead } from './framed-writes.ts';
 import { outermost } from './framed-written-targets.ts';
+import { isTypeOnly } from './scope.ts';
 import type { InstanceHelper } from './write-instance-helper-inputs.ts';
+import {
+  definitelyObservedAllocation,
+  type ObservedAllocation,
+  observedAllocations,
+} from './write-instance-receivers.ts';
 import { memberName } from './write-member-names.ts';
 import { definesOwnData, nativeMemberDefinitions } from './write-members.ts';
-import { directPropertyDeletions } from './write-property-deletions.ts';
+import { observationPrecedesWrite } from './write-observation-order.ts';
+import { observedCallSites } from './write-observed-call-sites.ts';
+import {
+  deletionMayPrecede,
+  directPropertyDeletions,
+  statementSequencePoint,
+} from './write-property-deletions.ts';
 import type { ReflectedSetterSite } from './write-reflect-members.ts';
 
 export interface OwnData {
   readonly absent: boolean;
   readonly writable: boolean;
 }
+
+export type PriorData = (key: string, declared: () => OwnData) => OwnData;
 
 export const OWN_DATA = {
   absent: { absent: true, writable: false },
@@ -178,6 +195,76 @@ function ownState(
     state = effect === 'preserve' ? withAssignments : afterEffect(state, effect, definite);
   }
   return state;
+}
+
+type EffectIndex = ReadonlyMap<ObservedAllocation, ReadonlyMap<Key, readonly OwnEffect[]>>;
+const LOOKUP_EFFECTS = new WeakMap<SourceFile, EffectIndex>();
+
+/** The first object of Reflect.set may have its own shadow even with a separate receiver. */
+export function reflectedLookupData(
+  allocation: ObservedAllocation,
+  site: Expression,
+  key: string,
+  declared: () => OwnData,
+): OwnData {
+  const indexed = lookupEffects(allocation.site.getSourceFile()).get(allocation);
+  if (indexed === undefined) return OWN_DATA.absent;
+  const at = statementSequencePoint(site);
+  const owner = executionOwner(site);
+  const local: OwnEffect[] = [];
+  const other: OwnEffect[] = [];
+  const candidates = [...(indexed.get(key) ?? []), ...(indexed.get(undefined) ?? [])];
+  for (const entry of candidates) {
+    const possible = observedCallSites(entry.site, allocation.result).some((reached) => {
+      return (
+        deletionMayPrecede(statementSequencePoint(reached) ?? null, at, allocation.result) &&
+        !observationPrecedesWrite(site, reached, allocation.result)
+      );
+    });
+    if (!possible) continue;
+    if (executionOwner(entry.site) === owner) local.push(entry);
+    else other.push(entry);
+  }
+  if (local.length === 0 && other.length === 0) return OWN_DATA.absent;
+  // Changes across different executions keep their alternatives even after a definite local one.
+  const changes = [...local.toSorted((a, b) => a.order - b.order), ...other];
+  return ownState(declared(), changes, site, { frame: undefined, key });
+}
+
+/** Index only source-written property effects, once per file and by allocation and key. */
+function lookupEffects(source: SourceFile): EffectIndex {
+  const known = LOOKUP_EFFECTS.get(source);
+  if (known !== undefined) return known;
+  const effects = new Map<ObservedAllocation, Map<Key, OwnEffect[]>>();
+  const browserOnly = browserOnlyIn(source);
+  const pending: Node[] = [source];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (browserOnly(node) || isTypeOnly(node)) continue;
+    const changes = propertyEffects(node);
+    if (changes.length > 0 && framedPossibleBranch(node))
+      recordLookupEffects(node, changes, effects);
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  LOOKUP_EFFECTS.set(source, effects);
+  return effects;
+}
+
+function recordLookupEffects(
+  site: Node,
+  changes: readonly PropertyEffect[],
+  effects: Map<ObservedAllocation, Map<Key, OwnEffect[]>>,
+): void {
+  for (const { receiver, key, effect } of changes) {
+    for (const allocation of observedAllocations(receiver)) {
+      const keys = effects.get(allocation) ?? new Map<Key, OwnEffect[]>();
+      const indexed = keys.get(key) ?? [];
+      const receiverDefinite = definitelyObservedAllocation(receiver, allocation);
+      indexed.push({ key, site, frame: undefined, effect, receiverDefinite, order: site.end });
+      effects.set(allocation, keys.set(key, indexed));
+    }
+  }
 }
 
 /** Receiver expressions whose native property effects may precede an observed setter. */

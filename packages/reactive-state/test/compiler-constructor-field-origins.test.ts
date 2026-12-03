@@ -2055,6 +2055,24 @@ describe('omitted writable after a constructor assignment', () => {
       expected: ['0', '1', 'original'],
     },
     {
+      what: 'an omitted helper argument still creates the writable property',
+      body: `this.install(); ${define} ${assign}`,
+      member: 'install(value) { this.item = value; }',
+      expected: ['1', 'original'],
+    },
+    {
+      what: 'an omitted helper argument consumed by a setter creates no own data property',
+      body: `this.install(); ${define} ${assign}`,
+      member: 'install(value) { this.item = value; } set item(value) { this.other = value; }',
+      expected: ['1'],
+    },
+    {
+      what: 'a definite deletion removes the property created with an omitted helper argument',
+      body: `this.install(); delete this.item; ${define} ${assign}`,
+      member: 'install(value) { this.item = value; }',
+      expected: ['1'],
+    },
+    {
       what: 'a same-receiver reflected assignment can create the writable property',
       body: `Reflect.set(this, 'item', 0); ${define} ${assign}`,
       expected: ['0', '1', 'original'],
@@ -2143,6 +2161,61 @@ describe('reflected instance assignments during construction', () => {
         class Source extends Base { item = {}; } const lookup = new Source();`,
       write: "Reflect.set(lookup, 'item', original, this);",
       expected: [[['item'], 'original']],
+    },
+    {
+      what: 'an earlier own data descriptor on a separate lookup permits data storage',
+      setup: 'class Source { set item(input) { this.saved = input; } }',
+      write: `const lookup = new Source();
+        Object.defineProperty(lookup, 'item', { value: {}, writable: true });
+        Reflect.set(lookup, 'item', original, this);`,
+      expected: [[['item'], 'original']],
+    },
+    {
+      what: 'a captured lookup descriptor preserves the possible data write',
+      setup: `class Source { set item(input) { this.saved = input; } }
+        const lookup = new Source(); Object.defineProperty(lookup, 'item', { value: {}, writable: true });`,
+      write: "Reflect.set(lookup, 'item', original, this);",
+      expected: [
+        [['item'], 'original'],
+        [['saved'], 'original'],
+      ],
+    },
+    {
+      what: 'an earlier readonly descriptor blocks a separate reflected write',
+      setup: 'class Source { set item(input) { this.saved = input; } }',
+      write: `const lookup = new Source();
+        Object.defineProperty(lookup, 'item', { value: {}, writable: false });
+        Reflect.set(lookup, 'item', original, this);`,
+      expected: [],
+    },
+    {
+      what: 'an unrelated or later lookup descriptor does not shadow its setter',
+      setup: 'class Source { set item(input) { this.saved = input; } }',
+      write: `const lookup = new Source(); const other = new Source();
+        Object.defineProperty(other, 'item', { value: {}, writable: true });
+        Object.defineProperty(lookup, 'spare', { value: {}, writable: true });
+        Reflect.set(lookup, 'item', original, this);
+        Object.defineProperty(lookup, 'item', { value: {}, writable: true });`,
+      expected: [[['saved'], 'original']],
+    },
+    {
+      what: 'deleting a lookup descriptor restores its inherited setter',
+      setup: 'class Source { set item(input) { this.saved = input; } }',
+      write: `const lookup = new Source();
+        Object.defineProperty(lookup, 'item', { value: {}, writable: true, configurable: true });
+        delete lookup.item; Reflect.set(lookup, 'item', original, this);`,
+      expected: [[['saved'], 'original']],
+    },
+    {
+      what: 'a descriptor for either lookup retains both setter and writable data paths',
+      setup: 'class Source { set item(input) { this.saved = input; } }',
+      write: `const lookup = new Source(); const other = new Source();
+        Object.defineProperty(flag ? lookup : other, 'item', { value: {}, writable: true });
+        Reflect.set(lookup, 'item', original, this);`,
+      expected: [
+        [['item'], 'original'],
+        [['saved'], 'original'],
+      ],
     },
     {
       what: 'a getter-only explicit prototype blocks a reflected write',

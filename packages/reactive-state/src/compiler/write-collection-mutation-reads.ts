@@ -30,6 +30,11 @@ interface MutationRead {
 
 type SeenScopes = Map<Node, Set<Node>>;
 
+interface ObservedMutations {
+  follows(helper: CollectionHelper, scope: Node): boolean;
+  values(write: IndexedWrite, scope: Node): readonly Expression[];
+}
+
 export interface MutationTrace {
   readonly indexOf: (scope: Node) => MutationIndex;
   readonly outer: CallFrame | undefined;
@@ -39,6 +44,7 @@ export interface MutationTrace {
   readonly helpersOfFrames: Map<CallFrame, CollectionHelper>;
   readonly framedActuals: Set<CallFrame>;
   readonly defaults: Set<Node>;
+  readonly observed?: ObservedMutations;
 }
 
 // Each receiver gets a few path-sensitive contexts. Further visits collect possible
@@ -48,6 +54,7 @@ const EXACT_CONTEXT_LIMIT = 4;
 export function mutationTrace(
   indexOf: (scope: Node) => MutationIndex,
   outer: CallFrame | undefined,
+  observed?: ObservedMutations,
 ): MutationTrace {
   return {
     indexOf,
@@ -58,6 +65,7 @@ export function mutationTrace(
     helpersOfFrames: new Map(),
     framedActuals: new Set(),
     defaults: new Set(),
+    ...(observed !== undefined && { observed }),
   };
 }
 
@@ -87,19 +95,6 @@ function mutationRoots(
   return { writes, helpers };
 }
 
-/** The direct writes of a binding or a collection alias that an observation may see. */
-export function directMutationValues(
-  bound: Identifier,
-  index: MutationIndex,
-  select: (call: CallExpression, values: readonly Expression[]) => readonly Expression[],
-): readonly Expression[] {
-  const { writes } = mutationRoots(bound, index, new Set());
-  const values: Expression[] = [];
-  for (const { mutator, values: written } of writes)
-    if (mutator !== undefined) values.push(...select(mutator, written));
-  return values;
-}
-
 function seenIn(scope: Node, scopes: SeenScopes): Set<Node> {
   let seen = scopes.get(scope);
   if (seen === undefined) {
@@ -121,11 +116,13 @@ function exactScopes(frames: CallFrame | undefined, trace: MutationTrace): SeenS
 
 function appendWrites(
   writes: ReadonlySet<IndexedWrite>,
-  frames: CallFrame | undefined,
+  { scope, frames }: Pick<MutationRead, 'scope' | 'frames'>,
+  trace: MutationTrace,
   values: UntracedValue[],
 ): void {
   const ordered = [...writes].toSorted((left, right) => left.order - right.order);
-  for (const write of ordered) values.push(...framedValues(write.values, frames));
+  for (const write of ordered)
+    values.push(...framedValues(trace.observed?.values(write, scope) ?? write.values, frames));
 }
 
 /** Keep live outer helper actuals for writes which capture a binding from an enclosing helper. */
@@ -162,8 +159,9 @@ function appendRemaining(
     if (seen.has(next.formal)) continue;
     appendDefaults(next.fn, trace, values);
     const roots = mutationRoots(next.formal, trace.indexOf(next.fn), seen);
-    appendWrites(roots.writes, trace.outer, values);
+    appendWrites(roots.writes, { scope: next.fn, frames: trace.outer }, trace, values);
     for (const nested of roots.helpers) {
+      if (trace.observed?.follows(nested, next.fn) === false) continue;
       values.push(...framedValues(collectionHelperActuals(nested.call), trace.outer));
       pending.push(nested);
     }
@@ -202,8 +200,10 @@ export function mutationInputs(
     const seen = seenIn(scope, exactScopes(frames, traced));
     if (seen.has(bound)) continue;
     const roots = mutationRoots(bound, traced.indexOf(scope), seen);
-    appendWrites(roots.writes, frames, values);
-    for (const helper of roots.helpers) followHelper(helper, frames, traced, reading);
+    appendWrites(roots.writes, next, traced, values);
+    for (const helper of roots.helpers)
+      if (traced.observed?.follows(helper, scope) !== false)
+        followHelper(helper, frames, traced, reading);
   }
   return values;
 }

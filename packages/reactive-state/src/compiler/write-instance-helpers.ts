@@ -22,8 +22,8 @@ import { privateSelector } from './class-private-names.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
 import {
   instanceDataDefinitions,
-  type OwnData,
   OWN_DATA,
+  type PriorData,
 } from './write-instance-data-definitions.ts';
 import {
   type FollowedSetters,
@@ -367,7 +367,7 @@ function targetSetters(
   target: Expression,
   ownReceiver: OwnReceiver,
   context: ReceiverPhase,
-  priorData: (site: Expression, key: string) => OwnData,
+  priorData: (site: Expression) => PriorData,
 ): SetterLookup {
   if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return NO_SETTERS;
   const receiver = unwrapped(target.expression);
@@ -388,20 +388,24 @@ function targetSetters(
     const bodies = namedPrototypeSetter(selected.owner, selected.key) ?? [];
     return { bodies, handled: bodies.length > 0 || bodies === GETTER_ONLY };
   }
-  return receiverSetters(key, context, (name) => priorData(target, name));
+  return receiverSetters(key, context, priorData(target));
 }
 
 function receiverSetters(
   key: Selector,
   context: ReceiverPhase,
-  priorData?: (key: string) => OwnData,
+  priorData: PriorData,
 ): SetterLookup {
   if (key === undefined) {
     const names = publicSelectors(context.root);
     const bodies = names.flatMap((name) => [...lookupSetter(context, name).bodies]);
     return { bodies, handled: false };
   }
-  const own = priorData?.(key) ?? OWN_DATA.absent;
+  const own = priorData(key, () => {
+    const declared = lookupSetter(context, key);
+    if (!declared.ownData) return OWN_DATA.absent;
+    return declared.withoutData ? OWN_DATA.possible : OWN_DATA.data;
+  });
   if (!own.absent) return { bodies: [], handled: !own.writable };
   const found = lookupSetter(context, key);
   return {
@@ -473,13 +477,9 @@ export function instanceHelperSites(
       );
     },
     setters(target, source, caller) {
-      const priorData = (site: Expression, key: string): OwnData => {
-        return definitions.before(site, caller, key, () => {
-          const prior = lookupSetter(context, key);
-          if (!prior.ownData) return OWN_DATA.absent;
-          return prior.withoutData ? OWN_DATA.possible : OWN_DATA.data;
-        });
-      };
+      function priorData(site: Expression): PriorData {
+        return (key, own) => definitions.before(site, caller, key, own);
+      }
       const { bodies, handled } =
         'kind' in target
           ? targetSetters(
@@ -490,10 +490,9 @@ export function instanceHelperSites(
             )
           : reflectedLookupSetters(target, {
               same: (value) => (options?.definiteReceiver ?? ownReceiver)(value, caller),
-              self: () =>
-                receiverSetters(target.key, context, (name) => priorData(target.operation, name)),
-              instance: (root) =>
-                receiverSetters(target.key, { root, phase: root, before: undefined }),
+              self: () => receiverSetters(target.key, context, priorData(target.operation)),
+              instance: (root, prior) =>
+                receiverSetters(target.key, { root, phase: root, before: undefined }, prior),
             });
       if (bodies.length === 0) return { helpers: [], handled };
       const site = 'kind' in target ? target : target.operation;

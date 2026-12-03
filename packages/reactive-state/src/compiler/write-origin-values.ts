@@ -32,6 +32,7 @@ import type { Constructible, InstanceField } from './instance-fields.ts';
 import { quietRestPattern, restElementOf } from './middleware-rest-copies.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { takenApart } from './write-binding-paths.ts';
+import type { CallFrame } from './write-call-frames.ts';
 import {
   bindingDefaultOrigins,
   type ConstructorInputs,
@@ -41,6 +42,7 @@ import {
 import { assignedTo, type Given, type Variable } from './write-declarations.ts';
 import type { Invocation } from './write-handed-formals.ts';
 import type { SetterInput } from './write-instance-helper-inputs.ts';
+import type { UntracedValue } from './write-untraced-arguments.ts';
 
 /** Initial and assigned values of a lexical binding, beside separately indexed retained members. */
 export function declaredValues(
@@ -101,39 +103,50 @@ export interface Source {
   readonly receiver?: ClassLikeDeclaration | InstanceReceiver;
   /** A forwarded setter input switches to its outer frame, or explicitly leaves setter scope. */
   readonly setter?: SetterInput | null;
+  /** A collection helper's payload is read in that invocation's argument frame. */
+  readonly collectionFrame?: CallFrame | null;
 }
 
 export function isInstanceReceiver(receiver: Source['receiver']): receiver is InstanceReceiver {
   return receiver !== undefined && !('kind' in receiver);
 }
 
-export type SourceVisits = Map<Source['receiver'], Map<SetterInput | undefined, Set<Expression>>>;
+type SetterVisits = Map<SetterInput | undefined, Set<Expression>>;
+type ReceiverVisits = Map<Source['receiver'], SetterVisits>;
+export type SourceVisits = Map<CallFrame | undefined, ReceiverVisits>;
 
-/** Reads are independent for each observed receiver and each actual passed to a setter. */
+/** Reads are independent for each observed receiver and each supplied argument frame. */
 export function visitedSource(seen: SourceVisits, source: Source, node: Expression): boolean {
-  const frames = seen.get(source.receiver) ?? new Map<SetterInput | undefined, Set<Expression>>();
+  const frame = source.collectionFrame ?? undefined;
+  const receivers = seen.get(frame) ?? new Map<Source['receiver'], SetterVisits>();
+  const setters =
+    receivers.get(source.receiver) ?? new Map<SetterInput | undefined, Set<Expression>>();
   const setter = source.setter ?? undefined;
-  const nodes = frames.get(setter) ?? new Set<Expression>();
+  const nodes = setters.get(setter) ?? new Set<Expression>();
   if (nodes.has(node)) return true;
   nodes.add(node);
-  frames.set(setter, nodes);
-  seen.set(source.receiver, frames);
+  setters.set(setter, nodes);
+  receivers.set(source.receiver, setters);
+  seen.set(frame, receivers);
   return false;
 }
 
-/** Subexpressions keep the current receiver and setter scopes until a source explicitly changes them. */
+/** A subexpression keeps the current scopes until a source explicitly changes them. */
 export function followSources(
   pending: Source[],
   sources: readonly Source[],
   current: Source,
 ): void {
   const setter = current.setter ?? undefined;
+  const collectionFrame = current.collectionFrame ?? undefined;
   const { receiver } = current;
   for (const source of sources) {
-    const useReceiver = receiver !== undefined && source.receiver === undefined;
-    const useSetter = setter !== undefined && source.setter === undefined;
-    const scoped = useReceiver ? { ...source, receiver } : source;
-    pending.push(useSetter ? { ...scoped, setter } : scoped);
+    pending.push({
+      ...(receiver !== undefined && { receiver }),
+      ...(setter !== undefined && { setter }),
+      ...(collectionFrame !== undefined && { collectionFrame }),
+      ...source,
+    });
   }
 }
 
@@ -287,6 +300,11 @@ export function operandSources(at: BinaryExpression, deep: boolean): readonly So
 /** What `each`, a value a call is handed or an array holds, holds: what it spreads, of a spread. */
 export function elementSource(each: Expression, deep = true): Source {
   return { node: isSpreadElement(each) ? each.expression : each, deep };
+}
+
+/** A helper's argument expression keeps the frame in which the caller evaluated it. */
+export function collectionSource({ value, frames }: UntracedValue, deep = true): Source {
+  return { ...elementSource(value, deep), collectionFrame: frames ?? null };
 }
 
 /** Group immediate field values by their lexical owner and defer conditional writes to this receiver. */

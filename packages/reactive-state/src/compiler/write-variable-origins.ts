@@ -21,7 +21,12 @@ import type { Callees } from './write-handed-formals.ts';
 import { type GetterRead, selectedGetterRead } from './write-instance-getter-reads.ts';
 import { membersGiven } from './write-members.ts';
 import { observedWholeMethodFields } from './write-observed-method-fields.ts';
-import { type Source, assignedOrigins, elementSource } from './write-origin-values.ts';
+import {
+  type Source,
+  assignedOrigins,
+  collectionSource,
+  elementSource,
+} from './write-origin-values.ts';
 import type { Reached } from './write-recursive-answers.ts';
 import { givenValue } from './write-untraced-answers.ts';
 import { observedCollectionValues } from './write-untraced-arguments.ts';
@@ -146,14 +151,15 @@ export function variableSources(
 /** A deep read may reach any member, including one written through a descendant path. */
 export function withMemberSources(
   at: Identifier,
-  deep: boolean,
+  { deep, collectionFrame }: Source,
   sources: Source[],
   reached: Reached = 'none',
 ): { sources: Source[]; reached: Reached } {
   if (deep) {
     for (const given of membersGiven(at)) sources.push({ node: given.value, deep: true });
     sources.push(...observedWholeMethodFields(at));
-    for (const value of observedCollectionValues(at)) sources.push(elementSource(value));
+    const mutations = observedCollectionValues(at, collectionFrame ?? undefined);
+    for (const mutation of mutations) sources.push(collectionSource(mutation));
   }
   return { sources, reached };
 }

@@ -22,6 +22,7 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { declaringOf } from '../src/compiler/write-declarations.ts';
 import type { Callees } from '../src/compiler/write-handed-formals.ts';
 import { formalBehind } from '../src/compiler/write-handed-origins.ts';
+import { observedAllocations } from '../src/compiler/write-instance-receivers.ts';
 
 function classesOf(callee: Expression) {
   const declaration = isIdentifier(callee) ? declaringOf(callee)?.own : undefined;
@@ -42,8 +43,153 @@ const CALLEES: Callees = {
   nativeOpen: () => false,
 };
 
+describe('writes through an invoked static method receiver', () => {
+  const box = 'class Box { static item = {}; static initialize() { this.item = original; } }';
+  const supplied =
+    'class Box { static item = {}; static initialize(value) { this.item = value; } }';
+  const withInput =
+    'class Box { static item = {}; static initialize(value = original) { this.item = value; } }';
+
+  it.each([
+    { what: 'a direct receiver call', body: `${box} Box.initialize(); return Box.item;` },
+    {
+      what: 'a call through an alias of the receiver',
+      body: `${box} const Alias = Box; Alias['initialize'](); return Box.item;`,
+    },
+    {
+      what: 'an inherited method using the derived receiver',
+      body: `${box} class Child extends Box {} Child.initialize(); return Child.item;`,
+    },
+    {
+      what: 'a method storing the selected actual argument',
+      body: `${supplied} Box.initialize(original); return Box.item;`,
+    },
+    {
+      what: 'a method storing a fresh actual argument',
+      body: `${supplied} Box.initialize({}); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a method storing a fresh supplied argument skips its default',
+      body: `${withInput} Box.initialize({}); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'an omitted method argument uses the source default',
+      body: `${withInput} Box.initialize(); return Box.item;`,
+    },
+    { what: 'an uncalled method', body: `${box} return Box.item;`, expected: false },
+    {
+      what: 'a read before the method call',
+      body: `${box} const before = Box.item; Box.initialize(); return before;`,
+      expected: false,
+    },
+    {
+      what: 'a call on a separate receiver',
+      body: `${box} class Child extends Box {} Child.initialize(); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a shadowing method on the actual receiver',
+      body: `${box} class Child extends Box { static initialize() {} } Child.initialize(); return Child.item;`,
+      expected: false,
+    },
+    {
+      what: 'a separate member on the same receiver',
+      body: `${box} Box.initialize(); return Box.title;`,
+      expected: false,
+    },
+    {
+      what: 'a method call in an uncalled local helper',
+      body: `${box} function initialize() { Box.initialize(); } return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a method body that only defines a writing closure',
+      body: `class Box { static item = {}; static initialize() {
+        const fill = () => { this.item = original; };
+      } } Box.initialize(); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'a generator body whose iterator was not resumed',
+      body: 'class Box { static item = {}; static *initialize() { this.item = original; } } Box.initialize(); return Box.item;',
+      expected: false,
+    },
+  ])('$what', ({ body, expected = true }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'static-method-writes.ts',
+      `export function outer(original) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('native collection mutations retained by direct origin reads', () => {
   it.each([
+    {
+      body: 'function populate(list) { list.push(original); } const items = []; populate(items); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'function populate(list, value) { list.push({ entry: value }); } const items = []; populate(items, original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'function populate(list, value, unused) { list.push(value); } const items = []; populate(items, {}, original); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list, value = original) { list.push(value); } const items = []; populate(items); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'function populate(list, value) { list.push(value); } function relay(list, value) { populate(list, value); } const items = []; relay(items, original); return items[0];',
+      expected: true,
+    },
+    {
+      body: 'function populate(list) { list.push(original); } const items = []; return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { list.push(original); } const items = []; const sibling = []; populate(sibling); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { list.push(original); } const items = []; const before = items[0]; populate(items); return before;',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { function deferred() { list.push(original); } } const items = []; populate(items); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { Array.prototype.fill.call(list, {}, original); } const items = [{}]; populate(items); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { return; list.push(original); } const items = []; populate(items); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { const outer = [list]; outer.push(original); } const items = []; populate(items); return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { if (flag) list.push(original); } const items = []; if (flag) { populate(items); } else return items[0];',
+      expected: false,
+    },
+    {
+      body: 'function populate(list) { list.push(original); } const items = []; const alias = items; populate(alias); return items[0];',
+      expected: true,
+    },
     {
       body: 'const items = []; items.push(original); return items[0];',
       expected: true,
@@ -2865,6 +3011,27 @@ describe('bound methods writing to an observed instance', () => {
   const holder = `${setup} const box = new Box();`;
   const pair = `${holder} const other = new Box();`;
 
+  it('shares the allocation identity of one returned instance across simple factory alternatives', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'factory-choice.ts',
+      `function outer(flag) {
+        class Box {} function make(label) { return new Box(label); }
+        function choose() { return flag ? make('left') : make('right'); }
+        return choose();
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+    const choices = observedAllocations(answer);
+
+    expect(choices).toHaveLength(1);
+    expect(choices[0]?.result).toBe(answer);
+  });
+
   it.each([
     {
       what: 'an initializer invoked on a fresh result from a source factory',
@@ -2895,6 +3062,24 @@ describe('bound methods writing to an observed instance', () => {
       what: 'a selected instance passed through an identity factory',
       source: `${holder} function identity(value) { return value; }
         const again = identity(box); again.setItem({}, original); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'a write through two nested calls forwarding an existing instance',
+      source: `${holder} function identity(value) { return value; }
+        const again = identity(identity(box)); again.setItem({}, original); return box.item;`,
+      expected: true,
+    },
+    {
+      what: 'an independently supplied object beside two forwarding calls',
+      source: `${pair} function identity(value) { return value; }
+        identity(identity(other)).setItem({}, original); return box.item;`,
+      expected: false,
+    },
+    {
+      what: 'an instance returned by the terminating branch of a recursive helper',
+      source: `${holder} function obtain(again) { if (again) return obtain(false); return box; }
+        const target = obtain(flag); target.setItem({}, original); return box.item;`,
       expected: true,
     },
     {
@@ -4847,6 +5032,47 @@ describe('wrapped inputs stored by an observed instance method', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, true, CALLEES)).toBe(expected);
+  });
+});
+
+describe('writable property creation in observed methods with an omitted argument', () => {
+  it.each([
+    { what: 'a new own field', expected: true },
+    {
+      what: 'an existing setter that consumes the first assignment',
+      member: 'set item(value) { this.audit = value; }',
+      expected: false,
+    },
+    {
+      what: 'an existing getter that blocks the first assignment',
+      member: 'get item() { return {}; }',
+      expected: false,
+    },
+  ])('traces a later write for $what', ({ member = '', expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'observed-method-omitted-write.ts',
+      `export function outer(original) {
+        class Box {
+          ${member}
+          fill(value) {
+            this.item = value;
+            Object.defineProperty(this, 'item', { value: {} });
+            this.item = original;
+          }
+        }
+        const box = new Box();
+        box.fill();
+        return box.item;
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
   });
 });
 
