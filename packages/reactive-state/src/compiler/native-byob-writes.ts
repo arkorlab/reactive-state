@@ -60,8 +60,8 @@ function directlyReads(name: Identifier): boolean {
 }
 
 /** A closed own replacement retains the same no-earlier-exposure proof as native encoders. */
-export function ownByobRead(call: CallExpression): boolean {
-  return framedOwnOutputMethod(call, ownReaderSource);
+export function ownByobRead(call: CallExpression, source?: Expression): boolean {
+  return framedOwnOutputMethod(call, ownReaderSource, source);
 }
 
 /** A getReader call proves a fresh receiver only while its stream has not been exposed earlier. */
