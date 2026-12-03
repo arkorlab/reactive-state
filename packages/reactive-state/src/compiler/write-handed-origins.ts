@@ -20,7 +20,6 @@ import {
   isParameterDeclaration,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
-  isSourceFile,
   isSpreadAssignment,
   isTaggedTemplateExpression,
   isVariableDeclaration,
@@ -35,7 +34,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { ownsThis } from './class-member-entries.ts';
+import { thisOwner } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import {
   basesOf,
@@ -65,7 +64,7 @@ import {
 } from './write-handed-formals.ts';
 import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
-import { instanceGettersOf } from './write-instance-getter-reads.ts';
+import { instanceGetterRead, getterOwnsThis } from './write-instance-getter-reads.ts';
 import { membersGiven } from './write-members.ts';
 import {
   addFieldSources,
@@ -74,6 +73,7 @@ import {
   visitedSource,
   elementSource,
   handedSources,
+  isInstanceRead,
   operandSources,
   type Source,
 } from './write-origin-values.ts';
@@ -141,8 +141,8 @@ interface Trace {
 export function formalBehind(root: Expression, deep: boolean, callees: Callees): boolean {
   const proof: Proof = {
     callees,
-    shallow: { active: new Set(), complete: new Map() },
-    deep: { active: new Set(), complete: new Map() },
+    shallow: { active: new Map(), complete: new Map() },
+    deep: { active: new Map(), complete: new Map() },
     recursiveFallbacks: 0,
   };
   return traced([{ node: root, deep }], undefined, proof) !== 'none';
@@ -204,12 +204,15 @@ function stepOf(
   trace: Trace,
 ): Step {
   if (isIdentifier(at)) return namedStep(at, deep, field, trace);
+  const lookup = instanceGetterRead(at, trace.proof.callees, receiver, trace.answer);
   if (
-    instanceGettersOf(at, trace.proof.callees).some(
-      (getter) => answered(getter, deep, trace) === 'formal',
-    )
+    lookup?.getters.some(
+      (fn) => answered(fn, deep, trace, { receiver: lookup.receiver }) === 'formal',
+    ) === true
   )
     return FORMAL;
+  if (isInstanceRead(receiver) && getterOwnsThis(at, trace.answer))
+    return onTo([{ node: receiver.expression, deep }]);
   const statics = staticReadSources(at, deep, receiver);
   if (statics !== undefined) return onTo(statics);
   if (at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword)
@@ -242,13 +245,6 @@ function composedStep(at: Expression, deep: boolean, trace: Trace): Step {
   // What a generator is sent is what code that runs it hands it.
   if (isYieldExpression(at)) return FORMAL;
   return deep ? heldStep(at, trace) : NONE;
-}
-
-/** The function whose `this` `at` reads: the one around it, but an arrow, or a class. */
-function thisOwner(at: Node): Node | undefined {
-  for (let each = at.parent; !isSourceFile(each); each = each.parent)
-    if (ownsThis(each)) return each;
-  return undefined;
 }
 
 /** What a name may be or hold, including the members assigned on a declared function. */

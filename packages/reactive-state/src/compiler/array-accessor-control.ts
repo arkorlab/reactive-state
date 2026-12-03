@@ -1,12 +1,14 @@
 import {
   type BinaryExpression,
   type Expression,
+  type Identifier,
   isBinaryExpression,
   isBlock,
   isCaseBlock,
   isCaseClause,
   isCatchClause,
   isCallExpression,
+  isClassDeclaration,
   isElementAccessExpression,
   isConditionalExpression,
   isDefaultClause,
@@ -27,7 +29,10 @@ import {
   isSetAccessorDeclaration,
   isSourceFile,
   isSwitchStatement,
+  isTaggedTemplateExpression,
+  isTemplateExpression,
   isTryStatement,
+  isVariableDeclaration,
   isVariableDeclarationList,
   isVoidExpression,
   isWhileStatement,
@@ -47,8 +52,12 @@ import {
 } from './array-accessor-completion.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { constantOrigin, framedCondition } from './framed-sources.ts';
+import { executionOwner } from './framed-array-mutations.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
+import { constantInitializer, constantOrigin, framedCondition } from './framed-sources.ts';
 import { definedExpressions } from './held-class-methods.ts';
+import { metadataCallee } from './input-callees.ts';
+import { isBlockScoped } from './scope.ts';
 
 /** A known condition selects its arm. Either possible arm of an unknown condition can be skipped. */
 function branches(
@@ -150,6 +159,56 @@ export function accessorChainReach(node: Node): Reach {
   return reach;
 }
 
+const TARGET_THROWS = new WeakMap<Expression, boolean>();
+
+/** Reading the target precedes argument evaluation and may invoke application code. */
+export function accessorTargetMayThrow(target: Expression): boolean {
+  const value = unwrapped(target);
+  const known = TARGET_THROWS.get(value);
+  if (known !== undefined) return known;
+  const throws = targetMayThrow(value);
+  TARGET_THROWS.set(value, throws);
+  return throws;
+}
+
+function targetMayThrow(value: Expression): boolean {
+  if (isIdentifier(value)) return targetInDeadZone(value);
+  if (!isPropertyAccessExpression(value) && !isElementAccessExpression(value))
+    return accessorExpressionMayThrow(value);
+  if (isElementAccessExpression(value) && accessorExpressionMayThrow(value.argumentExpression))
+    return true;
+  if (!ownReceiverReady(value.expression)) return true;
+  const known = metadataCallee(value);
+  return known === undefined || !isAnswering(known);
+}
+
+/** Plain name reads retain their existing proof unless a local lexical binding is still initializing. */
+function targetInDeadZone(name: Identifier): boolean {
+  const declared = frameDeclarationOf(name);
+  if (declared === undefined || declared.end <= name.pos) return false;
+  const lexical =
+    isClassDeclaration(declared) ||
+    (isVariableDeclaration(declared) &&
+      isVariableDeclarationList(declared.parent) &&
+      isBlockScoped(declared.parent));
+  return lexical && executionOwner(declared) === executionOwner(name);
+}
+
+/** A literal's own member can be read directly after its immutable receiver is initialized. */
+function ownReceiverReady(expression: Expression): boolean {
+  const receiver = unwrapped(expression);
+  if (isObjectLiteralExpression(receiver)) return !accessorExpressionMayThrow(receiver);
+  if (!isIdentifier(receiver)) return false;
+  const initializer = constantInitializer(receiver);
+  if (initializer === undefined || !isObjectLiteralExpression(unwrapped(initializer))) return false;
+  const declared = frameDeclarationOf(receiver);
+  return (
+    declared !== undefined &&
+    declared.end <= receiver.pos &&
+    executionOwner(declared) === executionOwner(receiver)
+  );
+}
+
 /** The receiver is evaluated before testing it; call arguments and element keys can be skipped. */
 function chainChildren(node: Node, visit: AccessorVisit): boolean {
   if (!chainLink(node)) return false;
@@ -158,7 +217,7 @@ function chainChildren(node: Node, visit: AccessorVisit): boolean {
   if (reach === 'never') return true;
   const certain = reach === 'always';
   if (isCallExpression(node)) {
-    visitInOrder(node.arguments, visit, accessorExpressionMayThrow, certain);
+    visitInvocationArguments(node.arguments, node.expression, visit, certain);
     return true;
   }
   node.forEachChild((child) => {
@@ -167,14 +226,33 @@ function chainChildren(node: Node, visit: AccessorVisit): boolean {
   return true;
 }
 
+function visitInvocationArguments(
+  args: readonly Expression[],
+  target: Expression,
+  visit: AccessorVisit,
+  certain = true,
+): void {
+  if (args.length === 0) return;
+  visitInOrder(args, visit, accessorExpressionMayThrow, {
+    certain,
+    earlierMayThrow: accessorTargetMayThrow(target),
+  });
+}
+
 /** Later operands can be skipped by a throw during an earlier evaluated operand. */
 function visitInOrder<T extends Node>(
   children: readonly T[],
   visit: AccessorVisit,
   mayThrow: (child: T) => boolean,
-  certain = true,
+  {
+    certain = true,
+    earlierMayThrow = false,
+  }: {
+    readonly certain?: boolean;
+    readonly earlierMayThrow?: boolean;
+  } = {},
 ): void {
-  let afterPossibleThrow = false;
+  let afterPossibleThrow = earlierMayThrow;
   for (const child of children) {
     visit(child, certain, afterPossibleThrow);
     afterPossibleThrow ||= mayThrow(child);
@@ -186,7 +264,16 @@ function orderedChildren(node: Node, visit: AccessorVisit): boolean {
   if (isNewExpression(node)) {
     visit(node.expression, true);
     if (node.arguments !== undefined)
-      visitInOrder(node.arguments, visit, accessorExpressionMayThrow);
+      visitInvocationArguments(node.arguments, node.expression, visit);
+    return true;
+  }
+  if (isTaggedTemplateExpression(node)) {
+    visit(node.tag, true);
+    visit(node.template, true, accessorTargetMayThrow(node.tag));
+    return true;
+  }
+  if (isTemplateExpression(node) && isTaggedTemplateExpression(node.parent)) {
+    visitInOrder(node.templateSpans, visit, (span) => accessorExpressionMayThrow(span.expression));
     return true;
   }
   if (isArrayLiteralExpression(node)) {

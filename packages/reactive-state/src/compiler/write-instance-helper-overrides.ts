@@ -1,4 +1,6 @@
 import {
+  type BinaryExpression,
+  type Block,
   type CallExpression,
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
@@ -20,6 +22,7 @@ import {
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
+  isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyDeclaration,
   isReturnStatement,
@@ -30,9 +33,12 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
-import { keyOf } from './class-member-entries.ts';
+import { keyOf, ownsThis } from './class-member-entries.ts';
+import { privateSelector } from './class-private-names.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
+import { framedPossibleBranch } from './framed-writes.ts';
+import { outermost } from './framed-written-targets.ts';
 import { sameNode } from './write-handed-formals.ts';
 import { referencesOf } from './write-handed-references.ts';
 
@@ -209,4 +215,98 @@ export function constructorHelperOverride(
   if (selected === undefined || !reached || !plainDispatch(receiver, declared, key))
     return undefined;
   return [selected];
+}
+
+interface PrivateWrite {
+  readonly assignment: BinaryExpression;
+  readonly receiver: Expression;
+  readonly callable: Node | undefined;
+  readonly known: boolean;
+}
+
+interface PrivateWrites {
+  readonly body: Block | undefined;
+  readonly keys: ReadonlyMap<string, readonly PrivateWrite[]>;
+}
+
+const PRIVATE_WRITES = new WeakMap<ClassLikeDeclaration, PrivateWrites>();
+
+/** A constructor indexes its own written private field replacements once. */
+function privateWrites(declared: ClassLikeDeclaration): PrivateWrites {
+  const known = PRIVATE_WRITES.get(declared);
+  if (known !== undefined) return known;
+  const statements = constructorStatements(declared);
+  const parent = statements?.[0]?.parent;
+  const body = parent !== undefined && isBlock(parent) ? parent : undefined;
+  const keys = new Map<string, PrivateWrite[]>();
+  const pending: Node[] = [...(statements ?? [])];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (ownsThis(node) || isArrowFunction(node)) continue;
+    const value = privateWrite(node);
+    if (value !== undefined) {
+      const writes = keys.get(value.key) ?? [];
+      writes.push(value.write);
+      keys.set(value.key, writes);
+    }
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  for (const writes of keys.values())
+    writes.sort((left, right) => left.assignment.pos - right.assignment.pos);
+  const found = { body, keys };
+  PRIVATE_WRITES.set(declared, found);
+  return found;
+}
+
+function privateWrite(
+  node: Node,
+): { readonly key: string; readonly write: PrivateWrite } | undefined {
+  if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken)
+    return undefined;
+  const target = unwrapped(node.left);
+  if (!isPropertyAccessExpression(target) || !isPrivateIdentifier(target.name)) return undefined;
+  const selected = privateSelector(target.name);
+  if (selected === undefined || !framedPossibleBranch(node)) return undefined;
+  const value = unwrapped(node.right);
+  const callable = isFunctionExpression(value) || isArrowFunction(value) ? value : undefined;
+  return {
+    key: selected.key,
+    write: {
+      assignment: node,
+      receiver: target.expression,
+      callable,
+      known: callable !== undefined || framedQuietData(value),
+    },
+  };
+}
+
+/** Earlier straight-line assignments replace the initializer. Other paths add possible bodies. */
+export function privateFieldMethods(
+  declared: ClassLikeDeclaration,
+  {
+    key,
+    call,
+    ownReceiver,
+  }: {
+    readonly key: string;
+    readonly call: CallExpression;
+    readonly ownReceiver: (value: Expression) => boolean;
+  },
+  initial: readonly Node[],
+): readonly Node[] {
+  const { body, keys } = privateWrites(declared);
+  const writes = keys.get(key);
+  if (body === undefined || writes === undefined) return initial;
+  const inside = body.pos <= call.pos && call.end <= body.end;
+  const found = new Set(initial);
+  for (const { assignment, receiver, callable, known } of writes) {
+    if (inside && assignment.end > call.pos) continue;
+    if (!ownReceiver(receiver)) continue;
+    const statement = outermost(assignment).parent;
+    if (known && inside && isExpressionStatement(statement) && statement.parent === body)
+      found.clear();
+    if (callable !== undefined) found.add(callable);
+  }
+  return [...found];
 }

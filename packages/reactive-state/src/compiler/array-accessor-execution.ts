@@ -32,7 +32,11 @@ import { accessorCallbacks } from './array-accessor-callbacks.ts';
 import { accessorClassRoots } from './array-accessor-classes.ts';
 import { accessorExpressionMayThrow } from './array-accessor-completion.ts';
 import { accessorConstructions } from './array-accessor-constructions.ts';
-import { accessorChainReach, accessorExecutionChildren } from './array-accessor-control.ts';
+import {
+  accessorChainReach,
+  accessorExecutionChildren,
+  accessorTargetMayThrow,
+} from './array-accessor-control.ts';
 import { accessorHelperDefaults } from './array-accessor-defaults.ts';
 import { accessorEnumerationGetters } from './array-accessor-enumerations.ts';
 import { childHandler, handlerAtOperation, type HandlerPath } from './array-accessor-handlers.ts';
@@ -144,7 +148,7 @@ function reachCalls(
     const reading = { ...parent, caught, complete: certain };
     if (!reachedInvocation(call, reading, pending)) continue;
     const invocation =
-      caught && reading.complete && argumentsMayThrow(call)
+      caught && reading.complete && invocationInputsMayThrow(call)
         ? { ...reading, complete: false }
         : reading;
     if (!isTaggedTemplateExpression(call)) reachCall(call, invocation, found, pending);
@@ -152,15 +156,19 @@ function reachCalls(
   }
 }
 
-/** Each invocation evaluates its written arguments before entering the callee. */
-function argumentsMayThrow(
+/** Each invocation evaluates its target and written arguments before entering the callee. */
+function invocationInputsMayThrow(
   call: CallExpression | NewExpression | TaggedTemplateExpression,
 ): boolean {
-  if (!isTaggedTemplateExpression(call))
-    return call.arguments?.some((argument) => accessorExpressionMayThrow(argument)) === true;
+  if (isTaggedTemplateExpression(call))
+    return (
+      accessorTargetMayThrow(call.tag) ||
+      (isTemplateExpression(call.template) &&
+        call.template.templateSpans.some((span) => accessorExpressionMayThrow(span.expression)))
+    );
   return (
-    isTemplateExpression(call.template) &&
-    call.template.templateSpans.some((span) => accessorExpressionMayThrow(span.expression))
+    accessorTargetMayThrow(call.expression) ||
+    call.arguments?.some((argument) => accessorExpressionMayThrow(argument)) === true
   );
 }
 

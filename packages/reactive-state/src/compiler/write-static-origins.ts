@@ -15,6 +15,7 @@ import {
   isSetAccessorDeclaration,
   isVariableDeclaration,
   type MethodDeclaration,
+  type Node,
   type PropertyDeclaration,
   type SetAccessorDeclaration,
   type SourceFile,
@@ -30,7 +31,15 @@ import { answersOf } from './kept-code.ts';
 import { extendsExpressionOf } from './statement-call-scopes.ts';
 import { memberName } from './write-declarations.ts';
 import { membersGiven, staticMembersGiven } from './write-members.ts';
-import { type PropertyDeletion, propertyDeletions } from './write-property-deletions.ts';
+import {
+  addDeletion,
+  deletionMayPrecede,
+  type DeletionOrder,
+  statementSequencePoint,
+  type DeletionsByKey,
+  type PropertyDeletion,
+  propertyDeletions,
+} from './write-property-deletions.ts';
 import { staticOwner } from './write-statics.ts';
 
 type Key = string | undefined;
@@ -41,18 +50,34 @@ type StaticMember =
   | SetAccessorDeclaration;
 
 interface ClassOrigins {
+  readonly owner: ClassLikeDeclaration;
   readonly values: Map<Key, Set<Expression>>;
   readonly descendants: Map<Key, Set<Expression>>;
-  readonly shadows: Set<string>;
+  /** Definite names, indexed by whether a public deletion can expose a base member. */
+  readonly shadows: Map<string, boolean>;
+  readonly removed: DeletionsByKey | undefined;
+  readonly unreadRemovals: ReadonlyMap<Key, DeletionOrder>;
   readonly bases: readonly ClassLikeDeclaration[];
   readonly unreadBase: Expression | undefined;
 }
 
+type OriginValues = Map<Key, readonly Expression[]>;
+
+interface ReadCache {
+  readonly shared: OriginValues;
+  readonly atSite: WeakMap<Node, OriginValues>;
+}
+
+interface ReadContext {
+  readonly sequence: ReturnType<typeof statementSequencePoint>;
+  sensitive: boolean;
+}
+
 const OWN_ORIGINS = new WeakMap<ClassLikeDeclaration, ClassOrigins>();
-const SHALLOW_ORIGINS = new WeakMap<ClassLikeDeclaration, Map<Key, readonly Expression[]>>();
-const DEEP_ORIGINS = new WeakMap<ClassLikeDeclaration, Map<Key, readonly Expression[]>>();
+const SHALLOW_ORIGINS = new WeakMap<ClassLikeDeclaration, ReadCache>();
+const DEEP_ORIGINS = new WeakMap<ClassLikeDeclaration, ReadCache>();
 const GETTER_OWNERS = new WeakMap<Expression, ClassLikeDeclaration>();
-type RemovedKeys = ReadonlyMap<ClassLikeDeclaration, ReadonlySet<Key>>;
+type RemovedKeys = ReadonlyMap<ClassLikeDeclaration, DeletionsByKey>;
 const REMOVED = new WeakMap<SourceFile, RemovedKeys>();
 
 /** The source values a written static key, or an unknown key, may expose. */
@@ -60,16 +85,27 @@ export function staticOriginValues(
   owner: ClassLikeDeclaration,
   key: Key,
   deep: boolean,
+  read?: Expression,
 ): readonly Expression[] {
   const origins = deep || key === undefined ? DEEP_ORIGINS : SHALLOW_ORIGINS;
-  const reads = origins.get(owner) ?? new Map<Key, readonly Expression[]>();
-  const known = reads.get(key);
+  const reads: ReadCache = origins.get(owner) ?? { shared: new Map(), atSite: new WeakMap() };
+  const site = read ?? owner;
+  const known = reads.shared.get(key) ?? reads.atSite.get(site)?.get(key);
   if (known !== undefined) return known;
   const found = new Set<Expression>();
-  if (key === undefined) readUnknownKey(owner, found);
-  else readKey(owner, key, found, deep);
+  const context: ReadContext = {
+    sequence: read === undefined ? undefined : statementSequencePoint(read),
+    sensitive: false,
+  };
+  if (key === undefined) readUnknownKey(owner, found, context);
+  else readKey(owner, key, found, { deep, context });
   const result = [...found];
-  reads.set(key, result);
+  if (context.sensitive) {
+    const selected = reads.atSite.get(site) ?? new Map<Key, readonly Expression[]>();
+    reads.atSite.set(site, selected.set(key, result));
+  } else {
+    reads.shared.set(key, result);
+  }
   origins.set(owner, reads);
   return result;
 }
@@ -84,7 +120,7 @@ function readKey(
   owner: ClassLikeDeclaration,
   key: string,
   found: Set<Expression>,
-  deep: boolean,
+  { deep, context }: { readonly deep: boolean; readonly context: ReadContext },
 ): void {
   visitClasses([owner], (origin) => {
     const indexes = deep ? [origin.values, origin.descendants] : [origin.values];
@@ -92,14 +128,18 @@ function readKey(
       retain(index.get(key), found);
       retain(index.get(undefined), found);
     }
-    if (origin.shadows.has(key)) return false;
+    if (shadowsAt(origin, key, context)) return false;
     if (origin.unreadBase !== undefined) found.add(origin.unreadBase);
     return true;
   });
 }
 
 /** A single ancestry chain can resolve every visible key in one pass. */
-function readUnknownKey(owner: ClassLikeDeclaration, found: Set<Expression>): void {
+function readUnknownKey(
+  owner: ClassLikeDeclaration,
+  found: Set<Expression>,
+  context: ReadContext,
+): void {
   const shadowed = new Set<string>();
   const seen = new Set<ClassLikeDeclaration>();
   let next: ClassLikeDeclaration | undefined = owner;
@@ -107,7 +147,7 @@ function readUnknownKey(owner: ClassLikeDeclaration, found: Set<Expression>): vo
     seen.add(next);
     const origin = ownOrigins(next);
     retainVisible(origin, shadowed, found);
-    for (const key of origin.shadows) shadowed.add(key);
+    for (const key of origin.shadows.keys()) if (shadowsAt(origin, key, context)) shadowed.add(key);
     if (origin.bases.length > 1) {
       // Only the common prefix's shadows are proved across every possible ancestry.
       visitClasses(
@@ -122,6 +162,32 @@ function readUnknownKey(owner: ClassLikeDeclaration, found: Set<Expression>): vo
     }
     [next] = origin.bases;
   }
+}
+
+/** A matching possible deletion keeps inherited entries readable at this site. */
+function shadowsAt(origin: ClassOrigins, key: string, context: ReadContext): boolean {
+  const deletable = origin.shadows.get(key);
+  if (deletable !== true) return deletable === false;
+  return (
+    keepsShadow(origin.removed, origin.owner, key, context) &&
+    keepsShadow(origin.unreadRemovals, origin.owner, key, context)
+  );
+}
+
+function keepsShadow(
+  removals: ReadonlyMap<Key, DeletionOrder> | undefined,
+  owner: ClassLikeDeclaration,
+  key: string,
+  context: ReadContext,
+): boolean {
+  const named = removals?.get(key);
+  const computed = removals?.get(undefined);
+  if (named === undefined && computed === undefined) return true;
+  context.sensitive = true;
+  return (
+    !deletionMayPrecede(named, context.sequence, owner) &&
+    !deletionMayPrecede(computed, context.sequence, owner)
+  );
 }
 
 function retainVisible(
@@ -159,14 +225,16 @@ function ownOrigins(owner: ClassLikeDeclaration): ClassOrigins {
   const bases = basesOf(owner);
   const unread = bases?.other === true ? extendsExpressionOf(owner) : undefined;
   const origin: ClassOrigins = {
+    owner,
     values: new Map(),
     descendants: new Map(),
-    shadows: new Set(),
+    shadows: new Map(),
+    removed: staticDeletions(owner.getSourceFile()).get(owner),
+    unreadRemovals: propertyDeletions(owner.getSourceFile()).unread,
     bases: bases?.classes ?? [],
     unreadBase: unread !== undefined && isExpression(unread) ? unread : undefined,
   };
-  const removed = staticDeletions(owner.getSourceFile()).get(owner);
-  for (const member of owner.members) recordDeclared(owner, member, origin, removed);
+  for (const member of owner.members) recordDeclared(owner, member, origin);
   recordWrites(owner, origin);
   OWN_ORIGINS.set(owner, origin);
   return origin;
@@ -176,14 +244,11 @@ function recordDeclared(
   owner: ClassLikeDeclaration,
   member: ClassElement,
   origin: ClassOrigins,
-  removed: ReadonlySet<Key> | undefined,
 ): void {
   if (!runtimeStatic(member)) return;
   const privateName = isPrivateIdentifier(member.name);
   const key = privateName ? keyOf(member.name) : memberName(member.name);
-  const deletable =
-    !privateName && (removed?.has(key) === true || removed?.has(undefined) === true);
-  if (key !== undefined && !deletable) origin.shadows.add(key);
+  if (key !== undefined) origin.shadows.set(key, !privateName);
   if (isPropertyDeclaration(member) && member.initializer !== undefined)
     record(origin.values, key, member.initializer);
   if (!isGetAccessorDeclaration(member)) return;
@@ -197,24 +262,23 @@ function recordDeclared(
 function staticDeletions(file: SourceFile): RemovedKeys {
   const cached = REMOVED.get(file);
   if (cached !== undefined) return cached;
-  const found = new Map<ClassLikeDeclaration, Set<Key>>();
-  for (const use of propertyDeletions(file)) indexDeletion(use, found);
+  const found = new Map<ClassLikeDeclaration, DeletionsByKey>();
+  for (const use of propertyDeletions(file).written) indexDeletion(use, found);
   REMOVED.set(file, found);
   return found;
 }
 
 function indexDeletion(
-  { receiver, names }: PropertyDeletion,
-  found: Map<ClassLikeDeclaration, Set<Key>>,
+  use: PropertyDeletion,
+  found: Map<ClassLikeDeclaration, DeletionsByKey>,
 ): void {
-  const target = unwrapped(receiver);
+  const target = unwrapped(use.receiver);
   const owner = target.kind === SyntaxKind.ThisKeyword ? staticOwner(target) : undefined;
   const candidates = owner === undefined ? candidatesOf(target).values : [owner];
-  const removed = names ?? [undefined];
   for (const each of candidates) {
     if (!isClassDeclaration(each) && !isClassExpression(each)) continue;
-    const keys = found.get(each) ?? new Set<Key>();
-    for (const key of removed) keys.add(key);
+    const keys = found.get(each) ?? new Map<Key, DeletionOrder>();
+    addDeletion(keys, use);
     found.set(each, keys);
   }
 }

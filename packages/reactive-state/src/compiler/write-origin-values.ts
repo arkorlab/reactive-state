@@ -2,6 +2,7 @@ import {
   type BinaryExpression,
   type CallExpression,
   type ClassLikeDeclaration,
+  type ElementAccessExpression,
   type Expression,
   type FunctionDeclaration,
   type Identifier,
@@ -13,6 +14,7 @@ import {
   isTaggedTemplateExpression,
   type NewExpression,
   type Node,
+  type PropertyAccessExpression,
   type TaggedTemplateExpression,
   SyntaxKind,
 } from 'typescript/ast';
@@ -59,15 +61,23 @@ function givenApart(declaration: Variable, name: string): readonly Given[] {
   return [...(initializer === undefined ? [] : [{ keys, value: initializer }]), ...defaults];
 }
 
+export type InstanceRead = PropertyAccessExpression | ElementAccessExpression;
+
+export function isInstanceRead(node: Node | undefined): node is InstanceRead {
+  return (
+    node !== undefined && (isPropertyAccessExpression(node) || isElementAccessExpression(node))
+  );
+}
+
 /** A value what is written may be — or, `deep`, may hold at a member. */
 export interface Source {
   readonly node: Expression;
   readonly deep: boolean;
-  /** The class on which a static getter was actually read. */
-  readonly receiver?: ClassLikeDeclaration;
+  /** The class of a static read, or the original member read from a constructed instance. */
+  readonly receiver?: ClassLikeDeclaration | InstanceRead;
 }
 
-/** Each shallow or deep read is independent for each possible static getter receiver. */
+/** Each shallow or deep read is independent for each possible getter receiver. */
 export function visitedSource(
   seen: Map<Source['receiver'], Set<Expression>>,
   source: Source,

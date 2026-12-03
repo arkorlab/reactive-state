@@ -21,7 +21,7 @@ import { constantInitializer } from './framed-sources.ts';
 import { basesOf } from './instance-fields.ts';
 import { assignedTo } from './write-declarations.ts';
 import { isStatic } from './write-handed-classes.ts';
-import { elementSource, type Source } from './write-origin-values.ts';
+import { elementSource, isInstanceRead, type Source } from './write-origin-values.ts';
 import { staticGetterOwner, staticOriginValues } from './write-static-origins.ts';
 import { staticOwner } from './write-statics.ts';
 
@@ -63,9 +63,15 @@ function selectedSources(
   owner: ClassLikeDeclaration,
   key: string | undefined,
   deep: boolean,
-  actual = owner,
+  {
+    actual = owner,
+    read,
+  }: {
+    readonly actual?: ClassLikeDeclaration | undefined;
+    readonly read?: Expression;
+  } = {},
 ): Source[] {
-  return staticOriginValues(owner, key, deep).map((value) => {
+  return staticOriginValues(owner, key, deep, read).map((value) => {
     return staticGetterOwner(value) === undefined
       ? elementSource(value, deep)
       : { node: value, deep, receiver: actual };
@@ -76,7 +82,7 @@ function selectedSources(
 function selectedStaticRead(
   read: PropertyAccessExpression | ElementAccessExpression,
   deep: boolean,
-  actual: Source['receiver'],
+  actual: ClassLikeDeclaration | undefined,
 ): readonly Source[] | undefined {
   const receiver = unwrapped(read.expression);
   const key = isPropertyAccessExpression(read)
@@ -89,7 +95,7 @@ function selectedStaticRead(
     if (base?.other === true) return undefined;
     return (
       base?.classes.flatMap((each) =>
-        selectedSources(each, key, deep, staticReceiver(receiver, actual)),
+        selectedSources(each, key, deep, { actual: staticReceiver(receiver, actual), read }),
       ) ?? []
     );
   }
@@ -97,7 +103,7 @@ function selectedStaticRead(
     receiver.kind === SyntaxKind.ThisKeyword
       ? staticReceiver(receiver, actual)
       : namedClass(receiver);
-  return owner === undefined ? undefined : selectedSources(owner, key, deep);
+  return owner === undefined ? undefined : selectedSources(owner, key, deep, { read });
 }
 
 /** Possible origins for the class binding itself and for data reachable through its members. */
@@ -116,8 +122,9 @@ export function constructorBindingSources(
 export function staticReadSources(
   at: Expression,
   deep: boolean,
-  actual: Source['receiver'],
+  receiver: Source['receiver'],
 ): readonly Source[] | undefined {
+  const actual = isInstanceRead(receiver) ? undefined : receiver;
   if (isPropertyAccessExpression(at) || isElementAccessExpression(at)) {
     return selectedStaticRead(at, deep, actual) ?? [{ node: at.expression, deep: true }];
   }

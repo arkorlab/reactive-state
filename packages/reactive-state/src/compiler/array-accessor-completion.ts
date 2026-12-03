@@ -10,20 +10,27 @@ import {
   isBreakOrContinueStatement,
   isBreakStatement,
   isCaseClause,
+  isComputedPropertyName,
   isDoStatement,
   isEmptyStatement,
   isExpressionStatement,
   isForStatement,
   isFunctionDeclaration,
   isFunctionExpression,
+  isGetAccessorDeclaration,
   isIdentifier,
   isIfStatement,
   isLabeledStatement,
   isLiteralExpression,
+  isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
   isObjectLiteralExpression,
+  isOmittedExpression,
+  isPropertyAssignment,
   isReturnStatement,
+  isSetAccessorDeclaration,
+  isSpreadAssignment,
   isStringLiteral,
   isSwitchStatement,
   isThrowStatement,
@@ -32,6 +39,7 @@ import {
   isVoidExpression,
   isWhileStatement,
   type Node,
+  type ObjectLiteralExpression,
   type Statement,
   type SwitchStatement,
   SyntaxKind,
@@ -69,18 +77,46 @@ const PROTECTED_FLOW = new WeakMap<Statement, Completion>();
 /** Exceptions during an opaque expression's evaluation can transfer control to a catch clause. */
 export function accessorExpressionMayThrow(expression: Expression | undefined): boolean {
   if (expression === undefined) return false;
-  const value = unwrapped(expression);
+  const root = unwrapped(expression);
+  if (!isArrayLiteralExpression(root) && !isObjectLiteralExpression(root))
+    return !quietLiteralLeaf(root);
+  const pending: Expression[] = [root];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    const value = unwrapped(each);
+    if (quietLiteralLeaf(value)) continue;
+    if (isArrayLiteralExpression(value)) {
+      for (const element of value.elements) pending.push(element);
+    } else if (!isObjectLiteralExpression(value) || !literalFields(value, pending)) return true;
+  }
+  return false;
+}
+
+function quietLiteralLeaf(value: Expression): boolean {
   return (
-    !isLiteralExpression(value) &&
-    !isSignedNumber(value) &&
-    !isArrowFunction(value) &&
-    !isFunctionExpression(value) &&
-    !(isArrayLiteralExpression(value) && value.elements.length === 0) &&
-    !(isObjectLiteralExpression(value) && value.properties.length === 0) &&
-    value.kind !== SyntaxKind.NullKeyword &&
-    value.kind !== SyntaxKind.TrueKeyword &&
-    value.kind !== SyntaxKind.FalseKeyword
+    isLiteralExpression(value) ||
+    isSignedNumber(value) ||
+    isArrowFunction(value) ||
+    isFunctionExpression(value) ||
+    isOmittedExpression(value) ||
+    value.kind === SyntaxKind.NullKeyword ||
+    value.kind === SyntaxKind.TrueKeyword ||
+    value.kind === SyntaxKind.FalseKeyword
   );
+}
+
+/** A plain record evaluates its value initializers. Its methods and accessors remain deferred. */
+function literalFields(record: ObjectLiteralExpression, pending: Expression[]): boolean {
+  for (const property of record.properties) {
+    if (isSpreadAssignment(property) || isComputedPropertyName(property.name)) return false;
+    if (isPropertyAssignment(property)) pending.push(property.initializer);
+    else if (
+      !isMethodDeclaration(property) &&
+      !isGetAccessorDeclaration(property) &&
+      !isSetAccessorDeclaration(property)
+    )
+      return false;
+  }
+  return true;
 }
 
 function alternatives(left: Completion, right: Completion): Completion {
@@ -151,16 +187,36 @@ function catchBindingAlwaysFails(node: TryStatement, handler: CatchClause): bool
 
 /** A normal finally preserves pending exits. An abrupt finally replaces them. */
 function tryFlow(node: TryStatement, protectedCode: boolean): Completion {
-  const { catchClause, finallyBlock, tryBlock } = node;
-  let flow = statementFlow(tryBlock, protectedCode || catchClause !== undefined);
-  if (catchClause !== undefined && flow.throws && !catchBindingAlwaysFails(node, catchClause)) {
-    const caught = statementFlow(catchClause.block, protectedCode);
-    flow = alternatives(
-      { ...flow, throws: false },
-      { ...caught, throws: caught.throws || (protectedCode && catchBindingMayThrow(catchClause)) },
-    );
-  }
-  if (finallyBlock === undefined) return flow;
+  return finalized(tryBodyFlow(node, protectedCode), node.finallyBlock, protectedCode);
+}
+
+function tryBodyFlow(node: TryStatement, protectedCode: boolean): Completion {
+  const { catchClause, tryBlock } = node;
+  const flow = statementFlow(tryBlock, protectedCode || catchClause !== undefined);
+  if (catchClause === undefined || !flow.throws || catchBindingAlwaysFails(node, catchClause))
+    return flow;
+  return alternatives({ ...flow, throws: false }, catchFlow(catchClause, protectedCode));
+}
+
+function hasCompletion(flow: Completion): boolean {
+  return flow.normal || hasAbruptCompletion(flow);
+}
+
+function hasAbruptCompletion({ returns, throws, breaks, continues }: Completion): boolean {
+  return returns || throws || breaks.size > 0 || continues.size > 0;
+}
+
+function catchFlow(catchClause: CatchClause, protectedCode: boolean): Completion {
+  const flow = statementFlow(catchClause.block, protectedCode);
+  return protectedCode && catchBindingMayThrow(catchClause) ? alternatives(flow, THROWN) : flow;
+}
+
+function finalized(
+  flow: Completion,
+  finallyBlock: TryStatement['finallyBlock'],
+  protectedCode: boolean,
+): Completion {
+  if (finallyBlock === undefined || !hasCompletion(flow)) return flow;
   const final = statementFlow(finallyBlock, protectedCode);
   if (!final.normal) return final;
   return { ...alternatives(flow, final), normal: flow.normal };
@@ -214,6 +270,7 @@ interface SwitchSelection {
   readonly selectors: readonly Expression[];
   readonly entries: ReadonlySet<Node>;
   readonly misses: boolean;
+  readonly testsThrow: boolean;
 }
 
 const SWITCH_SELECTIONS = new WeakMap<SwitchStatement, SwitchSelection>();
@@ -254,7 +311,10 @@ function switchSelection(node: SwitchStatement): SwitchSelection {
     if (matched || value === undefined || compared === undefined) entries.add(clause);
   }
   if (!matched && fallback !== undefined) entries.add(fallback);
-  const selection = { selectors, entries, misses: !matched && fallback === undefined };
+  const testsThrow =
+    accessorExpressionMayThrow(node.expression) ||
+    selectors.some((selector) => accessorExpressionMayThrow(selector));
+  const selection = { selectors, entries, misses: !matched && fallback === undefined, testsThrow };
   SWITCH_SELECTIONS.set(node, selection);
   return selection;
 }
@@ -270,10 +330,7 @@ function switchFlow(node: SwitchStatement, protectedCode: boolean): Completion {
     if (selection.entries.has(clause)) entries = alternatives(entries, suffix);
   }
   const boundary = consumeBreak(entries, node);
-  const testsThrow =
-    accessorExpressionMayThrow(node.expression) ||
-    selection.selectors.some((each) => accessorExpressionMayThrow(each));
-  return { ...boundary, throws: boundary.throws || (protectedCode && testsThrow) };
+  return { ...boundary, throws: boundary.throws || (protectedCode && selection.testsThrow) };
 }
 
 /** Falling through a clause enters its statements without testing its selector. */
@@ -281,11 +338,17 @@ export function accessorSwitchChildren(node: SwitchStatement, visit: AccessorVis
   visit(node.expression, true);
   const selection = switchSelection(node);
   for (const selector of selection.selectors) visit(selector, false);
+  const definite = !selection.misses && !selection.testsThrow && selection.entries.size === 1;
   let fallingThrough = false;
+  let certainFallthrough = false;
   for (const clause of node.caseBlock.clauses) {
-    if (!fallingThrough && !selection.entries.has(clause)) continue;
-    visit(clause, false);
-    fallingThrough = accessorStatements(clause.statements, false).normal;
+    const entry = selection.entries.has(clause);
+    if (!fallingThrough && !entry) continue;
+    const certain: boolean = (entry && definite) || certainFallthrough;
+    visit(clause, certain);
+    const flow = accessorStatements(clause.statements, certain);
+    fallingThrough = flow.normal;
+    certainFallthrough = certain && flow.normal && !hasAbruptCompletion(flow);
   }
 }
 
@@ -378,17 +441,14 @@ export function accessorCatchChildren(node: CatchClause, visit: AccessorVisit): 
   visit(node.block, true, catchBindingMayThrow(node));
 }
 
-/** A normal catch or a finalizer that overrides a pending exception can resume the caller. */
-export function accessorResumingHandler(node: TryStatement, fromTry: boolean): boolean {
-  if (node.finallyBlock !== undefined) {
-    const final = statementFlow(node.finallyBlock, true);
-    if (final.returns || final.breaks.size > 0 || final.continues.size > 0) return true;
-    if (!final.normal) return false;
+/** The possible completions of a thrown path, through its catch and finalizer. */
+export function accessorHandlerFlow(node: TryStatement, fromTry: boolean): Completion {
+  let flow = THROWN;
+  const { catchClause, finallyBlock } = node;
+  if (fromTry && catchClause !== undefined && !catchBindingAlwaysFails(node, catchClause)) {
+    flow = catchFlow(catchClause, true);
   }
-  if (!fromTry || node.catchClause === undefined || catchBindingAlwaysFails(node, node.catchClause))
-    return false;
-  const flow = statementFlow(node.catchClause.block, false);
-  return flow.normal || flow.returns || flow.breaks.size > 0 || flow.continues.size > 0;
+  return finalized(flow, finallyBlock, true);
 }
 
 /** A handler can execute only on a throwing path. The finalizer runs for every completion. */
@@ -402,5 +462,6 @@ export function accessorTryChildren(node: TryStatement, visit: AccessorVisit): v
         !flow.normal && !flow.returns && flow.breaks.size === 0 && flow.continues.size === 0,
       );
   }
-  if (node.finallyBlock !== undefined) visit(node.finallyBlock, true);
+  if (node.finallyBlock !== undefined && hasCompletion(tryBodyFlow(node, true)))
+    visit(node.finallyBlock, true);
 }

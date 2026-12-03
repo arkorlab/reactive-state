@@ -45,7 +45,10 @@ import { metadataArguments, metadataParameters } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { assignedTo } from './write-declarations.ts';
-import { constructorHelperOverride } from './write-instance-helper-overrides.ts';
+import {
+  constructorHelperOverride,
+  privateFieldMethods,
+} from './write-instance-helper-overrides.ts';
 import { membersGiven } from './write-members.ts';
 
 type Helper = ArrowFunction | FunctionDeclaration | FunctionExpression | MethodDeclaration;
@@ -338,7 +341,9 @@ function targetMethods(
 ): Bodies {
   const receiver = target.expression;
   if (isPropertyAccessExpression(target) && isPrivateIdentifier(target.name))
-    return ownReceiver(receiver) ? privateInstanceMethods(target.name, phase, before) : [];
+    return ownReceiver(receiver)
+      ? privateInstanceMethods(target.name, call, ownReceiver, { root, phase, before })
+      : [];
   const key = frameMemberName(target);
   if (key === undefined) return [];
   if (receiver.kind === SyntaxKind.SuperKeyword) {
@@ -390,14 +395,21 @@ function brandedIn(phase: ClassLikeDeclaration): ReadonlySet<ClassLikeDeclaratio
 
 function privateInstanceMethods(
   name: PrivateIdentifier,
-  phase: ClassLikeDeclaration,
-  before: PropertyDeclaration | undefined,
+  call: CallExpression,
+  ownReceiver: OwnReceiver,
+  { phase, before }: ReceiverPhase,
 ): Bodies {
   const selected = privateSelector(name);
   if (selected === undefined || !brandedIn(phase).has(selected.owner)) return [];
   const { key, owner } = selected;
   const installed = ownFieldAt(owner, key, owner === phase ? before : undefined);
-  return installed?.bodies ?? ownPrototypeEntries(owner).get(key) ?? [];
+  if (installed === undefined) return ownPrototypeEntries(owner).get(key) ?? [];
+  if (owner === phase && before !== undefined) return installed.bodies;
+  const read = { key, call, ownReceiver };
+  const inherited = privateFieldMethods(owner, read, installed.bodies);
+  return owner === phase || before !== undefined
+    ? inherited
+    : privateFieldMethods(phase, read, inherited);
 }
 
 function helperAt(

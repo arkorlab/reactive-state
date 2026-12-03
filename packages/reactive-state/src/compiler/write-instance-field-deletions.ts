@@ -20,23 +20,63 @@ import { ownsThis } from './class-member-entries.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { basesOf, type Constructible, isConstructible } from './instance-fields.ts';
 import { isStatic } from './write-handed-classes.ts';
-import { propertyDeletions } from './write-property-deletions.ts';
+import {
+  addDeletion,
+  deletionMayPrecede,
+  type DeletionOrder,
+  statementSequencePoint,
+  type DeletionsByKey,
+  propertyDeletions,
+} from './write-property-deletions.ts';
 
 type Key = string | undefined;
 
 const EMPTY: ReadonlySet<Key> = new Set();
-const BY_RECEIVER = new WeakMap<SourceFile, ReadonlyMap<Node, ReadonlySet<Key>>>();
+const BY_RECEIVER = new WeakMap<SourceFile, ReadonlyMap<Node, DeletionsByKey>>();
 const BY_CONSTRUCTION = new WeakMap<Constructible, ReadonlySet<Key>>();
 
 /** Fields that could be removed by the construction's code or through its known result binding. */
-export function instanceFieldDeletions(owner: Constructible, result: Expression): ReadonlySet<Key> {
+export function instanceFieldDeletions(
+  owner: Constructible,
+  result: Expression,
+  read: Expression,
+  key: Key,
+): ReadonlySet<Key> {
   const during = constructionDeletions(owner);
-  const after = receiverDeletions(result.getSourceFile()).get(result);
-  if (after === undefined) return during;
-  if (during.size === 0) return after;
+  const file = result.getSourceFile();
+  const after = receiverDeletions(file).get(result);
+  const { unread } = propertyDeletions(file);
+  if (after === undefined && unread.size === 0) return during;
+  const observation = { key, read: statementSequencePoint(read), result };
   const combined = new Set(during);
-  for (const key of after) combined.add(key);
+  retainObservedDeletion(combined, after, observation);
+  retainObservedDeletion(combined, unread, observation);
   return combined;
+}
+
+function retainObservedDeletion(
+  found: Set<Key>,
+  removals: ReadonlyMap<Key, DeletionOrder> | undefined,
+  {
+    key,
+    read,
+    result,
+  }: {
+    readonly key: Key;
+    readonly read: ReturnType<typeof statementSequencePoint>;
+    readonly result: Expression;
+  },
+): void {
+  if (removals === undefined) return;
+  const possible =
+    key === undefined
+      ? removals
+      : ([
+          [key, removals.get(key)],
+          [undefined, removals.get(undefined)],
+        ] as const);
+  for (const [name, removal] of possible)
+    if (deletionMayPrecede(removal, read, result)) found.add(name);
 }
 
 function constructionDeletions(owner: Constructible): ReadonlySet<Key> {
@@ -48,25 +88,25 @@ function constructionDeletions(owner: Constructible): ReadonlySet<Key> {
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (seen.has(each)) continue;
     seen.add(each);
-    const keys = receiverDeletions(each.getSourceFile()).get(each) ?? EMPTY;
-    for (const key of keys) found.add(key);
+    const removed = receiverDeletions(each.getSourceFile()).get(each);
+    if (removed !== undefined) for (const key of removed.keys()) found.add(key);
     const inherited = basesOf(each)?.constructibles ?? [];
     pending.push(...inherited);
   }
-  BY_CONSTRUCTION.set(owner, found);
-  return found;
+  const result = found.size === 0 ? EMPTY : found;
+  BY_CONSTRUCTION.set(owner, result);
+  return result;
 }
 
-function receiverDeletions(file: SourceFile): ReadonlyMap<Node, ReadonlySet<Key>> {
+function receiverDeletions(file: SourceFile): ReadonlyMap<Node, DeletionsByKey> {
   const known = BY_RECEIVER.get(file);
   if (known !== undefined) return known;
-  const found = new Map<Node, Set<Key>>();
-  for (const { receiver, names } of propertyDeletions(file)) {
-    const target = deletionTarget(receiver);
+  const found = new Map<Node, DeletionsByKey>();
+  for (const use of propertyDeletions(file).written) {
+    const target = deletionTarget(use.receiver);
     if (target === undefined) continue;
-    const keys = found.get(target) ?? new Set<Key>();
-    const removed = names ?? [undefined];
-    for (const key of removed) keys.add(key);
+    const keys = found.get(target) ?? new Map<Key, DeletionOrder>();
+    addDeletion(keys, use);
     found.set(target, keys);
   }
   BY_RECEIVER.set(file, found);

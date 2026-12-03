@@ -110,7 +110,9 @@ function opaqueIterationSources(value: Expression): readonly AssignedFrameSource
   const selected = frameTypeOf(value);
   const keys =
     selected === undefined ? undefined : localArrayIterationKeys(selected.type, selected.keys);
-  return (keys ?? ['0']).flatMap((key) => selectSources([{ value, keys: [] }], key));
+  // A tuple type can omit all positions without proving the runtime iterable is empty.
+  const positions = keys === undefined || keys.length === 0 ? ['0'] : keys;
+  return positions.flatMap((key) => selectSources([{ value, keys: [] }], key));
 }
 
 /** Selected values are routed through the written pattern without synthesizing syntax nodes. */

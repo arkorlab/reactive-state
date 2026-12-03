@@ -104,7 +104,7 @@ function freshRecursiveAnswers(fn: Node, deep: boolean): boolean {
 export type Reached = 'formal' | 'own' | 'none';
 
 interface AnswerReads {
-  readonly active: Set<Node>;
+  readonly active: Map<Node, Set<Source['receiver']>>;
   readonly complete: Map<Node, Map<Source['receiver'], Map<string, Reached>>>;
 }
 
@@ -136,7 +136,8 @@ export function readAnswer(
   trace: (answers: readonly Source[], defaults: readonly Expression[]) => Reached,
 ): Reached {
   const { active, complete } = deep ? proof.deep : proof.shallow;
-  if (active.has(fn)) {
+  const running = active.get(fn) ?? new Set<Source['receiver']>();
+  if (running.has(receiver)) {
     if (self && freshRecursiveAnswers(fn, deep)) return 'none';
     // Keep possible forwarding without another frame, but don't record it as a complete proof.
     proof.recursiveFallbacks += 1;
@@ -148,7 +149,8 @@ export function readAnswer(
   const cached = summaries.get(selected);
   if (cached !== undefined) return cached;
   const { recursiveFallbacks } = proof;
-  active.add(fn);
+  running.add(receiver);
+  active.set(fn, running);
   try {
     const answers = answersOf(fn).map((node) =>
       receiver === undefined ? { node, deep } : { node, deep, receiver },
@@ -161,6 +163,7 @@ export function readAnswer(
     }
     return result;
   } finally {
-    active.delete(fn);
+    running.delete(receiver);
+    if (running.size === 0) active.delete(fn);
   }
 }

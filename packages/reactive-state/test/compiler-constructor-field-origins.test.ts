@@ -1121,7 +1121,7 @@ describe('source helpers during construction', () => {
       scenario: 'a possible computed shadow',
       declarations: `class Parent { make() { this.item = inherited; } }
         class Box extends Parent {
-          [key] = () => { this.item = actual; };
+          [unreadKey] = () => { this.item = actual; };
           ready = this.make();
         }`,
       actor: 'Box',
@@ -1131,10 +1131,46 @@ describe('source helpers during construction', () => {
       scenario: 'a later fixed field after a possible shadow',
       declarations: `class Parent { make() { this.item = inherited; } }
         class Box extends Parent {
-          [key] = () => { this.item = discarded; };
+          [unreadKey] = () => { this.item = discarded; };
           make = () => { this.item = actual; };
           ready = this.make();
         }`,
+      actor: 'Box',
+      values: ['actual'],
+    },
+    {
+      scenario: 'a private callable field replaced before its call',
+      declarations: `class Box {
+        #run = () => { this.item = initial; };
+        constructor() { this.#run = () => { this.item = actual; }; this.#run(); }
+      }`,
+      actor: 'Box',
+      values: ['actual'],
+    },
+    {
+      scenario: 'a private callable field possibly replaced before its call',
+      declarations: `class Box {
+        #run = () => { this.item = initial; };
+        constructor() { if (flag) this.#run = () => { this.item = actual; }; this.#run(); }
+      }`,
+      actor: 'Box',
+      values: ['actual', 'initial'],
+    },
+    {
+      scenario: 'a private callable field replaced only after its call',
+      declarations: `class Box {
+        #run = () => { this.item = initial; };
+        constructor() { this.#run(); this.#run = () => { this.item = later; }; }
+      }`,
+      actor: 'Box',
+      values: ['initial'],
+    },
+    {
+      scenario: 'a private callable field replaced through a receiver alias',
+      declarations: `class Box {
+        #run = () => { this.item = initial; };
+        constructor() { const self = this; self.#run = () => { this.item = actual; }; this.#run(); }
+      }`,
       actor: 'Box',
       values: ['actual'],
     },
@@ -1181,7 +1217,7 @@ describe('source helpers during construction', () => {
     using parsed = parseModule(
       api,
       'construction-helpers.ts',
-      `function run(key: string) { ${declarations} return new Box().item; }`,
+      `function run(unreadKey: string, flag: boolean) { ${declarations} return new Box().item; }`,
     );
     const [run] = parsed.sourceFile.statements;
     assert(run !== undefined && isFunctionDeclaration(run));
@@ -1211,6 +1247,11 @@ describe('iteration targets and evaluated pattern effects', () => {
       what: 'an empty literal never assigns its iteration target',
       statement: 'for (this.item of []) {}',
       keys: [],
+    },
+    {
+      what: 'an opaque iterable with no typed positions still has an iteration target',
+      statement: 'const items: [] = readItems(); for (this.item of items) {}',
+      keys: ['item'],
     },
     {
       what: 'an empty literal spread still never assigns its iteration target',

@@ -496,21 +496,21 @@ function possibleCopySource(source: Expression): readonly Expression[] {
 /** The arguments after `this` in a known `Object.assign` call. */
 function assignSources(call: CallExpression): readonly Expression[] {
   const [target] = call.arguments;
-  if (
-    target === undefined ||
-    globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.assign'
-  )
-    return [];
+  const path = globalPathOf(unwrapped(call.expression))?.join('.');
+  if (target === undefined || path !== 'Object.assign') return [];
   if (isSpreadElement(target)) return spreadReceiverCopies(call);
   return receiverPath(target)?.length === 0 ? call.arguments.slice(1) : [];
 }
 
-/** A spread can supply a proved receiver before its remaining argument positions become unread. */
+/** Fixed and tentative spread targets can both leave possible copies onto this receiver. */
 function spreadReceiverCopies(call: CallExpression): readonly Expression[] {
   const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
-  const receiver = prefix.values[0];
-  if (receiver === undefined || prefix.knownLength === 0 || receiverPath(receiver)?.length !== 0)
-    return [];
+  let receiver = prefix.values[0];
+  if (receiver === undefined || receiverPath(receiver)?.length !== 0) {
+    if (prefix.knownLength !== 0) return [];
+    receiver = prefix.alternatives?.find((candidate) => receiverPath(candidate)?.length === 0);
+    if (receiver === undefined) return [];
+  }
   if (!prefix.unknown && prefix.alternatives === undefined) return prefix.values.slice(1);
   const possible = possibleCopySources(call.arguments, prefix);
   possible.delete(receiver);

@@ -6,10 +6,10 @@ import {
   type GetAccessorDeclaration,
   type MethodDeclaration,
   type SetAccessorDeclaration,
+  isArrowFunction,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
-  isElementAccessExpression,
   isGetAccessorDeclaration,
   isMethodDeclaration,
   isNewExpression,
@@ -19,13 +19,14 @@ import {
   isSetAccessorDeclaration,
   isSpreadElement,
   type NewExpression,
+  type Node,
   type PropertyDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
-import { keyOf } from './class-member-entries.ts';
+import { keyOf, thisOwner } from './class-member-entries.ts';
 import { constantKey } from './framed-bindings.ts';
 import { constantOrigin } from './framed-sources.ts';
 import {
@@ -40,6 +41,7 @@ import { constructorDefinitions } from './write-constructor-definitions.ts';
 import { isStatic } from './write-handed-classes.ts';
 import { type Callees, invocationsOf } from './write-handed-formals.ts';
 import { instanceFieldDeletions } from './write-instance-field-deletions.ts';
+import { isInstanceRead, type InstanceRead, type Source } from './write-origin-values.ts';
 
 /** Declared accessors and definite shadows do not depend on the individual construction site. */
 interface ClassGetters {
@@ -68,14 +70,41 @@ interface FieldCheck {
   readonly removed: RemovedFields;
 }
 
-/** Getter bodies that can supply a member read from a visible source construction. */
-export function instanceGettersOf(
+/** A getter and its lexical arrows share this; an ordinary nested function binds its own. */
+export function getterOwnsThis(at: Expression, answer: Node | undefined): boolean {
+  if (answer === undefined || at.kind !== SyntaxKind.ThisKeyword) return false;
+  const owner = thisOwner(at);
+  return (
+    owner !== undefined &&
+    isGetAccessorDeclaration(owner) &&
+    (owner === answer || (isArrowFunction(answer) && thisOwner(answer) === owner))
+  );
+}
+
+/** Bind getter answers to the construction site at which their receiver was observed. */
+export function instanceGetterRead(
   read: Expression,
   callees: Callees,
+  actual: Source['receiver'],
+  answer: Node | undefined,
+):
+  | { readonly receiver: InstanceRead; readonly getters: readonly GetAccessorDeclaration[] }
+  | undefined {
+  if (!isInstanceRead(read)) return undefined;
+  const source = constantOrigin(read.expression);
+  if (source === undefined) return undefined;
+  const receiver = isInstanceRead(actual) && getterOwnsThis(source, answer) ? actual : read;
+  const holder = receiver === read ? source : constantOrigin(receiver.expression);
+  if (holder === undefined || !directConstruction(holder, callees)) return undefined;
+  return { receiver, getters: gettersFromConstruction(read, receiver, holder, callees) };
+}
+
+function gettersFromConstruction(
+  read: InstanceRead,
+  observation: InstanceRead,
+  holder: NewExpression | CallExpression,
+  callees: Callees,
 ): readonly GetAccessorDeclaration[] {
-  if (!isPropertyAccessExpression(read) && !isElementAccessExpression(read)) return [];
-  const holder = constantOrigin(read.expression);
-  if (holder === undefined || !directConstruction(holder, callees)) return [];
   const invocation = invocationsOf(holder, callees)[0];
   if (invocation?.callee === undefined) return [];
   const { callee } = invocation;
@@ -88,9 +117,10 @@ export function instanceGettersOf(
   const immediate = key !== undefined && Object.is(holder, unwrapped(read.expression));
   const prototypeOwner = isCallExpression(holder) ? holder.arguments[2] : undefined;
   if (prototypeOwner === undefined)
-    return classes.flatMap((owner) =>
-      directGetters(owner, key, { immediate, removed: instanceFieldDeletions(owner, holder) }),
-    );
+    return classes.flatMap((owner) => {
+      const removed = instanceFieldDeletions(owner, holder, observation, key);
+      return directGetters(owner, key, { immediate, removed });
+    });
   const explicit = constantOrigin(prototypeOwner);
   if (
     !callees.classesAlone(prototypeOwner) &&
@@ -102,7 +132,7 @@ export function instanceGettersOf(
   const targets = new Set<Constructible>(classes);
   for (const fn of functions) targets.add(fn);
   return [...targets].flatMap((target) => {
-    const removed = instanceFieldDeletions(target, holder);
+    const removed = instanceFieldDeletions(target, holder, observation, key);
     return alternateGetters(target, owners, key, { immediate, removed });
   });
 }

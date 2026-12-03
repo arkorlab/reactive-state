@@ -216,3 +216,10 @@ export function ownsThis(node: Node): boolean {
     isClassExpression(node)
   );
 }
+
+/** The nearest function or class that binds this, across any nested lexical arrows. */
+export function thisOwner(node: Node): Node | undefined {
+  for (let each = node.parent; !isSourceFile(each); each = each.parent)
+    if (ownsThis(each)) return each;
+  return undefined;
+}

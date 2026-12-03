@@ -918,3 +918,259 @@ describe('exceptions from earlier expressions in the same statement', () => {
     expect(reached.get(install)?.complete).toBe(complete);
   });
 });
+
+describe('helper arguments inside a recovering try', () => {
+  it.each([
+    { options: '{ enabled: true }', complete: true },
+    { options: '{ items: [null, , { index: -2 }], active: false }', complete: true },
+    { options: '[0, , { sample: () => read() }]', complete: true },
+    { options: '{ read() { return JSON.parse(text); } }', complete: true },
+    { options: '{ enabled: JSON.parse(text) }', complete: false },
+    { options: '[0, { enabled: JSON.parse(text) }]', complete: false },
+    { options: '{ [readKey()]: true }', complete: false },
+    { options: '{ ...settings }', complete: false },
+    { options: '[...settings]', complete: false },
+  ])('checks literal argument evaluation in $options', ({ options, complete }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'literal-helper-options.ts',
+      `function prepare(options) { install(); }
+       try { prepare(${options}); } catch {}
+       dispatch();`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const install = lastNode(parsed.sourceFile, 'install()');
+    assert(isCallExpression(install));
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+
+    expect(reached.get(install)?.complete).toBe(complete);
+  });
+});
+
+describe('local returns after caught exceptions', () => {
+  it.each([
+    {
+      what: 'returning from the function that contains the dispatch',
+      setup: 'try { read(); install(); } catch { return; } dispatch();',
+      complete: true,
+    },
+    {
+      what: 'returning through an outer catch in the same function',
+      setup: 'try { try { read(); install(); } catch { return; } } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      what: 'an earlier outer recovery remains possible before a local return',
+      setup:
+        'try { readOuter(); try { read(); install(); } catch { return; } } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      what: 'a conditional return with a normal catch path',
+      setup: 'try { read(); install(); } catch { if (stop) return; } dispatch();',
+      complete: false,
+    },
+    {
+      what: 'a return operand that could throw into an outer catch',
+      setup: 'try { try { read(); install(); } catch { return recover(); } } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      what: 'a catch that rethrows into an outer catch',
+      setup:
+        'try { try { read(); install(); } catch (error) { throw error; } } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      what: 'a finalizer that may return from the function containing dispatch',
+      setup: 'try { read(); install(); } finally { if (stop) return; } dispatch();',
+      complete: true,
+    },
+    {
+      what: 'a jump that resumes after the enclosing label',
+      setup: 'done: { try { read(); install(); } catch { break done; } } dispatch();',
+      complete: false,
+    },
+    {
+      what: 'dispatch within a catch before returning',
+      setup: 'try { read(); install(); } catch { dispatch(); return; }',
+      complete: false,
+    },
+    {
+      what: 'dispatch in the caller after the callee catches and returns',
+      setup: 'try { read(); install(); } catch { return; }',
+      caller: true,
+      complete: false,
+    },
+  ])('$what', ({ setup, caller = false, complete }) => {
+    using api = openTypeScript();
+    const source = `function run() { ${setup} } ${caller ? 'run(); dispatch();' : ''}`;
+    using parsed = parseModule(api, 'handler-returns.ts', source);
+    const { sourceFile } = parsed;
+    const [fn] = sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const operation = lastNode(sourceFile, 'dispatch()');
+    const install = lastNode(sourceFile, 'install()');
+    assert(isCallExpression(install));
+
+    const reached = accessorExecutions(sourceFile, operation, caller ? sourceFile : fn);
+
+    expect(reached.get(install)?.complete).toBe(complete);
+  });
+});
+
+describe('construction through a native bind result', () => {
+  it.each([
+    {
+      setup: 'const Bound = Installer.bind(null); new Bound();',
+      seen: ['first', 'install', 'second'],
+    },
+    {
+      setup: 'const Bound = Installer.bind(...[null, { value: "set" }]); new Bound();',
+      seen: ['install', 'second'],
+    },
+    {
+      setup:
+        'const First = Installer.bind(null, { value: "set" }); const Second = First.bind(null, "tail"); const Alias = Second; new Alias();',
+      seen: ['install'],
+    },
+    {
+      setup:
+        'const Bound = Installer.bind(null, { value: "set" }); Reflect.construct(Bound, ["tail"]);',
+      seen: ['install'],
+    },
+    {
+      setup: 'const Bound = Installer.bind(null, ...supplied); new Bound("tail");',
+      seen: ['first', 'install', 'second'],
+    },
+    { setup: 'new Installer({ value: "set" }, "tail");', seen: ['install'] },
+    {
+      setup: 'Installer.bind = () => class {}; const Bound = Installer.bind(null); new Bound();',
+      seen: [],
+    },
+  ])('reads known bound positions in $setup', ({ setup, seen }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'bound-installer.ts',
+      `class Installer {
+        constructor({ value = first() } = {}, tail = second()) { install(); }
+       }
+       ${setup} dispatch();`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const reached = accessorExecutions(parsed.sourceFile, point, parsed.sourceFile);
+    const calls = Array.from(reached.keys(), (call) => call.expression.getText());
+
+    expect(
+      calls
+        .filter((name) => ['first', 'install', 'second'].includes(name))
+        .toSorted((a, b) => a.localeCompare(b)),
+    ).toStrictEqual(seen);
+  });
+});
+
+describe('completion of switch entries and reachable finalizers', () => {
+  it.each([
+    {
+      setup: 'switch (1) { case 1: install(); break; }',
+      complete: true,
+    },
+    {
+      setup: 'switch (1) { case 1: case 2: install(); break; }',
+      complete: true,
+    },
+    {
+      setup: 'switch (1) { case 1: read(); case 2: install(); break; }',
+      complete: false,
+    },
+    {
+      setup: 'switch (1) { case read(): break; case 1: install(); break; }',
+      complete: false,
+    },
+    {
+      setup: 'switch (supplied) { case 1: install(); break; }',
+      complete: false,
+    },
+    {
+      setup: 'try { while (true) {} } finally { install(); }',
+      complete: undefined,
+    },
+    {
+      setup: 'try { throw 1; } catch { while (true) {} } finally { install(); }',
+      complete: undefined,
+    },
+    {
+      setup: 'try { try { while (true) {} } finally { return; } } finally { install(); }',
+      complete: undefined,
+    },
+    {
+      setup: 'try { return; } finally { install(); }',
+      complete: true,
+    },
+    {
+      setup: 'try { throw 1; } finally { install(); }',
+      complete: true,
+    },
+  ])('tracks reachable installations in $setup', ({ setup, complete }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'switch-and-finalizer.ts',
+      `function run() { ${setup} } try { run(); } catch {} dispatch();`,
+    );
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const install = lastNode(parsed.sourceFile, 'install()');
+    assert(isCallExpression(install));
+
+    expect(
+      accessorExecutions(parsed.sourceFile, point, parsed.sourceFile).get(install)?.complete,
+    ).toBe(complete);
+  });
+});
+
+describe('failure while evaluating an invocation target or template substitution', () => {
+  it.each([
+    { setup: 'try { getConsumer()(install()); } catch {} dispatch();', complete: false },
+    { setup: 'try { getConsumer()(install()); dispatch(); } catch {}', complete: true },
+    {
+      setup: 'try { consume(install()); } catch {} const consume = () => {}; dispatch();',
+      complete: false,
+    },
+    { setup: 'try { new (getType())(install()); } catch {} dispatch();', complete: false },
+    {
+      setup: 'function consume(value) {} try { consume(install()); } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup:
+        'const registry = { get install() { return select(); } }; try { registry.install(); } catch {} dispatch();',
+      target: 'registry.install()',
+      complete: false,
+    },
+    {
+      setup: 'const registry = { install() {} }; try { registry.install(); } catch {} dispatch();',
+      target: 'registry.install()',
+      complete: true,
+    },
+    {
+      setup: `try { tag\`\${readTitle()}\${install()}\`; } catch {} dispatch();`,
+      complete: false,
+    },
+    {
+      setup: `try { tag\`\${1}\${install()}\`; } catch {} dispatch();`,
+      complete: true,
+    },
+  ])('tracks invocation order in $setup', ({ setup, target = 'install()', complete }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'invocation-target.ts', setup);
+    const point = lastNode(parsed.sourceFile, 'dispatch()');
+    const install = lastNode(parsed.sourceFile, target);
+    assert(isCallExpression(install));
+
+    expect(
+      accessorExecutions(parsed.sourceFile, point, parsed.sourceFile).get(install)?.complete,
+    ).toBe(complete);
+  });
+});

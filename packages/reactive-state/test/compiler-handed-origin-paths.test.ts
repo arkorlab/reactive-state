@@ -200,6 +200,50 @@ describe('origins retained through multiple call contexts', () => {
       expected: false,
     },
     {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); const snapshot = box.item; delete box.item; return snapshot;',
+      expected: false,
+    },
+    {
+      body: "class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); const alias = box; const snapshot = alias.item; Reflect.deleteProperty(box, 'item'); return snapshot;",
+      expected: false,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); reset(); const snapshot = box.item; function reset() { delete box.item; } return snapshot;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); let snapshot = {}; for (const pass of [0, 1]) { snapshot = box.item; delete box.item; } return snapshot;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); const snapshot = box.item; if (flag) delete box.item; return flag ? box.item : snapshot;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function clear(target = {}) { delete target.item; } const choose = () => box; clear(choose()); return box.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function clear(target = {}) { delete target.item; } const choose = () => box; const snapshot = box.item; clear(choose()); return snapshot;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function clear(target = {}) { delete target.other; } const choose = () => box; clear(choose()); return box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function clear(target = {}) { delete target.item; } clear(new Box()); return box.item;',
+      expected: false,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {} }); } get item() { return original; } } const box = new Box(); function clear(target = {}) { Reflect.deleteProperty(target, 'item'); } clear(select(box)); return box.item;",
+      expected: false,
+    },
+    {
+      body: 'class Box { item = {}; } class View { get item() { return original; } } const box = Reflect.construct(Box, [], View); const snapshot = box.item; delete box.item; return snapshot;',
+      expected: false,
+    },
+    {
       body: 'class Parent { get item() { return original; } } class Box extends Parent { item = 0; } const box = new Box(); const alias = box; delete alias.item; return box.item;',
       expected: true,
     },
@@ -305,6 +349,126 @@ describe('origins retained through multiple call contexts', () => {
     },
     {
       body: 'class Base { static item = original; } class Box extends Base { static item = {}; } return Box.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } const snapshot = Child.item; delete Child.item; return snapshot;',
+      expected: false,
+    },
+    {
+      body: "class Parent { static item = original; } class Child extends Parent { static item = {}; } const Alias = Child; const snapshot = Alias.item; if (flag) Reflect.deleteProperty(Alias, 'item'); return snapshot;",
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } const snapshot = Child[flag]; delete Child.item; return snapshot;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } reset(); const snapshot = Child.item; function reset() { delete Child.item; } return snapshot;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } let snapshot = {}; for (const pass of [0, 1]) { snapshot = Child.item; delete Child.item; } return snapshot;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } const snapshot = Child.item; delete Child.item; return flag ? Child.item : snapshot;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } function make() { const snapshot = Child.item; delete Child.item; return snapshot; } return flag ? make() : (make(), make());',
+      expected: true,
+    },
+    {
+      body: "class Parent { static item = original; } class Child extends Parent { static item = {}; } const remove = Reflect.deleteProperty; remove(Child, 'item'); return Child.item;",
+      expected: true,
+    },
+    {
+      body: "class Parent { static item = original; } class Child extends Parent { static item = {}; } const remove = (target, key) => false; remove(Child, 'item'); return Child.item;",
+      expected: false,
+    },
+    {
+      body: "class Parent { static item = original; } class Child extends Parent { static item = {}; } const remove = Reflect.deleteProperty; remove(Child, 'other'); return Child.item;",
+      expected: false,
+    },
+    {
+      body: "class Parent { static item = original; } class Child extends Parent { static item = {}; } const empty = () => []; Reflect.deleteProperty(...empty(), Child, 'item'); return Child.item;",
+      expected: true,
+    },
+    {
+      body: "class Parent { static item = original; } class Child extends Parent { static item = {}; } const keys = () => ['item']; Reflect.deleteProperty(Child, ...keys()); return Child.item;",
+      expected: true,
+    },
+    {
+      body: "class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} const empty = () => []; Reflect.deleteProperty(...empty(), Other, 'item'); return Child.item;",
+      expected: false,
+    },
+    {
+      body: "class Parent { static item = original; static clear() { Reflect.deleteProperty(this, 'item'); } } class Child extends Parent { static item = {}; } Child.clear(); return Child.item;",
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; static clear() { delete this.item; } } Child.clear(); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; static clear() { delete this.item; } } class Child extends Parent { static item = {}; static clear() {} } Child.clear(); return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; static clear() { delete this.item; } } class Child extends Parent { static item = {}; } class Other extends Parent {} Other.clear(); return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; static clear() { delete this.item; } } class Child extends Parent { static item = {}; } const snapshot = Child.item; Child.clear(); return snapshot;',
+      expected: false,
+    },
+    {
+      body: "class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { Reflect.deleteProperty(target, 'item'); } clear(Child); return Child.item;",
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(first, target = Other) { delete target.item; } clear(0, Child); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.item; } const snapshot = Child.item; clear(Child); return snapshot;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.item; } clear(Other); return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.item; } const choose = () => Child; clear(choose()); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.item; } clear(select(Child)); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.item; } const choose = () => [Child]; clear(...choose()); return Child.item;',
+      expected: true,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.item; } const choose = () => Child; const snapshot = Child.item; clear(choose()); return snapshot;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.other; } const choose = () => Child; clear(choose()); return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.item; } clear(Object); return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.item; } const note = { item: 0 }; clear(note); return Child.item;',
+      expected: false,
+    },
+    {
+      body: 'class Parent { static item = original; } class Child extends Parent { static item = {}; } class Other {} function clear(target = Other) { delete target.other; } clear(Child); return Child.item;',
       expected: false,
     },
     {
@@ -1776,6 +1940,96 @@ describe('constructor-installed values from inherited helpers', () => {
   });
 });
 
+describe('getter answers on the receiver actually read', () => {
+  it.each([
+    {
+      what: 'another instance getter returning a captured input',
+      program:
+        'class Box { get item() { return this.value; } get value() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'a computed getter on a constant alias of this',
+      program:
+        'class Box { get item() { const box = this; return box["value"]; } get value() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'an inherited getter calling a lexical arrow on the derived instance',
+      program:
+        'class Base { get item() { const read = () => this.value; return read(); } get value() { return {}; } } class Box extends Base { get value() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'a fresh overriding instance getter',
+      program:
+        'class Base { get item() { return this.value; } get value() { return original; } } class Box extends Base { get value() { return {}; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      what: 'a lexical arrow reading a fresh override',
+      program:
+        'class Base { get item() { const pick = () => this.value; return pick(); } get value() { return original; } } class Box extends Base { get value() { return {}; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      what: 'the inherited field snapshot at the original getter read',
+      program:
+        'class Base { get item() { return this.value; } get value() { return original; } } class Box extends Base { value = {}; } const box = new Box(); const snapshot = box.item; delete box.value; return snapshot;',
+      expected: false,
+    },
+    {
+      what: 'an inherited getter exposed before reading the delegating getter',
+      program:
+        'class Base { get item() { return this.value; } get value() { return original; } } class Box extends Base { value = {}; } const box = new Box(); delete box.value; return box.item;',
+      expected: true,
+    },
+    {
+      what: 'the prototype supplied to a reflected construction',
+      program:
+        'class Box {} class View { get item() { return this.value; } get value() { return original; } } return Reflect.construct(Box, [], View).item;',
+      expected: true,
+    },
+    {
+      what: 'a fresh value reached through three accessors',
+      program:
+        'class Box { get item() { return this.next; } get next() { return this.value; } get value() { return {}; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      what: 'a recursive getter with a branch returning the captured input',
+      program:
+        'class Box { get item() { return flag ? this.next : original; } get next() { return this.item; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      what: 'the same inherited static getter reached on a second class',
+      program:
+        'class Base { static get value() { const pick = () => this.slot; return pick(); } } class B extends Base { static slot = original; } class A extends Base { static get slot() { return B.value; } } return A.value;',
+      expected: true,
+    },
+    {
+      what: 'a fresh slot at the end of the same static getter on two receivers',
+      program:
+        'class Base { static get value() { const pick = () => this.slot; return pick(); } } class B extends Base { static slot = {}; } class A extends Base { static get slot() { return B.value; } } return A.value;',
+      expected: false,
+    },
+  ])('traces $what', ({ program, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'getter-receiver.ts',
+      `function outer(original, flag) { ${program} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('helper assignments installed by a constructor', () => {
   it.each([
     {
@@ -1862,6 +2116,21 @@ describe('origins copied onto an instance through a spread', () => {
     { installation: 'Object.assign(this, ...[{}, ...original])', expected: true },
     { installation: 'Object.assign(...[this, { item: original }])', expected: true },
     { installation: 'Object.assign(...[this, ...original])', expected: true },
+    {
+      installation:
+        'const args = [this]; handOff(args); Object.assign(...args, { item: original });',
+      expected: true,
+    },
+    {
+      installation:
+        'const args = [elsewhere]; args[0] = this; Object.assign(...args, { item: original });',
+      expected: true,
+    },
+    {
+      installation:
+        'const args = [elsewhere]; handOff(args); Object.assign(...args, { item: original });',
+      expected: false,
+    },
     {
       installation:
         'const parts = []; parts.push({ item: original }); Object.assign(this, ...parts);',
