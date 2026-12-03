@@ -1166,6 +1166,64 @@ describe('writes while evaluating destructuring assignment defaults', () => {
 describe('source helpers during construction', () => {
   it.each([
     {
+      body: 'function fill(target) { target.item = original; }',
+      call: 'fill(this);',
+      expected: ['original'],
+    },
+    {
+      body: 'function fill(target, value) { const box = target; box.item = value; }',
+      call: 'fill(this, original);',
+      expected: ['original'],
+    },
+    {
+      body: 'function fill(target, value) { target.item = value; }',
+      call: 'fill.call({}, this, original);',
+      expected: ['original'],
+    },
+    {
+      body: 'function fill(target, value) { target.item = value; }',
+      call: 'fill.apply({}, [this, original]);',
+      expected: ['original'],
+    },
+    {
+      body: 'function fill(target, value) { this.item = value; target.item = spare; }',
+      call: 'fill.call(this, {}, original);',
+      expected: ['original'],
+    },
+    {
+      body: 'function fill(target, unrelated) { unrelated.item = spare; this.item = spare; }',
+      call: 'fill(this, {});',
+      expected: [],
+    },
+    {
+      body: 'function write(inner) { inner.item = original; } function fill(target) { write(target); }',
+      call: 'fill(this);',
+      expected: ['original'],
+    },
+    {
+      body: 'function fill(target) { target.incoming = original; }',
+      call: 'fill(this);',
+      setter: 'set incoming(input) { this.item = input; }',
+      expected: ['original'],
+    },
+  ])('follows the receiver passed to $body', ({ body, call, setter = '', expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'passed-receiver.ts',
+      `${body} class Box { constructor() { ${call} } ${setter} }`,
+    );
+    const declared = parsed.sourceFile.statements.at(-1);
+    assert(declared !== undefined && isClassDeclaration(declared));
+    const fields = instanceFields(declared)?.flatMap(({ keys, value }) =>
+      keys[0] === 'item' ? [value.getText()] : [],
+    );
+
+    expect(fields).toStrictEqual(expected);
+  });
+
+  it.each([
+    {
       scenario: 'an installed field with a constant computed key',
       declarations: `const key = 'make';
         class Parent { make() { this.item = inherited; } }
@@ -1628,7 +1686,7 @@ describe('own receiver setters executed during instance construction', () => {
 
     expect([
       value.getText(),
-      setter.declaration.name.getText(),
+      setter.declaration?.name.getText(),
       setter.value.getText(),
       setter.outer,
     ]).toStrictEqual(expected);
@@ -1824,8 +1882,95 @@ describe('own data definitions before constructor setter dispatch', () => {
   });
 });
 
+describe('omitted writable after a constructor assignment', () => {
+  const define = "Object.defineProperty(this, 'item', { value: 1 });";
+  const assign = 'this.item = original;';
+
+  it.each([
+    {
+      what: 'an earlier ordinary assignment supplies a writable own property',
+      body: `this.item = 0; ${define} ${assign}`,
+      expected: ['0', '1', 'original'],
+    },
+    {
+      what: 'a conditional assignment supplies a possibly writable own property',
+      body: `if (flag) this.item = 0; ${define} ${assign}`,
+      expected: ['0', '1', 'original'],
+    },
+    {
+      what: 'an assignment through the same receiver alias supplies writability',
+      body: `const box = this; box.item = 0; ${define} ${assign}`,
+      expected: ['0', '1', 'original'],
+    },
+    {
+      what: 'a helper can create the property before the constructor definition',
+      body: `this.install(); ${define} ${assign}`,
+      member: 'install() { this.item = 0; }',
+      expected: ['0', '1', 'original'],
+    },
+    {
+      what: 'a same-receiver reflected assignment can create the writable property',
+      body: `Reflect.set(this, 'item', 0); ${define} ${assign}`,
+      expected: ['0', '1', 'original'],
+    },
+    {
+      what: 'a write consumed by an earlier setter creates no own data property',
+      body: `this.item = 0; ${define} ${assign}`,
+      member: 'set item(value) { this.other = value; }',
+      expected: ['1'],
+    },
+    {
+      what: 'a definite intervening deletion removes prior writability',
+      body: `this.item = 0; delete this.item; ${define} ${assign}`,
+      expected: ['0', '1'],
+    },
+    {
+      what: 'a write in the opposite branch cannot supply writability',
+      body: `if (flag) { this.item = 0; } else { ${define} ${assign} }`,
+      expected: ['0', '1'],
+    },
+    {
+      what: 'an ordinary write cannot restore writability to a read-only property',
+      body: `${define} this.item = 0; ${define} ${assign}`,
+      expected: ['1', '1'],
+    },
+  ])('$what', ({ body, member = '', expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'assignment-before-own-definition.ts',
+      `class Box { constructor(original, flag) { ${body} } ${member} }`,
+    );
+    const [node] = parsed.sourceFile.statements;
+    assert(node !== undefined && isClassDeclaration(node));
+    const values = instanceFields(node)?.flatMap(({ keys, value }) =>
+      keys.length === 1 && keys[0] === 'item' ? [value.getText()] : [],
+    );
+
+    expect(values).toStrictEqual(expected);
+  });
+});
+
 describe('reflected instance assignments during construction', () => {
   it.each([
+    {
+      what: 'a getter without a setter cannot install the reflected argument',
+      write: "Reflect.set(this, 'item', original);",
+      setter: 'get item() { return {}; }',
+      expected: [],
+    },
+    {
+      what: 'a getter replacing a prototype method blocks the reflected argument',
+      write: "Reflect.set(this, 'item', original);",
+      setter: 'item() {} get item() { return {}; }',
+      expected: [],
+    },
+    {
+      what: 'a prototype method replacing a getter permits the reflected argument',
+      write: "Reflect.set(this, 'item', original);",
+      setter: 'get item() { return {}; } item() {}',
+      expected: [[['item'], 'original']],
+    },
     {
       what: 'a reflected assignment on the constructor receiver',
       write: "Reflect.set(this, 'item', original);",

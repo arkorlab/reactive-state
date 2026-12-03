@@ -291,16 +291,31 @@ function retainCallbackDeletions(
   const callback = call.arguments[0];
   if (callback === undefined || deleting.formals.size === 0) return;
   const fn = framedLocalCallable(callback, frameDeclarationOf);
-  const formals = fn === undefined || !runsOnCall(fn) ? undefined : deleting.formals.get(fn);
+  if (fn === undefined) return;
+  const formals = deleting.formals.get(fn);
   if (formals === undefined) return;
   const site = callbackSiteOf(callback);
   if (site === undefined) return;
   const elements = callbackElements(call, site);
   for (const { position, deletion } of formals) {
-    if (position !== site.element) continue;
+    if (position !== site.element || !callbackDeletionRuns(fn, site, deletion.node)) continue;
     const use = { names: deletion.names, node: call };
     retainElementDeletions(elements, use, found);
   }
+}
+
+/** Calling a generator evaluates its omitted parameter defaults, but does not start its body. */
+function callbackDeletionRuns(fn: Answering, site: CallbackSite, node: Node): boolean {
+  if (runsOnCall(fn)) return true;
+  const reducerArguments = 4;
+  const elementArguments = 3;
+  const supplied = site.reducing ? reducerArguments : elementArguments;
+  return fn.parameters
+    .slice(supplied)
+    .some(
+      ({ initializer }) =>
+        initializer !== undefined && initializer.pos <= node.pos && node.end <= initializer.end,
+    );
 }
 
 function retainElementDeletions(

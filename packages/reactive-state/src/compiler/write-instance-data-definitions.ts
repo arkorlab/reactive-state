@@ -4,9 +4,12 @@ import {
   isCallExpression,
   isConditionalExpression,
   isDeleteExpression,
+  isElementAccessExpression,
   isExpressionStatement,
   isIfStatement,
   isObjectLiteralExpression,
+  isPrivateIdentifier,
+  isPropertyAccessExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isSourceFile,
@@ -17,27 +20,36 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { executionOwner } from './framed-array-mutations.ts';
+import { framedMemberNames } from './framed-keys.ts';
 import { repeatedFrameRead } from './framed-writes.ts';
 import { outermost } from './framed-written-targets.ts';
 import type { InstanceHelper } from './write-instance-helper-inputs.ts';
 import { memberName } from './write-member-names.ts';
 import { definesOwnData, nativeMemberDefinitions } from './write-members.ts';
 import { directPropertyDeletions } from './write-property-deletions.ts';
+import type { ReflectedSetterSite } from './write-reflect-members.ts';
 
 export type OwnData = 'absent' | 'possible' | 'data' | 'readonly';
 type Effect = 'remove' | 'possible-removal' | 'change' | 'data' | 'readonly' | 'preserve';
 type Frame = InstanceHelper | undefined;
+type Assignment = Expression | ReflectedSetterSite;
+type OwnReceiver = (receiver: Expression, frame: Frame) => boolean;
+type Key = string | undefined;
 
-interface OwnEffect {
-  readonly key: string | undefined;
+interface SiteOrder {
   readonly site: Node;
   readonly frame: Frame;
-  readonly effect: Effect;
   readonly order: number;
+}
+
+interface OwnEffect extends SiteOrder {
+  readonly key: Key;
+  readonly effect: Effect;
 }
 
 interface InstanceDataDefinitions {
   observe(node: Node, frame: Frame): void;
+  write(target: Assignment, frame: Frame): void;
   before(site: Expression, frame: Frame, key: string, declaredData: () => OwnData): OwnData;
 }
 
@@ -49,12 +61,14 @@ interface PropertyEffect {
 
 /** Record own-property changes in the order the construction walk observes them. */
 export function instanceDataDefinitions(
-  ownReceiver: (receiver: Expression) => boolean,
-  initialDataKeys?: ReadonlySet<string | undefined>,
+  ownReceiver: OwnReceiver,
+  initialDataKeys?: ReadonlySet<Key>,
 ): InstanceDataDefinitions {
-  const effects = new Map<string | undefined, OwnEffect[]>();
+  const effects = new Map<Key, OwnEffect[]>();
+  const assignments = new Map<Key, SiteOrder[]>();
+  const registered = new Map<Frame, Set<Expression>>();
   let order = 0;
-  function record(key: string | undefined, site: Node, frame: Frame, effect: Effect): void {
+  function record(key: Key, site: Node, frame: Frame, effect: Effect): void {
     const values = effects.get(key) ?? [];
     values.push({ key, site, frame, effect, order });
     effects.set(key, values);
@@ -64,30 +78,86 @@ export function instanceDataDefinitions(
     observe(node, frame) {
       const observed = propertyEffects(node);
       for (const { receiver, key, effect } of observed)
-        if (ownReceiver(receiver)) record(key, node, frame, effect);
+        if (ownReceiver(receiver, frame)) record(key, node, frame, effect);
+    },
+    write(target, frame) {
+      const keys = writableKeys(target, ownReceiver, frame);
+      if (keys.length === 0) return;
+      const site = 'kind' in target ? target : target.operation;
+      const earlier = registered.get(frame) ?? new Set<Expression>();
+      if (earlier.has(site)) return;
+      registered.set(frame, earlier.add(site));
+      const entry = { site, frame, order };
+      for (const key of keys) {
+        const values = assignments.get(key) ?? [];
+        values.push(entry);
+        assignments.set(key, values);
+      }
+      order += 1;
     },
     before(site, frame, key, declaredData) {
       const named = effects.get(key);
       const unknown = effects.get(undefined);
-      let state: OwnData =
+      const initial: OwnData =
         initialDataKeys?.has(key) === true || initialDataKeys?.has(undefined) === true
           ? 'possible'
           : 'absent';
-      if (named === undefined && unknown === undefined) return state;
+      if (named === undefined && unknown === undefined) return initial;
       const installed = declaredData();
-      if (installed !== 'absent') state = installed;
-      const points = executionPoints(site, frame);
-      const prior = [...(named ?? []), ...(unknown ?? [])].toSorted((a, b) => a.order - b.order);
-      for (const effect of prior) {
-        const { written, read } = commonExecution(effect, points);
-        if (otherBranch(written, read)) continue;
-        const definite =
-          effect.key === key && written === effect.site && inEarlierStatement(written, read);
-        state = afterEffect(state, effect.effect, definite);
-      }
-      return state;
+      const preserve = named?.findLast(({ effect }) => effect === 'preserve');
+      const changes = [
+        ...(named ?? []),
+        ...(unknown ?? []),
+        ...assignmentsBefore(assignments.get(key), preserve),
+        ...assignmentsBefore(assignments.get(undefined), preserve),
+      ].toSorted((a, b) => a.order - b.order);
+      return ownState(installed === 'absent' ? initial : installed, changes, site, { frame, key });
     },
   };
+}
+
+/** Only public assignments to the whole receiver can create one of its own properties. */
+function writableKeys(target: Assignment, ownReceiver: OwnReceiver, frame: Frame): readonly Key[] {
+  if (!('kind' in target)) return [target.key];
+  if (isPropertyAccessExpression(target) && isPrivateIdentifier(target.name)) return [];
+  if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return [];
+  return ownReceiver(target.expression, frame) ? (framedMemberNames(target) ?? [undefined]) : [];
+}
+
+/** Assignments only affect definitions that have already run and omitted writable. */
+function assignmentsBefore(
+  values: readonly SiteOrder[] | undefined,
+  preserve: OwnEffect | undefined,
+): readonly SiteOrder[] {
+  if (values === undefined || preserve === undefined) return [];
+  const end = values.findIndex(({ order }) => order > preserve.order);
+  return end === -1 ? values : values.slice(0, end);
+}
+
+function ownState(
+  initial: OwnData,
+  changes: readonly (OwnEffect | SiteOrder)[],
+  site: Expression,
+  { frame, key }: { readonly frame: Frame; readonly key: string },
+): OwnData {
+  const points = executionPoints(site, frame);
+  let state = initial;
+  let possibleWrite = false;
+  for (const change of changes) {
+    const { written, read } = commonExecution(change, points);
+    if (otherBranch(written, read)) continue;
+    if (!('effect' in change)) {
+      possibleWrite = true;
+      continue;
+    }
+    const { effect } = change;
+    const definite =
+      change.key === key && written === change.site && inEarlierStatement(written, read);
+    if (effect === 'remove' && definite) possibleWrite = false;
+    if (effect === 'preserve' && state === 'absent' && possibleWrite) state = 'possible';
+    state = afterEffect(state, effect, definite);
+  }
+  return state;
 }
 
 function propertyEffects(node: Node): readonly PropertyEffect[] {
@@ -139,7 +209,7 @@ function executionPoints(site: Node, frame: Frame): ReadonlyMap<Frame, Node> {
 }
 
 function commonExecution(
-  { site, frame }: OwnEffect,
+  { site, frame }: SiteOrder,
   points: ReadonlyMap<Frame, Node>,
 ): { readonly written: Node; readonly read: Node } {
   let written = site;

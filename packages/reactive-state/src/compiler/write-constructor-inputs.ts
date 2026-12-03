@@ -45,6 +45,8 @@ export interface ConstructorInputs {
   readonly site: CallExpression | NewExpression;
   readonly given: readonly Expression[];
   readonly unknownFrom?: number | undefined;
+  /** Arguments after native invocation normalization, when an unresolved spread still needs them. */
+  readonly supplied?: readonly Expression[];
 }
 
 /** A source constructor runs against the receiver selected at the original construction. */
@@ -84,10 +86,13 @@ function fixedInputs(
 }
 
 /** A quiet fixed spread supplies its written positions, even for destructured defaults. */
-export function writtenInputs(site: CallExpression | NewExpression): ConstructorInputs {
-  const given = site.arguments ?? [];
+export function writtenInputs(
+  site: CallExpression | NewExpression,
+  given: readonly Expression[] = site.arguments ?? [],
+): ConstructorInputs {
   if (given.every((argument) => !isSpreadElement(argument))) return { site, given };
-  return prefixInputs(site, framedArgumentPrefix(site, given, DEFAULT_PREFIX));
+  const inputs = prefixInputs(site, framedArgumentPrefix(site, given, DEFAULT_PREFIX));
+  return inputs.unknownFrom === undefined ? inputs : { ...inputs, supplied: given };
 }
 
 /** The argument list is consumed after `newTarget` is evaluated. Aliased lists stay unknown. */

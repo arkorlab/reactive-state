@@ -36,17 +36,22 @@ interface Visit {
 type VisitNode = (node: Node, helper?: InstanceHelper) => readonly InstanceHelper[] | undefined;
 
 /** Calls and writes run after their operands, including any synchronous arrow body on the way. */
-export function ownNodes(root: Node, visit: VisitNode, initial?: InstanceHelper): void {
+export function ownNodes(
+  root: Node,
+  visit: VisitNode,
+  initial?: InstanceHelper,
+  frameArrows = false,
+): void {
   const pending: Visit[] = [];
-  const reuse = initial !== undefined;
-  queueRoot(root, initial, pending, reuse);
+  const walk = { reuse: initial !== undefined, frameArrows };
+  queueRoot(root, initial, pending, walk);
   const children: Node[] = [];
   const unusedDefaults = new Set<Node>();
   for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
     const { node } = step;
     if (unusedDefaults.has(node)) continue;
     if (step.after) {
-      completeVisit(step, visit, pending, reuse);
+      completeVisit(step, visit, pending, walk);
       continue;
     }
     if (isForOfStatement(node)) {
@@ -57,7 +62,7 @@ export function ownNodes(root: Node, visit: VisitNode, initial?: InstanceHelper)
       unusedDefaults.add(fallback);
     if (isBinaryExpression(node) || isCallExpression(node) || isDeleteExpression(node))
       pending.push({ ...step, after: true });
-    ownChildren(node, children);
+    ownChildren(node, children, frameArrows);
     for (let child = children.pop(); child !== undefined; child = children.pop())
       pending.push({ ...step, node: child });
   }
@@ -81,48 +86,55 @@ function completeVisit(
   { node, helper }: Visit,
   visit: VisitNode,
   pending: Visit[],
-  reuse: boolean,
+  walk: { readonly reuse: boolean; readonly frameArrows: boolean },
 ): void {
   const helpers = visit(node, helper)?.toReversed();
   if (helpers === undefined) return;
   for (const next of helpers) {
     const roots = [...next.defaults, ...next.roots].toReversed();
-    for (const root of roots) queueRoot(root, next, pending, reuse);
+    for (const root of roots) queueRoot(root, next, pending, walk);
   }
 }
 
 /** Post-construction calls reuse their method's local operation order across receivers and arguments. */
 const ROOT_OPERATIONS = new WeakMap<Node, readonly Node[]>();
+const FRAMED_OPERATIONS = new WeakMap<Node, readonly Node[]>();
 
 function queueRoot(
   node: Node,
   helper: InstanceHelper | undefined,
   pending: Visit[],
-  reuse: boolean,
+  walk: { readonly reuse: boolean; readonly frameArrows: boolean },
 ): void {
   const scope = helper === undefined ? {} : { helper };
-  if (!reuse) {
+  if (!walk.reuse) {
     pending.push({ node, after: false, ...scope });
     return;
   }
-  for (const operation of ownOperations(node))
+  for (const operation of ownOperations(node, walk.frameArrows))
     pending.push({ node: operation, after: true, ...scope });
 }
 
-function ownOperations(root: Node): readonly Node[] {
-  const known = ROOT_OPERATIONS.get(root);
+function ownOperations(root: Node, frameArrows: boolean): readonly Node[] {
+  const cache = frameArrows ? FRAMED_OPERATIONS : ROOT_OPERATIONS;
+  const known = cache.get(root);
   if (known !== undefined) return known;
   const operations: Node[] = [];
-  ownNodes(root, (node): undefined => {
-    operations.push(node);
-  });
+  ownNodes(
+    root,
+    (node): undefined => {
+      operations.push(node);
+    },
+    undefined,
+    frameArrows,
+  );
   operations.reverse();
-  ROOT_OPERATIONS.set(root, operations);
+  cache.set(root, operations);
   return operations;
 }
 
 /** On the enclosing receiver, only a nested class's definition expressions execute here. */
-function ownChildren(node: Node, children: Node[]): void {
+function ownChildren(node: Node, children: Node[], frameArrows: boolean): void {
   if (isClassDeclaration(node) || isClassExpression(node)) {
     for (const expression of definedExpressions(node)) children.push(expression);
     return;
@@ -132,6 +144,7 @@ function ownChildren(node: Node, children: Node[]): void {
   node.forEachChild((child) => {
     if (child !== excluded) children.push(child);
   });
+  if (frameArrows) return;
   const invoked = eagerBody(node);
   if (invoked !== undefined && isArrowFunction(invoked.parent) && isCallExpression(node)) {
     arrowDefaults(node, invoked.parent, children);

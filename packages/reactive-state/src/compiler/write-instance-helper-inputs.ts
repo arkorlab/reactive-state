@@ -44,7 +44,7 @@ type Helper =
   | SetAccessorDeclaration;
 
 export interface SetterInput {
-  readonly declaration: SetAccessorDeclaration;
+  readonly declaration?: SetAccessorDeclaration | undefined;
   readonly value: Expression;
   readonly defaults: ReadonlySet<Expression>;
   readonly outer?: SetterInput;
@@ -55,6 +55,8 @@ export interface SetterInput {
 export interface InstanceHelper {
   readonly fn: Helper;
   readonly site: Expression;
+  /** A separate source helper may receive the instance as an argument, with an unrelated this. */
+  readonly foreignThis?: boolean;
   readonly roots: readonly Node[];
   readonly inputs: Pick<ConstructorInputs, 'given' | 'unknownFrom'>;
   readonly defaults: readonly Expression[];
@@ -98,21 +100,31 @@ function helperRoots(fn: Helper, body: Node): readonly Node[] {
 export function helperAt(
   fn: Node,
   call: CallExpression,
-  caller: InstanceHelper | undefined,
   seen: Set<Node>,
+  context?: {
+    readonly caller: InstanceHelper | undefined;
+    readonly invocation?:
+      | { readonly inputs: ConstructorInputs; readonly foreignThis: boolean }
+      | undefined;
+  },
 ): readonly InstanceHelper[] {
   if (seen.has(fn) || !usableHelper(fn) || fn.body === undefined) return [];
-  const outer = caller?.setter;
-  if (outer !== undefined && activeHelper(caller, call, fn)) return [];
+  const caller = context?.caller;
+  if (activeHelper(caller, call, fn)) return [];
   seen.add(fn);
-  const inputs = writtenInputs(call);
-  const helper = helperWork(fn, fn.body, { site: call, inputs, caller });
-  if (outer === undefined) return [helper];
+  const invocation = context?.invocation;
+  const outer = caller?.setter;
+  const inputs = invocation?.inputs ?? writtenInputs(call);
+  const helper = {
+    ...helperWork(fn, fn.body, { site: call, inputs, caller }),
+    ...(invocation !== undefined && { foreignThis: invocation.foreignThis }),
+  };
+  if (outer === undefined && invocation === undefined) return [helper];
   const setter: SetterInput = {
-    declaration: outer.declaration,
+    declaration: outer?.declaration,
     value: call,
     defaults: new Set(helper.defaults),
-    outer,
+    ...(outer !== undefined && { outer }),
     helper: { declaration: fn, inputs },
   };
   return [{ ...helper, setter }];

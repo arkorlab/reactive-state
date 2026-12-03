@@ -1,0 +1,197 @@
+import {
+  type CallExpression,
+  type Expression,
+  type Identifier,
+  isArrowFunction,
+  isCallExpression,
+  isClassDeclaration,
+  isClassExpression,
+  isComputedPropertyName,
+  isElementAccessExpression,
+  isHeritageClause,
+  isIdentifier,
+  isParameterDeclaration,
+  isPropertyAccessExpression,
+  isSourceFile,
+  type Node,
+  SyntaxKind,
+} from 'typescript/ast';
+
+import { isAnswering } from './answers.ts';
+import { unwrapped } from './bounded.ts';
+import { ownsThis } from './class-member-entries.ts';
+import { globalPathOf } from './code-globals.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedFactoryCall } from './framed-factory-calls.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedParameterWrites } from './framed-parameter-writes.ts';
+import { constantInitializer } from './framed-sources.ts';
+import { framedLocalCallable } from './framed-values.ts';
+import { definedExpressions } from './held-class-methods.ts';
+import { metadataParameters } from './input-bindings.ts';
+import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
+import { assignedTo } from './write-declarations.ts';
+import { detachedReceiver, type ReceiverCapture } from './write-instance-captures.ts';
+import type { InstanceHelper } from './write-instance-helper-inputs.ts';
+
+type Frame = InstanceHelper | undefined;
+
+/** Resolve the lexical receiver or a helper formal supplied by an enclosing invocation. */
+export function receiverPath(
+  expression: Expression,
+  frame?: InstanceHelper,
+): readonly (string | undefined)[] | undefined {
+  const keys: (string | undefined)[] = [];
+  let origin = expression;
+  let context = frame;
+  for (;;) {
+    const part = receiverBase(origin);
+    if (part === undefined) return undefined;
+    keys.push(...part.keys);
+    if (part.base.kind === SyntaxKind.ThisKeyword)
+      return context?.foreignThis === true ? undefined : keys.toReversed();
+    const supplied = isIdentifier(part.base) ? receiverArgument(part.base, context) : undefined;
+    if (supplied === undefined) return undefined;
+    origin = supplied.value;
+    context = supplied.caller;
+  }
+}
+
+/** Peel one lexical path before crossing into a caller's actual argument. */
+function receiverBase(
+  origin: Expression,
+): { readonly base: Expression; readonly keys: readonly (string | undefined)[] } | undefined {
+  const keys: (string | undefined)[] = [];
+  const seen = new Set<Expression>();
+  const captures: ReceiverCapture[] = [];
+  let value = unwrapped(origin);
+  while (value.kind !== SyntaxKind.ThisKeyword) {
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+    if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+      keys.push(frameMemberName(value));
+      value = unwrapped(value.expression);
+      continue;
+    }
+    if (!isIdentifier(value)) return undefined;
+    const initializer = constantInitializer(value);
+    if (initializer === undefined) return { base: value, keys };
+    captures.push({ initializer, suffix: keys.length });
+    value = unwrapped(initializer);
+  }
+  return captures.length === 0 || attached(origin, value, keys.toReversed(), captures)
+    ? { base: value, keys }
+    : undefined;
+}
+
+function attached(
+  origin: Expression,
+  receiver: Expression,
+  path: readonly (string | undefined)[],
+  captures: readonly ReceiverCapture[],
+): boolean {
+  const scope = receiverScope(origin);
+  return scope === receiverScope(receiver) && !detachedReceiver(path, captures, origin, scope);
+}
+
+/** A direct formal is an alias of its actual throughout that invocation until reassigned. */
+function receiverArgument(
+  name: Identifier,
+  context: Frame,
+): { readonly value: Expression; readonly caller: Frame } | undefined {
+  if (context === undefined) return undefined;
+  const declared = frameDeclarationOf(name);
+  if (
+    declared === undefined ||
+    !isParameterDeclaration(declared) ||
+    !isIdentifier(declared.name) ||
+    declared.dotDotDotToken !== undefined
+  )
+    return undefined;
+  for (let frame: Frame = context; frame !== undefined; frame = frame.caller) {
+    if (declared.parent !== frame.fn) continue;
+    const value = frame.inputs.given[metadataParameters(frame.fn).indexOf(declared)];
+    if (
+      value === undefined ||
+      (assignedTo(declared, name).length > 0 &&
+        isAnswering(frame.fn) &&
+        framedParameterWrites(frame.fn, declared, name).definite !== undefined)
+    )
+      return undefined;
+    return { value, caller: frame.caller };
+  }
+  return undefined;
+}
+
+/** A plain function's own this differs from the instance. A locally declared arrow can capture it. */
+function capturesReceiver(fn: Node, call: CallExpression, frame: Frame): boolean {
+  return receiverScope(fn) === receiverScope(call) && frame?.foreignThis !== true;
+}
+
+interface PassedCall {
+  readonly fn: Node;
+  readonly foreignThis: boolean;
+  readonly inputs: ConstructorInputs;
+}
+
+/** Follow a source invocation only when a fixed argument carries part of this receiver. */
+export function passedInstanceCall(call: CallExpression, frame: Frame): PassedCall | undefined {
+  const immediate = isArrowFunction(unwrapped(call.expression));
+  if (!immediate && call.arguments.length === 0 && !isCallExpression(unwrapped(call.expression)))
+    return undefined;
+  const source = framedFactoryCall(
+    call,
+    (target) => framedLocalCallable(target, frameDeclarationOf),
+    frameDeclarationOf,
+  );
+  if (source === undefined || source.given === null) return undefined;
+  const inputs = writtenInputs(call, source.given);
+  const bound = invocationReceiver(call);
+  const ownThis = isArrowFunction(source.fn)
+    ? capturesReceiver(source.fn, call, frame)
+    : bound !== undefined && receiverPath(bound, frame)?.length === 0;
+  if (
+    !immediate &&
+    !ownThis &&
+    inputs.given.every((actual) => receiverPath(actual, frame) === undefined)
+  )
+    return undefined;
+  return { fn: source.fn, foreignThis: !ownThis, inputs };
+}
+
+/** A normalized call, apply or immediate bind supplies an explicit method receiver. */
+function invocationReceiver(call: CallExpression): Expression | undefined {
+  const target = unwrapped(call.expression);
+  const reflected = globalPathOf(target)?.join('.') === 'Reflect.apply';
+  const binding = isCallExpression(target) ? target : call;
+  const member = unwrapped(binding.expression);
+  if (!isElementAccessExpression(member) && !isPropertyAccessExpression(member)) return undefined;
+  const slot = reflected ? 1 : 0;
+  const prefix = framedArgumentPrefix(binding, binding.arguments, slot + 1);
+  return (prefix.knownLength ?? prefix.values.length) > slot ? prefix.values[slot] : undefined;
+}
+
+/** A computed name and a class's base expression use their definition's enclosing receiver. */
+function definitionOwner(node: Node): Node | undefined {
+  if (
+    isHeritageClause(node) &&
+    node.token === SyntaxKind.ExtendsKeyword &&
+    (isClassDeclaration(node.parent) || isClassExpression(node.parent))
+  )
+    return node.parent;
+  if (!isComputedPropertyName(node)) return undefined;
+  const member = node.parent;
+  if (isClassDeclaration(member.parent) || isClassExpression(member.parent)) return member.parent;
+  return definedExpressions(member).includes(node.expression) ? member : undefined;
+}
+
+function receiverScope(node: Node): Node {
+  let scope = node.parent;
+  while (!isSourceFile(scope)) {
+    const definition = definitionOwner(scope);
+    if (definition !== undefined) scope = definition.parent;
+    else if (ownsThis(scope)) return scope;
+    else scope = scope.parent;
+  }
+  return scope;
+}

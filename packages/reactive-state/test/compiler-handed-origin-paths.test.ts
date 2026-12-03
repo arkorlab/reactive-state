@@ -2460,6 +2460,16 @@ describe('origin writes from methods called on an existing instance', () => {
       expected: false,
     },
     {
+      source: `${setup} function initialize() { box.initialize(); } initialize(); initialize = () => {}; return box.item;`,
+      deep: false,
+      expected: true,
+    },
+    {
+      source: `${setup} function initialize() { box.initialize(); } const before = box.item; initialize(); return before;`,
+      deep: false,
+      expected: false,
+    },
+    {
       source: `${setup} const initialize = () => box.initialize(); initialize(); return box.item;`,
       deep: false,
       expected: true,
@@ -3013,8 +3023,28 @@ describe('helper assignments installed by a constructor', () => {
   });
 });
 
-describe('origins copied onto an instance through a spread', () => {
+describe('origins copied onto an instance through an assignment wrapper or spread', () => {
   it.each([
+    { installation: 'Object.assign.call(null, this, { item: original })', expected: true },
+    { installation: 'Object.assign.apply(null, [this, { item: original }])', expected: true },
+    {
+      installation: 'Reflect.apply(Object.assign, null, [this, { item: original }])',
+      expected: true,
+    },
+    {
+      installation: 'const copy = Object.assign.bind(null); copy(this, { item: original });',
+      expected: true,
+    },
+    { installation: 'Object.assign.call(this, {}, { item: original })', expected: false },
+    {
+      installation: 'Reflect.apply(Object.assign, this, [{}, { item: original }])',
+      expected: false,
+    },
+    {
+      installation:
+        'const Object = { assign() {} }; Object.assign.call(null, this, { item: original });',
+      expected: false,
+    },
     { installation: 'Object.assign(this, ...original)', expected: true },
     { installation: 'Object.assign(this, ...[{}, ...original])', expected: true },
     { installation: 'Object.assign(...[this, { item: original }])', expected: true },
@@ -3488,6 +3518,36 @@ describe('deletion projections at the observed invocation and receiver', () => {
       expected: false,
     },
     {
+      what: 'a generator callback evaluates its omitted argument default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); [box].forEach(function* (obj, index, array, ignored = delete obj.item) {}); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'an async generator callback evaluates an omitted reduction argument default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); async function* remove(acc, obj, index, array, ignored = delete obj.item) {} [box].reduce(remove, {}); return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a generator does not evaluate a default for its supplied iteration index',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); [box].forEach(function* (obj, index = delete obj.item) {}); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'an empty receiver does not invoke a generator callback default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); [].forEach(function* (obj, index, array, ignored = delete obj.item) {}); return box.item;',
+      expected: false,
+    },
+    {
+      what: 'a single seedless reduction does not invoke a generator callback default',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); [box].reduce(function* (acc, obj, index, array, ignored = delete obj.item) {}); return box.item;',
+      expected: false,
+    },
+    {
       what: 'an ordinary callback receiving the array element',
       program:
         'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } const box = new Box(); function remove(obj) { delete obj.item; } [box].forEach(remove); return box.item;',
@@ -3572,5 +3632,94 @@ describe('deletion projections at the observed invocation and receiver', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('origins retained by helpers receiving the instance', () => {
+  it.each([
+    {
+      name: 'captured input through a source helper',
+      source: 'function initialize(target) { target.item = original; }',
+      call: 'initialize(this);',
+      read: 'item',
+      expected: true,
+    },
+    {
+      name: 'wrapped explicit input from a known position',
+      source: 'function initialize(target, value) { target.item = { entry: value }; }',
+      call: 'initialize(this, original);',
+      read: 'item.entry',
+      expected: true,
+    },
+    {
+      name: 'wrapped fresh input with an unrelated formal at another position',
+      source: 'function initialize(target, value, unrelated) { target.item = { entry: value }; }',
+      call: 'initialize(this, {}, original);',
+      read: 'item.entry',
+      expected: false,
+    },
+    {
+      name: 'wrapped explicit input inside the constructed object',
+      source: 'function initialize(target, value) { target.item = { entry: value }; }',
+      call: 'initialize(this, original);',
+      read: '',
+      expected: true,
+    },
+    {
+      name: 'wrapped fresh input inside the constructed object',
+      source: 'function initialize(target, value, unrelated) { target.item = { entry: value }; }',
+      call: 'initialize(this, {}, original);',
+      read: '',
+      expected: false,
+    },
+    {
+      name: 'an explicit input after an unresolved spread',
+      source: `const extra = unknownValues();
+        function initialize(target, value) { target.item = { entry: value }; }`,
+      call: 'initialize(this, ...extra, original);',
+      read: 'item.entry',
+      expected: true,
+    },
+    {
+      name: 'a fixed fresh input before an unresolved spread',
+      source: `const extra = unknownValues();
+        function initialize(target, value) { target.item = { entry: value }; }`,
+      call: 'initialize(this, {}, ...extra, original);',
+      read: 'item.entry',
+      expected: false,
+    },
+    {
+      name: 'explicit input forwarded through two helpers',
+      source: `function initialize(target, value) { target.item = value; }
+        function forward(target, value) { initialize(target, value); }`,
+      call: 'forward(this, original);',
+      read: 'item',
+      expected: true,
+    },
+    {
+      name: 'fresh input forwarded through two helpers',
+      source: `function initialize(target, value) { target.item = value; }
+        function forward(target, value, unrelated) { initialize(target, value); }`,
+      call: 'forward(this, {}, original);',
+      read: 'item',
+      expected: false,
+    },
+  ])('$name', ({ source, call, read, expected }) => {
+    using api = openTypeScript();
+    const selection = read === '' ? '' : `.${read}`;
+    using parsed = parseModule(
+      api,
+      'receiver-argument-integration.ts',
+      `function outer(original) {
+        ${source} class Box { constructor() { ${call} } }
+        return new Box()${selection};
+      }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, read === '', CALLEES)).toBe(expected);
   });
 });

@@ -163,10 +163,11 @@ function helperActuals(
   const { given, site, unknownFrom } = inputs;
   const fixed = rest ? given.slice(index) : given.slice(index, index + 1);
   if (unknownFrom === undefined || (!rest && index < unknownFrom)) return fixed;
-  const args = site.arguments ?? [];
-  const prefix = framedArgumentPrefix(site, args, unknownFrom);
+  const args = inputs.supplied ?? site.arguments ?? [];
+  const prefix = framedArgumentPrefix(site, args, Infinity);
   return [
     ...fixed,
+    ...prefix.values.slice(unknownFrom),
     ...framedPossibleArguments(prefix),
     ...args.filter((each) => isSpreadElement(each)),
   ];

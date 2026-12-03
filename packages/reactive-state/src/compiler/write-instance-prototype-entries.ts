@@ -150,7 +150,10 @@ interface SetterIndex {
 }
 
 const SETTERS = new WeakMap<ClassLikeDeclaration, SetterIndex>();
-const NO_SETTER: Bodies = [];
+const DATA_METHOD: Bodies = [];
+const AUTO_ACCESSOR: Bodies = [];
+/** This accessor blocks a raw write without invoking a source setter. */
+export const GETTER_ONLY: Bodies = [];
 type SetterEntry = PrototypeMember | PropertyDeclaration;
 
 function runtimeSetterEntry(member: ClassElement): member is SetterEntry {
@@ -171,13 +174,20 @@ function runtimeSetterEntry(member: ClassElement): member is SetterEntry {
     : member.body !== undefined;
 }
 
+function setterEntry(member: SetterEntry): Bodies {
+  if (isSetAccessorDeclaration(member)) return [member];
+  if (isGetAccessorDeclaration(member)) return GETTER_ONLY;
+  return isPropertyDeclaration(member) ? AUTO_ACCESSOR : DATA_METHOD;
+}
+
 function rememberSetter(member: SetterEntry, index: SetterIndex): void {
   const key = keyOf(member.name);
-  const bodies = isSetAccessorDeclaration(member) ? [member] : NO_SETTER;
+  const bodies = setterEntry(member);
   if (key === undefined) {
     index.computed.push({ member, bodies });
   } else if (isGetAccessorDeclaration(member)) {
-    if (!index.named.has(key)) index.named.set(key, NO_SETTER);
+    const previous = index.named.get(key);
+    if (previous === undefined || previous === DATA_METHOD) index.named.set(key, GETTER_ONLY);
   } else {
     index.named.set(key, bodies);
     index.positions.set(key, member.pos);
@@ -227,4 +237,33 @@ export function namedPrototypeSetter(
   key: string,
 ): Bodies | undefined {
   return indexSetters(declared).named.get(key);
+}
+
+export interface SetterLookup {
+  readonly bodies: Bodies;
+  readonly handled: boolean;
+}
+
+export function lexicalSetters(home: ClassLikeDeclaration, key: Selector): SetterLookup {
+  const pending = [...helperBases(home).classes];
+  const bodies = new Set<Node>();
+  const seen = new Set<ClassLikeDeclaration>([home]);
+  let other = helperBases(home).other;
+  let accessor = false;
+  for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
+    if (seen.has(declared)) continue;
+    seen.add(declared);
+    for (const choice of prototypeSetterChoices(declared, key)) {
+      if (choice === undefined) {
+        const bases = helperBases(declared);
+        other ||= bases.other || bases.classes.length === 0;
+        pending.push(...bases.classes);
+      } else {
+        accessor ||= choice.length > 0 || choice === GETTER_ONLY;
+        other ||= choice.length === 0 && choice !== GETTER_ONLY;
+        for (const fn of choice) bodies.add(fn);
+      }
+    }
+  }
+  return { bodies: [...bodies], handled: !other && accessor };
 }

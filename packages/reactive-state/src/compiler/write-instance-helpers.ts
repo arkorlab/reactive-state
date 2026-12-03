@@ -34,16 +34,20 @@ import {
   privateFieldMethods,
 } from './write-instance-helper-overrides.ts';
 import {
+  GETTER_ONLY,
   helperBases,
   isPrototypeMember,
+  lexicalSetters,
   namedPrototypeBodies,
   namedPrototypeSetter,
   prototypeChoices,
   prototypeSetterChoices,
+  type SetterLookup,
 } from './write-instance-prototype-entries.ts';
+import { passedInstanceCall } from './write-instance-receiver-paths.ts';
 import type { ReflectedSetterSite } from './write-reflect-members.ts';
 
-type OwnReceiver = (value: Expression) => boolean;
+type OwnReceiver = (value: Expression, frame?: InstanceHelper) => boolean;
 
 type Bodies = readonly Node[];
 type Selector = string | undefined;
@@ -147,7 +151,8 @@ function inheritedPrototypes(
   return choices.flatMap((nearest) => {
     if (installed && (other || classes.length === 0)) {
       found.withoutData = true;
-      found.other ||= other || nearest === undefined || nearest.length === 0;
+      found.other ||=
+        other || nearest === undefined || (nearest.length === 0 && nearest !== GETTER_ONLY);
       if (nearest !== undefined) for (const fn of nearest) found.bodies.add(fn);
     }
     return classes.map((each) => ({ declared: each, prototype: nearest, installed }));
@@ -345,34 +350,7 @@ function lookupSetter(context: ReceiverPhase, key: Selector): Lookup {
   return found;
 }
 
-interface SetterLookup {
-  readonly bodies: Bodies;
-  readonly handled: boolean;
-}
-
 const NO_SETTERS: SetterLookup = { bodies: [], handled: false };
-
-function lexicalSetters(home: ClassLikeDeclaration, key: Selector): SetterLookup {
-  const pending = [...helperBases(home).classes];
-  const bodies = new Set<Node>();
-  const seen = new Set<ClassLikeDeclaration>([home]);
-  let other = helperBases(home).other;
-  for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
-    if (seen.has(declared)) continue;
-    seen.add(declared);
-    for (const choice of prototypeSetterChoices(declared, key)) {
-      if (choice === undefined) {
-        const bases = helperBases(declared);
-        other ||= bases.other || bases.classes.length === 0;
-        pending.push(...bases.classes);
-      } else {
-        other ||= choice.length === 0;
-        for (const fn of choice) bodies.add(fn);
-      }
-    }
-  }
-  return { bodies: [...bodies], handled: !other && bodies.size > 0 };
-}
 
 function targetSetters(
   target: Expression,
@@ -397,7 +375,7 @@ function targetSetters(
     const selected = privateSelector(target.name);
     if (selected === undefined || !brandedIn(context.phase).has(selected.owner)) return NO_SETTERS;
     const bodies = namedPrototypeSetter(selected.owner, selected.key) ?? [];
-    return { bodies, handled: bodies.length > 0 };
+    return { bodies, handled: bodies.length > 0 || bodies === GETTER_ONLY };
   }
   return receiverSetters(target, key, context, priorData);
 }
@@ -418,7 +396,7 @@ function receiverSetters(
   const found = lookupSetter(context, key);
   return {
     bodies: [...found.bodies],
-    handled: own === 'absent' && !found.other && found.bodies.size > 0,
+    handled: own === 'absent' && !found.other && found.withoutData,
   };
 }
 
@@ -432,6 +410,7 @@ interface SelectedSetters {
 
 export interface InstanceHelperSites {
   observe(node: Node, current: InstanceHelper | undefined): void;
+  writes(target: InstanceSetterSite, current: InstanceHelper | undefined): void;
   calls(call: CallExpression, current: InstanceHelper | undefined): readonly InstanceHelper[];
   setters(
     target: InstanceSetterSite,
@@ -447,7 +426,7 @@ export function instanceHelperSites(
   beforeField?: PropertyDeclaration,
   options?: { readonly receiver: ClassLikeDeclaration; readonly dataKeys?: ReadonlySet<Selector> },
 ): InstanceHelperSites {
-  const seen = new Map<CallExpression, Map<SetterInput | undefined, Set<Node>>>();
+  const seen = new Map<CallExpression, Map<SetterInput | InstanceHelper | undefined, Set<Node>>>();
   const seenSetters = new WeakMap<Expression, FollowedSetters>();
   const definitions = instanceDataDefinitions(ownReceiver, options?.dataKeys);
   const context = { root: options?.receiver ?? declared, phase: declared, before: beforeField };
@@ -455,16 +434,27 @@ export function instanceHelperSites(
     observe(node, current) {
       definitions.observe(node, current);
     },
+    writes(target, current) {
+      definitions.write(target, current);
+    },
     calls(call, current) {
       const target = unwrapped(call.expression);
-      if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return [];
-      const values = targetMethods(target, call, ownReceiver, context);
+      const own = (value: Expression): boolean => ownReceiver(value, current);
+      const methods =
+        isPropertyAccessExpression(target) || isElementAccessExpression(target)
+          ? targetMethods(target, call, own, context)
+          : [];
+      const passed = methods.length === 0 ? passedInstanceCall(call, current) : undefined;
+      const values = passed === undefined ? methods : [passed.fn];
       if (values.length === 0) return [];
-      const scope = current?.setter;
-      const frames = seen.get(call) ?? new Map<SetterInput | undefined, Set<Node>>();
+      const scope = current?.setter ?? (passed === undefined ? undefined : current);
+      const frames =
+        seen.get(call) ?? new Map<SetterInput | InstanceHelper | undefined, Set<Node>>();
       const followed = frames.get(scope) ?? new Set<Node>();
       seen.set(call, frames.set(scope, followed));
-      return values.flatMap((fn) => helperAt(fn, call, current, followed));
+      return values.flatMap((fn) =>
+        helperAt(fn, call, followed, { caller: current, invocation: passed }),
+      );
     },
     setters(target, source, caller) {
       const priorData = (site: Expression, key: string): OwnData => {
@@ -476,7 +466,12 @@ export function instanceHelperSites(
       };
       const { bodies, handled } =
         'kind' in target
-          ? targetSetters(unwrapped(target), ownReceiver, context, priorData)
+          ? targetSetters(
+              unwrapped(target),
+              (value) => ownReceiver(value, caller),
+              context,
+              priorData,
+            )
           : receiverSetters(target.operation, target.key, context, priorData);
       if (bodies.length === 0) return { helpers: [], handled };
       const site = 'kind' in target ? target : target.operation;

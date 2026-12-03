@@ -13,14 +13,12 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
-  isComputedPropertyName,
   isConstructorDeclaration,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
   isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
-  isHeritageClause,
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
@@ -45,11 +43,8 @@ import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts'
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { patternMemberWrites } from './framed-pattern-members.ts';
 import { patternSourceValues, selectedValues } from './framed-selected-sources.ts';
-import { constantInitializer } from './framed-sources.ts';
-import { definedExpressions } from './held-class-methods.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { mutatorCallInputs } from './write-collection-mutators.ts';
-import { detachedReceiver, type ReceiverCapture } from './write-instance-captures.ts';
 import {
   helperAt,
   helperFieldValues,
@@ -61,6 +56,7 @@ import {
   instanceHelperSites,
   type InstanceSetterSite,
 } from './write-instance-helpers.ts';
+import { receiverPath } from './write-instance-receiver-paths.ts';
 import { ownNodes } from './write-instance-walk.ts';
 import { memberName } from './write-member-names.ts';
 import { nativeMemberDefinitions } from './write-members.ts';
@@ -288,13 +284,18 @@ function writtenFields(
     scope !== undefined && isClassLike(scope)
       ? instanceHelperSites(
           scope,
-          (value) => receiverPath(value)?.length === 0,
+          (value, frame) => receiverPath(value, frame)?.length === 0,
           beforeField,
           options,
         )
       : undefined;
   const context: FieldContext = { fields: [], owner, following };
-  ownNodes(root, (node, helper) => visitFieldOperation(node, helper, context));
+  ownNodes(
+    root,
+    (node, helper) => visitFieldOperation(node, helper, context),
+    undefined,
+    following !== undefined,
+  );
   return context.fields;
 }
 
@@ -313,16 +314,16 @@ export function invokedMethodFields(
       ? undefined
       : instanceHelperSites(
           options.receiver,
-          (value) => receiverPath(value)?.length === 0,
+          (value, frame) => receiverPath(value, frame)?.length === 0,
           undefined,
           options,
         );
   const context: FieldContext = { fields: [], owner: undefined, following };
-  for (const helper of helperAt(method, call, undefined, seen)) {
-    const visit = (node: Node, current?: InstanceHelper): readonly InstanceHelper[] | undefined =>
-      framedPossibleBranch(node) ? visitFieldOperation(node, current, context) : undefined;
+  const visit = (node: Node, current?: InstanceHelper): readonly InstanceHelper[] | undefined =>
+    framedPossibleBranch(node) ? visitFieldOperation(node, current, context) : undefined;
+  for (const helper of helperAt(method, call, seen)) {
     for (const roots of [helper.defaults, helper.roots])
-      for (const root of roots) ownNodes(root, visit, helper);
+      for (const root of roots) ownNodes(root, visit, helper, following !== undefined);
   }
   return context.fields;
 }
@@ -335,7 +336,9 @@ function visitFieldOperation(
   const { owner, following } = context;
   following?.observe(node, helper);
   return [
-    ...directFieldWrites(node, owner).flatMap((field) => followField(field, helper, context)),
+    ...directFieldWrites(node, owner, (value) => receiverPath(value, helper)).flatMap((field) =>
+      followField(field, helper, context),
+    ),
     ...(isCallExpression(node) ? (following?.calls(node, helper) ?? []) : []),
   ];
 }
@@ -357,6 +360,7 @@ function followField(
 ): InstanceHelper[] {
   const sources = helperFieldValues(field.value, helper);
   const pending: InstanceHelper[] = [];
+  const before = fields.length;
   for (const source of sources) {
     const setters = target === undefined ? undefined : following?.setters(target, source, helper);
     if (setters !== undefined) pending.push(...setters.helpers);
@@ -367,26 +371,36 @@ function followField(
       ...source,
     });
   }
+  if (target !== undefined && fields.length > before) following?.writes(target, helper);
   return pending;
 }
 
-function directFieldWrites(node: Node, owner?: ConstructorLike): readonly FieldWrite[] {
-  if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind)) return assignedFields(node);
-  if (isForOfStatement(node)) return patternFields(node);
-  return isCallExpression(node) ? calledFieldWrites(node, owner) : [];
+function directFieldWrites(
+  node: Node,
+  owner: ConstructorLike | undefined,
+  pathOf: typeof receiverPath,
+): readonly FieldWrite[] {
+  if (isBinaryExpression(node) && GIVING.has(node.operatorToken.kind))
+    return assignedFields(node, pathOf);
+  if (isForOfStatement(node)) return patternFields(node, pathOf);
+  return isCallExpression(node) ? calledFieldWrites(node, owner, pathOf) : [];
 }
 
 /** A collection mutator can store each of its payloads under an unknown member path. */
-function calledFieldWrites(call: CallExpression, owner?: ConstructorLike): readonly FieldWrite[] {
-  const copies = copiedFieldValues(call);
+function calledFieldWrites(
+  call: CallExpression,
+  owner: ConstructorLike | undefined,
+  pathOf: typeof receiverPath,
+): readonly FieldWrite[] {
+  const copies = copiedFieldValues(call, pathOf);
   if (copies.length > 0) return copies.map((value) => ({ keys: [], value }));
-  const reflected = reflectedInstanceFieldWrites(call, receiverPath);
+  const reflected = reflectedInstanceFieldWrites(call, pathOf);
   if (reflected.length > 0) return reflected;
-  const definitions = definedFieldWrites(call);
+  const definitions = definedFieldWrites(call, pathOf);
   const mutation = definitions.length === 0 ? mutatorCallInputs(call) : undefined;
   if (mutation === undefined) return definitions;
   return mutation.receivers.flatMap((expression) => {
-    const receiver = receiverPath(expression);
+    const receiver = pathOf(expression);
     const skipRoot =
       receiver?.length === 0 &&
       (mutation.copiesMembers ?? quietInstanceMutator(call, owner, mutation.directMethod));
@@ -397,9 +411,12 @@ function calledFieldWrites(call: CallExpression, owner?: ConstructorLike): reado
 }
 
 /** A native property definition installs the descriptor's possible data value at its selected key. */
-function definedFieldWrites(call: CallExpression): readonly InstanceField[] {
+function definedFieldWrites(
+  call: CallExpression,
+  pathOf: typeof receiverPath,
+): readonly InstanceField[] {
   return nativeMemberDefinitions(call).flatMap(({ receiver, key, descriptor, descriptorPath }) => {
-    const path = receiverPath(receiver);
+    const path = pathOf(receiver);
     if (path === undefined) return [];
     const keys = [...path, key];
     const values = selectedValues(descriptor, descriptorPath, call);
@@ -408,30 +425,39 @@ function definedFieldWrites(call: CallExpression): readonly InstanceField[] {
 }
 
 /** A pattern selects each written field, with the source retained whole where the path is opaque. */
-function assignedFields(node: BinaryExpression): readonly FieldWrite[] {
+function assignedFields(
+  node: BinaryExpression,
+  pathOf: typeof receiverPath,
+): readonly FieldWrite[] {
   if (assignmentPatternDefault(node)) return [];
   const left = unwrapped(node.left);
-  if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left)) return patternFields(node);
-  const keys = assignmentKeys(left);
+  if (isArrayLiteralExpression(left) || isObjectLiteralExpression(left))
+    return patternFields(node, pathOf);
+  const keys = assignmentKeys(left, pathOf);
   return keys === undefined ? [] : [{ keys, value: node.right, target: left }];
 }
 
-function assignmentKeys(at: Expression): InstanceField['keys'] | undefined {
+function assignmentKeys(
+  at: Expression,
+  pathOf: typeof receiverPath,
+): InstanceField['keys'] | undefined {
   const target = unwrapped(at);
   if (
     (isElementAccessExpression(target) || isPropertyAccessExpression(target)) &&
     unwrapped(target.expression).kind === SyntaxKind.SuperKeyword
   )
     return [frameMemberName(target)];
-  return thisFields(target);
+  return isElementAccessExpression(target) || isPropertyAccessExpression(target)
+    ? pathOf(target)
+    : undefined;
 }
 
 /** The instance members an assignment pattern or loop head writes, in target order. */
-function patternFields(node: Node): readonly FieldWrite[] {
+function patternFields(node: Node, pathOf: typeof receiverPath): readonly FieldWrite[] {
   return patternMemberWrites(node)
     .toSorted((first, second) => first.member.pos - second.member.pos)
     .flatMap(({ member, values }) => {
-      const keys = assignmentKeys(member);
+      const keys = assignmentKeys(member, pathOf);
       if (keys === undefined) return [];
       const sources = new Set(values.flatMap((source) => patternSourceValues(source, node)));
       return [...sources].map((value) => ({ keys, value, target: member }));
@@ -446,8 +472,18 @@ export function copiedOntoThis(call: CallExpression): readonly Expression[] {
 }
 
 /** A fixed spread supplies each source; an unread carrier can contain further copied data. */
-function copiedFieldValues(call: CallExpression): readonly Expression[] {
-  const sources = assignSources(call);
+function copiedFieldValues(
+  call: CallExpression,
+  pathOf: typeof receiverPath = receiverPath,
+): readonly Expression[] {
+  const sources = assignSources(call, pathOf);
+  if (sources.length === 0) {
+    const copied = mutatorCallInputs(call);
+    return copied?.copiesMembers === true &&
+      copied.receivers.some((target) => pathOf(target)?.length === 0)
+      ? copied.values
+      : [];
+  }
   if (sources.every((source) => !isSpreadElement(source))) return sources;
   const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
   if (!prefix.unknown && prefix.alternatives === undefined) return prefix.values.slice(1);
@@ -472,21 +508,27 @@ function possibleCopySource(source: Expression): readonly Expression[] {
 }
 
 /** The arguments after `this` in a known `Object.assign` call. */
-function assignSources(call: CallExpression): readonly Expression[] {
+function assignSources(
+  call: CallExpression,
+  pathOf: typeof receiverPath = receiverPath,
+): readonly Expression[] {
   const [target] = call.arguments;
   const path = globalPathOf(unwrapped(call.expression))?.join('.');
   if (target === undefined || path !== 'Object.assign') return [];
-  if (isSpreadElement(target)) return spreadReceiverCopies(call);
-  return receiverPath(target)?.length === 0 ? call.arguments.slice(1) : [];
+  if (isSpreadElement(target)) return spreadReceiverCopies(call, pathOf);
+  return pathOf(target)?.length === 0 ? call.arguments.slice(1) : [];
 }
 
 /** Fixed and tentative spread targets can both leave possible copies onto this receiver. */
-function spreadReceiverCopies(call: CallExpression): readonly Expression[] {
+function spreadReceiverCopies(
+  call: CallExpression,
+  pathOf: typeof receiverPath,
+): readonly Expression[] {
   const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
   let receiver = prefix.values[0];
-  if (receiver === undefined || receiverPath(receiver)?.length !== 0) {
+  if (receiver === undefined || pathOf(receiver)?.length !== 0) {
     if (prefix.knownLength !== 0) return [];
-    receiver = prefix.alternatives?.find((candidate) => receiverPath(candidate)?.length === 0);
+    receiver = prefix.alternatives?.find((candidate) => pathOf(candidate)?.length === 0);
     if (receiver === undefined) return [];
   }
   if (!prefix.unknown && prefix.alternatives === undefined) return prefix.values.slice(1);
@@ -501,58 +543,6 @@ export function thisFields(expression: Expression): readonly (string | undefined
   return isPropertyAccessExpression(value) || isElementAccessExpression(value)
     ? receiverPath(value)
     : undefined;
-}
-
-/** Follow members and immutable aliases back to the same lexical receiver, including `this` itself. */
-function receiverPath(expression: Expression): readonly (string | undefined)[] | undefined {
-  const keys: (string | undefined)[] = [];
-  const seen = new Set<Expression>();
-  const captures: ReceiverCapture[] = [];
-  let value = unwrapped(expression);
-  while (value.kind !== SyntaxKind.ThisKeyword) {
-    if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-      keys.push(frameMemberName(value));
-      value = unwrapped(value.expression);
-      continue;
-    }
-    if (!isIdentifier(value)) return undefined;
-    const initializer = constantInitializer(value);
-    if (initializer === undefined || seen.has(initializer)) return undefined;
-    seen.add(initializer);
-    captures.push({ initializer, suffix: keys.length });
-    value = unwrapped(initializer);
-  }
-  const path = keys.toReversed();
-  if (captures.length === 0) return path;
-  const scope = receiverScope(expression);
-  return scope === receiverScope(value) && !detachedReceiver(path, captures, expression, scope)
-    ? path
-    : undefined;
-}
-
-/** A computed name and a class's base expression use their definition's enclosing receiver. */
-function definitionOwner(node: Node): Node | undefined {
-  if (
-    isHeritageClause(node) &&
-    node.token === SyntaxKind.ExtendsKeyword &&
-    isClassLike(node.parent)
-  )
-    return node.parent;
-  if (!isComputedPropertyName(node)) return undefined;
-  const member = node.parent;
-  if (isClassLike(member.parent)) return member.parent;
-  return definedExpressions(member).includes(node.expression) ? member : undefined;
-}
-
-function receiverScope(node: Node): Node {
-  let scope = node.parent;
-  while (!isSourceFile(scope)) {
-    const definition = definitionOwner(scope);
-    if (definition !== undefined) scope = definition.parent;
-    else if (ownsThis(scope)) return scope;
-    else scope = scope.parent;
-  }
-  return scope;
 }
 
 /** The `super(…)` calls of `ctor`'s own code, each of which hands its base constructor arguments. */

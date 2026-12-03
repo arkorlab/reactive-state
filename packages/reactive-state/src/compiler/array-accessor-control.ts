@@ -1,6 +1,7 @@
 import {
   type BinaryExpression,
   type Expression,
+  type ForStatement,
   type Identifier,
   isBinaryExpression,
   isBlock,
@@ -10,6 +11,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isElementAccessExpression,
+  isExpression,
   isConditionalExpression,
   isComputedPropertyName,
   isPropertyAssignment,
@@ -42,6 +44,7 @@ import {
   isVoidExpression,
   isWhileStatement,
   type Node,
+  type VariableDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -335,14 +338,28 @@ function orderedChildren(node: Node, visit: AccessorVisit): boolean {
     return true;
   }
   if (isVariableDeclarationList(node)) {
-    visitInOrder(
-      node.declarations,
-      visit,
-      ({ name, initializer }) => !isIdentifier(name) || accessorExpressionMayThrow(initializer),
-    );
+    visitInOrder(node.declarations, visit, declarationMayThrow);
     return true;
   }
   return false;
+}
+
+function declarationMayThrow({ name, initializer }: VariableDeclaration): boolean {
+  return !isIdentifier(name) || accessorExpressionMayThrow(initializer);
+}
+
+/** An initializer can prevent even the first condition from being evaluated. */
+function forChildren(node: ForStatement, visit: AccessorVisit): void {
+  const { initializer, condition, statement, incrementor } = node;
+  if (initializer !== undefined) visit(initializer, true);
+  const initializerThrows =
+    initializer !== undefined &&
+    (isVariableDeclarationList(initializer)
+      ? initializer.declarations.some((declaration) => declarationMayThrow(declaration))
+      : !isExpression(initializer) || accessorExpressionMayThrow(initializer));
+  if (condition !== undefined) visit(condition, true, initializerThrows);
+  visit(statement, false);
+  if (incrementor !== undefined) visit(incrementor, false);
 }
 
 /** A member name and its initializer run before evaluation of the next literal property. */
@@ -358,13 +375,6 @@ function propertyMayThrow(property: ObjectLiteralElementLike): boolean {
 /** Loop bodies and switch clauses may never execute when their enclosing node runs. */
 function certainChild(node: Node, child: Node): boolean {
   if (isForOfStatement(node) || isForInStatement(node)) return child === node.expression;
-  if (isForStatement(node)) {
-    const { initializer, condition } = node;
-    return (
-      (initializer !== undefined && child === initializer) ||
-      (condition !== undefined && child === condition)
-    );
-  }
   return !isCaseBlock(node);
 }
 
@@ -376,6 +386,10 @@ export function accessorExecutionChildren(node: Node, visit: AccessorVisit): voi
   }
   if (isDoStatement(node)) {
     accessorDoChildren(node, visit);
+    return;
+  }
+  if (isForStatement(node)) {
+    forChildren(node, visit);
     return;
   }
   if (isWhileStatement(node)) {

@@ -1184,6 +1184,22 @@ describe('failure while evaluating an invocation target or template substitution
       setup: 'const ready = 1; try { ready, install(); } catch {} dispatch();',
       complete: true,
     },
+    {
+      setup: 'try { for (prepare(); install(); ) { break; } } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup: 'try { for (let i = prepare(); install(); ) { break; } } catch {} dispatch();',
+      complete: false,
+    },
+    {
+      setup: 'try { for (let i = 0; install(); ) { break; } } catch {} dispatch();',
+      complete: true,
+    },
+    {
+      setup: 'try { for (; install(); ) { break; } } catch {} dispatch();',
+      complete: true,
+    },
     { setup: 'try { getRegistry()[install()]; } catch {} dispatch();', complete: false },
     {
       setup: 'const registry = {}; try { registry[install()]; } catch {} dispatch();',

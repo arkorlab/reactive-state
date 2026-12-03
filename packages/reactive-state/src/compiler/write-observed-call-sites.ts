@@ -68,7 +68,7 @@ function localCallableScope(scope: Node): boolean {
   if (isFunctionDeclaration(scope)) {
     return (
       scope.name !== undefined &&
-      frameDeclarationOf(scope.name) === scope &&
+      framedLocalCallable(scope.name, frameDeclarationOf) === scope &&
       scope.modifiers?.some(({ kind }) => kind === SyntaxKind.ExportKeyword) !== true
     );
   }
