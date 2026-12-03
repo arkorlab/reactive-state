@@ -327,7 +327,7 @@ function helperFunctions(
 ): readonly HelperFunction[] {
   const target = isTaggedTemplateExpression(call) ? call.tag : call.expression;
   const candidates = functionNodes(target);
-  const direct = candidates.length === 0 ? undefined : metadataCallee(target);
+  const direct = candidates.length === 0 ? undefined : metadataCallee(target, 'captures');
   const helpers: HelperFunction[] = candidates.map((fn) => {
     const definite = fn === direct;
     return { fn, wrapped: false, definite };

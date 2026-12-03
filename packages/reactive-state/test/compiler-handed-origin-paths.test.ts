@@ -40,6 +40,90 @@ const CALLEES: Callees = {
 describe('origins retained through multiple call contexts', () => {
   it.each([
     {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {} }); } get item() { return original; } } return new Box().item;",
+      expected: false,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {} }); } get item() { return original; } } return Reflect.construct(Box, [], Box).item;",
+      expected: false,
+    },
+    {
+      body: "class Box { constructor() { if (flag) Object.defineProperty(this, 'item', { value: {} }); } get item() { return original; } } return new Box().item;",
+      expected: true,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'other', { value: {} }); } get item() { return original; } } return new Box().item;",
+      expected: true,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: original }); } get item() { return {}; } } return new Box().item;",
+      expected: true,
+    },
+    {
+      body: "class Parent { constructor() { Object.defineProperty(this, 'item', { value: {} }); } } class Box extends Parent { get item() { return original; } } return new Box().item;",
+      expected: false,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {} }); } } class Other { get item() { return original; } } return Reflect.construct(Box, [], Other).item;",
+      expected: false,
+    },
+    {
+      body: "class Box {} class Other { constructor() { Object.defineProperty(this, 'item', { value: {} }); } get item() { return original; } } return Reflect.construct(Box, [], Other).item;",
+      expected: true,
+    },
+    {
+      body: 'class Box { constructor() { Object.defineProperties(this, { item: { value: {} } }); } get item() { return original; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {}, configurable: true }); delete this.item; } get item() { return original; } } return new Box().item;",
+      expected: true,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {}, configurable: true }); } get item() { return original; } } return new Box().item;",
+      expected: false,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {}, configurable: true }); } get item() { return original; } } const box = new Box(); delete box.item; return box.item;",
+      expected: true,
+    },
+    {
+      body: "class Box { constructor() { Object.defineProperty(this, 'item', { value: {}, configurable: true }); Object.defineProperty(this, 'item', { value: {} }); delete this.item; } get item() { return original; } } return new Box().item;",
+      expected: true,
+    },
+    {
+      body: 'class Base { constructor() { return { item: {} }; } } class Box extends Base { get item() { return original; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'class Base { constructor() { return { item: {} }; } } class Box extends Base {} class Other { get item() { return original; } } return Reflect.construct(Box, [], Other).item;',
+      expected: false,
+    },
+    {
+      body: 'class Box {} class Other { constructor() { return { item: {} }; } get item() { return original; } } return Reflect.construct(Box, [], Other).item;',
+      expected: true,
+    },
+    {
+      body: 'class Base { constructor() { if (flag) return { item: {} }; } } class Box extends Base { get item() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'class Replaced { constructor() { return { item: {} }; } } class Retained {} const Base = flag ? Replaced : Retained; class Box extends Base { get item() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'function Base() { return { item: {} }; } class Box extends Base { get item() { return original; } } return new Box().item;',
+      expected: false,
+    },
+    {
+      body: 'function Base() {} class Box extends Base { get item() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
+      body: 'function Replaced() { return { item: {} }; } const Base = flag ? Replaced : loadOptions(); class Box extends Base { get item() { return original; } } return new Box().item;',
+      expected: true,
+    },
+    {
       body: 'class Box { get item() { return original; } } return new Box().item;',
       expected: true,
     },
@@ -1642,6 +1726,46 @@ describe('helper assignments installed by a constructor', () => {
       api,
       'installed-helpers.ts',
       `function read(original: unknown, flag: boolean) { ${body} return new Child().item; }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('origins copied onto an instance through a spread', () => {
+  it.each([
+    { installation: 'Object.assign(this, ...original)', expected: true },
+    { installation: 'Object.assign(this, ...[{}, ...original])', expected: true },
+    {
+      installation:
+        'const parts = []; parts.push({ item: original }); Object.assign(this, ...parts);',
+      expected: true,
+    },
+    {
+      installation: 'Object.assign(this, ...[{ item: original }])',
+      expected: true,
+    },
+    {
+      installation: 'Object.assign(elsewhere, ...original)',
+      expected: false,
+    },
+    {
+      installation: 'const Object = { assign() {} }; Object.assign(this, ...original);',
+      expected: false,
+    },
+  ])('retains the reachable copied value for $installation', ({ installation, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'assigned-spread.ts',
+      `function outer(original: unknown) {
+        class Box { constructor() { ${installation}; } }
+        return new Box().item;
+      }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));

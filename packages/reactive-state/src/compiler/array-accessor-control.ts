@@ -4,9 +4,12 @@ import {
   isBinaryExpression,
   isBlock,
   isCaseBlock,
+  isCaseClause,
   isCallExpression,
   isElementAccessExpression,
   isConditionalExpression,
+  isDefaultClause,
+  isDoStatement,
   isConstructorDeclaration,
   isForInStatement,
   isForOfStatement,
@@ -27,7 +30,11 @@ import {
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
-import { accessorStatements, accessorTryChildren } from './array-accessor-completion.ts';
+import {
+  accessorDoChildren,
+  accessorStatements,
+  accessorTryChildren,
+} from './array-accessor-completion.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { constantOrigin, framedCondition } from './framed-sources.ts';
@@ -155,6 +162,10 @@ export function accessorExecutionChildren(node: Node, visit: Visit): void {
     for (const definition of definedExpressions(node)) visit(definition, true);
     return;
   }
+  if (isDoStatement(node)) {
+    accessorDoChildren(node, visit);
+    return;
+  }
   if (isWhileStatement(node)) {
     branches(node.expression, node.statement, undefined, visit);
     return;
@@ -173,7 +184,8 @@ export function accessorExecutionChildren(node: Node, visit: Visit): void {
     accessorTryChildren(node, visit);
     return;
   }
-  if (isBlock(node) || isSourceFile(node)) {
+  if (isCaseClause(node)) visit(node.expression, true);
+  if (isBlock(node) || isSourceFile(node) || isCaseClause(node) || isDefaultClause(node)) {
     accessorStatements(node.statements, false, visit);
     return;
   }

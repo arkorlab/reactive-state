@@ -263,6 +263,51 @@ describe('a constructor’s assigned fields', () => {
       ],
     },
     {
+      statement: `const overrides: PropertyDescriptorMap = { item: { value: replacement } };
+        Object.defineProperties(this, { item: { value: discarded }, ...overrides });`,
+      expected: [[['item'], 'replacement']],
+    },
+    {
+      statement: `Object.defineProperties(this, {
+        ...{ item: { value: discarded } }, item: { value: replacement },
+      });`,
+      expected: [[['item'], 'replacement']],
+    },
+    {
+      statement: `Object.defineProperties(this, {
+        item: { value: discarded }, item: { value: replacement },
+      });`,
+      expected: [[['item'], 'replacement']],
+    },
+    {
+      statement: `Object.defineProperties(this, {
+        item: { value: original }, ...unread, [selected]: { value: separate },
+      });`,
+      expected: [
+        [['item'], 'original'],
+        [[undefined], 'unread'],
+        [[undefined], 'separate'],
+      ],
+    },
+    {
+      statement: `const overrides = { item: { value: alternative } };
+        if (flag) delete overrides.item;
+        Object.defineProperties(this, { item: { value: original }, ...overrides });`,
+      expected: [
+        [['item'], 'original'],
+        [[undefined], 'alternative'],
+      ],
+    },
+    {
+      statement: `Object.defineProperties(this, {
+        item: { value: original }, ...{ other: { value: separate } },
+      });`,
+      expected: [
+        [['item'], 'original'],
+        [['other'], 'separate'],
+      ],
+    },
+    {
       statement: 'Object.defineProperty(this, selected, descriptor);',
       expected: [[[undefined], 'descriptor']],
     },
@@ -573,7 +618,7 @@ describe('a constructor’s assigned fields', () => {
     ]);
   });
 
-  it('keeps a spread input visible without proving the fields of an unknown list', () => {
+  it('keeps an unknown list as a possible copy source', () => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
@@ -589,8 +634,9 @@ describe('a constructor’s assigned fields', () => {
       'sources',
       "{ title: 'last' }",
     ]);
-    expect(instanceFields(node)?.map(({ value }) => value.getText())).toStrictEqual([
-      "{ title: 'last' }",
+    expect(instanceFields(node)?.map(({ keys, value }) => [keys, value.getText()])).toStrictEqual([
+      [[], 'sources'],
+      [[], "{ title: 'last' }"],
     ]);
   });
 
@@ -1009,7 +1055,9 @@ describe('values stored directly on a collection instance', () => {
     const [node] = parsed.sourceFile.statements;
     assert(node !== undefined && isClassDeclaration(node));
 
-    expect(instanceFields(node)?.map(({ keys, value }) => [keys, value.getText()])).toStrictEqual(
+    const values = instanceFields(node)?.filter(({ keys }) => keys.length > 0);
+
+    expect(values?.map(({ keys, value }) => [keys, value.getText()])).toStrictEqual(
       inserted.map((value) => [[undefined], value]),
     );
   });

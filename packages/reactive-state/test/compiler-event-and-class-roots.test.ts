@@ -362,6 +362,183 @@ describe('completion of reached helper calls', () => {
       expected: [['install', true]],
     },
     {
+      what: 'a method captured from a fresh object',
+      setup: 'const { run } = { run() { install(); } }; run();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a renamed nested capture followed through an alias',
+      setup:
+        'const { api: { run: start } } = { api: { run() { install(); } } }; const alias = start; alias();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a fixed tuple capture used as a tag',
+      setup: 'const [, run] = [0, () => install()]; run``;',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a capture that shadows a same-named function',
+      setup: 'function run() { skipped(); } { const { run } = { run() { install(); } }; run(); }',
+      expected: [['install', true]],
+    },
+    {
+      what: 'what an unchanged named literal holds at capture',
+      setup: 'const box = { run() { install(); } }; const { run } = box; run();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a write after capture that cannot replace the captured function',
+      setup:
+        'const box = { run() { install(); } }; const { run } = box; box.run = supplied; run();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a source member rewritten before capture through an alias',
+      setup:
+        'const box = { run() { install(); } }; const alias = box; alias.run = supplied; const { run } = box; run();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a deferred call on a rewritten captured container',
+      setup:
+        'const { box } = { box: { run() { install(); } } }; function use() { box.run(); } box.run = supplied; use();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a callable held in a mutable destructured binding',
+      setup: 'let { run } = { run() { install(); } }; run = supplied; run();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a capture from an unresolved spread',
+      setup: 'const { run } = { run() { install(); }, ...fields }; run();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a capture from alternative source holders',
+      setup: 'const { run } = flag ? { run() { install(); } } : supplied; run();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'an earlier binding default that can change a named source',
+      setup:
+        'const box = { run() { install(); } }; const { missing = update(box), run } = box; run();',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a proved own value with a written default',
+      setup: 'const { run = () => fallback() } = { run() { install(); } }; run();',
+      expected: [
+        ['fallback', false],
+        ['install', true],
+      ],
+    },
+    {
+      what: 'a conditional break skips part of a do body',
+      setup: 'do { if (stop) break; install(); } while (false); fallback();',
+      expected: [
+        ['fallback', true],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'a definite break skips the do test and remaining body',
+      setup: 'do { break; skipped(); } while (skipped()); install();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a conditional break can skip the do test',
+      setup: 'do { if (stop) break; } while (fallback()); install();',
+      expected: [
+        ['fallback', false],
+        ['install', true],
+      ],
+    },
+    {
+      what: 'a conditional continue can skip the body but reaches the do test',
+      setup: 'do { if (skip) continue; install(); } while (fallback());',
+      expected: [
+        ['fallback', true],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'a known while condition still respects an early break',
+      setup: 'while (true) { if (stop) break; install(); break; } fallback();',
+      expected: [
+        ['fallback', true],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'an optional for-of body does not make the following statement optional',
+      setup: 'for (const each of items) { if (skip) continue; install(); } fallback();',
+      expected: [
+        ['fallback', true],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'a switch break leaves the enclosing loop body running',
+      setup:
+        'do { switch (mode) { case 0: break; skipped(); default: break; } install(); } while (false);',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a continue through a switch can skip the enclosing loop body',
+      setup: 'do { switch (mode) { case 0: continue; default: break; } install(); } while (false);',
+      expected: [['install', false]],
+    },
+    {
+      what: 'a matching label consumes a break after its own statement',
+      setup: 'outer: { if (stop) break outer; install(); } fallback();',
+      expected: [
+        ['fallback', true],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'a labeled continue skips the remaining outer loop body',
+      setup:
+        'outer: do { do { if (skip) continue outer; } while (false); install(); } while (fallback());',
+      expected: [
+        ['fallback', true],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'multiple labels still lead a continue to the same loop condition',
+      setup: 'outer: inner: do { continue outer; skipped(); } while (fallback()); install();',
+      expected: [
+        ['fallback', true],
+        ['install', true],
+      ],
+    },
+    {
+      what: 'finally runs as a break passes through',
+      setup: 'do { try { if (stop) break; } finally { fallback(); } install(); } while (false);',
+      expected: [
+        ['fallback', true],
+        ['install', false],
+      ],
+    },
+    {
+      what: 'a break does not take a catch clause',
+      setup: 'do { try { break; } catch { skipped(); } skipped(); } while (false); install();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'an abrupt finally replaces a pending continue',
+      setup: 'do { try { continue; } finally { break; } } while (skipped()); install();',
+      expected: [['install', true]],
+    },
+    {
+      what: 'a known skipped loop cannot interrupt its label',
+      setup: 'outer: { while (false) { break outer; } install(); }',
+      expected: [['install', true]],
+    },
+    {
       what: 'a wrapper with separate arguments',
       setup: 'function run(x = fallback()) { install(); } run.call(null, 1);',
       expected: [

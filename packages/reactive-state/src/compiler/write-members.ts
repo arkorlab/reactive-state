@@ -26,12 +26,13 @@ import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { globalPathOf } from './code-globals.ts';
-import { isPrototypeEntry } from './exported-prototypes.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
+import { ANY_FIELD } from './framed-pattern-members.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { assignedCopyMembers } from './write-assign-members.ts';
+import { assignedCopyMembers, copiedLiteralFields } from './write-assign-members.ts';
 import { declaringOf, type Given, type Keys, memberName } from './write-declarations.ts';
 import { memberPatternTargets } from './write-member-patterns.ts';
 import { prototypeArguments } from './write-prototype-arguments.ts';
@@ -281,7 +282,11 @@ interface MemberDefinition {
   readonly receiver: Expression;
   readonly key: string | undefined;
   readonly descriptor: Expression;
+  readonly descriptorPath: readonly string[];
 }
+
+const DESCRIPTOR_VALUE = ['value'] as const;
+const POSSIBLE_VALUES = [ANY_FIELD, ...DESCRIPTOR_VALUE] as const;
 
 /** Source-known native definitions leave the receiver and descriptor available to each reader. */
 export function nativeMemberDefinitions(call: CallExpression): readonly MemberDefinition[] {
@@ -297,27 +302,28 @@ export function nativeMemberDefinitions(call: CallExpression): readonly MemberDe
     return [];
   if (selected.singular) {
     if (descriptor === undefined || isSpreadElement(descriptor)) return [];
-    return [{ receiver, key: definedKey(key), descriptor }];
+    return [{ receiver, key: definedKey(key), descriptor, descriptorPath: DESCRIPTOR_VALUE }];
   }
-  const map = descriptorMap(key);
-  if (!isObjectLiteralExpression(map)) return [];
-  const own = map.properties.filter((property): boolean => !isPrototypeEntry(property));
-  return own.flatMap((property) => {
-    if (isPropertyAssignment(property))
-      return [{ receiver, key: memberName(property.name), descriptor: property.initializer }];
-    return isShorthandPropertyAssignment(property) && isIdentifier(property.name)
-      ? [{ receiver, key: property.name.text, descriptor: property.name }]
-      : [];
+  const fields = copiedLiteralFields(key, (source) => framedQuietSource(source, true));
+  return [...fields].flatMap(([name, field]) => {
+    return field.values.map(({ value, unread }) => {
+      return {
+        receiver,
+        key: name,
+        descriptor: value,
+        descriptorPath: unread === true ? POSSIBLE_VALUES : DESCRIPTOR_VALUE,
+      };
+    });
   });
 }
 
 /** Definition values enter the normal member index under the descriptor's `value` key. */
 function definedMembers(call: CallExpression): readonly DefinedMember[] {
-  return nativeMemberDefinitions(call).flatMap(({ receiver, key, descriptor }) => {
+  return nativeMemberDefinitions(call).flatMap(({ receiver, key, descriptor, descriptorPath }) => {
     const target = memberOf(receiver, [key]);
     return target === undefined
       ? []
-      : [{ ...target, defined: true, value: descriptor, keys: ['value'] }];
+      : [{ ...target, defined: true, value: descriptor, keys: descriptorPath }];
   });
 }
 

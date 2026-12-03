@@ -1,20 +1,27 @@
 import {
+  type BindingElement,
   type CallExpression,
   type ClassDeclaration,
   type Expression,
   type FunctionDeclaration,
   type Identifier,
+  isArrayBindingPattern,
   isArrayLiteralExpression,
+  isBindingElement,
   isCallExpression,
   isClassDeclaration,
   isElementAccessExpression,
   isFunctionDeclaration,
+  isGetAccessorDeclaration,
   isIdentifier,
   isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
+  isObjectBindingPattern,
   isObjectLiteralExpression,
+  isOmittedExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
+  isSetAccessorDeclaration,
   isShorthandPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
@@ -34,7 +41,15 @@ import { argumentChanges } from './argument-effects.ts';
 import { unwrapped } from './bounded.ts';
 import { calleeUncertain } from './callee-evaluation.ts';
 import { globalPathOf } from './code-globals.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { declarationOf } from './framed.ts';
+import {
+  bindingElementSteps,
+  bindingStepKey,
+  declaredBindingTarget,
+  isConstVariable,
+} from './function-assignment-patterns.ts';
 import { rootOf, targetsOf } from './kept-code.ts';
 import { writtenBy } from './written.ts';
 
@@ -53,41 +68,133 @@ export function metadataInitializer(name: Identifier): Expression | undefined {
   return /^const\s/u.test(declared.parent.getText(file)) ? declared.initializer : undefined;
 }
 
+type CalleeMode = 'direct' | 'captures';
+type CapturedValue = Expression | MethodDeclaration;
+
 /** A source callee or a global reference, followed through constant aliases. */
-export function metadataCallee(node: Expression): Node | undefined {
-  return calleeOf(node, new Set());
+export function metadataCallee(node: Expression, mode: CalleeMode = 'direct'): Node | undefined {
+  return calleeOf(node, new Set(), mode);
 }
 
 /** A lexical target or literal own member, without executing a getter. */
-function calleeOf(node: Expression, seen: ReadonlySet<Expression>): Node | undefined {
+function calleeOf(
+  node: Expression,
+  seen: ReadonlySet<Expression>,
+  mode: CalleeMode = 'direct',
+): Node | undefined {
   let value = unwrapped(node);
   const trail = new Set(seen);
   while (!trail.has(value)) {
     trail.add(value);
     if (!isIdentifier(value)) {
-      return memberValue(value, trail);
+      return memberValue(value, trail, mode);
     }
-    const declared = declarationOf(value);
-    if (
-      declared !== undefined &&
-      (isFunctionDeclaration(declared) || isClassDeclaration(declared))
-    ) {
+    const declared = mode === 'captures' ? frameDeclarationOf(value) : declarationOf(value);
+    if (isCallableDeclaration(declared)) {
       return declarationWritten(declared) ? undefined : declared;
     }
-    const initializer = metadataInitializer(value);
-    if (initializer === undefined) {
-      return value;
-    }
+    const initializer =
+      mode === 'captures' ? capturedInitializer(value, declared) : metadataInitializer(value);
+    if (initializer === undefined || isMethodDeclaration(initializer)) return initializer ?? value;
     value = unwrapped(initializer);
   }
   return undefined;
 }
 
+function isCallableDeclaration(
+  node: Node | undefined,
+): node is FunctionDeclaration | ClassDeclaration {
+  return node !== undefined && (isFunctionDeclaration(node) || isClassDeclaration(node));
+}
+
+/** An immutable binding captures a literal member at the binding site, before later holder writes. */
+function capturedInitializer(
+  name: Identifier,
+  declared: Node | undefined,
+): CapturedValue | undefined {
+  if (
+    declared === undefined ||
+    !isVariableDeclaration(declared) ||
+    !isConstVariable(declared) ||
+    declared.initializer === undefined
+  )
+    return undefined;
+  const { initializer } = declared;
+  if (isIdentifier(declared.name)) return initializer;
+  const binding = declaredBindingTarget(name, declared);
+  if (!isIdentifier(binding)) return undefined;
+  const holder = constantOrigin(initializer);
+  if (
+    holder === undefined ||
+    (holder !== unwrapped(initializer) && calleeUncertain(holder, initializer))
+  )
+    return undefined;
+  let selected: CapturedValue | undefined = holder;
+  for (const step of bindingElementSteps(binding)) {
+    if (selected === undefined || isMethodDeclaration(selected)) return undefined;
+    selected = capturedMember(unwrapped(selected), step);
+  }
+  return selected;
+}
+
+/** Earlier pattern entries must not run application code before the capture. */
+function capturedMember(value: Expression, step: BindingElement): CapturedValue | undefined {
+  const pattern = step.parent;
+  if (!isObjectBindingPattern(pattern) && !isArrayBindingPattern(pattern)) return undefined;
+  const elements: readonly Node[] = pattern.elements;
+  const index = elements.indexOf(step);
+  if (
+    index === -1 ||
+    step.dotDotDotToken !== undefined ||
+    elements.slice(0, index).some((element) => !quietBinding(element))
+  )
+    return undefined;
+  if (isArrayBindingPattern(pattern)) return capturedElement(value, index);
+  if (
+    !isObjectLiteralExpression(value) ||
+    value.properties.some(
+      (property) => isGetAccessorDeclaration(property) || isSetAccessorDeclaration(property),
+    )
+  )
+    return undefined;
+  const key = bindingStepKey(step);
+  return key === undefined ? undefined : ownMember(value, key);
+}
+
+function capturedElement(value: Expression, index: number): Expression | undefined {
+  if (
+    !isArrayLiteralExpression(value) ||
+    value.elements.slice(0, index + 1).some((element) => isSpreadElement(element))
+  )
+    return undefined;
+  const item = value.elements[index];
+  if (item === undefined || isOmittedExpression(item)) return undefined;
+  return item;
+}
+
+function quietBinding(node: Node): boolean {
+  if (isOmittedExpression(node)) return true;
+  if (
+    !isBindingElement(node) ||
+    node.dotDotDotToken !== undefined ||
+    node.initializer !== undefined
+  )
+    return false;
+  return node.name === undefined
+    ? isArrayBindingPattern(node.parent)
+    : isIdentifier(node.name) && bindingStepKey(node) !== undefined;
+}
+
 /** A static own member of a fresh literal; other references keep their native path. */
-function memberValue(value: Expression, seen: ReadonlySet<Expression>): Node | undefined {
+function memberValue(
+  value: Expression,
+  seen: ReadonlySet<Expression>,
+  mode: CalleeMode,
+): Node | undefined {
   if (!isPropertyAccessExpression(value) && !isElementAccessExpression(value)) {
     return value;
   }
+  // A captured callable is fixed; a captured object's members can change before the call.
   const holder = calleeOf(value.expression, seen);
   if (holder === undefined) {
     return undefined;
@@ -105,7 +212,7 @@ function memberValue(value: Expression, seen: ReadonlySet<Expression>): Node | u
   if (member === undefined || isMethodDeclaration(member)) {
     return member;
   }
-  return calleeOf(member, seen);
+  return calleeOf(member, seen, mode);
 }
 
 /** A literal data property's value or a method, with later own properties taking precedence. */

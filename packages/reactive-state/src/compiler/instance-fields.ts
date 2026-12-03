@@ -41,10 +41,11 @@ import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
+import { framedWrittenArray } from './framed-array-factories.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { unselectedBranch } from './framed-branches.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { patternMemberWrites, unusedAssignmentDefaults } from './framed-pattern-members.ts';
 import { patternSourceValues, selectedValues } from './framed-selected-sources.ts';
@@ -63,6 +64,7 @@ import {
 import { memberName } from './write-member-names.ts';
 import { nativeMemberDefinitions } from './write-members.ts';
 import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
+import { spreadElements } from './write-spread-elements.ts';
 
 /**
  * The instance fields a source class's own code fills as a `new` of it runs, before any method
@@ -428,11 +430,11 @@ function calledFieldWrites(
 
 /** A native property definition installs the descriptor's possible data value at its selected key. */
 function definedFieldWrites(call: CallExpression): readonly InstanceField[] {
-  return nativeMemberDefinitions(call).flatMap(({ receiver, key, descriptor }) => {
+  return nativeMemberDefinitions(call).flatMap(({ receiver, key, descriptor, descriptorPath }) => {
     const path = receiverPath(receiver);
     if (path === undefined) return [];
     const keys = [...path, key];
-    return selectedValues(descriptor, ['value'], call).map(({ value }) => ({ keys, value }));
+    return selectedValues(descriptor, descriptorPath, call).map(({ value }) => ({ keys, value }));
   });
 }
 
@@ -464,14 +466,23 @@ export function copiedOntoThis(call: CallExpression): readonly Expression[] {
   );
 }
 
-/** An unknown iterable supplies no proved copied members; keep the explicitly written sources. */
+/** A fixed spread supplies each source; an unread carrier can contain further copied data. */
 function copiedFieldValues(call: CallExpression): readonly Expression[] {
   const sources = assignSources(call);
   if (sources.every((source) => !isSpreadElement(source))) return sources;
   const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
-  return prefix.unknown || prefix.alternatives !== undefined
-    ? sources.filter((source) => !isSpreadElement(source))
-    : prefix.values.slice(1);
+  if (!prefix.unknown && prefix.alternatives === undefined) return prefix.values.slice(1);
+  const possible = new Set(sources.flatMap((source) => possibleCopySource(source)));
+  for (const source of prefix.values.slice(1)) possible.add(source);
+  for (const source of framedPossibleArguments(prefix)) possible.add(source);
+  return [...possible];
+}
+
+function possibleCopySource(source: Expression): readonly Expression[] {
+  if (!isSpreadElement(source)) return [source];
+  const carrier = source.expression;
+  const elements = spreadElements(carrier);
+  return framedWrittenArray(carrier, true) === undefined ? [carrier, ...elements] : elements;
 }
 
 /** The arguments after `this` in a known `Object.assign` call. */
