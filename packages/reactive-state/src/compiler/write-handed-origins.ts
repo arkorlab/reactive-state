@@ -213,7 +213,10 @@ function stepOf(
       ))
   )
     return FORMAL;
-  if (lookup?.lexicalSuper === true) return NONE;
+  if (lookup?.lexicalSuper === true)
+    return lookup.autoAccessors.length > 0
+      ? onTo([elementSource(lookup.receiver.expression)])
+      : NONE;
   if (isInstanceRead(receiver) && getterOwnsThis(at, trace.answer))
     return onTo([{ node: receiver.expression, deep }]);
   const statics = staticReadSources(at, deep, receiver);

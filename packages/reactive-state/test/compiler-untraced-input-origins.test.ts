@@ -469,6 +469,76 @@ describe('inputs of calls with untraced answers', () => {
       source: 'const labels = new Map(); Map.prototype.get.call(labels, key); show(labels);',
       expected: [],
     },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels); append(published); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = []; const append = labels.push.bind(labels); append(published); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = new Map(); const put = labels.set.bind(labels, key); put(published, startIndex); show(labels);',
+      expected: ['key', 'published'],
+    },
+    {
+      source:
+        'const labels = []; labels.push = function () {}; const append = labels.push.bind(labels); append(published); show(labels);',
+      expected: [],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.unshift.bind(labels, published); const again = append.bind([], key); again(); show(labels);',
+      expected: ['key', 'published'],
+    },
+    {
+      source:
+        'const labels = new Map(); const put = Map.prototype.set.bind(labels, key); const alias = put; alias(published, startIndex); show(labels);',
+      expected: ['key', 'published'],
+    },
+    {
+      source:
+        'const labels = [0]; const insert = Array.prototype.splice.bind(labels, startIndex); insert(deleteCount, published); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = [0]; const fill = Array.prototype.fill.bind(labels, published); fill(startIndex); show(labels);',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = new Set(); const add = Set.prototype.add.bind(labels); show(add(published));',
+      expected: ['published'],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(...[labels, key]); append(published); show(labels);',
+      expected: ['key', 'published'],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels, ...entries); append(published); show(labels);',
+      expected: ['entries', 'published'],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind([], published); append(key); show(labels);',
+      expected: [],
+    },
+    {
+      source:
+        'const labels = []; const append = Array.prototype.push.bind(labels, published); show(labels);',
+      expected: [],
+    },
+    {
+      source:
+        'const labels = []; const Array = { prototype: { push() {} } }; const append = Array.prototype.push.bind(labels); append(published); show(labels);',
+      expected: [],
+    },
   ])('tracks written inputs of a collection mutation in $source', ({ source, expected }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'labels.ts', source);

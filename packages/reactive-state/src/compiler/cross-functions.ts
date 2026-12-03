@@ -2,6 +2,7 @@ import {
   type ArrayLiteralExpression,
   type BinaryExpression,
   type ClassLikeDeclaration,
+  type Expression,
   type GetAccessorDeclaration,
   type Identifier,
   type MethodDeclaration,
@@ -45,6 +46,7 @@ import {
 import { literalName, unwrapped } from './bounded.ts';
 import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { isPrototypeEntry, nullPrototype, prototypeInitializer } from './exported-prototypes.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { answersOf } from './kept-code.ts';
 import { ARRAY_OWN, lentValues } from './native-prototype-lending.ts';
 import { knownKeys, takenApart } from './write-binding-paths.ts';
@@ -93,7 +95,7 @@ function selected(value: Node, selection: Selection, prefix: Keys = [], consumed
 }
 
 /** Possible lexical source values of a function alias; ordinary call results remain opaque. */
-function valuesOf(value: Node, selection: Selection, complete: boolean): readonly Selected[] {
+function valuesOf(value: Node, selection: Selection, mode: SourceMode): readonly Selected[] {
   if (isIdentifier(value)) {
     const declared = declaringOf(value);
     if (declared?.own !== undefined) {
@@ -123,7 +125,7 @@ function valuesOf(value: Node, selection: Selection, complete: boolean): readonl
     return selectedClassMembers(value, selection);
   return isTypeAssertion(value)
     ? [selected(value.expression, selection)]
-    : selectedMembers(value, selection, complete);
+    : selectedMembers(value, selection, mode);
 }
 
 /** Comma and plain assignment select their right value. Logical operators may answer either value. */
@@ -249,11 +251,14 @@ function selectedClassMembers(
 function writtenOwnEntries(
   value: ObjectLiteralExpression,
   key: string,
+  orderedCopies: boolean,
 ): readonly ObjectLiteralElementLike[] {
   const last = value.properties.findLastIndex((member) => {
-    return (
-      !isSpreadAssignment(member) && !isPrototypeEntry(member) && memberName(member.name) === key
-    );
+    if (!isSpreadAssignment(member))
+      return !isPrototypeEntry(member) && memberName(member.name) === key;
+    if (!orderedCopies) return false;
+    const source = copiedLiteral(member.expression, true);
+    return source !== undefined && ownsObjectKey(source, key, true);
   });
   return last > 0 ? value.properties.slice(last) : value.properties;
 }
@@ -262,11 +267,15 @@ function writtenOwnEntries(
 function ownObjectMembers(
   value: ObjectLiteralExpression,
   selection: Selection,
-  complete: boolean,
+  mode: SourceMode,
 ): readonly Selected[] {
   const [key] = selection.keys;
+  const complete = mode === 'complete';
+  const ordered = complete || mode === 'ordered';
   const properties =
-    complete && key !== undefined ? writtenOwnEntries(value, key) : value.properties;
+    ordered && key !== undefined
+      ? writtenOwnEntries(value, key, mode === 'ordered')
+      : value.properties;
   return properties.flatMap((member): readonly Selected[] => {
     if (isSpreadAssignment(member)) {
       const copied = [...new Set([...(selection.copied ?? []), 0])].toSorted(
@@ -274,7 +283,7 @@ function ownObjectMembers(
       );
       return [selected(member.expression, { ...selection, copied })];
     }
-    if (isPrototypeEntry(member) && (complete || selection.copied?.includes(0) === true)) return [];
+    if (isPrototypeEntry(member) && (ordered || selection.copied?.includes(0) === true)) return [];
     const named = memberName(member.name);
     if (key !== undefined && named !== undefined && named !== key) return [];
     if (isPropertyAssignment(member)) return [selected(member.initializer, selection, [], 1)];
@@ -287,20 +296,36 @@ function ownObjectMembers(
 }
 
 /** A written own key, including literal spreads, which cannot come from a prototype or call. */
-function ownsObjectKey(value: ObjectLiteralExpression, key: string | undefined): boolean {
+function ownsObjectKey(
+  value: ObjectLiteralExpression,
+  key: string | undefined,
+  orderedCopies: boolean,
+): boolean {
   if (key === undefined) return false;
+  const seen = new Set<ObjectLiteralExpression>();
   const pending = [value];
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+    if (seen.has(at)) continue;
+    seen.add(at);
     for (const member of at.properties) {
       if (isSpreadAssignment(member)) {
-        const spread = unwrapped(member.expression);
-        if (isObjectLiteralExpression(spread)) pending.push(spread);
+        const spread = copiedLiteral(member.expression, orderedCopies);
+        if (spread !== undefined) pending.push(spread);
       } else if (!isPrototypeEntry(member) && memberName(member.name) === key) {
         return true;
       }
     }
   }
   return false;
+}
+
+/** A known copied literal keeps its own enumerable keys until it has been exposed. */
+function copiedLiteral(
+  source: Expression,
+  orderedCopies: boolean,
+): ObjectLiteralExpression | undefined {
+  const value = orderedCopies ? framedQuietSource(source, true) : unwrapped(source);
+  return value !== undefined && isObjectLiteralExpression(value) ? value : undefined;
 }
 
 /** The prototypes an object or an array written there inherits, which a module may lend it. */
@@ -310,16 +335,12 @@ const LENDERS = {
 } as const;
 
 /** Literal members selected by a destructuring pattern or a source method alias. */
-function selectedMembers(
-  value: Node,
-  selection: Selection,
-  complete: boolean,
-): readonly Selected[] {
+function selectedMembers(value: Node, selection: Selection, mode: SourceMode): readonly Selected[] {
   if (!selection.allMembers && selection.keys.length === 0) return [];
   const [key] = selection.keys;
   if (isObjectLiteralExpression(value)) {
-    const own = ownObjectMembers(value, selection, complete);
-    const shadowed = ownsObjectKey(value, key);
+    const own = ownObjectMembers(value, selection, mode);
+    const shadowed = ownsObjectKey(value, key, mode === 'ordered');
     const prototype = prototypeInitializer(value);
     const lent =
       shadowed || nullPrototype(value) ? [] : lentMembers(value, LENDERS.object, selection);
@@ -481,7 +502,7 @@ interface FunctionSources {
   readonly opaque: boolean;
 }
 
-type SourceMode = 'members' | 'possible' | 'complete';
+type SourceMode = 'members' | 'possible' | 'complete' | 'ordered';
 
 /** A value source is unresolved when its call answer, terminal value or potential formal is opaque. */
 function unresolvedSource(value: Node, mode: SourceMode, alternatives: number): boolean {
@@ -550,7 +571,7 @@ function collectedSources(
     pending.push(...given);
     const fn = wholeCallable(at, keys);
     if (fn === undefined) {
-      const next = valuesOf(at, selection, complete);
+      const next = valuesOf(at, selection, mode);
       opaque ||=
         (keys.length > 0 || nonCallable?.(at) !== true) &&
         unresolvedSource(at, mode, next.length + given.length + imported.length);
@@ -566,12 +587,13 @@ function collectedSources(
 /**
  * Source callables and imported callable identities, without reading a function's own data fields,
  * and whether the callee is `opaque` (`collectedSources`). A reader of possible methods can
- * recognize non-callable whole values as closed alternatives, including in complete mode.
+ * recognize non-callable whole values as closed alternatives, including in complete mode. The
+ * ordered mode respects definite own writes while retaining known bodies through unread keys.
  */
 export function functionSources(
   value: Node,
   selectionKeys: Keys = [],
-  mode: 'possible' | 'complete' = 'possible',
+  mode: Exclude<SourceMode, 'members'> = 'possible',
   nonCallable?: (value: Node) => boolean,
 ): FunctionSources {
   return collectedSources({ value, keys: selectionKeys, allMembers: false }, mode, nonCallable);

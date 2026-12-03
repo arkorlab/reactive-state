@@ -2033,6 +2033,42 @@ describe('getter answers on the receiver actually read', () => {
       expected: false,
     },
     {
+      what: 'a superclass auto-accessor hiding a farther getter',
+      program:
+        'class Grand { get item(): object { return original; } } class Parent extends Grand { override accessor item: object = {}; } class Box extends Parent { get result() { return super.item; } } return new Box().result;',
+      expected: false,
+    },
+    {
+      what: 'a superclass auto-accessor storing the captured input',
+      program:
+        'class Grand { get item(): object { return {}; } } class Parent extends Grand { override accessor item: object = original; } class Box extends Parent { get result() { return super.item; } } return new Box().result;',
+      expected: true,
+    },
+    {
+      what: 'an uninitialized superclass auto-accessor hiding a farther getter',
+      program:
+        'class Grand { get item() { return original; } } class Parent extends Grand { override accessor item: object | undefined; } class Box extends Parent { get result() { return super.item; } } return new Box().result;',
+      expected: false,
+    },
+    {
+      what: 'a literal computed superclass auto-accessor hiding a farther getter',
+      program:
+        'class Grand { get item(): object { return original; } } class Parent extends Grand { override accessor ["item"]: object = {}; } class Box extends Parent { get result() { return super["item"]; } } return new Box().result;',
+      expected: false,
+    },
+    {
+      what: 'a value written through the inherited auto-accessor',
+      program:
+        'class Parent { accessor item: object = {}; } class Box extends Parent { get result() { return super.item; } } const box = new Box(); box.item = original; return box.result;',
+      expected: true,
+    },
+    {
+      what: 'a superclass auto-accessor written during construction',
+      program:
+        'class Parent { accessor item: object = {}; } class Box extends Parent { constructor() { super(); this.item = original; } get result() { return super.item; } } return new Box().result;',
+      expected: true,
+    },
+    {
       what: 'a superclass getter called from a lexical arrow',
       program:
         'class Parent { get item() { return original; } } class Box extends Parent { get result() { const pick = () => super["item"]; return pick(); } } return new Box().result;',
@@ -2075,6 +2111,60 @@ describe('getter answers on the receiver actually read', () => {
       expected: true,
     },
     {
+      what: 'a getter on a factory result returning a captured input',
+      program:
+        'class Box { get item() { return original; } } function make() { return new Box(); } return make().item;',
+      expected: true,
+    },
+    {
+      what: 'a fresh getter on a factory result',
+      program:
+        'class Box { get item() { return {}; } } function make() { return new Box(); } return make().item;',
+      expected: false,
+    },
+    {
+      what: 'a computed getter after a constant factory-result alias',
+      program:
+        'class Box { get item() { return original; } } const make = () => new Box(); const value = make(); return value["item"];',
+      expected: true,
+    },
+    {
+      what: 'a dynamically bound getter on an inherited factory-result prototype',
+      program:
+        'class Parent { get item() { return this.value; } get value() { return {}; } } class Box extends Parent { get value() { return original; } } function make() { return new Box(); } return make().item;',
+      expected: true,
+    },
+    {
+      what: 'a getter on either of two source factory results',
+      program:
+        'class Box { get item() { return original; } } class Fresh { get item() { return {}; } } function make() { if (flag) return new Box(); return new Fresh(); } return make().item;',
+      expected: true,
+    },
+    {
+      what: 'a quiet factory getter that bypasses a farther shadowed value',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { get item() { return {}; } } function make() { return new Box(); } return make().item;',
+      expected: false,
+    },
+    {
+      what: 'a source factory result after its aliased own field is deleted',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } function make() { return new Box(); } const box = make(); delete box.item; return box.item;',
+      expected: true,
+    },
+    {
+      what: 'a factory removing an own field before returning',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } function make() { const box = new Box(); const removed = Reflect.deleteProperty(box, "item"); return box; } return make().item;',
+      expected: true,
+    },
+    {
+      what: 'a retained field shadow on a source factory result',
+      program:
+        'class Parent { get item() { return original; } } class Box extends Parent { item = {}; } function make() { return new Box(); } const box = make(); return box.item;',
+      expected: false,
+    },
+    {
       what: 'the same inherited static getter reached on a second class',
       program:
         'class Base { static get value() { const pick = () => this.slot; return pick(); } } class B extends Base { static slot = original; } class A extends Base { static get slot() { return B.value; } } return A.value;',
@@ -2091,7 +2181,7 @@ describe('getter answers on the receiver actually read', () => {
     using parsed = parseModule(
       api,
       'getter-receiver.ts',
-      `function outer(original, flag) { ${program} }`,
+      `export function outer(original, flag) { ${program} }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));

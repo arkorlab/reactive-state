@@ -19,13 +19,13 @@ import {
 
 import { isAnswering, parametersOf } from './answers.ts';
 import { unwrapped } from './bounded.ts';
-import { functionNodes } from './cross-functions.ts';
+import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { definedArgument, type MetadataSource } from './input-bindings.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
-import { declaringOf } from './write-declarations.ts';
+import { declaringOf, type Keys } from './write-declarations.ts';
 import { formalArguments } from './write-return-arguments.ts';
 import { spreadElements } from './write-spread-elements.ts';
 import type { UntracedValue } from './write-untraced-arguments.ts';
@@ -81,7 +81,9 @@ function helperLinks(call: CallExpression): readonly CollectionHelper[] {
   const given = helperArguments(call).fixed.map((argument) => unwrapped(argument));
   if (given.every((argument) => !isIdentifier(argument))) return [];
   const links: CollectionHelper[] = [];
-  for (const fn of functionNodes(target.value, target.keys)) {
+  const mode = target.keys.length === 0 ? 'possible' : 'ordered';
+  const { functions } = functionSources(target.value, target.keys, mode);
+  for (const fn of functions) {
     if (
       !isAnswering(fn) ||
       fn.body === undefined ||
@@ -104,16 +106,18 @@ function helperLinks(call: CallExpression): readonly CollectionHelper[] {
   return links;
 }
 
-/** Ordinary member calls keep the written key and select only source-known holder bodies. */
+/** Each key in a local helper's holder path keeps its lexical constant selection. */
 function helperTarget(
   callee: Expression,
-): { readonly value: Expression; readonly keys: readonly string[] } | undefined {
-  if (isIdentifier(callee)) return localHolder(callee) ? { value: callee, keys: [] } : undefined;
-  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
-  const key = frameMemberName(callee);
-  return key !== undefined && localHolder(callee.expression)
-    ? { value: callee.expression, keys: [key] }
-    : undefined;
+): { readonly value: Expression; readonly keys: Keys } | undefined {
+  const keys: (string | undefined)[] = [];
+  let value = callee;
+  while (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+    keys.push(frameMemberName(value));
+    value = unwrapped(value.expression);
+  }
+  if (keys.length === 0 && !isIdentifier(value)) return undefined;
+  return localHolder(value) ? { value, keys: keys.toReversed() } : undefined;
 }
 
 /** Exclude ambient native members before asking the source callable resolver. */

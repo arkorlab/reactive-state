@@ -38,18 +38,20 @@ const BY_CONSTRUCTION = new WeakMap<Constructible, ReadonlySet<Key>>();
 /** Fields that could be removed by the construction's code or through its known result binding. */
 export function instanceFieldDeletions(
   owner: Constructible,
-  result: Expression,
+  { site, result }: { readonly site: Expression; readonly result: Expression },
   read: Expression,
   key: Key,
 ): ReadonlySet<Key> {
   const during = constructionDeletions(owner);
   const file = result.getSourceFile();
   const after = receiverDeletions(file).get(result);
+  const inside = site === result ? undefined : receiverDeletions(site.getSourceFile()).get(site);
   const { unread } = propertyDeletions(file);
-  if (after === undefined && unread.size === 0) return during;
+  if (after === undefined && inside === undefined && unread.size === 0) return during;
   const observation = { key, read: statementSequencePoint(read), result };
   const combined = new Set(during);
   retainObservedDeletion(combined, after, observation);
+  retainObservedDeletion(combined, inside, { ...observation, result: site });
   retainObservedDeletion(combined, unread, observation);
   return combined;
 }

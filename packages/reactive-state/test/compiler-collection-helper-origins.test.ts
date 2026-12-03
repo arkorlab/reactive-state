@@ -43,6 +43,59 @@ describe('collection writes through a source helper', () => {
       absent: ['original'],
     },
     {
+      what: 'the last own method after a copied helper',
+      helper: `const defaults = { populate(list: string[]) { list.push(original); } };
+        const tools = { ...defaults, populate(list: string[]) { list.push('fixed'); } };`,
+      calls: 'tools.populate(items);',
+      retained: ["'fixed'"],
+      absent: ['original'],
+    },
+    {
+      what: 'the last copied method after a fixed helper',
+      helper: `const overrides = { populate(list: string[]) { list.push('fixed'); } };
+        const tools = { populate(list: string[]) { list.push(original); }, ...overrides };`,
+      calls: 'tools.populate(items);',
+      retained: ["'fixed'"],
+      absent: ['original'],
+    },
+    {
+      what: 'a written helper before a later unread spread',
+      helper: `declare function readTools(): { populate?: (list: string[]) => void };
+        const tools = { populate(list: string[]) { list.push(original); }, ...readTools() };`,
+      calls: 'tools.populate(items);',
+    },
+    {
+      what: 'both possible helpers when a later key is unknown',
+      helper: `const key = choose ? 'populate' : 'other';
+        const tools = {
+          populate(list: string[]) { list.push(original); },
+          [key](list: string[]) { list.push('alternate'); },
+        };`,
+      calls: 'tools.populate(items);',
+      also: ["'alternate'"],
+    },
+    {
+      what: 'only the holder named by a nested constant key',
+      helper: `const tools = {
+          quiet: { run(list: string[]) { list.push('fixed'); } },
+          storing: { run(list: string[]) { list.push(original); } },
+        };
+        const key = 'quiet';`,
+      calls: 'tools[key].run(items);',
+      retained: ["'fixed'"],
+      absent: ['original'],
+    },
+    {
+      what: 'the possible holders of an unread nested key',
+      helper: `const tools = {
+          quiet: { run(list: string[]) { list.push('fixed'); } },
+          storing: { run(list: string[]) { list.push(original); } },
+        };
+        const key = choose ? 'quiet' : 'storing';`,
+      calls: 'tools[key].run(items);',
+      also: ["'fixed'"],
+    },
+    {
       what: 'an actual on this collection’s call frame',
       helper: 'function populate(list: string[], payload: string) { list.push(payload); }',
       calls: 'populate(items, original); populate(sibling, separate);',
