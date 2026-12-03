@@ -8,11 +8,53 @@ import {
 } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
-import { objectInputWrittenKey } from '../src/compiler/native-object-input-writes.ts';
+import {
+  objectInputIndexReady,
+  objectInputStable,
+  objectInputWrittenKey,
+  prepareObjectInputWrites,
+} from '../src/compiler/native-object-input-writes.ts';
+import { primitiveObjectInput } from '../src/compiler/native-object-primitives.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { elementArguments } from '../src/compiler/write-element-arguments.ts';
 import { declaredValues } from '../src/compiler/write-origin-values.ts';
 import { staticAbortReason } from '../src/compiler/write-static-abort-reason.ts';
+
+describe('object input bindings and write collection', () => {
+  it.each([
+    ["const selected = 0; export { remote as selected } from './remote.ts';", false],
+    ["const selected = 0; export * as selected from './remote.ts';", false],
+    ['const selected = {}; const local = 2; export { local as selected };', true],
+    ['export const selected = 0;', true],
+  ])('selects the exported binding in %s', (source, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'holder.ts', source);
+    const input = { holder: 'holder.ts', name: 'selected', path: [] };
+
+    expect(primitiveObjectInput(input, { parse: () => parsed.sourceFile })).toBe(expected);
+  });
+
+  it.each([false, true])('keeps the replacement write collector, queried early: %s', (early) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'holder.ts', 'export const selected = 1;');
+    const reading = { parse: () => parsed.sourceFile };
+    const input = { holder: 'holder.ts', name: 'selected', path: [] };
+    prepareObjectInputWrites(reading, () => {
+      expect(objectInputIndexReady(reading)).toBe(false);
+
+      prepareObjectInputWrites(reading, () => [input]);
+      const nestedReady = early ? objectInputIndexReady(reading) : undefined;
+
+      expect(nestedReady).toBe(early ? true : undefined);
+
+      return [];
+    });
+
+    expect(objectInputStable(input, reading)).toBe(false);
+    expect(objectInputIndexReady(reading)).toBe(true);
+    expect(objectInputStable(input, reading)).toBe(false);
+  });
+});
 
 describe('the keys an object input writes', () => {
   it.each([
@@ -75,9 +117,13 @@ describe('a binding selected from a declaration pattern', () => {
     const declaration = statement.declarationList.declarations[0];
     assert(declaration !== undefined);
 
-    expect(
-      declaredValues(declaration, 'selected', declaration).map(({ value }) => value.getText()),
-    ).toStrictEqual(['cfg', "'default'", "'updated'"]);
+    const selected = declaredValues(declaration, 'selected', declaration);
+
+    expect(selected.map(({ keys, value }) => ({ keys, value: value.getText() }))).toStrictEqual([
+      { keys: ['label'], value: 'cfg' },
+      { keys: [], value: "'default'" },
+      { keys: [], value: "'updated'" },
+    ]);
   });
 });
 

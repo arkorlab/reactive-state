@@ -39,7 +39,8 @@ export function nativeStreamLockWrites(
     return boundConstructorStreams(node, target.bindings, node.arguments ?? []);
   }
   if (!isCallExpression(node)) return [];
-  const path = nativePathOf(node.expression, pathOf);
+  const callee = nativeCallableSource(node.expression);
+  const path = callee.path?.join('.') ?? pathOf?.(node.expression);
   if (path === REFLECT_CONSTRUCT) return reflectedArguments(node, node.arguments, pathOf);
   if (path === 'Reflect.construct.call')
     return reflectedStreams(
@@ -57,7 +58,7 @@ export function nativeStreamLockWrites(
     )
   )
     return appliedReflections(node, nativeArgumentAt(node, node.arguments, 2), pathOf);
-  const bound = boundCallOf(node);
+  const bound = boundCallOf({ expression: callee.source });
   if (bound === undefined || nativePathOf(bound.source, pathOf) !== REFLECT_CONSTRUCT) return [];
   return reflectedStreams(
     node,

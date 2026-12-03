@@ -7,7 +7,9 @@ import {
   isAwaitExpression,
   isBinaryExpression,
   isCallExpression,
+  isClassDeclaration,
   isClassExpression,
+  isFunctionDeclaration,
   isFunctionExpression,
   isConditionalExpression,
   isTaggedTemplateExpression,
@@ -17,7 +19,6 @@ import {
   isExpression,
   isIdentifier,
   isNewExpression,
-  isObjectBindingPattern,
   isParameterDeclaration,
   isSpreadElement,
   isPropertyAccessExpression,
@@ -28,12 +29,13 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { candidatesOf } from './class-candidates.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { bindingIdentifiers, isTypeOnly, readsBinding } from './scope.ts';
-import { knownKeys, takenApart } from './write-binding-paths.ts';
+import { excludedObjectKeys, knownKeys, takenApart } from './write-binding-paths.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 import { implicitReturnedArgument } from './write-implicit-argument-returns.ts';
 import { restReturnSelection } from './write-rest-return-paths.ts';
@@ -150,33 +152,26 @@ function constructionsOf(
   return given.flatMap((each) => constructionsOf(each, seen));
 }
 
-/**
- * The class or the function `value` names where the code declares it, through constant names: what
- * a construction of it runs, whose code may read the formals of a function around it.
- */
-function constructedDeclaration(value: Expression | undefined): Node | undefined {
-  const seen = new Set<Node>();
-  for (let node = value === undefined ? undefined : unwrapped(value); node !== undefined;) {
-    if (isClassExpression(node) || isFunctionExpression(node)) return node;
-    if (!isIdentifier(node) || seen.has(node)) return undefined;
-    seen.add(node);
-    const declared = declaringOf(node);
-    if (declared?.own !== undefined) return declared.own;
-    const initializer = declared?.variable?.initializer;
-    node = initializer === undefined ? undefined : unwrapped(initializer);
-  }
-  return undefined;
+/** The source constructors a binding or its possible replacements may name. */
+function constructedDeclarations(value: Expression | undefined): readonly Node[] {
+  if (value === undefined) return [];
+  return candidatesOf(value).values.filter((candidate) => {
+    return (
+      isClassDeclaration(candidate) ||
+      isClassExpression(candidate) ||
+      isFunctionDeclaration(candidate) ||
+      isFunctionExpression(candidate)
+    );
+  });
 }
 
 /** What a construction hands, and the code of what it constructs, which reads either. */
 function constructedReading(call: NewExpression | CallExpression): readonly Node[] | undefined {
   if (isNewExpression(call)) {
     if (globalPathOf(unwrapped(call.expression)) !== undefined) return undefined;
-    const declared = constructedDeclaration(call.expression);
-    return [...(call.arguments ?? []), ...(declared === undefined ? [] : [declared])];
+    return [...(call.arguments ?? []), ...constructedDeclarations(call.expression)];
   }
-  const declared = constructedDeclaration(call.arguments[0]);
-  return [...call.arguments, ...(declared === undefined ? [] : [declared])];
+  return [...call.arguments, ...constructedDeclarations(call.arguments[0])];
 }
 
 /**
@@ -279,7 +274,7 @@ function returnedParameter(
   if (
     parameter.dotDotDotToken !== undefined ||
     selection.path.includes(undefined) ||
-    copiedBinding(parameter, selection.name, selection.path.length + selectedPath.length)
+    copiedBinding(parameter, selection.name, selection.path[0] ?? selectedPath[0])
   )
     return undefined;
   const { keys } = takenApart(parameter.name, selection.name.text);
@@ -292,13 +287,15 @@ function returnedParameter(
 function copiedBinding(
   parameter: ParameterDeclaration,
   name: Identifier,
-  selectedCount: number,
+  key: string | undefined,
 ): boolean {
   const bound = bindingIdentifiers(parameter.name).find((each) => each.text === name.text);
   if (bound === undefined) return true;
   for (let at: Node = bound; at !== parameter.name; at = at.parent) {
     if (!isBindingElement(at) || at.dotDotDotToken === undefined) continue;
-    if (selectedCount === 0 || !isObjectBindingPattern(at.parent)) return true;
+    if (key === undefined) return true;
+    const excluded = excludedObjectKeys(at);
+    if (excluded === undefined || excluded.has(key)) return true;
   }
   return false;
 }

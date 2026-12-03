@@ -8,6 +8,7 @@ import {
   type Node,
 } from 'typescript/ast';
 
+import { patternKey } from './code-globals.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { type Given, type Keys, memberName } from './write-declarations.ts';
 
@@ -20,6 +21,19 @@ export function bindingMemberName(element: BindingElement): string | undefined {
     return memberName(element.propertyName);
   }
   return element.name !== undefined && isIdentifier(element.name) ? element.name.text : undefined;
+}
+
+/** Static sibling property keys excluded before `rest` in an object binding pattern. */
+export function excludedObjectKeys(rest: BindingElement): ReadonlySet<string> | undefined {
+  if (!isObjectBindingPattern(rest.parent)) return undefined;
+  const excluded = new Set<string>();
+  for (const element of rest.parent.elements) {
+    if (element === rest) break;
+    const key = patternKey(element);
+    if (key === undefined) return undefined;
+    excluded.add(key);
+  }
+  return excluded;
 }
 
 /** Where a name a pattern takes apart comes from: by keys off what the pattern is given, or a default. */

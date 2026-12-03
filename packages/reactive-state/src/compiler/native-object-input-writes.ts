@@ -38,26 +38,37 @@ interface Input {
 type Collect = () => readonly ObjectInputWrite[];
 type Paths = ReadonlyMap<string, readonly (readonly (string | undefined)[])[]>;
 type Index = ReadonlyMap<string, Paths>;
-const PENDING = new WeakMap<Reading, Collect>();
-const WRITES = new WeakMap<Reading, Index | null>();
-const ALIASES = new WeakMap<Reading, Map<string, string>>();
+interface Registration {
+  readonly aliases: Map<string, string>;
+  collect?: Collect;
+  index: Index | null;
+}
+
+const REGISTRATIONS = new WeakMap<Reading, Registration>();
 
 /** Registers the compile-local write collector so primitive-box proofs build it on first query. */
 export function prepareObjectInputWrites(reading: Reading, collect: Collect): void {
-  WRITES.delete(reading);
-  ALIASES.set(reading, new Map());
-  PENDING.set(reading, collect);
+  REGISTRATIONS.set(reading, { collect, index: null, aliases: new Map() });
 }
 
 /** Builds the complete write index once, suppressing recursive boxing proofs while collecting. */
 function indexOf(reading: Reading): Index | null | undefined {
-  if (WRITES.has(reading)) return WRITES.get(reading);
-  const collect = PENDING.get(reading);
-  if (collect === undefined) return undefined;
-  PENDING.delete(reading);
-  WRITES.set(reading, null);
+  const registration = REGISTRATIONS.get(reading);
+  const collect = registration?.collect;
+  if (registration === undefined || collect === undefined) return registration?.index;
+  delete registration.collect;
+  try {
+    registration.index = indexWrites(reading, collect());
+  } catch (error) {
+    registration.collect = collect;
+    throw error;
+  }
+  return REGISTRATIONS.get(reading) === registration ? registration.index : null;
+}
+
+function indexWrites(reading: Reading, writes: readonly ObjectInputWrite[]): Index {
   const grouped = new Map<string, Map<string, Map<string, readonly (string | undefined)[]>>>();
-  for (const write of collect()) {
+  for (const write of writes) {
     const names =
       grouped.get(write.holder) ?? new Map<string, Map<string, readonly (string | undefined)[]>>();
     const selections = new Set([bindingName(write.holder, write.name, reading), write.name]);
@@ -71,7 +82,6 @@ function indexOf(reading: Reading): Index | null | undefined {
   const index = new Map<string, Paths>();
   for (const [holder, names] of grouped)
     index.set(holder, new Map([...names].map(([name, paths]) => [name, [...paths.values()]])));
-  WRITES.set(reading, index);
   return index;
 }
 
@@ -104,12 +114,11 @@ export function objectInputStable(input: Input, reading: Reading): boolean {
 function bindingName(holder: string, name: string, reading: Reading): string {
   if (name === '*' || !isScript(holder)) return name;
   const key = JSON.stringify([holder, name]);
-  const cache = ALIASES.get(reading) ?? new Map<string, string>();
-  ALIASES.set(reading, cache);
-  const found = cache.get(key);
+  const cache = REGISTRATIONS.get(reading)?.aliases;
+  const found = cache?.get(key);
   if (found !== undefined) return found;
   const selected = declaredName(reading.parse(holder), name)?.text ?? name;
-  cache.set(key, selected);
+  cache?.set(key, selected);
   return selected;
 }
 
