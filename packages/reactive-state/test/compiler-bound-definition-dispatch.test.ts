@@ -7,6 +7,51 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 describe('a bound native property definition on a fresh array', () => {
   it.each([
     {
+      setup: 'class Reader { constructor(o) { o[name](); } }',
+      method: 'function () { new Reader(this); }',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { constructor(o) { return o.fixed; } }',
+      method: 'function () { new Reader(this); }',
+      changed: false,
+    },
+    {
+      setup: 'class Reader { run(o) { o[name](); } }',
+      method: 'function () { new Reader().run(this); }',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { run(o) { return o.fixed; } other(o) { o[name](); } }',
+      method: 'function () { new Reader().run(this); }',
+      changed: false,
+    },
+    {
+      setup: 'class Base { run(o) { o[name](); } } class Reader extends Base {}',
+      method: 'function () { new Reader().run(this); }',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { run = (o) => o[name](); }',
+      method: 'function () { new Reader().run(this); }',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { run(o) { o[name](); } }',
+      method: 'function () { const r=new Reader(); r.run(this); }',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { constructor(o) { o[name](); } } class Child extends Reader {}',
+      method: 'function () { new Child(this); }',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { constructor(o) { (function unused(){o[name]();}); } }',
+      method: 'function () { new Reader(this); }',
+      changed: false,
+    },
+    {
       setup: 'function inspect(o) { o[name](); } function make() { return inspect; }',
       method: 'function () { inspect.call(null, this); }',
       changed: true,

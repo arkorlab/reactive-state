@@ -1,5 +1,4 @@
 import {
-  type ClassLikeDeclaration,
   type Expression,
   type ImportEqualsDeclaration,
   type ObjectLiteralExpression,
@@ -13,13 +12,13 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isExpression,
-  isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isIdentifier,
   isObjectLiteralExpression,
   isGetAccessorDeclaration,
   isSetAccessorDeclaration,
   isMethodDeclaration,
+  isNewExpression,
   isSpreadAssignment,
   isTypeNode,
   isVariableDeclaration,
@@ -32,14 +31,16 @@ import { isAnswering, parametersOf } from './answers.ts';
 import { installedArrayWrite } from './array-installed-accessors.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
-import { candidatesOf, selectionOf } from './class-candidates.ts';
+import { candidatesOf, extendedValues, selectionOf } from './class-candidates.ts';
 import { borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
+import { constructedDispatch, constructedMemberDispatch } from './cross-dispatch-constructions.ts';
 import { containedFunctionSources, functionSources } from './cross-functions.ts';
 import { prototypeInitializer } from './exported-prototypes.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { prototypeApisUnexposed } from './framed-prototype-apis.ts';
-import { answersOf, targetsOf } from './kept-code.ts';
+import { definedExpressions } from './held-class-methods.ts';
+import { answersOf, isFunctionCode, targetsOf } from './kept-code.ts';
 import { calleeOf, type Invocation, isInvocation } from './method-invocations.ts';
 import { lentValues } from './native-prototype-lending.ts';
 import { bindingIdentifiers } from './scope.ts';
@@ -91,23 +92,6 @@ function plainConstructor(node: Node): boolean {
   return true;
 }
 
-/**
- * Every value a class's `extends` may name, through lexical aliases and binding replacements; where
- * a pattern gives a binding on the way what the code does not show, the extends value itself, which
- * is no class written there.
- */
-function extendedValues(declared: ClassLikeDeclaration): readonly Node[] {
-  return (declared.heritageClauses ?? []).flatMap((clause) => {
-    return clause.token === SyntaxKind.ExtendsKeyword
-      ? clause.types.flatMap((type) => {
-          if (!isExpressionWithTypeArguments(type)) return [];
-          const { values, unresolved } = candidatesOf(type.expression);
-          return unresolved ? [...values, type.expression] : values;
-        })
-      : [];
-  });
-}
-
 /** A declaration's fresh shell remains its binding value only without visible replacements. */
 function freshDeclaration(node: Node): boolean {
   if (isFunctionDeclaration(node)) return assignedTo(node).length === 0;
@@ -134,18 +118,24 @@ function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (seen.has(node) || isTypeNode(node)) continue;
     seen.add(node);
-    if (isInvocation(node)) {
-      const callee = unwrapped(calleeOf(node));
-      if (isElementAccessExpression(callee) && literalName(callee) === undefined) return true;
-      const invoked = dispatchFunctions(node, callee);
-      if (invoked === undefined) return true;
-      pending.push(...invoked);
-    }
+    const invoked = invokedDispatch(node);
+    if (invoked === undefined) return true;
+    pending.push(...invoked);
     node.forEachChild((child) => {
-      pending.push(child);
+      if (isFunctionCode(child)) pending.push(...definedExpressions(child));
+      else pending.push(child);
     });
   }
   return false;
+}
+
+/** The constructor or callable bodies that run here, with an unresolved computed member left unknown. */
+function invokedDispatch(node: Node): readonly Node[] | undefined {
+  if (isNewExpression(node)) return constructedDispatch(node);
+  if (!isInvocation(node)) return [];
+  const callee = unwrapped(calleeOf(node));
+  if (isElementAccessExpression(callee) && literalName(callee) === undefined) return undefined;
+  return dispatchFunctions(node, callee);
 }
 
 /** An installed method can invoke a callable handed to one of its local or native helpers. */
@@ -177,6 +167,8 @@ function dispatchFunctions(call: Invocation, callee: Expression): readonly Node[
 /** A returned callable, lexical binding or explicitly forwarded target may carry unresolved dispatch. */
 function dispatchTarget(target: Given, forwarded: boolean): readonly Node[] | undefined {
   if (isCallExpression(target.value)) return installedFunctions(target);
+  const member = constructedMemberDispatch(target.value);
+  if (member !== null) return member;
   const sources = functionSources(target.value, target.keys);
   if ((forwarded || isIdentifier(target.value)) && (sources.opaque || sources.imports.length > 0))
     return undefined;

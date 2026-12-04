@@ -1,11 +1,13 @@
 import {
   type ClassDeclaration,
+  type ClassLikeDeclaration,
   type FunctionDeclaration,
   isBinaryExpression,
   isClassDeclaration,
   isClassExpression,
   isConditionalExpression,
   isExpression,
+  isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isIdentifier,
   isParameterDeclaration,
@@ -131,4 +133,21 @@ export function candidatesOf(value: Node): Candidates {
 /** The possible class values of `candidatesOf`, whatever stays unread. */
 export function possibleValues(value: Node): readonly Node[] {
   return candidatesOf(value).values;
+}
+
+/**
+ * Every value a class's `extends` may name, through lexical aliases and binding replacements; where
+ * a pattern gives a binding on the way what the code does not show, the extends value itself, which
+ * is no class written there.
+ */
+export function extendedValues(declared: ClassLikeDeclaration): readonly Node[] {
+  return (declared.heritageClauses ?? []).flatMap((clause) => {
+    return clause.token === SyntaxKind.ExtendsKeyword
+      ? clause.types.flatMap((type) => {
+          if (!isExpressionWithTypeArguments(type)) return [];
+          const { values, unresolved } = candidatesOf(type.expression);
+          return unresolved ? [...values, type.expression] : values;
+        })
+      : [];
+  });
 }
