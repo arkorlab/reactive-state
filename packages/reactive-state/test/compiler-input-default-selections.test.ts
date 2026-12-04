@@ -542,6 +542,16 @@ describe('metadata parameter and pattern default selections', () => {
   }
 
   it.each([
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (item+1)", false],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (2-item)", false],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (item<2)", false],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (item|1)", false],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (item==2)", false],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (item===2)", true],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (item==null)", true],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (item||1)", true],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (1+2)", true],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void (({label:1})+1)", true],
     [
       "function key(){value={label:'chosen'};return 'ready'} class Prep{constructor({[key()]:saved}){}}new Prep({})",
       false,

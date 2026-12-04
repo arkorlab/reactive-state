@@ -43,6 +43,7 @@ import { globalPathOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
+import { forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 import { writtenBy } from './written.ts';
 
 interface Execution {
@@ -101,6 +102,10 @@ export function argumentChanges(
         definedClass(node, visit);
         return;
       }
+      if (isDeferredMember(node)) {
+        forEachHeaderNode(node, visit);
+        return;
+      }
       if (checksReads && opaqueOperandRead(node)) {
         status.changed = true;
         return;
@@ -113,7 +118,7 @@ export function argumentChanges(
         const local = written !== undefined && localArrayCall(node, written, context.fn);
         status.changed = !local && !queueInvocation(node, { ...context, trail }, pending);
       }
-      if (!status.changed && !isAnswering(node) && !isConstructorDeclaration(node)) {
+      if (!status.changed && !isAnswering(node)) {
         node.forEachChild(visit);
       }
     };

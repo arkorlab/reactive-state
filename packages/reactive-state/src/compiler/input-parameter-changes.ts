@@ -38,6 +38,7 @@ import {
 
 import { isAnswering } from './answers.ts';
 import { opaqueOperandRead } from './argument-effects.ts';
+import { binaryMayInvokeConversion } from './binary-coercions.ts';
 import { unwrapped } from './bounded.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { originalPackedDefaults, originalParameterDefaults } from './framed-mapper-defaults.ts';
@@ -286,6 +287,7 @@ function potentialInvocation(node: Node): boolean {
     return opaqueOperandRead(node);
   return (
     isDecorator(node) ||
+    (isBinaryExpression(node) && binaryMayInvokeConversion(node)) ||
     evaluatesApplication(node) ||
     readsPattern(node) ||
     spreadMayInvoke(node) ||
