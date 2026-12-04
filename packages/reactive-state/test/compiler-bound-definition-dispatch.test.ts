@@ -8,6 +8,31 @@ describe('a bound native property definition on a fresh array', () => {
   it.each([
     { setup: '', method: '() => 1', changed: false },
     {
+      setup: 'function make() { return function () { this[name](); }; }',
+      method: 'make()',
+      changed: true,
+    },
+    { setup: 'function make() { return () => 1; }', method: 'make()', changed: false },
+    { setup: 'const list = [function () { this[name](); }];', method: 'list[0]', changed: true },
+    {
+      setup: 'function helper(o) { o[name](); }',
+      method: 'function () { helper(this); }',
+      changed: true,
+    },
+    {
+      setup: 'function helper(o) { return o.fixed; }',
+      method: 'function () { return helper(this); }',
+      changed: false,
+    },
+    {
+      setup: 'function a(o) { b(o); } function b(o) { a(o); o[name](); }',
+      method: 'function () { a(this); }',
+      changed: true,
+    },
+    { setup: 'const methods={edit() { this[name](); }};', method: 'methods.edit', changed: true },
+    { setup: 'const methods={edit() { return 1; }};', method: 'methods.edit', changed: false },
+
+    {
       setup: 'function unrelated(other, key) { other[key](); }',
       method: '() => 1',
       changed: false,

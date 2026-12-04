@@ -33,11 +33,12 @@ import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { candidatesOf, selectionOf } from './class-candidates.ts';
 import { borrowedCallOf } from './cross-calls.ts';
+import { functionSources } from './cross-functions.ts';
 import { prototypeInitializer } from './exported-prototypes.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { prototypeApisUnexposed } from './framed-prototype-apis.ts';
-import { targetsOf } from './kept-code.ts';
+import { answersOf, targetsOf } from './kept-code.ts';
 import { calleeOf, type Invocation, isInvocation } from './method-invocations.ts';
 import { lentValues } from './native-prototype-lending.ts';
 import { bindingIdentifiers } from './scope.ts';
@@ -133,6 +134,9 @@ function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
     if (isInvocation(node)) {
       const callee = unwrapped(calleeOf(node));
       if (isElementAccessExpression(callee) && literalName(callee) === undefined) return true;
+      const sources = functionSources(callee);
+      if (isIdentifier(callee) && (sources.opaque || sources.imports.length > 0)) return true;
+      pending.push(...sources.functions);
     }
     node.forEachChild((child) => {
       pending.push(child);
@@ -141,19 +145,45 @@ function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
   return false;
 }
 
+/** Every known local function selected by an installed value or a factory callee. */
+function localFunctions(sources: ReturnType<typeof functionSources>): readonly Node[] | undefined {
+  return sources.opaque || sources.imports.length > 0 || sources.functions.length === 0
+    ? undefined
+    : sources.functions;
+}
+
+/** Follow only the callables an installed expression can return, including source-written factories. */
+function installedFunctions(member: Given): readonly Node[] | undefined {
+  const method = selectionOf(member);
+  if (method === undefined) return localFunctions(functionSources(member.value, member.keys));
+  const pending = [method];
+  const seen = new Set<Node>();
+  const functions = new Set<Node>();
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    if (seen.has(value)) continue;
+    seen.add(value);
+    const factory = isCallExpression(value) ? value : undefined;
+    const sources = localFunctions(functionSources(factory?.expression ?? value));
+    if (sources === undefined) return undefined;
+    for (const fn of sources) {
+      if (factory === undefined) functions.add(fn);
+      else pending.push(...answersOf(fn));
+    }
+  }
+  return functions.size === 0 ? undefined : [...functions];
+}
+
 /** A closed native bound definition installs its member without dispatching that same member. */
 function closedBoundDefinition(operation: Invocation, member: Given): boolean {
   if (!isCallExpression(operation)) return false;
   const bound = boundCallOf(operation);
   if (bound === undefined) return false;
-  const method = selectionOf(member);
-  if (method === undefined || !isExpression(method)) return false;
-  const selected = candidatesOf(method);
+  const selected = installedFunctions(member);
   return (
     framedQuietSource(operation.expression) === bound.binding &&
     prototypeApisUnexposed(bound.binding, [bound.source], BIND_NAMESPACES) &&
-    !selected.unresolved &&
-    !unresolvedMemberInvocation([operation, bound.binding, ...selected.values]) &&
+    selected !== undefined &&
+    !unresolvedMemberInvocation(selected) &&
     unchangedNativeBind(bound.source, bound.binding, OWN_DEFINITIONS)
   );
 }
