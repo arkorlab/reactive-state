@@ -45,13 +45,18 @@ export function arrayIdentity(value: Expression): FrameBinding | undefined {
 
 /**
  * A local literal used only to select one row cannot change the row's identity or its initial slots.
- * Subsequent mutations through the saved variable are tracked by that variable's own binding.
+ * A selection may execute again with the same row when its outer allocation survives a loop or call.
  */
-export function savedArrayRow(initializer: Expression): ArrayLiteralExpression | undefined {
+export function savedArrayRow(
+  initializer: Expression,
+):
+  | { readonly row: ArrayLiteralExpression; readonly allocation: FrameBinding | undefined }
+  | undefined {
   const access = unwrapped(initializer);
   if (!isElementAccessExpression(access)) return undefined;
   const owner = unwrapped(access.expression);
   let outer = owner;
+  let allocation: FrameBinding | undefined;
   if (isIdentifier(owner)) {
     const declaration = frameDeclarationOf(owner);
     if (
@@ -71,6 +76,7 @@ export function savedArrayRow(initializer: Expression): ArrayLiteralExpression |
       return undefined;
     const uses = referencesOf({ name: declaration.name, declaration, scope: statement.parent });
     if (uses.length !== 1 || uses[0] !== owner) return undefined;
+    allocation = declaration;
     outer = unwrapped(declaration.initializer);
   }
   const key = frameMemberName(access);
@@ -83,7 +89,7 @@ export function savedArrayRow(initializer: Expression): ArrayLiteralExpression |
     return undefined;
   const entry = outer.elements[Number(key)];
   const row = entry === undefined ? undefined : unwrapped(entry);
-  return row !== undefined && isArrayLiteralExpression(row) ? row : undefined;
+  return row !== undefined && isArrayLiteralExpression(row) ? { row, allocation } : undefined;
 }
 
 /** Whether a file writes the binding as a whole, so that it may hold another array than it was given. */

@@ -311,7 +311,7 @@ function bindingArrayWords(
   if (writtenElementErrors(value, call, words, { pending, reading })) return true;
   if (reading === 'followed' && !followedGivens(binding)) return true;
   if (binding.initializer !== undefined)
-    pending.push(savedArrayRow(binding.initializer) ?? binding.initializer);
+    pending.push(savedArrayRow(binding.initializer)?.row ?? binding.initializer);
   return false;
 }
 

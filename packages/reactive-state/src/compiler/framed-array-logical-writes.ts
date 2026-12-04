@@ -47,7 +47,11 @@ export function framedLogicalElementSkipped(
 ): boolean {
   if (!LOGICAL_ASSIGNMENTS.has(node.operatorToken.kind)) return false;
   const slot = initialSlot(node, root, sameArray);
-  if (slot === undefined || exportedBefore(node, root) || !unchangedBefore(node, root, sameArray))
+  if (
+    slot === undefined ||
+    exportedBefore(node, root) ||
+    !unchangedBefore(node, slot.allocation, sameArray)
+  )
     return false;
   const value = slot.value === undefined ? undefined : logicalInitialValue(slot.value);
   const nullish =
@@ -74,7 +78,7 @@ function initialSlot(
   node: BinaryExpression,
   root: FrameBinding,
   sameArray: (value: Expression) => boolean,
-): { readonly value: Expression | undefined } | undefined {
+): { readonly value: Expression | undefined; readonly allocation: FrameBinding } | undefined {
   const target = unwrapped(node.left);
   const initializer = isIdentifier(root.name) ? constantInitializer(root) : undefined;
   if (
@@ -86,11 +90,15 @@ function initialSlot(
   const key = constantValue(unwrapped(target.argumentExpression));
   const index = typeof key === 'string' && /^(?:0|[1-9]\d*)$/u.test(key) ? Number(key) : key;
   if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return undefined;
-  const array = savedArrayRow(initializer) ?? unwrapped(initializer);
+  const saved = savedArrayRow(initializer);
+  const array = saved?.row ?? unwrapped(initializer);
   if (!isArrayLiteralExpression(array) || array.elements.some((each) => isSpreadElement(each)))
     return undefined;
   const value = array.elements[index];
-  return { value: value === undefined || isOmittedExpression(value) ? undefined : value };
+  return {
+    value: value === undefined || isOmittedExpression(value) ? undefined : value,
+    allocation: saved?.allocation ?? root,
+  };
 }
 
 /**

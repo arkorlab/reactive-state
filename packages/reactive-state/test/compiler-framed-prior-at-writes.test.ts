@@ -9,6 +9,38 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const CASES = [
   {
     group: 'at',
+    id: 'saved-row-next-loop',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];let result='';for(let i=0;i<2;i++){const row=rows[0]!;row[0] ??= error;result=row.at(0)!.stack;row[0]=undefined;}return result;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-next-call',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];function read(){const row=rows[0]!;row[0] ||= error;const result=row.at(0)!.stack;row[0]=undefined;return result;}read();return read();}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-allocated-inside-loop',
+    source:
+      "function frames(error:Error){let result='';for(let i=0;i<2;i++){const rows=[[{stack:'fixed'}]];const row=rows[0]!;row[0] ??= error;result=row.at(0)!.stack;row[0]=undefined;}return result;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-allocated-inside-call',
+    source:
+      "function frames(error:Error){function read(){const rows=[[{stack:'fixed'}]];const row=rows[0]!;row[0] ||= error;const value=row.at(0)!.stack;row[0]=undefined;return value;}read();return read();}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
     id: 'saved-row-skipped-nullish',
     source:
       "function frames(error:Error){const rows=[[{stack:'fixed'}]];const row=rows[0]!;row[0] ??= error;return row.at(0)!.stack;}",
