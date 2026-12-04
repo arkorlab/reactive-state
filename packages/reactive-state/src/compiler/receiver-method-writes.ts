@@ -15,7 +15,7 @@ import { framedLiteralObject } from './framed-literal-data.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import type { HeldMethods } from './held-methods.ts';
 import { methodBodies } from './method-bodies.ts';
-import { calleeOf, type Invocation } from './method-invocations.ts';
+import { calleeOf, isInvocation, type Invocation } from './method-invocations.ts';
 import { hasUnknownMethods, unknownMethod } from './method-uncertainty.ts';
 import type { MethodWalk } from './method-walk.ts';
 import {
@@ -25,6 +25,7 @@ import {
   receiverMethodCalls,
 } from './receiver-method-calls.ts';
 import { superMethodsOf } from './super-methods.ts';
+import { receiverOf } from './this-aliases.ts';
 
 /** One receiver-method walk, optionally retaining every concrete receiver write. */
 export interface ThisWriting {
@@ -174,22 +175,35 @@ function borrowedCandidateWrites(
   const selected = isArrowFunction(candidate)
     ? context.projection
     : projectReceiver(borrowed, context.projection);
-  const scratch = scratchReceiver(selected?.receiver, borrowed.call);
+  const scratch = selected?.keys.length === 0 && scratchReceiver(selected.receiver, borrowed.call);
   if (context.seen.has(walking.methodKey(candidate))) {
     if (selected?.foreign !== true) return false;
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, selected);
-    return !scratch;
+    return true;
   }
   const unknownReceiver = borrowed.keys.includes(undefined) && !isArrowFunction(candidate);
   if (unknownReceiver) {
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, context.projection);
   }
+  let retained = unknownReceiver;
   const changed = walking.methodWritesThis(methods, candidate, writtenBy, {
     ...context,
     call: borrowed.call,
     ...(selected !== undefined && { projection: selected }),
+    ...(scratch && {
+      onWrite(target: Node, operation: Node, projection?: ReceiverProjection): void {
+        context.onWrite?.(target, operation, projection);
+        const localSlot =
+          projection?.receiver === selected.receiver &&
+          projection?.keys.length === 0 &&
+          !isInvocation(operation) &&
+          (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
+          receiverOf(target.expression, true);
+        if (!localSlot) retained = true;
+      },
+    }),
   });
-  return !scratch && (changed || unknownReceiver);
+  return scratch ? retained : changed || unknownReceiver;
 }
 
 /** Only an unexposed plain scratch object created afresh in this invocation owns these writes. */

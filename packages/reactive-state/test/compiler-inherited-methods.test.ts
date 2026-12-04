@@ -90,6 +90,18 @@ describe('retained method selection and explicit receivers', () => {
 
   it.each([
     {
+      name: 'borrowed scratch receives a retained child before a nested write',
+      members:
+        'static retained = {n: 0}; bump() { this.target = Counter.retained; return ++this.target.n; } read() { return this.bump.call({target: null}); }',
+      changes: true,
+    },
+    {
+      name: 'writing only a fresh scratch slot still stays local',
+      members:
+        'static retained = {n: 0}; bump() { this.target = Counter.retained; return this.target.n; } read() { return this.bump.call({target: null}); }',
+      changes: false,
+    },
+    {
       name: 'fresh scratch receiver',
       members: 'n = 0; bump() { return ++this.n; } read() { return this.bump.call({ n: 0 }); }',
       changes: false,
@@ -161,6 +173,32 @@ describe('retained method selection and explicit receivers', () => {
   });
 
   it.each([
+    {
+      name: 'a derived field keeps a pure lexical super method',
+      base: 'format() { return 1; } constructor() { return {format() { return ++this.n; }}; }',
+      child: 'read = () => super.format();',
+      changes: false,
+    },
+    {
+      name: 'a lexical super method can write the returned receiver',
+      base: 'format() { return ++this.n; } constructor() { return {format() { return 1; }}; }',
+      child: 'n = 0; read = () => super.format();',
+      changes: true,
+    },
+    {
+      name: 'a conditional derived return can supply a different writer',
+      base: 'constructor() { return {read() { return 1; }}; }',
+      child:
+        'constructor(flag = true) { if (flag) return {n: 0, read() { return ++this.n; }}; super(); }',
+      changes: true,
+    },
+    {
+      name: 'a conditional bare return keeps the superclass replacement',
+      base: 'constructor() { return {read() { return 1; }}; }',
+      child:
+        'constructor(flag = true) { super(); if (flag) return; } n = 0; read() { return ++this.n; }',
+      changes: false,
+    },
     {
       name: 'base construction returns a writer',
       base: 'constructor() { return { n: 0, read() { return ++this.n; } }; }',
