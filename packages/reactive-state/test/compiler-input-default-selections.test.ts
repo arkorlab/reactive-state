@@ -21,6 +21,116 @@ const INNER = 'class Inner { constructor(value: unknown = []) { return value as 
 
 const CASES = [
   {
+    body: `${INNER} class Outer{constructor(value?:object){const item={get ready(){value=input;return 1}};class Prep{constructor({ ready }){}}new Prep(item);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a nested constructor parameter can read a capturing getter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const box={get ready(){value=input;return 1}};function prepare(){const { ready }=box}prepare();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a called helper can execute a destructuring getter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input};class Prep{constructor({x=change()}={}){}}new Prep({x:1});return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'a constructor supplied plain data skips its unused default writer',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function choose(){ value=input;return ()=>{} } class Prep { @choose() ready=true }return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a field decorator factory assigns before construction',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input} class Prep { @change ready=true }return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a bare field decorator assigns before construction',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input} class Prep { @change method(){} }return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a method decorator runs before the nested class is used',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input} function quiet(){} class Prep { @quiet ready=true }return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'a read of a known quiet decorator preserves omission',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function choose(){return ()=>{value=input}}class Prep { @choose() ready=true }return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a decorator factory can return an assigning decorator',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input;return "ready"} class Prep{[change()]=0}return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a computed class name still runs during definition',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(x=(value=input)) {}} new Prep();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'an omitted nested constructor default writes the parameter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(x=(value=input)) {}} new Prep(undefined);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'explicit undefined selects the nested constructor default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(x=(value=input)) {}} value=[];new Prep();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'an initialized outer parameter loses its assignment through the default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(x=(value=input)) {}} new Prep(1);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'a supplied argument skips the nested constructor default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(x=(value=input)) {}} new Prep(maybe);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'an unknown argument may select the nested constructor default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input} class Prep{constructor(x=change()) {}} new Prep();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a constructor default can invoke the capturing helper',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({x=(value=input)}={}) {}} new Prep({});return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a nested constructor binding default rebinds the outer parameter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({x=(value=input)}={}) {}} new Prep({x:1});return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'an initialized binding entry skips its constructor default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const item={get ready(){value=input;return 1}};const { ready }=item;return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'object destructuring can invoke a capturing getter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const item={get ready(){value=input;return 1}};let ready;({ ready }=item);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'assignment destructuring can invoke a capturing getter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const item={get ready(){value=input;return 1}};const {ready:done}=item;return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'renamed destructuring can invoke a capturing getter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const item={*[Symbol.iterator](){value=input;yield 1}};const [ready]=item;return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'array destructuring can execute a captured writer',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input};const { title }={title:1};return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'a data-only destructuring preserves the omitted argument',
+  },
+  {
     body: `${INNER} class Outer {constructor(value?:object){class Preparation {saved=(value=input);constructor(){}}value=[];new Preparation();return new Inner(value);}} return Object.isFrozen(new Outer());`,
     expected: FROZEN_REASON,
     id: 'constructs the nested class with a writing field',

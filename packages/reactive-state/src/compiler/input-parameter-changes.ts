@@ -1,13 +1,22 @@
 import {
   type Identifier,
+  type ConstructorDeclaration,
+  type Expression,
+  type NewExpression,
+  isArrayLiteralExpression,
+  isObjectLiteralExpression,
+  isObjectBindingPattern,
+  isArrayBindingPattern,
+  isVariableDeclaration,
+  isBinaryExpression,
   type Node,
-  type PropertyName,
   type ParameterDeclaration,
   SyntaxKind,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
   isComputedPropertyName,
+  isDecorator,
   isConstructorDeclaration,
   isPrefixUnaryExpression,
   isPropertyDeclaration,
@@ -20,9 +29,16 @@ import {
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
+import { unwrapped } from './bounded.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
+import { originalParameterDefaults } from './framed-mapper-defaults.ts';
+import { mapperSlotAbsent, mapperSlotValues, type MapperSlot } from './framed-mapper-slots.ts';
+import { framedQuietData } from './framed-native-evaluation.ts';
 import { metadataCallee } from './input-callees.ts';
 import { targetsOf } from './kept-code.ts';
-import { evaluatesApplication, includesApplication } from './written-evaluation.ts';
+import { bindingIdentifiers } from './scope.ts';
+import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
+import { evaluatesApplication } from './written-evaluation.ts';
 import { writtenBy } from './written.ts';
 
 type ParameterOf = (node: Identifier) => ParameterDeclaration | undefined;
@@ -39,9 +55,7 @@ export function mayReassignParameter(
   const pending = [node];
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
     if (isSignatureDeclaration(at) || deferredField(at)) {
-      const nameNode = (at as Node & { readonly name?: PropertyName }).name;
-      if (nameNode !== undefined && isComputedPropertyName(nameNode))
-        pending.push(nameNode.expression);
+      appendHeader(at, pending);
       continue;
     }
     if (writes(at)) return true;
@@ -56,6 +70,17 @@ export function mayReassignParameter(
     });
   }
   return false;
+}
+
+function appendHeader(node: Node, pending: Node[]): void {
+  const collect = (part: Node) => {
+    pending.push(part);
+  };
+  if (isDeferredMember(node)) forEachHeaderNode(node, collect);
+  else if (isPropertyDeclaration(node)) {
+    forEachDecorator(node.modifiers, collect);
+    if (isComputedPropertyName(node.name)) pending.push(node.name.expression);
+  }
 }
 
 function deferredField(node: Node): node is PropertyDeclaration {
@@ -76,35 +101,80 @@ function canRunWriter(node: Node, writes: (at: Node) => boolean): boolean {
     ) {
       if (target.heritageClauses !== undefined) return true;
       return target.members.some((member) => {
-        const body = deferredField(member) ? member.initializer : undefined;
-        const executed = isConstructorDeclaration(member) ? member.body : body;
-        return (
-          executed !== undefined &&
-          (includesApplication(executed) || containsWrite(executed, writes))
-        );
+        if (isConstructorDeclaration(member) && constructionDefaultsWrite(node, member, writes))
+          return true;
+        const field = deferredField(member) ? member.initializer : undefined;
+        const executed = isConstructorDeclaration(member) ? member.body : field;
+        return executed !== undefined && executesWriter(executed, writes);
       });
     }
     return callableMayWrite(target, writes);
   }
+  if (isDecorator(node)) return callableMayWrite(metadataCallee(node.expression), writes);
   if (isTaggedTemplateExpression(node)) return callableMayWrite(metadataCallee(node.tag), writes);
   return true;
 }
 
+/** Check only defaults selected by the supplied constructor arguments, including binding patterns. */
+function constructionDefaultsWrite(
+  call: NewExpression,
+  constructor: ConstructorDeclaration,
+  writes: (at: Node) => boolean,
+): boolean {
+  const prefix = framedArgumentPrefix(call, call.arguments ?? [], constructor.parameters.length);
+  const mayWrite = (value: Expression) => executesWriter(value, writes);
+  return constructor.parameters.some((parameter, index) => {
+    const argument = prefix.values[index];
+    const slots: MapperSlot[] = argument === undefined ? ['absent'] : mapperSlotValues(argument);
+    if (prefix.alternatives !== undefined || (argument === undefined && prefix.unknown))
+      slots.push('unknown');
+    if (
+      parameter.initializer !== undefined &&
+      slots.some((slot) => mapperSlotAbsent(slot)) &&
+      mayWrite(parameter.initializer)
+    )
+      return true;
+    if (isIdentifier(parameter.name)) return false;
+    const holder = argument ?? parameter.initializer;
+    if (holder !== undefined && !framedQuietData(holder)) return true;
+    return bindingIdentifiers(parameter.name).some((bound) =>
+      originalParameterDefaults(bound, parameter, slots).some(({ value }) => mayWrite(value)),
+    );
+  });
+}
+
+/** Reading an object binding can invoke a getter; iterating an array binding can execute its source. */
+function readsPattern(node: Node): boolean {
+  if (isVariableDeclaration(node))
+    return (
+      (isArrayBindingPattern(node.name) || isObjectBindingPattern(node.name)) &&
+      node.initializer !== undefined &&
+      !framedQuietData(node.initializer)
+    );
+  if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken) return false;
+  const left = unwrapped(node.left);
+  return (
+    (isArrayLiteralExpression(left) || isObjectLiteralExpression(left)) &&
+    !framedQuietData(node.right)
+  );
+}
+
 function potentialInvocation(node: Node): boolean {
   return (
+    isDecorator(node) ||
     evaluatesApplication(node) ||
+    readsPattern(node) ||
     isTemplateExpression(node) ||
     (isPrefixUnaryExpression(node) && node.operator !== SyntaxKind.ExclamationToken)
   );
 }
 
 function callableMayWrite(target: Node | undefined, writes: (at: Node) => boolean): boolean {
-  return (
-    target === undefined ||
-    !isAnswering(target) ||
-    includesApplication(target) ||
-    containsWrite(target, writes)
-  );
+  return target === undefined || !isAnswering(target) || executesWriter(target, writes);
+}
+
+function executesWriter(executed: Node, writes: (at: Node) => boolean): boolean {
+  return containsWrite(executed, (at) => writes(at) || potentialInvocation(at));
 }
 
 /** An opaque call cannot change this lexical binding unless a nested callable can write it. */
