@@ -3,6 +3,7 @@ import {
   type Expression,
   isCallExpression,
   isExpression,
+  isArrowFunction,
   isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
@@ -23,11 +24,13 @@ import { yieldedAnswers } from './generator-yields.ts';
 import { multipartMapperInputs } from './multipart-mapper-inputs.ts';
 import { sourceHelperAnswers } from './multipart-promise-candidates.ts';
 import { receiverSources } from './receiver-sources.ts';
+import { selectedThisKeys } from './write-array-mapper-this-origins.ts';
 import { callableAnswers } from './write-call-returns.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 const ALL: ReadonlySet<string> = new Set(['Promise.all']);
 const SETS: ReadonlySet<string> = new Set(['Set']);
+const ARRAY_FROM_INPUTS = 3;
 const ARRAY_FROM: ReadonlySet<string> = new Set(['Array.from']);
 const OBJECT_VALUES: ReadonlySet<string> = new Set(['Object.values']);
 /** These native producers have dedicated source readers and ignore arguments past their own slots. */
@@ -123,14 +126,10 @@ function collectArraySource(
   pending: Expression[],
   found: Expression[],
 ): boolean {
-  const prefix = nativePrefixArguments(current, ARRAY_FROM, 2);
+  const prefix = nativePrefixArguments(current, ARRAY_FROM, ARRAY_FROM_INPUTS);
   const source = prefix?.[0];
   if (source !== undefined) pending.push(source);
-  const mapper = prefix?.[1];
-  const mapped =
-    mapper === undefined
-      ? []
-      : functionSources(mapper).functions.flatMap((fn) => callableAnswers(fn, true));
+  const mapped = arrayFromAnswers(prefix?.[1], prefix?.[2]);
   const projected = (arrayProjectedViews(current, undefined, () => false) ?? []).map(
     (view) => view.value,
   );
@@ -139,6 +138,23 @@ function collectArraySource(
   pending.push(...mapped, ...projected, ...original);
   found.push(...mapped, ...projected, ...original);
   return false;
+}
+
+/** A native Array.from mapper receives its explicit thisArg only as an ordinary function. */
+function arrayFromAnswers(
+  mapper: Expression | undefined,
+  receiver: Expression | undefined,
+): readonly Expression[] {
+  if (mapper === undefined) return [];
+  return functionSources(mapper).functions.flatMap((fn) => {
+    const answers = callableAnswers(fn, true);
+    if (receiver === undefined || isArrowFunction(fn)) return answers;
+    return answers.flatMap((answer) => {
+      const path = selectedThisKeys(answer, fn);
+      if (path === undefined) return [answer];
+      return path.length === 0 ? [receiver] : receiverSources(receiver, path).filter(isExpression);
+    });
+  });
 }
 
 /** Native enumeration can supply both data values and written getter answers. */

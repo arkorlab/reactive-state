@@ -33,14 +33,18 @@ import { argumentChanges } from './argument-effects.ts';
 import { unwrapped } from './bounded.ts';
 import { calleeUncertain } from './callee-evaluation.ts';
 import { globalPathOf } from './code-globals.ts';
+import { framedAssignmentSites } from './framed-assignment-index.ts';
 import { declarationOf } from './framed.ts';
 import { rootOf, targetsOf } from './kept-code.ts';
 import { writtenBy } from './written.ts';
 
 /** Source call targets and their actual arguments, for metadata dependence on input writes. */
 
-/** A constant's initializer, excluding mutable bindings and destructuring projections. */
-export function metadataInitializer(name: Identifier): Expression | undefined {
+/** A whole binding's original initializer, optionally including let where no write replaces it. */
+export function metadataInitializer(
+  name: Identifier,
+  includeUnassignedLet = false,
+): Expression | undefined {
   const declared = declarationOf(name);
   if (declared === undefined || !isVariableDeclaration(declared) || !isIdentifier(declared.name)) {
     return undefined;
@@ -49,7 +53,13 @@ export function metadataInitializer(name: Identifier): Expression | undefined {
   while (!isSourceFile(file)) {
     file = file.parent;
   }
-  return /^const\s/u.test(declared.parent.getText(file)) ? declared.initializer : undefined;
+  const declaration = declared.parent.getText(file);
+  if (/^const\s/u.test(declaration)) return declared.initializer;
+  const fixed =
+    includeUnassignedLet &&
+    /^let\s/u.test(declaration) &&
+    framedAssignmentSites(name.getSourceFile(), declared).length === 0;
+  return fixed ? declared.initializer : undefined;
 }
 
 /** A source callee or a global reference, followed through constant aliases. */

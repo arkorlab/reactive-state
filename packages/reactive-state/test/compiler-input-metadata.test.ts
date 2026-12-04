@@ -9,6 +9,8 @@ describe('shared metadata reads through native wrappers', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
+    "let alias = items; return String(Object.getOwnPropertyDescriptor(alias, 'length')?.writable);",
+    "let alias = []; alias = items; return String(Object.getOwnPropertyDescriptor(alias, 'length')?.writable);",
     'return String(Object.isFrozen(new Proxy(items, {})));',
     'return String(Object.isSealed(new Proxy(items, {})));',
     'return String(Object.isExtensible(new Proxy(items, {})));',

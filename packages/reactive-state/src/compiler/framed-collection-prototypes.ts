@@ -52,6 +52,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
+import { framedAssignmentSites } from './framed-assignment-index.ts';
 import { frameBindingOf, frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { framedHeritageKept } from './framed-collection-heritage.ts';
 import { DEFAULT_ITERATOR, iteratorMemberName } from './framed-iterator-guards.ts';
@@ -394,8 +395,8 @@ type PrototypeAliases = ReadonlyMap<FrameBinding, string | null>;
 
 /**
  * The names the file gives a collection's prototype, in turn, and the prototype each holds: a
- * `const`'s one initializer's; any (`null`) of a name declared otherwise or assigned, which may
- * hold another in turn, or of one that may hold more than one.
+ * binding's sole initializer when the file never reassigns it, or any (`null`) when a write can
+ * replace its prototype.
  */
 function prototypeAliases(file: SourceFile): PrototypeAliases {
   const aliases = new Map<FrameBinding, string | null>();
@@ -431,8 +432,9 @@ function aliasMade(
   if (made === undefined) return undefined;
   const target = prototypeTarget(made.value, aliases);
   if (target === undefined) return undefined;
-  // A whole `const` holds its one initializer; any other name may be given another in turn.
-  return { binding: made.binding, target: constantInitializer(node) === undefined ? null : target };
+  const fixed =
+    isVariableDeclaration(node) && framedAssignmentSites(node.getSourceFile(), node).length === 0;
+  return { binding: made.binding, target: fixed ? target : null };
 }
 
 /** The name a declaration or a plain assignment gives a value, and the value. */

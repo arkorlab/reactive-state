@@ -127,7 +127,7 @@ function unchangedBorrowedMapper(call: CallExpression): boolean {
 }
 
 /** Only a this member belonging to this exact ordinary callback uses its receiver. */
-function selectedThisKeys(answer: Expression, fn: Node): readonly string[] | undefined {
+export function selectedThisKeys(answer: Expression, fn: Node): readonly string[] | undefined {
   let value = unwrapped(answer);
   const keys: string[] = [];
   const seen = new Set<Node>();

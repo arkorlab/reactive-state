@@ -56,6 +56,18 @@ describe('native promise batch inputs', () => {
   });
 
   it.each([
+    ['await Promise.race(Array.from([0], function(){return this},new FormData()))', true],
+    [
+      'await Promise.any(Array.from.call(Array,[0],function(){return this.body},{body:new FormData()}))',
+      true,
+    ],
+    ['await Promise.race(Array.from([0],()=>0,new FormData()))', false],
+    ['await Promise.race(Array.from([0],()=>this,new FormData()))', false],
+    [
+      'await Promise.race(Array.from([0],function(){return this.other},{body:new FormData(),other:0}))',
+      false,
+    ],
+    ['await Promise.race(Array.from([0],function(){return this},{},new FormData()))', false],
     ["await Promise.race([Promise.resolve('fixed',new FormData())])", false],
     ["await Promise.any([Promise.resolve.call(Promise,'fixed',new FormData())])", false],
     ["await Promise.race([Promise.resolve(new FormData(),'fixed')])", true],
