@@ -48,6 +48,7 @@ import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedNativeErrorCreation } from './framed-receivers.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { framedQuietTextPrefix } from './framed-text-prefix.ts';
+import { expandsList, startExpansion } from './framed-tuple-entries.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 import { isTypeOnly } from './scope.ts';
@@ -73,8 +74,9 @@ export function framedArrayFromResult(
   node: Expression,
   keys: readonly string[],
   error: (value: Expression, path: readonly string[]) => boolean,
+  point: Node = node,
 ): boolean {
-  return arrayFromResult(node, keys, error, true);
+  return arrayFromResult(node, keys, error, point);
 }
 
 /** Finite quiet mapper results retain their actual returned expression for write origins. */
@@ -101,7 +103,7 @@ export function framedArrayFromHeld(
     found = true;
     return false;
   };
-  for (const at of indices) arrayFromResult(call, [String(at), ...keys], remember, false);
+  for (const at of indices) arrayFromResult(call, [String(at), ...keys], remember);
   return found;
 }
 
@@ -109,8 +111,9 @@ function arrayFromResult(
   node: Expression,
   keys: readonly string[],
   error: (value: Expression, path: readonly string[], requiresAwait?: boolean) => boolean,
-  original: boolean,
+  point?: Node,
 ): boolean {
+  const original = point !== undefined;
   const selected = selectionOf(node, keys);
   if (selected === undefined) return false;
   const { call } = selected;
@@ -125,21 +128,24 @@ function arrayFromResult(
   )
     return false;
   const fn = mapperOf(callback);
-  const returned = fn === undefined ? undefined : mapperReturn(fn);
-  if (
-    fn === undefined ||
-    returned === undefined ||
-    !quietArguments(call.arguments, callback, !original)
-  )
-    return false;
+  const returned = mapperReturn(fn);
+  if (fn === undefined || returned === undefined) return false;
   const literal = framedQuietSource(source, false);
   if (literal === undefined || !isArrayLiteralExpression(literal)) return false;
   const values = framedAppliedArguments(call, literal);
   if (values === undefined) return false;
   const slots = mappedSlots(values, selected.index);
   const identity = inputReturn(fn, returned);
-  if (identity && original && slots.some((value) => isSpreadElement(value)))
-    return spreadSlotError(values, selected, error);
+  if (identity && point !== undefined && slots.some((value) => isSpreadElement(value))) {
+    return (
+      quietArguments(
+        call.arguments.filter((argument) => argument !== source),
+        callback,
+        false,
+      ) && spreadSlotError(values, selected, error, point)
+    );
+  }
+  if (!quietArguments(call.arguments, callback, !original)) return false;
   if (original && !originalPrefixQuiet(node, call)) return false;
   const promise = !original && promisedInput(fn, returned, call);
   const read: SlotRead = {
@@ -161,14 +167,43 @@ function spreadSlotError(
   values: readonly Expression[],
   selected: Selection,
   error: (value: Expression, path: readonly string[]) => boolean,
+  point: Node,
 ): boolean {
-  const prefix = framedArgumentPrefix(selected.call, values, selected.index + 1, false);
-  const slot = prefix.values[selected.index];
-  if (slot === undefined) return prefix.unknown;
-  const value = framedQuietSource(slot);
+  const state = startExpansion();
+  const pending = values.toReversed();
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    if (isSpreadElement(item)) {
+      const source = framedQuietSource(item.expression, false);
+      if (
+        source === undefined ||
+        !isArrayLiteralExpression(source) ||
+        !expandsList(state, selected.index + 1, source) ||
+        state.open
+      )
+        return true;
+      pending.push(...source.elements.toReversed());
+    } else if (state.placed.length === selected.index) {
+      return selectedSlotError(item, selected, error, point);
+    } else state.placed.push(item);
+  }
+  return false;
+}
+
+/** A copied reference selects its current member, while a native Error keeps its own message. */
+function selectedSlotError(
+  item: Expression,
+  selected: Selection,
+  error: (value: Expression, path: readonly string[]) => boolean,
+  point: Node,
+): boolean {
+  if (
+    framedSelectedValues(item, selected.keys, point).some((entry) => error(entry.value, entry.keys))
+  )
+    return true;
+  const value = framedQuietSource(item);
   if (value !== undefined && (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)))
-    return error(value, selected.keys);
-  return error(slot, selected.keys) || !framedQuietData(slot);
+    return false;
+  return !originalError(item, selected.call) && !framedQuietData(item);
 }
 
 interface SlotRead {
@@ -398,7 +433,8 @@ function mapperOf(expression: Expression): Mapper | undefined {
 }
 
 /** A synchronous direct return after optional literal directives performs no earlier mapper work. */
-function mapperReturn(fn: Mapper): Expression | undefined {
+function mapperReturn(fn: Mapper | undefined): Expression | undefined {
+  if (fn === undefined) return undefined;
   if (
     answersLater(fn) ||
     parametersOf(fn).some((parameter) => {
@@ -468,7 +504,7 @@ function quietPromiseInput(expression: Expression, callback: Expression): boolea
 /** A closed mapper's native resolve reads its own first input after array creation. */
 function quietMapperResolveRead(name: Identifier, callback: Expression): boolean {
   const fn = mapperOf(callback);
-  const returned = fn === undefined ? undefined : mapperReturn(fn);
+  const returned = mapperReturn(fn);
   const call = returned === undefined ? undefined : unwrapped(returned);
   if (fn === undefined || call === undefined || !isCallExpression(call)) return false;
   const method = unwrapped(call.expression);

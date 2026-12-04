@@ -19,6 +19,57 @@ interface Case {
 const CASES: readonly Case[] = [
   ...(
     [
+      [
+        'copied-row-update',
+        'const row={detail:{stack:"fixed"}};const copy=Array.from([...[row,{detail:error}]],x=>x);row.detail=error;return copy[0]!.detail.stack;',
+        true,
+      ],
+      [
+        'copied-row-update-alias',
+        'const row={detail:{stack:"fixed"}};const alias=row;const copy=Array.from([...[row]],x=>x);alias.detail=error;return copy[0]!.detail.stack;',
+        true,
+      ],
+      [
+        'copied-other-row-update',
+        'const row={detail:{stack:"fixed"}};const other={detail:error};const copy=Array.from([...[row,other]],x=>x);other.detail=error;return copy[0]!.detail.stack;',
+        false,
+      ],
+      [
+        'explicit-error-message',
+        'const fallback=" x ".trim();return Array.from([...[],new Error("fixed")],x=>x)[0]!.message??fallback;',
+        false,
+      ],
+      [
+        'explicit-error-stack',
+        'const fallback=" x ".trim();return Array.from([...[],new Error("fixed")],x=>x)[0]!.stack??fallback;',
+        true,
+      ],
+      [
+        'named-closed-spread',
+        'const records=[{stack:"one"},{stack:"two"}];const fallback=" x ".trim();return Array.from([...records],x=>x)[1]!.stack??fallback;',
+        false,
+      ],
+      [
+        'named-spread-captured',
+        'const records=[{stack:"one"},error];const fallback=" x ".trim();return Array.from([...records],x=>x)[1]!.stack??fallback;',
+        true,
+      ],
+      [
+        'named-spread-replaced',
+        'const records=[{stack:"one"},{stack:"two"}];records[1]=error;return Array.from([...records],x=>x)[1]!.stack;',
+        true,
+      ],
+    ] as const
+  ).map(([id, body, refused]) => {
+    return {
+      id,
+      source: `function frames(error:Error){${body}}`,
+      invocation: 'frames(new Error("ours"))',
+      refused,
+    };
+  }),
+  ...(
+    [
       ['spread-record-fixed-message', '[...[{message:"fixed",error}]]', '0', 'message', false],
       ['spread-record-selected-error', '[...[{message:"fixed",error}]]', '0', 'error.stack', true],
       ['spread-fixed-position', '[...[{message:"fixed"},error]]', '0', 'message', false],
