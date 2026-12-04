@@ -82,6 +82,79 @@ describe('consuming a retained native body', () => {
       consumes: true,
     },
     {
+      made: "new (class extends Response {declare text:()=>Promise<string>})('page')",
+      consumes: true,
+    },
+    { made: "new (class extends Response {text:()=>Promise<string>})('page')", consumes: false },
+    {
+      made: "new (class extends Response {declare statusText:string; text(){return Promise.resolve(this.statusText)}})('page')",
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response {declare clone:()=>Response})('page').clone()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends (class extends Response {text(){return 'cached';}}) { text=Response.prototype.text; })('page')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends (class extends Response {text=Response.prototype.text;}) { text(){return 'cached';} })('page')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends (class extends Response {text=()=>Promise.resolve('cached');}) { text=Response.prototype.text; })('page')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends (class extends Response {text=Response.prototype.text;}) { text=()=>Promise.resolve('cached'); })('page')",
+      consumes: false,
+    },
+    {
+      made: "new (class extends (class extends Response {text(){return 'cached';}}) { constructor(s){super(s);} text(){return super.arrayBuffer();} })('page')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { make(){return new Response('sample')} clone(){return this.make()} })().clone()",
+      consumes: true,
+    },
+    {
+      made: 'new (class extends Response { make(){return new Response(null)} clone(){return this.make()} })().clone()',
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response { second(){return new Response('second')} first(){return this.second()} clone(){return this.first()} })().clone()",
+      consumes: true,
+    },
+    {
+      made: 'new (class extends Response { make(){return this.make()} clone(){return this.make()} })().clone()',
+      consumes: false,
+    },
+    {
+      made: "Reflect.construct.call(Reflect, class extends Response {constructor(){super();return new Response(null);} clone(){return new Response('unused');}}, []).clone()",
+      consumes: false,
+    },
+    {
+      made: "Reflect.construct.apply(Reflect,[class extends Response {constructor(){super();return new Response('page');} clone(){return new Response(null);}}, []]).clone()",
+      consumes: true,
+    },
+    {
+      made: "Reflect.construct(class extends Response {clone(){return new Response('unused');}}, ['page'], class extends Response { clone(){return new Response(null);} }).clone()",
+      consumes: false,
+    },
+    {
+      made: "Reflect.construct(class extends Response {clone(){return new Response(null);}}, ['page'], class extends Response { clone(){return new Response('page');} }).clone()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { constructor(){super(); return {clone(){return new Response('page');}};} clone(){return new Response(null);} })().clone()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { constructor(){super(); return {clone(){return new Response(null);}};} clone(){return new Response('unused');} })().clone()",
+      consumes: false,
+    },
+    {
       made: "new (class extends Response { #cached='fixed'; setCache(v){ this.#cached=v; } text(){return Promise.resolve(this.#cached);} })('payload')",
       consumes: true,
     },
@@ -216,6 +289,28 @@ describe('consuming a retained native body', () => {
     );
     const last = parsed.sourceFile.statements.at(-1);
     assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+    const call = last.expression;
+    assert(isPropertyAccessExpression(call.expression));
+
+    expect(changesKept('text', call, call.expression.expression)).toBe(consumes);
+  });
+});
+
+describe('fields on a replacement response', () => {
+  it.each([
+    ["metadata={source:'fixed'};", false],
+    ["metadata=[{source:'fixed'}];", false],
+    ['metadata=unknown(this);', true],
+  ] as const)('reads through a constructed descendant with %s', async (field, consumes) => {
+    const { changesKept } = await import('../src/compiler/native-body-writes.ts');
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'fields.ts',
+      `class Cached extends Response {text(){return Promise.resolve('cached');}} class Replacing extends Cached {constructor(){super();return new Cached('page');}} class Decorated extends Replacing {${field}} const obj=new Decorated(); obj.text();`,
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last && isExpressionStatement(last) && isCallExpression(last.expression));
     const call = last.expression;
     assert(isPropertyAccessExpression(call.expression));
 

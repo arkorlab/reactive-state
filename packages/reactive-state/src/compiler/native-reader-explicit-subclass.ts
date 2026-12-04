@@ -21,6 +21,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { typeOnlyField } from './class-member-entries.ts';
 import { useOf } from './code-globals.ts';
 import { writtenTarget } from './framed-array-mutations.ts';
 import { frameMemberName } from './framed-bindings.ts';
@@ -34,6 +35,7 @@ import {
   nativeMemberValue,
 } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
+import { bodyPrototypeClasses, installedBodyMember } from './native-reader-members.ts';
 import { memberName } from './write-member-names.ts';
 
 const BODY_METADATA = new Set([
@@ -57,16 +59,37 @@ export function explicitNativeReaderOwner(
   return (
     chain !== undefined &&
     (isNewExpression(creation) || isCallExpression(creation)) &&
+    readsNativeBodyMember(chain, creation, method) &&
     chain.classes.every((declared) => {
-      return declared.members.every((member) => {
-        return isConstructorDeclaration(member)
-          ? !returnsReplacement(member)
-          : ordinaryBodyMember(member, method, chain.classes);
-      });
+      return declared.members.every(
+        (member) => !isConstructorDeclaration(member) || !returnsReplacement(member),
+      );
     }) &&
     chain.classes.some((declared) =>
       declared.members.some((member) => isConstructorDeclaration(member)),
     )
+  );
+}
+
+/** Use the surviving instance field or prototype member at the point a consumer is selected. */
+export function readsNativeBodyMember(
+  chain: SubclassChain,
+  creation: Expression,
+  method: string | null | undefined,
+): boolean {
+  if (typeof method !== 'string')
+    return chain.classes.every((declared) =>
+      declared.members.every((member) => ordinaryBodyMember(member, method, chain.classes)),
+    );
+  const selected = installedBodyMember(
+    chain.classes,
+    bodyPrototypeClasses(creation, chain.classes),
+    method,
+  );
+  return (
+    selected === undefined ||
+    selected === 'unknown' ||
+    ordinaryBodyMember(selected, method, chain.classes)
   );
 }
 
@@ -85,7 +108,7 @@ export function ordinaryBodyMember(
     return true;
   if (member.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true)
     return true;
-  if (method === null || isPrivateIdentifier(member.name)) return true;
+  if (method === null || typeOnlyField(member) || isPrivateIdentifier(member.name)) return true;
   const key = memberName(member.name);
   if (key === undefined) return false;
   if (method === undefined) return key !== 'body' && key !== 'bodyUsed';
@@ -140,7 +163,7 @@ function metadataRead(receiver: Node, classes: SubclassChain['classes'], owner: 
         !isSetAccessorDeclaration(member)
       )
         return true;
-      if (isPrivateIdentifier(member.name)) return true;
+      if (typeOnlyField(member) || isPrivateIdentifier(member.name)) return true;
       const name = memberName(member.name);
       return name !== undefined && name !== key;
     });

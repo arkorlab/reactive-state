@@ -10,6 +10,7 @@ import {
   isExpression,
   isIdentifier,
   isNewExpression,
+  isObjectLiteralExpression,
   isPropertyAccessExpression,
 } from 'typescript/ast';
 
@@ -28,15 +29,17 @@ import { framedQuietInputs } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
 import { constructorCallables } from './held-class-methods.ts';
-import { answersOf } from './kept-code.ts';
-import { methodBodies } from './method-bodies.ts';
+import { objectMethods } from './held-object-methods.ts';
 import { BODY_CLONES, BODY_TYPES } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
+import { delegatedCloneAnswers } from './native-reader-clone-methods.ts';
 import {
   explicitNativeReaderOwner,
-  ordinaryBodyMember,
+  readsNativeBodyMember,
+  returnsReplacement,
 } from './native-reader-explicit-subclass.ts';
 import { generatorReaderReceivers } from './native-reader-generator-receivers.ts';
+import { bodyPrototypeClasses } from './native-reader-members.ts';
 import { bodyConstructionTargets, returnedBodyValues } from './native-reader-returned-bodies.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { nativePairArguments } from './write-prototype-arguments.ts';
@@ -194,26 +197,40 @@ function cloneReceivers(
 function cloneAnswers(receiver: Expression): Expression[] {
   const values = [receiver, ...selectedBodySources(receiver)];
   const answers: Expression[] = [];
-  for (const value of values) {
-    const targets = bodyConstructionTargets(nativeCallableSource(value).source);
-    for (const target of targets) answers.push(...constructedCloneAnswers(target));
+  const seen = new Set<Expression>();
+  for (let value = values.pop(); value !== undefined; value = values.pop()) {
+    const creation = nativeCallableSource(value).source;
+    if (seen.has(creation)) continue;
+    seen.add(creation);
+    if (isObjectLiteralExpression(creation))
+      answers.push(...delegatedCloneAnswers(objectMethods(creation)));
+    for (const target of bodyConstructionTargets(creation))
+      answers.push(...constructedCloneAnswers(target, creation));
+    for (const returned of returnedBodyValues(creation, 'clone')) values.push(returned.value);
   }
   return answers;
 }
 
 /** Fields and constructor-installed methods can shadow the prototype clone on a constructed owner. */
-function constructedCloneAnswers(target: Expression): readonly Expression[] {
-  const classes = framedPossibleSubclassChain(target, BODY_TYPES)?.classes.toReversed();
+function constructedCloneAnswers(target: Expression, creation: Expression): readonly Expression[] {
+  const classes = framedPossibleSubclassChain(target, BODY_TYPES)?.classes;
   if (classes === undefined) return [];
+  const replacement = classes.findIndex((declared) => {
+    return declared.members.some(
+      (member) => isConstructorDeclaration(member) && returnsReplacement(member),
+    );
+  });
   const methods = new Map<string, Node | readonly Node[]>();
-  for (const declared of classes)
-    memberEntries(declared, methods, { statics: false, fields: false });
-  for (const declared of classes) {
+  if (replacement === -1) {
+    for (const declared of bodyPrototypeClasses(creation, classes).toReversed())
+      memberEntries(declared, methods, { statics: false, fields: false });
+  }
+  const fields = replacement === -1 ? classes : classes.slice(0, replacement);
+  for (const declared of fields.toReversed()) {
     memberEntries(declared, methods, { statics: false, fields: true });
     constructorCallables(declared, methods);
   }
-  const clone = methods.get('clone');
-  return clone === undefined ? [] : methodBodies(clone).flatMap((fn) => answersOf(fn));
+  return delegatedCloneAnswers(methods);
 }
 
 /** A bound instance method borrows the same clone as its direct native constructor or factory. */
@@ -276,12 +293,11 @@ function nativeBodyTarget(
   if (boundBodyTarget(target, inputs, creation)) return true;
   const chain = framedSubclassChain(target, BODY_TYPES);
   if (
-    chain?.classes.every((declared) => {
-      return declared.members.every(
-        (member) =>
-          !isConstructorDeclaration(member) && ordinaryBodyMember(member, method, chain.classes),
-      );
-    }) === true
+    chain !== undefined &&
+    chain.classes.every(
+      (declared) => !declared.members.some((member) => isConstructorDeclaration(member)),
+    ) &&
+    readsNativeBodyMember(chain, creation, method)
   ) {
     return method !== 'clone' || !isNewExpression(creation) || mayHaveBody(creation, chain.base);
   }

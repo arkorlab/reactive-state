@@ -18,7 +18,7 @@ import {
   framedPossibleSubclassChain,
   type SubclassChain,
 } from './framed-constructors.ts';
-import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { framedQuietData } from './framed-native-evaluation.ts';
 import { answersOf, isInstanceField } from './kept-code.ts';
 import { BODY_TYPES } from './native-body-consumers.ts';
 import { ordinaryBodyMember, returnsReplacement } from './native-reader-explicit-subclass.ts';
@@ -99,7 +99,7 @@ function fieldObservation(
     return callable && !ordinaryBodyMember(member, method, chain.classes) ? 'quiet' : 'possible';
   }
   if (key === undefined && !isPrivateIdentifier(member.name)) return 'possible';
-  if (!callable && !framedQuietPrimitive(value)) return 'possible';
+  if (!callable && !framedQuietData(value)) return 'possible';
   return undefined;
 }
 
