@@ -26,6 +26,7 @@ import {
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { framedAtMethod } from './framed-at-methods.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments } from './framed-keys.ts';
 import { mapperRestReadingViews } from './framed-mapper-rest.ts';
@@ -136,7 +137,8 @@ function viewSources(view: ArrayElementView, read: OriginRead): readonly Source[
   }
   const parameter = callbackParameter(value, read);
   if (parameter !== undefined) return parameter;
-  if (view.element === true) return [{ node: value, deep }];
+  const selected = (node: Expression) => selectedSources(node, view.keys ?? [], read);
+  if (view.element === true) return selected(value);
   const array = framedWrittenArray(value, true);
   if (
     array !== undefined &&
@@ -144,9 +146,24 @@ function viewSources(view: ArrayElementView, read: OriginRead): readonly Source[
     !array.elements.some((each) => isSpreadElement(each))
   ) {
     const entry = array.elements[view.index];
-    return entry === undefined ? [] : [{ node: entry, deep: deep || (view.keys?.length ?? 0) > 0 }];
+    return entry === undefined ? [] : selected(entry);
   }
   return [{ node: value, deep: true }];
+}
+
+/** Select the remaining member path before deciding whether a returned element is freshly allocated. */
+function selectedSources(
+  value: Expression,
+  keys: readonly string[],
+  read: OriginRead,
+): readonly Source[] {
+  if (keys.length === 0) return [{ node: value, deep: read.deep }];
+  return framedSelectedValues(value, keys, read.call).map((choice) => {
+    return {
+      node: choice.value,
+      deep: read.deep || choice.keys.length > 0 || Object.is(choice.value, value),
+    };
+  });
 }
 
 /** The native index is numeric. Only method mappers receive the source array in their third slot. */
