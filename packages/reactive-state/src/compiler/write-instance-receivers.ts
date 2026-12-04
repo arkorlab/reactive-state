@@ -118,11 +118,15 @@ function directConstruction(holder: Expression, callees?: Callees): holder is In
 export function constructionReceivers(
   holder: Expression,
   callees?: Callees,
+  onThis?: (value: Expression) => void,
 ): ConstructionReceivers {
   if (directConstruction(holder, callees)) return { sites: [holder], unread: false, other: false };
-  if (!isCallExpression(holder) && !isIdentifier(holder) && !receiverChoice(holder))
+  if (!isCallExpression(holder) && !isIdentifier(holder) && !receiverChoice(holder)) {
+    if (holder.kind === SyntaxKind.ThisKeyword) onThis?.(holder);
     return { sites: [], unread: false, other: true };
+  }
   const sites = new Set<InstanceConstruction>();
+  const found = { sites, onThis };
   const seen = new Set<Node>();
   const pending: Node[] = [holder];
   let unread = false;
@@ -130,7 +134,7 @@ export function constructionReceivers(
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (seen.has(node)) continue;
     seen.add(node);
-    const remaining = visitReceiver(node, callees, sites, pending);
+    const remaining = visitReceiver(node, callees, found, pending);
     unread ||= remaining === 'unread';
     other ||= remaining === 'other';
   }
@@ -310,20 +314,24 @@ function plainMember(node: Expression): node is InstanceRead {
 function visitReceiver(
   node: Node,
   callees: Callees | undefined,
-  sites: Set<InstanceConstruction>,
+  found: {
+    readonly sites: Set<InstanceConstruction>;
+    readonly onThis: ((value: Expression) => void) | undefined;
+  },
   pending: Node[],
 ): 'unread' | 'other' | undefined {
   if (!isExpression(node)) return isClassDeclaration(node) ? 'other' : 'unread';
   const value = constantOrigin(node) ?? unwrapped(node);
+  if (value.kind === SyntaxKind.ThisKeyword) found.onThis?.(value);
   if (directConstruction(value, callees)) {
-    sites.add(value);
+    found.sites.add(value);
     return undefined;
   }
   if (receiverChoice(value)) return addReceiverChoices(value, callees, pending);
   if (isIdentifier(value)) return addBindingReceivers(value, pending);
   if (isCallExpression(value)) {
     if (callees !== undefined) return addFactoryCandidates(value, pending) ? 'unread' : undefined;
-    sites.add(value);
+    found.sites.add(value);
     return undefined;
   }
   return closedOtherValue(value) ? 'other' : 'unread';

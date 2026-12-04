@@ -848,6 +848,106 @@ describe('writes from static generator iteration', () => {
       "const holder = { it: Box.values(original), label: 0 }; const key = 'label'; use(holder[key]); holder.it.next(); return Box.item;",
       false,
     ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots.shift(); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots.shift(); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; slots.shift(); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values({}), Box.values(original)]; slots.shift(); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; const same = slots; same.shift(); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; Array.prototype.shift.call(slots); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots.splice(0, 1); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values({}), Box.values(original)]; slots.splice(0, 1); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; if (flag) slots.shift(); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots.shift = () => {}; slots.shift(); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; if (flag) slots.shift = () => {}; slots.shift(); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots[0] = Box.values({}); slots.shift(); slots[0] = Box.values(original); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots.pop(); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; slots.pop(); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; slots.reverse(); slots.pop(); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots.splice(-1, 1, Box.values({})); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values({})]; slots.splice(0, 1, Box.values(original)); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; slots.splice(offset, 1); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots.shift(); slots.unshift(Box.values(original)); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; hold(slots); slots.shift(); [...slots[index]]; return Box.item;',
+      true,
+    ],
     [box, 'let iterator = Box.values(original); [...iterator]; return Box.item;', true],
     [
       box,
@@ -6631,6 +6731,85 @@ describe('replacement objects returned by base constructors', () => {
       `export function outer(original, flag) { ${program} }`,
     );
     const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('mutable instance deletion receivers', () => {
+  it.each([
+    ['a mutable alias of the selected allocation', 'let alias = box; delete alias.item;', true],
+    ['an assignment after the declaration', 'let alias; alias = box; delete alias.item;', true],
+    [
+      'a captured mutable alias',
+      'let alias = box; const saved = alias; alias = other; delete saved.item;',
+      true,
+    ],
+    ['a reflected deletion', 'let alias = box; Reflect.deleteProperty(alias, "item");', true],
+    [
+      'one possible allocation',
+      'let alias = other; if (flag) alias = box; delete alias.item;',
+      true,
+    ],
+    ['both possible allocations', 'let alias = flag ? box : other; delete alias.item;', true],
+    ['a definite replacement', 'let alias = box; alias = other; delete alias.item;', false],
+    ['a later replacement', 'let alias = other; delete alias.item; alias = box;', false],
+    ['an unrelated mutable receiver', 'let alias = other; delete alias.item;', false],
+    ['a different own property', 'let alias = box; delete alias.other;', false],
+    ['a dead conditional alias', 'let alias = false ? box : other; delete alias.item;', false],
+    [
+      'a captured unrelated value',
+      'let alias = other; const saved = alias; alias = box; delete saved.item;',
+      false,
+    ],
+    [
+      'a selected holder field',
+      'let { selected: alias } = { selected: box }; delete alias.item;',
+      true,
+    ],
+    [
+      'a different holder field',
+      'let { other: alias } = { selected: box, other }; delete alias.item;',
+      false,
+    ],
+  ] as const)('observes %s', (_name, change, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'mutable-deletion.ts',
+      `function read(original) {
+      class Parent { get item() { return original; } } class Box extends Parent { item = {}; }
+      const box = new Box(); const other = new Box(); ${change} return box.item;
+    }`,
+    );
+    const fn = parsed.sourceFile.statements[0];
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+
+  it.each([
+    ['let self = this; delete self.item;', true],
+    ['let self = this; self = {}; delete self.item;', false],
+    ['let self = {}; if (flag) self = this; delete self.item;', true],
+    ['let self = {}; const saved = self; self = this; delete saved.item;', false],
+  ] as const)('observes the constructor receiver in %s', (change, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'instance-self-deletion.ts',
+      `function read(original) {
+      class Parent { get item() { return original; } }
+      class Box extends Parent { item = {}; constructor() { super(); ${change} } }
+      return new Box().item;
+    }`,
+    );
+    const fn = parsed.sourceFile.statements[0];
     assert(fn !== undefined && isFunctionDeclaration(fn));
     const [answer] = answersOf(fn);
     assert(answer !== undefined);

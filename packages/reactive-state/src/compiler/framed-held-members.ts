@@ -419,7 +419,7 @@ function lastDefinite(search: DefiniteSearch): Change | undefined {
   for (const candidate of candidates) {
     const operation =
       search.copied === undefined ? candidate.node : enclosingEagerExpression(candidate.node);
-    if (!definitelyBefore(operation, search.point)) continue;
+    if (!definiteHolderChangeBefore(operation, search.point)) continue;
     if (last === undefined || stands(candidate, last)) last = candidate;
   }
   return last;
@@ -594,7 +594,7 @@ export function framedOrdinaryObject(node: Expression): boolean {
  * Whether a change certainly runs before the read, in the same function: as an earlier statement of
  * a block around it, or as an argument of the call that reads.
  */
-function definitelyBefore(change: Node, point: Node): boolean {
+export function definiteHolderChangeBefore(change: Node, point: Node): boolean {
   if (executionOwner(change) !== executionOwner(point)) return false;
   if (change.parent === point && (isCallExpression(point) || isNewExpression(point))) return true;
   const statement = change.parent;

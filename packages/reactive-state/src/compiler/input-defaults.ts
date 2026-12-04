@@ -46,6 +46,7 @@ interface Selection {
 }
 interface DefaultOptions {
   readonly unknownFrom?: number | undefined;
+  readonly definedArgument?: Expression | undefined;
   readonly provesMembers?: ((read: Expression, literal: Expression) => boolean) | undefined;
 }
 interface Reading extends DefaultOptions {
@@ -146,6 +147,8 @@ function parameterSelection(
   if (unknownFrom !== undefined && index >= unknownFrom) return UNKNOWN;
   const actual = bindings.get(parameter);
   if (actual === 'unknown') return UNKNOWN;
+  if (actual !== undefined && actual === reading.definedArgument)
+    return { present: true, value: actual, unknown: false };
   if (
     actual === undefined ||
     (parameter.initializer !== undefined && actual === parameter.initializer)

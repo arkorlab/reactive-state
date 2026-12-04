@@ -10,6 +10,8 @@ export interface Origin {
   readonly sources: readonly Source[];
   readonly alternatives?: readonly Origin[] | undefined;
   readonly argument: MetadataArgument;
+  /** A generator call always supplies its iterator object to the next handler. */
+  readonly iterator?: Expression | undefined;
   /** A returned local shell is selected at the return site; its initializer no longer proves its pattern. */
   readonly changedShell?: Expression | undefined;
   readonly adopted?: Origin | undefined;

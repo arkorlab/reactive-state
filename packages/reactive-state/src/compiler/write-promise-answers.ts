@@ -4,11 +4,13 @@ import {
   type Node,
   SyntaxKind,
   isArrowFunction,
+  isBinaryExpression,
   isBlock,
   isReturnStatement,
   isThrowStatement,
   isAwaitExpression,
   isCallExpression,
+  isConditionalExpression,
   isElementAccessExpression,
   isIdentifier,
   isNewExpression,
@@ -24,7 +26,7 @@ import { frameDeclarationOf, frameMemberName, frameTypeOf } from './framed-bindi
 import { framedHeldValues } from './framed-held-members.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { constantInitializer, constantOrigin } from './framed-sources.ts';
+import { constantInitializer, constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { type MetadataArgument, metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { answersOf } from './kept-code.ts';
@@ -53,6 +55,12 @@ interface Settlement {
   readonly fulfilled?: Origin | undefined;
   readonly rejected?: Origin | undefined;
 }
+interface ReceiverSettlement {
+  readonly state?: Settlement | undefined;
+  readonly mixed: boolean;
+}
+const UNKNOWN_SETTLEMENT: Settlement = { fulfilled: UNKNOWN, rejected: UNKNOWN };
+const MAX_RECEIVERS = 2048;
 interface Operation {
   readonly name: string;
   readonly call: CallExpression;
@@ -78,11 +86,10 @@ export function promiseContinuationAnswers(
   const chain = promiseChain(start) ?? adoptedFactory(start, awaited, callees);
   if (chain === undefined) return undefined;
   const read = { source, callees, captures };
-  let state = promiseRoot(chain.root, read);
-  if (state === undefined) {
-    if (!promiseInput(chain.root)) return undefined;
-    state = { fulfilled: UNKNOWN, rejected: UNKNOWN };
-  }
+  const receiver = promiseReceiver(chain.root, read);
+  if (receiver.mixed) return UNKNOWN;
+  let { state } = receiver;
+  if (state === undefined) return undefined;
   if (callees.nativeOpen('Promise')) return UNKNOWN;
   if (!awaited && !source.deep) return FRESH;
   for (const op of chain.links.toReversed()) state = continued(state, op, read);
@@ -135,6 +142,35 @@ function promiseInput(value: Expression): boolean {
 
 function nativePath(callee: Expression, callees: Callees): string | undefined {
   return callees.nativePathOf(callee) ?? globalPathOf(callee)?.join('.');
+}
+
+/** Each possible receiver keeps its own fulfillment or rejection before the next handler runs. */
+function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
+  const pending = [value];
+  const seen = new Set<Expression>();
+  let state: Settlement | undefined;
+  let opaque = false;
+  for (let receiver = pending.pop(); receiver !== undefined; receiver = pending.pop()) {
+    const at = constantOrigin(receiver) ?? unwrapped(receiver);
+    if (seen.has(at)) continue;
+    if (seen.size >= MAX_RECEIVERS) return { mixed: true };
+    seen.add(at);
+    const branches =
+      isConditionalExpression(at) || isBinaryExpression(at) ? framedSourceValues(at) : undefined;
+    if (branches !== undefined) {
+      pending.push(...branches);
+      continue;
+    }
+    const native =
+      promiseRoot(at, read) ?? (promiseInput(receiver) ? UNKNOWN_SETTLEMENT : undefined);
+    if (native === undefined) opaque = true;
+    else
+      state = {
+        fulfilled: alternative(state?.fulfilled, native.fulfilled),
+        rejected: alternative(state?.rejected, native.rejected),
+      };
+  }
+  return { mixed: state !== undefined && opaque, state };
 }
 
 function otherPromise(name: string, node: Expression): boolean {
@@ -231,31 +267,36 @@ function handled(
   return { fulfilled: value, rejected: failure };
 }
 
-function callbackValue(
-  fn: Answering,
-  origin: Origin,
-  call: CallExpression,
-  read: Read,
-): Settlement {
+function callbackInvocation(fn: Answering, origin: Origin, call: CallExpression, read: Read) {
   const bindingInput = origin.changedShell === undefined ? origin.argument : 'unknown';
   const bindings = metadataArguments(fn, [bindingInput], new Map());
   const defaults = metadataDefaults(fn, bindings, {
+    definedArgument: origin.iterator,
     provesMembers: (actual, literal) => actual === literal || accessorLiteralArgument(actual),
   });
   const receiver =
     isArrowFunction(fn) && thisOwner(fn) === thisOwner(call) ? read.source.receiver : undefined;
   const context = { receiver, defaults };
   const binding = promiseBindingFailure(fn, bindingInput, defaults);
+  return { binding, context };
+}
+
+function callbackValue(
+  fn: Answering,
+  origin: Origin,
+  call: CallExpression,
+  read: Read,
+): Settlement {
+  const { binding, context } = callbackInvocation(fn, origin, call, read);
   if (binding.invalid) return { rejected: binding.unread ? UNKNOWN : FRESH };
+  if (!isArrowFunction(fn) && fn.asteriskToken !== undefined) {
+    const reached = read.source.deep ? read.captures(fn, context) : 'none';
+    return iteratorResult(reached, origin, call, binding.unread);
+  }
   const rawReasons = new Map<Expression, Origin>();
   const settledReasons = new Map<Expression, Origin>();
   const rejected = rejectionArgument(fn, read.callees);
-  if (rejected !== undefined) {
-    const value = rejected.reason;
-    if (value === 'unknown' || binding.unread) return { rejected: UNKNOWN };
-    if (value === undefined) return { rejected: FRESH };
-    return { rejected: thrown(value) };
-  }
+  if (rejected !== undefined) return rejectedHandler(rejected.reason, binding.unread, thrown);
   const failures = promiseHandlerFailures(fn);
   let failure: Origin | undefined = binding.unread || failures.unread ? UNKNOWN : undefined;
   for (const value of failures.reasons) failure = alternative(failure, thrown(value));
@@ -306,6 +347,35 @@ function callbackValue(
       }) ?? callbackOrigin(reached, origin, { fn, argument: result, source })
     );
   }
+}
+
+/** A returned rejection or an unconditional throw can only enter the rejection channel. */
+function rejectedHandler(
+  reason: MetadataArgument,
+  unread: boolean,
+  thrown: (value: Expression) => Origin,
+): Settlement {
+  if (reason === 'unknown' || unread) return { rejected: UNKNOWN };
+  return { rejected: reason === undefined ? FRESH : thrown(reason) };
+}
+
+/** Calling a generator supplies a new iterator. Reading its contents can reach yielded values. */
+function iteratorResult(
+  reached: Reached,
+  input: Origin,
+  call: CallExpression,
+  bindingMayThrow: boolean,
+): Settlement {
+  const contents = { formal: UNKNOWN, own: input, none: FRESH }[reached];
+  return {
+    fulfilled: {
+      reached: contents.reached,
+      sources: contents.sources,
+      argument: call,
+      iterator: call,
+    },
+    rejected: bindingMayThrow ? UNKNOWN : undefined,
+  };
 }
 
 function callbackOrigin(

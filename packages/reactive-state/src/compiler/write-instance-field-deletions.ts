@@ -14,7 +14,6 @@ import {
   isSourceFile,
   type Node,
   type SourceFile,
-  SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -22,10 +21,10 @@ import { candidatesOf } from './class-candidates.ts';
 import { ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
-import { constantOrigin } from './framed-sources.ts';
 import { framedCallReturns, framedLocalCallable } from './framed-values.ts';
 import { basesOf, type Constructible, isConstructible } from './instance-fields.ts';
 import { isStatic } from './write-handed-classes.ts';
+import { constructionReceivers } from './write-instance-receivers.ts';
 import {
   addDeletion,
   deletionMayPrecede,
@@ -113,11 +112,12 @@ function receiverDeletions(file: SourceFile): ReadonlyMap<Node, DeletionsByKey> 
   if (known !== undefined) return known;
   const found = new Map<Node, DeletionsByKey>();
   for (const use of propertyDeletions(file).written) {
-    const target = deletionTarget(use.receiver);
-    if (target === undefined) continue;
-    recordReceiverDeletion(found, target, use);
-    if (isCallExpression(target)) {
-      for (const site of sharedFactorySites(target)) recordReceiverDeletion(found, site, use);
+    const targets = deletionTargets(use.receiver);
+    for (const target of targets) {
+      recordReceiverDeletion(found, target, use);
+      if (isCallExpression(target)) {
+        for (const site of sharedFactorySites(target)) recordReceiverDeletion(found, site, use);
+      }
     }
   }
   BY_RECEIVER.set(file, found);
@@ -170,10 +170,13 @@ function allocationOutside(value: Expression, factory: Node): boolean {
   );
 }
 
-function deletionTarget(receiver: Expression): Node | undefined {
-  const target = constantOrigin(receiver) ?? unwrapped(receiver);
-  if (target.kind === SyntaxKind.ThisKeyword) return deletingReceiver(target);
-  return isNewExpression(target) || isCallExpression(target) ? target : undefined;
+function deletionTargets(receiver: Expression): readonly Node[] {
+  const owners = new Set<Node>();
+  const { sites } = constructionReceivers(unwrapped(receiver), undefined, (self) => {
+    const owner = deletingReceiver(self);
+    if (owner !== undefined) owners.add(owner);
+  });
+  return [...owners, ...sites];
 }
 
 /** A written instance member may run as part of initialization and remove an installed field. */

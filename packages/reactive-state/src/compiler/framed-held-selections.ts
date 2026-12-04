@@ -15,6 +15,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { priorArrayMovements } from './framed-array-elements.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
+import { remainingArrayEntries } from './framed-array-remaining.ts';
 import { inlineArrayElements } from './framed-array-slots.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedHeldFields, framedHeldMember, framedHeldValues } from './framed-held-members.ts';
@@ -82,18 +83,47 @@ function unknownHolder(
     framedSelectedValues(source.value, source.keys, value),
   );
   if (!appendProjected(projected, rest, names, result)) return undefined;
-  if (!appendNamed(value, { prefix, rest, names }, value, result)) return undefined;
+  return selectedEntries(value, projected, { prefix, rest, names }, result);
+}
+
+/** A closed removal has an exact set of survivors; other movements retain possible earlier slots. */
+function selectedEntries(
+  value: Identifier,
+  projected: readonly MemberSelection[],
+  selection: {
+    readonly prefix: readonly string[];
+    readonly rest: MemberSelection['keys'];
+    readonly names: Set<string>;
+  },
+  result: MemberSelection[],
+): readonly MemberSelection[] | undefined {
+  const { prefix, rest, names } = selection;
   const arrays = new Set(
     projected.flatMap((entry) => {
       const array = unwrapped(entry.value);
       return entry.keys.length === 0 && isArrayLiteralExpression(array) ? [array] : [];
     }),
   );
-  if (arrays.size === 0) return result;
+  const movements =
+    arrays.size === 0
+      ? []
+      : priorArrayMovements(value, (receiver) => selectsArray(receiver, arrays));
+  const remaining =
+    prefix.length === 0 && projected.length === 1 && movements.some((movement) => movement.removes)
+      ? remainingArrayEntries(value, LIMIT)
+      : undefined;
+  if (remaining !== undefined) {
+    const properties = new Set([...names].filter((name) => !possibleKey(name, undefined)));
+    result.push(...remaining.map((entry) => ({ value: entry, keys: rest })));
+    return result.length <= LIMIT &&
+      appendNamed(value, { ...selection, names: properties }, value, result)
+      ? result
+      : undefined;
+  }
+  if (!appendNamed(value, selection, value, result)) return undefined;
+  if (movements.length === 0) return result;
   const indices = new Set([...names].filter((name) => possibleKey(name, undefined)));
-  if (indices.size === 0) return result;
-  const movements = priorArrayMovements(value, (receiver) => selectsArray(receiver, arrays));
-  for (const point of movements) {
+  for (const { call: point } of movements) {
     if (!appendNamed(value, { prefix, rest, names: indices }, point, result)) return undefined;
   }
   return result;
