@@ -15,6 +15,7 @@ import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import {
   awaitedContext,
   callableAnswers,
@@ -62,7 +63,7 @@ export function heldByNativeContinuationInput(
 }
 
 /** Project each original settlement through the original handler's formal binding. */
-function projectedHandler(selection: {
+interface HandlerSelection {
   readonly call: CallExpression;
   readonly path: readonly string[];
   readonly scene: Scene;
@@ -70,12 +71,17 @@ function projectedHandler(selection: {
   readonly input: Expression;
   readonly index: number;
   readonly fulfilled: boolean;
-}): readonly HeldImport[] {
-  const { call, path, scene, held, input, index, fulfilled } = selection;
-  const prefix = framedArgumentPrefix(call, call.arguments, index + 1);
-  if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return [];
-  const handler = prefix.values[index];
-  if (handler === undefined) return [];
+}
+
+function projectedHandler(selection: HandlerSelection): readonly HeldImport[] {
+  const { call, index } = selection;
+  return nativeArgumentAt(call, call.arguments, index).flatMap((handler) =>
+    handlerOrigins(handler, selection),
+  );
+}
+
+function handlerOrigins(handler: Expression, selection: HandlerSelection): readonly HeldImport[] {
+  const { call, path, scene, held, input, fulfilled } = selection;
   const sources = functionSources(handler);
   const direct = sources.functions.flatMap((fn) => {
     return callableAnswers(fn, true).flatMap((answer) => {

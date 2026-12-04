@@ -8,6 +8,37 @@ import { heldBySetComposition } from '../src/compiler/write-set-composition-orig
 
 describe('imported values held by selected native results', () => {
   it.each([
+    ['new Uint8Array(original.buffer).buffer.byteLength', false],
+    ['new DataView(original.buffer).buffer.resizable', false],
+    ['new Uint16Array(original.buffer).buffer.maxByteLength', false],
+    ["Object.assign({}, {['__proto__']: {item:original}}).__proto__.item", true],
+    [
+      "Object.assign({}, {['__proto__']: {['__proto__']: {item:{}},item:original}}).__proto__.item",
+      false,
+    ],
+    [
+      "Object.assign(Object.create(null), {['__proto__']: {['__proto__']: {item:{}},item:original}}).__proto__.item",
+      true,
+    ],
+    ['Object.create(null,{get item(){return {value:original}},set item(value){}}).item', true],
+    ['Object.create(null,{set item(value){},get item(){return {value:original}}}).item', true],
+    [
+      'Object.create(null,{get item(){return {value:original}},item:{value:{}},set item(value){}}).item',
+      false,
+    ],
+    [
+      'Object.create(null,{get item(){return {value:original}},...{item:{value:{}}},set item(value){}}).item',
+      false,
+    ],
+    ['Object.create(null,{item:{get value(){return original},set value(v){}}}).item', true],
+    ['await Promise.resolve(0).then(...[undefined,()=>original] as const)', false],
+    ['await Promise.reject(0).then(...[()=>original,()=>({})] as const)', false],
+    ['await Promise.resolve(0).catch(()=>original)', false],
+    ['await Promise.resolve(read()).then(undefined,()=>original)', true],
+    ['await Promise.resolve(original).then(...extra,value=>value)', true],
+    ['await Promise.reject(original).then(...extra,value=>value)', true],
+    ['await Promise.resolve({item:original}).then(...extra,value=>value.item)', true],
+    ['await Promise.resolve(original).then(()=>({}),()=>({}),...extra,value=>value)', false],
     ['Object.create(null, { ...{ item: { value: original } }, item: { value: {} } }).item', false],
     ['Object.create(null, { item: { value: original }, ...{ item: { value: {} } } }).item', false],
     ['Object.create(null, { ...{ item: { value: {} } }, item: { value: original } }).item', true],
@@ -78,11 +109,11 @@ describe('imported values held by selected native results', () => {
     ],
     [
       "Object.assign({}, { ['__proto__']: {['__proto__']: { item: original }, item: {} } }).__proto__.item",
-      false,
+      true,
     ],
     [
       "Object.assign({}, { ['__proto__']: {['__proto__']: { item: original }} }).__proto__.__proto__.item",
-      true,
+      false,
     ],
     ['await Promise.resolve(Promise.resolve(Promise.all([original]))).then(rows => rows[0])', true],
     [

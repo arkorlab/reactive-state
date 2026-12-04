@@ -20,6 +20,7 @@ interface Fill {
   readonly receiver: Expression;
   readonly given: readonly Expression[];
   readonly unknown: boolean;
+  readonly knownValue: boolean;
   readonly list?: Expression | undefined;
   readonly alternatives?: readonly Expression[];
 }
@@ -65,7 +66,17 @@ export function fillArrayViews(
 /** A selected existing slot is definitely replaced only by a proven covering range. */
 export function fillDefinitelyWritesSlot(call: CallExpression, index: number): boolean {
   const fill = nativeFill(call);
-  if (fill === undefined || fill.unknown || (fill.alternatives?.length ?? 0) > 0) return false;
+  return fill !== undefined && definitelyWrites(fill, index);
+}
+
+/** A native fill with a supplied value may leave the original mapper result in this slot. */
+export function retainedFillReceiver(call: CallExpression, index: number): Expression | undefined {
+  const fill = nativeFill(call);
+  return fill?.knownValue === true && !definitelyWrites(fill, index) ? fill.receiver : undefined;
+}
+
+function definitelyWrites(fill: Fill, index: number): boolean {
+  if (fill.unknown || (fill.alternatives?.length ?? 0) > 0) return false;
   const start = fillBound(fill.given[1], 0);
   const end = fillBound(fill.given[2], Infinity);
   return (
@@ -89,6 +100,7 @@ function nativeFill(call: CallExpression): Fill | undefined {
       receiver: borrowed.receiver,
       given: expanded.values,
       unknown: expanded.unknown || borrowed.unknownList !== undefined,
+      knownValue: borrowed.unknownList === undefined && expanded.values.length > 0,
       list: borrowed.unknownList ?? (expanded.values.length === 0 ? spread?.expression : undefined),
       alternatives: expanded.alternatives ?? [],
     };
@@ -106,6 +118,7 @@ function nativeFill(call: CallExpression): Fill | undefined {
     receiver: member.expression,
     given: expanded.values,
     unknown: expanded.unknown,
+    knownValue: expanded.values.length > 0,
     list: expanded.values.length === 0 ? spread?.expression : undefined,
     alternatives: expanded.alternatives ?? [],
   };
