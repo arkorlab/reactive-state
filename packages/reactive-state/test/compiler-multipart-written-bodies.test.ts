@@ -233,6 +233,51 @@ describe('multipart body and options tracking across assignments and mutations',
 
   it.each([
     [
+      'an unrelated target setter and quiet input getter',
+      'Object.assign({set mode(x){this.tag=x}},{get headers(){return {}},body:"incoming"})',
+      ['"incoming"'],
+    ],
+    [
+      'a target setter and plain incoming field',
+      'Object.assign({set mode(x){this.tag=x}},{body:"incoming"})',
+      ['"incoming"'],
+    ],
+    [
+      'later own data replaces the deleting setter',
+      'Object.assign({set drop(x){delete this.body},drop:false},{body:"label",drop:true})',
+      ['"label"'],
+    ],
+    [
+      'a copied static default replaces a deleting setter',
+      'Object.assign({set drop(x){delete this.body},...{drop:false}},{body:"label",drop:true})',
+      ['"label"'],
+    ],
+    [
+      'unread defaults may replace a deleting setter',
+      'Object.assign({set drop(x){delete this.body},...defaults},{body:"label",drop:true})',
+      ['"label"'],
+    ],
+    [
+      'a later setter reinstalls definite deletion',
+      'Object.assign({drop:false,set drop(x){delete this.body}},{body:"label",drop:true})',
+      [],
+    ],
+    [
+      'a later getter preserves the matching setter',
+      'Object.assign({set drop(x){delete this.body},get drop(){return false}},{body:"label",drop:true})',
+      [],
+    ],
+    [
+      'a later empty setter displaces a deletion',
+      'Object.assign({set drop(x){delete this.body},set drop(x){}},{body:"label",drop:true})',
+      ['"label"'],
+    ],
+    [
+      'a known disjoint default keeps the deleting setter',
+      'Object.assign({set drop(x){delete this.body},...{mode:"short"}},{body:"label",drop:true})',
+      [],
+    ],
+    [
       'quiet unselected source getter next to a named body',
       "Object.assign({get body(){return 'fixed'},set body(value){},set mode(value){log(value)}},{get headers(){return {kind:'label'}},body:'incoming'})",
       ["'fixed'"],

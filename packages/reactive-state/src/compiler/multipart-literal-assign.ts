@@ -9,6 +9,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
+import { framedLiteralAccessor } from './framed-member-accessors.ts';
 import {
   copiedSetterEffect,
   discardingAssignTarget,
@@ -53,9 +54,7 @@ export function literalAssignReading(call: CallExpression): BodyReading | undefi
           writtenArrayKey(entry.name) === 'body'
         );
       }) ||
-      target.properties.every(
-        (entry) => isPropertyAssignment(entry) || isShorthandPropertyAssignment(entry),
-      ))
+      !framedLiteralAccessor(target, 'body'))
   )
     return undefined;
   return { bodies: [], overwrites: false };

@@ -162,13 +162,34 @@ function quietCopiedKey(property: ObjectLiteralElementLike): string | undefined 
 
 function siblingSetters(target: ObjectLiteralExpression): ReadonlyMap<string, boolean> | undefined {
   const setters = new Map<string, boolean>();
-  for (const member of target.properties) {
-    if (!isSetAccessorDeclaration(member) || emptySetter(member)) continue;
-    const key = writtenArrayKey(member.name);
-    if (key === undefined) return undefined;
-    if (key !== 'body') setters.set(key, deletesReceiverBody(member));
+  return target.properties.every((member) => updateSetter(setters, member)) ? setters : undefined;
+}
+
+/** Object literal spreads install data properties; a getter can share a descriptor with its setter. */
+function updateSetter(setters: Map<string, boolean>, member: ObjectLiteralElementLike): boolean {
+  if (isSpreadAssignment(member)) {
+    displaceSetters(setters, copiedKeys([member.expression]));
+    return true;
   }
-  return setters;
+  const key = writtenArrayKey(member.name);
+  if (key === undefined) {
+    if (isSetAccessorDeclaration(member)) return false;
+    if (!isGetAccessorDeclaration(member)) displaceSetters(setters);
+  } else if (key !== 'body' && !isGetAccessorDeclaration(member)) {
+    if (isSetAccessorDeclaration(member) && !emptySetter(member))
+      setters.set(key, deletesReceiverBody(member));
+    else setters.delete(key);
+  }
+  return true;
+}
+
+/** Known data fields displace their setters; unknown data leaves an earlier setter conditional. */
+function displaceSetters(setters: Map<string, boolean>, keys?: readonly string[]): void {
+  if (keys === undefined) {
+    for (const key of setters.keys()) setters.set(key, false);
+  } else {
+    for (const key of keys) setters.delete(key);
+  }
 }
 
 /** A sole direct deletion releases the setter before the next copied data property is written. */
