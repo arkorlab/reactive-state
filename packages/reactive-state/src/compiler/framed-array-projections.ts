@@ -47,7 +47,9 @@ import { concatSource } from './framed-concat-properties.ts';
 import { framedUnreadCallback } from './framed-copied-inputs.ts';
 import { flatReturnAlternatives } from './framed-flat-alternatives.ts';
 import {
+  directMappedInput,
   flatMapOwnedSource,
+  flatMapReturnSource,
   flatMapWrittenArray,
   quietFlatMapReturn,
 } from './framed-flat-map-guards.ts';
@@ -60,7 +62,7 @@ import { mapperReplacementViews } from './framed-mapper-replacements.ts';
 import { mapperRestFlatViews, mapperRestReturnedViews } from './framed-mapper-rest.ts';
 import { mapperSlotValues } from './framed-mapper-slots.ts';
 import { mapperSpreadViews } from './framed-mapper-spreads.ts';
-import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
+import { constantOrigin, framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 import { constantValue } from './numbers.ts';
@@ -448,7 +450,12 @@ function flatReturnViews(
     readonly stable: (value: Expression) => boolean;
   },
 ): readonly ArrayElementView[] {
-  const plain = flattenedReturnValues(value);
+  const source = flatMapReturnSource(value, context.owner, context.receiver) ?? value;
+  const plain = flattenedReturnValues(source);
+  if (source !== value && (plain === undefined || !context.fixedReceiver)) {
+    const element = isObjectLiteralExpression(constantOrigin(source) ?? unwrapped(source));
+    return [{ value: source, index: undefined, element, capture: context.capture }];
+  }
   if (plain === undefined && quietFlatMapReturn(value, context.capture, context.receiver)) {
     const added = expandedFlatReturn(value, context);
     if (added !== undefined) return added;
@@ -536,21 +543,5 @@ function singleMapInput(receiver: Expression): boolean {
     isArrayLiteralExpression(value) &&
     !value.elements.some((each) => isSpreadElement(each)) &&
     value.elements.filter((each) => !isOmittedExpression(each)).length === 1
-  );
-}
-
-/**
- * A direct first-parameter return is native identity flattening rather than array text conversion.
- * The parameter is the callback's own: a value a return reaches through a constant stands where that
- * constant does, so its owner is the callback the return belongs to, not the function it is written in.
- */
-function directMappedInput(returned: Expression, owner: Answering | undefined): boolean {
-  const value = unwrapped(returned);
-  if (!isIdentifier(value)) return false;
-  const binding = frameBindingOf(value);
-  return (
-    binding?.keys.length === 0 &&
-    isParameterDeclaration(binding.binding) &&
-    binding.binding === owner?.parameters[0]
   );
 }

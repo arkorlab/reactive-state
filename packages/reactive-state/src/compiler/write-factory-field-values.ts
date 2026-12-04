@@ -6,7 +6,9 @@ import {
 } from 'typescript/ast';
 
 import { accessorLiteralArgument } from './array-accessor-defaults.ts';
+import { unwrapped } from './bounded.ts';
 import { framedParameterInputs } from './framed-factory-arguments.ts';
+import { framedHeldValues, framedOwnMemberValues } from './framed-held-members.ts';
 import { ANY_FIELD } from './framed-pattern-members.ts';
 import { selectedValues } from './framed-selected-sources.ts';
 import {
@@ -16,6 +18,7 @@ import {
   type MetadataSource,
 } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
+import { type LiteralSelection, selected, UNKNOWN_SELECTION } from './input-selections.ts';
 import { takenApart } from './write-binding-paths.ts';
 import type { CallFrame } from './write-call-frames.ts';
 import { writtenInputs } from './write-constructor-inputs.ts';
@@ -115,7 +118,7 @@ function patternInputs(
   const slot = metadataParameters(factory.fn).indexOf(formal);
   const exactSlot = inputs.unknownFrom === undefined || slot < inputs.unknownFrom;
   const exact = exactSlot
-    ? boundParameterSources(name, formal, { value: name, bindings })
+    ? boundParameterSources(name, formal, { value: name, bindings }, factoryMembers(factory))
     : undefined;
   if (exact?.present !== true && exact?.sources !== undefined)
     return exact.sources.map(({ value }) => factoryValue(value, factory, frame));
@@ -138,18 +141,56 @@ function patternInputs(
   return result;
 }
 
+/** A literal can contain a saved holder whose members change before this invocation. */
+function factoryMembers({ call }: FactoryResult): typeof selected {
+  let owners: { name: Identifier; path: string[] }[] = [];
+  let previous: Expression | undefined;
+  return (value, key): LiteralSelection => {
+    if (value === undefined || key === undefined) return selected(value, key);
+    if (value !== previous) owners = [];
+    const read = unwrapped(value);
+    if (isIdentifier(read)) owners.push({ name: read, path: [] });
+    let result = selected(value, key);
+    for (const owner of owners) {
+      owner.path.push(key);
+      const held = framedOwnMemberValues(owner.name, owner.path, call);
+      if (held === undefined) return UNKNOWN_SELECTION;
+      if (held.held.length === 0) continue;
+      const [one] = held.held;
+      if (one === undefined || held.initial !== undefined || held.held.length !== 1)
+        return UNKNOWN_SELECTION;
+      let replacement: LiteralSelection = { value: one.value, unknown: false };
+      for (const part of one.keys) {
+        replacement = selected(replacement.value, part);
+        if (replacement.unknown) return replacement;
+      }
+      result = replacement;
+    }
+    previous = result.value;
+    return result;
+  };
+}
+
 function selectedInputs(
   value: Expression,
   keys: readonly (string | undefined)[],
   factory: FactoryResult,
   frame: CallFrame,
 ): UntracedValue[] {
-  const selected = selectedValues(
-    value,
-    keys.map((key) => key ?? ANY_FIELD),
-    factory.call,
+  const path = keys.map((key) => key ?? ANY_FIELD);
+  const name = unwrapped(value);
+  const held =
+    isIdentifier(name) && keys.length > 0 && !keys.includes(undefined)
+      ? framedHeldValues(name, path, factory.call)
+      : undefined;
+  const alternatives =
+    held === undefined || held.held.length === 0
+      ? [{ value, keys: path }]
+      : [...(held.initial === undefined ? [] : [held.initial]), ...held.held];
+  const sources = alternatives.flatMap((entry) =>
+    selectedValues(entry.value, entry.keys, factory.call),
   );
-  return selected.map((entry) => factoryValue(entry.value, factory, frame));
+  return sources.map((entry) => factoryValue(entry.value, factory, frame));
 }
 
 function factoryValue(value: Expression, { fn }: FactoryResult, frame: CallFrame): UntracedValue {

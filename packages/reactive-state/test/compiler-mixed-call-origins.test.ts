@@ -314,6 +314,82 @@ describe('return origins of native array mappers', () => {
       true,
     ],
     ['flat-mapped value', 'return [0].flatMap(() => [original])[0];', true],
+    [
+      'erased receiver annotation',
+      'return [original].flatMap(function (this: void, _value, _index, source) { return source; })[0];',
+      true,
+    ],
+    [
+      'rest holding the third input',
+      'return [original].flatMap((_value, _index, ...tail) => tail)[0];',
+      false,
+    ],
+    [
+      'rebound callback source',
+      'return [original].flatMap((_value, _index, source) => { source = []; return source; })[0];',
+      false,
+    ],
+    [
+      'borrowed flatMap on a named array-like',
+      'const records = { 0: original, length: 1 }; return Array.prototype.flatMap.call(records, (_v, _i, source) => source)[0];',
+      false,
+    ],
+    [
+      'flat-mapped source element',
+      'return [original].flatMap((_value, _index, source) => source)[0];',
+      true,
+    ],
+    ['mapped source array', 'return [original].map((_value, _index, source) => source)[0];', false],
+    [
+      'wrapped flat-mapped source',
+      'return [original].flatMap((_value, _index, source) => [source])[0];',
+      false,
+    ],
+    [
+      'wrapped source element',
+      'return [original].flatMap((_value, _index, source) => [source])[0][0];',
+      true,
+    ],
+    [
+      'flat-mapped fresh source position',
+      'return [{}, original].flatMap((_value, _index, source) => source)[2];',
+      false,
+    ],
+    [
+      'repeated flat-mapped source position',
+      'return [{}, original].flatMap((_value, _index, source) => source)[3];',
+      true,
+    ],
+    [
+      'absent flat-mapped source position',
+      'return [original].flatMap((_value, _index, source) => source)[1];',
+      false,
+    ],
+    [
+      'flat-mapped sparse source',
+      'return [, original].flatMap((_value, _index, source) => source)[0];',
+      true,
+    ],
+    [
+      'flat-mapped alias of the source',
+      'return [original].flatMap((_value, _index, source) => { const list = source; return list; })[0];',
+      true,
+    ],
+    [
+      'possibly flat-mapped source',
+      'return [original].flatMap((_value, _index, source) => flag ? source : [{}])[0];',
+      true,
+    ],
+    [
+      'borrowed flatMap on plain array-like data',
+      'return Array.prototype.flatMap.call({ 0: original, length: 1 }, (_value, _index, source) => source)[0];',
+      false,
+    ],
+    [
+      'unresolved flat-mapped source',
+      'return [0, ...unknown, original].flatMap((_value, _index, source) => source)[2];',
+      true,
+    ],
     ['factory mapper', 'return Array.from([0], () => original)[0];', true],
     ['borrowed mapper', 'return Array.prototype.map.call([0], () => original)[0];', true],
     [

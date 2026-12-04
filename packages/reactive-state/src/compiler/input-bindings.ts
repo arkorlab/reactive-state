@@ -321,6 +321,7 @@ export function boundParameterSources(
   name: Identifier,
   parameter: ParameterDeclaration,
   source: MetadataSource,
+  selectMember: typeof selected = selected,
 ): { readonly present?: boolean; readonly sources: readonly MetadataSource[] | undefined } {
   const array = presentParameterArray(source.bindings, parameter);
   if (
@@ -337,7 +338,7 @@ export function boundParameterSources(
   }
   if (array !== undefined && projection.steps.length === 1 && projection.steps[0]?.key === 'length')
     return { present: true, sources: [] };
-  return { sources: projectedSources(projection, source, parameter, array) };
+  return { sources: projectedSources(projection, source, parameter, { array, selectMember }) };
 }
 
 /** A binding's literal projections and defaults after its actual argument has been selected. */
@@ -345,7 +346,10 @@ function projectedSources(
   projection: BindingProjection,
   source: MetadataSource,
   parameter: ParameterDeclaration,
-  array?: PresentParameterArray,
+  {
+    array,
+    selectMember,
+  }: { readonly array: PresentParameterArray | undefined; readonly selectMember: typeof selected },
 ): readonly MetadataSource[] | undefined {
   const argument = source.bindings.get(parameter);
   if (
@@ -361,7 +365,7 @@ function projectedSources(
     value =
       index === 0 && array !== undefined
         ? selectedArrayEntry(array, step.key)
-        : selected(value.value, step.key);
+        : selectMember(value.value, step.key);
     if (value.unknown || step.fallback === undefined) continue;
     if (omittedArgument(value.value, source.bindings)) {
       value = { unknown: false, value: step.fallback };

@@ -7128,29 +7128,90 @@ describe('field writes on the instance returned by a factory', () => {
     { given: '{ v: {}, extra: original }', expected: ['{}'] },
     { given: '{ v: [original] }', expected: ['[original]'] },
     { given: '{ v: undefined }', expected: ['original'] },
-  ])('selects the compound field binding from $given', ({ given, expected }) => {
-    using api = openTypeScript();
-    using parsed = parseModule(
-      api,
-      'factory-field-binding.ts',
-      `export function outer(original) {
-      ${writer} function build({ v = original }) {
+    {
+      given: 'options',
+      setup: 'const options = { v: {} }; options.v = original;',
+      pattern: '{ v }',
+      expected: ['original'],
+    },
+    {
+      given: 'alias',
+      setup: 'const options = { v: {} }; const alias = options; options.v = original;',
+      pattern: '{ v }',
+      expected: ['original'],
+    },
+    {
+      given: 'options',
+      setup: 'const options = { v: original }; options.v = {};',
+      pattern: '{ v }',
+      expected: ['{}'],
+    },
+    {
+      given: 'options',
+      setup: 'const options = { v: {} }; options.v = undefined;',
+      expected: ['original'],
+    },
+    {
+      given: 'options',
+      setup: 'const options = { v: {} }; if (flag) options.v = original;',
+      pattern: '{ v }',
+      expected: ['{}', 'original'],
+    },
+    {
+      given: 'options',
+      setup: 'const options = { v: {} }; options.other = original;',
+      expected: ['{}'],
+    },
+    {
+      given: 'options',
+      setup: 'const options = { v: {} };',
+      after: 'options.v = original;',
+      expected: ['{}'],
+    },
+    {
+      given: 'options',
+      setup: 'const options = { nested: { v: {} } }; options.nested.v = original;',
+      pattern: '{ nested: { v } }',
+      expected: ['original'],
+    },
+    {
+      given: '{ nested: options }',
+      setup: 'const options = { v: {} }; options.v = original;',
+      pattern: '{ nested: { v } }',
+      expected: ['original'],
+    },
+    {
+      given: 'options',
+      setup: 'const options = [ {} ]; options[0] = original;',
+      pattern: '[v]',
+      expected: ['original'],
+    },
+  ])(
+    'selects the compound field binding from $given',
+    ({ given, expected, setup = '', after = '', pattern = '{ v = original }' }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'factory-field-binding.ts',
+        `export function outer(original) {
+      ${writer} function build(${pattern}) {
         const box = new Box(); box.store({ data: v }); return box;
-      } const result = build(${given}); return result.item;
+      } ${setup} const result = build(${given}); ${after} return result.item;
     }`,
-    );
-    const [fn] = parsed.sourceFile.statements;
-    assert(fn !== undefined && isFunctionDeclaration(fn));
-    const [answer] = answersOf(fn);
-    assert(answer !== undefined && isPropertyAccessExpression(answer));
-    const [field] = observedMethodFields(answer.expression, answer, true, answer.name.text);
-    assert(field?.collectionFrame && isObjectLiteralExpression(field.node));
-    const [entry] = field.node.properties;
-    assert(entry !== undefined && isPropertyAssignment(entry) && isIdentifier(entry.initializer));
-    const values = framedFormalValues(entry.initializer, field.collectionFrame);
+      );
+      const [fn] = parsed.sourceFile.statements;
+      assert(fn !== undefined && isFunctionDeclaration(fn));
+      const [answer] = answersOf(fn);
+      assert(answer !== undefined && isPropertyAccessExpression(answer));
+      const [field] = observedMethodFields(answer.expression, answer, true, answer.name.text);
+      assert(field?.collectionFrame && isObjectLiteralExpression(field.node));
+      const [entry] = field.node.properties;
+      assert(entry !== undefined && isPropertyAssignment(entry) && isIdentifier(entry.initializer));
+      const values = framedFormalValues(entry.initializer, field.collectionFrame);
 
-    expect(values.map(({ value }) => value.getText())).toStrictEqual(expected);
-  });
+      expect(values.map(({ value }) => value.getText())).toStrictEqual(expected);
+    },
+  );
 
   it.each([
     {
@@ -7176,6 +7237,12 @@ describe('field writes on the instance returned by a factory', () => {
       source: `${branches}
       if (flag) { box.store(original); } else { return box; } return new Box(); } const result = build(flag); return result.item;`,
       expected: false,
+    },
+    {
+      what: 'updated caller options selected into a returned field',
+      source: `${writer} function build({ v }) { const box = new Box(); box.store({ data: v }); return box; }
+        const options = { v: {} }; options.v = original; const result = build(options); return result.item;`,
+      expected: true,
     },
     {
       what: 'a compound value containing a fresh factory argument',

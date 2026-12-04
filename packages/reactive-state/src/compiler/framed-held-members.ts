@@ -202,23 +202,32 @@ export function framedDefiniteOwnMember(
   key: string,
   point: Node,
 ): readonly Expression[] | undefined {
-  const selected = frameBindingOf(name);
-  if (selected === undefined || !isVariableDeclaration(selected.binding)) return undefined;
-  const path = [key];
-  const values = framedHeldValues(name, path, point);
+  const values = framedOwnMemberValues(name, [key], point);
   if (values === undefined || values.initial !== undefined || values.held.length === 0)
     return undefined;
   if (values.held.some(({ keys }) => keys.length > 0)) return undefined;
+  return values.held.map(({ value }) => value);
+}
+
+/** An own path's reaching values, while no prior deletion or handoff could remove a selected member. */
+export function framedOwnMemberValues(
+  name: Identifier,
+  path: readonly string[],
+  point: Node,
+): HeldValues | undefined {
+  const selected = frameBindingOf(name);
+  if (selected === undefined || !isVariableDeclaration(selected.binding)) return undefined;
   const holder = framedHeldVariable(selected.binding);
   const removed = framedMemberDeletes(name.getSourceFile()).some((each) => {
     return (
       each.holder === holder &&
       each.node !== point.parent &&
-      removesAt(each, path, 0) &&
+      each.node !== point &&
+      path.some((_, depth) => removesAt(each, path, depth)) &&
       reaches(each.node, name, point)
     );
   });
-  return removed ? undefined : values.held.map(({ value }) => value);
+  return removed ? undefined : framedHeldValues(name, path, point);
 }
 
 /**
