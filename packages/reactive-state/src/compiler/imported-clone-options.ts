@@ -1,5 +1,6 @@
 import {
   type CallExpression,
+  type Expression,
   type Identifier,
   isArrayLiteralExpression,
   isCallExpression,
@@ -10,6 +11,7 @@ import {
   isSourceFile,
   isVariableDeclaration,
   type Node,
+  type SourceFile,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -23,15 +25,28 @@ import { freeReads } from './scope.ts';
 import { memberName } from './write-declarations.ts';
 import { globalCallOf, slotArguments } from './written-arguments.ts';
 
+const CLONE_BINDINGS = new WeakMap<SourceFile, Map<string, boolean>>();
+const CLONE_OPTIONS = new WeakMap<Modules, WeakMap<Expression, boolean>>();
+
 /** Whether the shared options binding supplies an unchanged, literal empty transfer list. */
 export function emptyImportedCloneOptions(
   call: CallExpression,
   name: Identifier,
   modules: Modules,
 ): boolean {
-  if (!cloneOptionsUse(call, name)) return false;
+  if (!cloneOptionsUse(call, name) || !onlyUsedForCloning(name)) return false;
   const initial = moduleValue(modules, name);
   if (initial === undefined) return false;
+  const options = CLONE_OPTIONS.get(modules) ?? new WeakMap<Expression, boolean>();
+  CLONE_OPTIONS.set(modules, options);
+  const known = options.get(initial);
+  if (known !== undefined) return known;
+  const closed = unchangedCloneOptions(modules, initial);
+  options.set(initial, closed);
+  return closed;
+}
+
+function unchangedCloneOptions(modules: Modules, initial: Expression): boolean {
   const object = unwrapped(initial);
   if (!isObjectLiteralExpression(object) || laterPrototypeWork(object)) return false;
   const { parent } = useOf(object);
@@ -47,7 +62,7 @@ export function emptyImportedCloneOptions(
     })
   )
     return false;
-  return onlyUsedForCloning(name) && closedCloneOptionImports(modules, initial, onlyUsedForCloning);
+  return closedCloneOptionImports(modules, initial, onlyUsedForCloning);
 }
 
 /** A native call that reads this exact binding in its options slot. */
@@ -66,7 +81,12 @@ function cloneOptionsUse(call: CallExpression, name: Identifier): boolean {
 
 /** Another handoff or mutation in the importing module leaves the current options uncertain. */
 function onlyUsedForCloning(name: Identifier): boolean {
-  return name.getSourceFile().statements.every((statement) => {
+  const source = name.getSourceFile();
+  const bindings = CLONE_BINDINGS.get(source) ?? new Map<string, boolean>();
+  CLONE_BINDINGS.set(source, bindings);
+  const known = bindings.get(name.text);
+  if (known !== undefined) return known;
+  const onlyClones = source.statements.every((statement) => {
     if (isImportDeclaration(statement)) return true;
     return freeReads(statement).every((read) => {
       if (read.text !== name.text || isExportSpecifier(read.parent)) return true;
@@ -75,4 +95,6 @@ function onlyUsedForCloning(name: Identifier): boolean {
       return isCallExpression(at) && cloneOptionsUse(at, read);
     });
   });
+  bindings.set(name.text, onlyClones);
+  return onlyClones;
 }

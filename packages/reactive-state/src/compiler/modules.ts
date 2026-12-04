@@ -36,6 +36,7 @@ import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
 import { containsDirectory, directoryMatcher, OPERATION_STUB_PROLOGUE } from './output-paths.ts';
 import { browserMapped, ManifestStore, packageFiles, type Side } from './packages.ts';
+import { runtimeImportSource } from './runtime-import-source.ts';
 import { unsettledIn } from './settled.ts';
 import { TypeSession } from './type-checker.ts';
 import { checkSyntax, isScript, parseModule } from './typescript.ts';
@@ -156,7 +157,7 @@ const RANK: Readonly<Record<DependedKind, number>> = {
 export class Modules implements Disposable {
   /** Source files present at discovery, when the caller has inventoried the application. */
   readonly #scripts: readonly string[] | undefined;
-  #runtimeImports: ReadonlyMap<string, readonly Node[]> | undefined;
+  #runtimeImports: ReadonlyMap<string, readonly Node[]> | null | undefined;
   readonly #api: API;
   readonly #srcDir: string;
   readonly #isOutputDirectory: ((candidate: string) => boolean) | undefined;
@@ -292,6 +293,18 @@ export class Modules implements Disposable {
     });
   }
 
+  /** Record this module's runtime imports and follow their sources beyond the initial directory. */
+  #recordImportSites(source: SourceFile, scripts: string[], imports: Map<string, Node[]>): void {
+    for (const dep of dependenciesOf(source)) {
+      const target = dep.typeOnly ? undefined : this.resolve(dep.specifier, source.fileName);
+      if (target === undefined || !isScript(target)) continue;
+      scripts.push(target);
+      const sites = imports.get(target) ?? [];
+      sites.push(dep.site);
+      imports.set(target, sites);
+    }
+  }
+
   [Symbol.dispose](): void {
     this.#stack.dispose();
   }
@@ -307,7 +320,7 @@ export class Modules implements Disposable {
   /** Runtime import sites that may expose a shared value to another module in this application. */
   runtimeImportSites(): ReadonlyMap<string, readonly Node[]> | undefined {
     if (this.#scripts === undefined || this.#runtimeImports !== undefined)
-      return this.#runtimeImports;
+      return this.#runtimeImports ?? undefined;
     const imports = new Map<string, Node[]>();
     // A resolved local dependency may live outside the scanned directory, including through a link.
     const scripts = [...this.#scripts];
@@ -315,15 +328,13 @@ export class Modules implements Disposable {
     for (let file = scripts.pop(); file !== undefined; file = scripts.pop()) {
       if (visited.has(file)) continue;
       visited.add(file);
-      for (const dep of dependenciesOf(this.parse(file, false).sourceFile)) {
-        if (dep.typeOnly) continue;
-        const target = this.resolve(dep.specifier, file);
-        if (target === undefined || !isScript(target)) continue;
-        scripts.push(target);
-        const sites = imports.get(target) ?? [];
-        sites.push(dep.site);
-        imports.set(target, sites);
+      const source = runtimeImportSource(this.#api, this.#stack, file, this.#parsed.get(file));
+      if (source === null) continue;
+      if (source === undefined) {
+        this.#runtimeImports = null;
+        return undefined;
       }
+      this.#recordImportSites(source, scripts, imports);
     }
     this.#runtimeImports = imports;
     return imports;

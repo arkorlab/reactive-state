@@ -1,16 +1,10 @@
 import {
   type Expression,
   isArrayLiteralExpression,
-  isArrowFunction,
   isCallExpression,
-  isFunctionLikeDeclaration,
-  isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
-  isObjectLiteralExpression,
-  isSourceFile,
   SyntaxKind,
   isStringLiteral,
-  isVariableDeclaration,
   isElementAccessExpression,
   isForOfStatement,
   isIdentifier,
@@ -42,8 +36,14 @@ const STREAMS: ReadonlySet<string> = new Set([
 /** The methods of a stream that answer its reader, its writer, or another stream of it. */
 const STREAM_PARTS: ReadonlySet<string> = new Set(['getReader', 'getWriter', 'pipeThrough']);
 
+/** The actual receiver and the call at which its retained properties are observed. */
+export interface StreamReceiver {
+  readonly value: Expression;
+  readonly point: Node;
+}
+
 /** Native async iteration consumes the stream or the response whose body it reads. */
-export function consumedStream(node: Node): Expression | undefined {
+export function consumedStream(node: Node, receiver?: StreamReceiver): Expression | undefined {
   if (
     !isForOfStatement(node) ||
     node.awaitModifier === undefined ||
@@ -51,16 +51,20 @@ export function consumedStream(node: Node): Expression | undefined {
   )
     return undefined;
   const owner = bodyOwner(node.expression);
-  if (owner !== undefined && synchronousBody(owner, node)) return undefined;
+  if (owner !== undefined && synchronousBody(owner, node, receiver)) return undefined;
   return owner ?? node.expression;
 }
 
 /** A body written as a synchronous iterable yields through a fresh iterator on each loop. */
-function synchronousBody(owner: Expression, point: Node): boolean {
+function synchronousBody(
+  owner: Expression,
+  point: Node,
+  receiver: StreamReceiver | undefined,
+): boolean {
   const keys = ['body'];
-  const source = bodySource(owner, keys);
+  const source = bodySource({ value: owner, point }, keys, receiver);
   if (source === undefined) return false;
-  const selected = framedSelectedValues(source, keys, point);
+  const selected = framedSelectedValues(source.value, keys, source.point);
   return (
     selected.length > 0 &&
     selected.every((entry) => {
@@ -76,13 +80,23 @@ function synchronousBody(owner: Expression, point: Node): boolean {
   );
 }
 
-/** Select the body from its named holder or the object that declares the enclosing method. */
-function bodySource(owner: Expression, keys: string[]): Expression | undefined {
+/** Select the body on its named holder or on the actual object of the method invocation. */
+function bodySource(
+  owner: StreamReceiver,
+  keys: string[],
+  receiver: StreamReceiver | undefined,
+): StreamReceiver | undefined {
   const seen = new Set<Expression>();
-  let value = unwrapped(owner);
+  let value = unwrapped(owner.value);
+  let point = owner.point;
   while (!seen.has(value)) {
     seen.add(value);
-    if (value.kind === SyntaxKind.ThisKeyword) return literalReceiver(value);
+    if (value.kind === SyntaxKind.ThisKeyword) {
+      if (receiver === undefined) return undefined;
+      value = unwrapped(receiver.value);
+      point = receiver.point;
+      continue;
+    }
     if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
       const key = keyOf(value);
       if (key === undefined) return undefined;
@@ -90,32 +104,23 @@ function bodySource(owner: Expression, keys: string[]): Expression | undefined {
       value = unwrapped(value.expression);
       continue;
     }
-    if (!isIdentifier(value)) return value;
-    const initial = constantOrigin(value);
-    if (
-      initial === undefined ||
-      (initial.kind !== SyntaxKind.ThisKeyword &&
-        !isPropertyAccessExpression(initial) &&
-        !isElementAccessExpression(initial))
-    )
-      return value;
+    const initial = savedReceiverMember(value);
+    if (initial === undefined) return { value, point };
     value = initial;
   }
   return undefined;
 }
 
-/** A literal method owns its receiver through arrows; nested regular functions bind their own. */
-function literalReceiver(value: Expression): Expression | undefined {
-  for (let at: Node = value.parent; !isSourceFile(at); at = at.parent) {
-    if (!isFunctionLikeDeclaration(at) || isArrowFunction(at)) continue;
-    if (!isMethodDeclaration(at) || !isObjectLiteralExpression(at.parent)) return undefined;
-    const object = at.parent;
-    const declaration = object.parent;
-    return isVariableDeclaration(declaration) && isIdentifier(declaration.name)
-      ? declaration.name
-      : object;
-  }
-  return undefined;
+/** Follow a saved whole receiver or selected receiver member without replacing its observation point. */
+function savedReceiverMember(value: Expression): Expression | undefined {
+  if (!isIdentifier(value)) return undefined;
+  const initial = constantOrigin(value);
+  return initial !== undefined &&
+    (initial.kind === SyntaxKind.ThisKeyword ||
+      isPropertyAccessExpression(initial) ||
+      isElementAccessExpression(initial))
+    ? initial
+    : undefined;
 }
 
 /**

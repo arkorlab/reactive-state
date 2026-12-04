@@ -1,3 +1,6 @@
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
 import {
   type Node,
   isBinaryExpression,
@@ -7,9 +10,11 @@ import {
   isIdentifier,
   isPropertyAccessExpression,
 } from 'typescript/ast';
-import { assert, describe, expect, it } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 
 import { installedArrayWrite } from '../src/compiler/array-installed-accessors.ts';
+import { writeOutputs } from '../src/compiler/index.ts';
+import { Modules } from '../src/compiler/modules.ts';
 import { keptMethodWrite, keptWrite } from '../src/compiler/settled.ts';
 import { isWrittenAt } from '../src/compiler/shared-import-writes.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
@@ -84,6 +89,54 @@ describe('shared targets of native writes', () => {
     }
 
     expect(found).toBe(written);
+  });
+
+  it.each([
+    [
+      'spread, stream override',
+      'const reader={...{body:[], METHOD},body:new ReadableStream()}',
+      true,
+    ],
+    [
+      'spread, array override',
+      "const reader={...{body:new ReadableStream(),METHOD},body:['fresh']}",
+      false,
+    ],
+    [
+      'saved method, stream',
+      'const template={body:[],METHOD};const reader={body:new ReadableStream(),consume:template.consume}',
+      true,
+    ],
+    [
+      'saved method, array',
+      "const template={body:new ReadableStream(),METHOD};const reader={body:['fresh'],consume:template.consume}",
+      false,
+    ],
+    [
+      'nested actual receiver',
+      'const template={body:[],METHOD};const holder={reader:{body:new ReadableStream(),consume:template.consume}}',
+      true,
+    ],
+  ] as const)('reads the body from the called object for %s', (label, shape, expected) => {
+    const body = 'async consume(){for await(const item of this.body){}}';
+    const receiver = label === 'nested actual receiver' ? 'holder.reader' : 'reader';
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'copy.ts',
+      `${shape.replace('METHOD', () => body)};export function read(){${receiver}.consume()}`,
+    );
+    let found = false;
+    const pending: Node[] = [parsed.sourceFile];
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      if (isCallExpression(node) && node.expression.getText() === `${receiver}.consume`)
+        found = keptMethodWrite(node) !== undefined;
+      node.forEachChild((child) => {
+        pending.push(child);
+      });
+    }
+
+    expect(found).toBe(expected);
   });
 
   it.each([
@@ -227,6 +280,67 @@ function consumer(specifier: string): string {
 
 describe('shared options of a native clone', () => {
   const { apps, compile } = compilerApplications();
+
+  it('reuses one live binding proof for repeated clone calls', async () => {
+    const app = await application({
+      'domain/copy-options.ts': 'export const options={transfer:[]};',
+      'components/todo-filter.reactive.tsx': consumer('@/domain/copy-options').replace(
+        'structuredClone({count:1},options);',
+        'structuredClone(0,options);structuredClone(1,options);structuredClone(2,options);',
+      ),
+    });
+    apps.push(app);
+    using sites = vi.spyOn(Modules.prototype, 'runtimeImportSites');
+    const compiled = compile(app);
+
+    expect(compiled.refusals).toStrictEqual([]);
+    expect(sites).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores erased declaration imports while proving clone options', async () => {
+    const app = await application({
+      'domain/copy-options.ts': 'export const options={transfer:[]};',
+      'domain/copy-public.d.mts':
+        "import * as data from './copy-options';export type Options=typeof data.options;",
+      'components/todo-filter.reactive.tsx': consumer('@/domain/copy-options'),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it('keeps a build current after writing its generated route', async () => {
+    const app = await application({
+      'domain/copy-options.ts': 'export const options={transfer:[]};',
+      'components/todo-filter.reactive.tsx': consumer('@/domain/copy-options'),
+    });
+    apps.push(app);
+    const fresh = compile(app);
+    writeOutputs(fresh.outputs, app.out);
+    const checked = compile(app);
+
+    expect(fresh.refusals).toStrictEqual([]);
+    expect(checked.refusals).toStrictEqual([]);
+    expect(checked.buildId).toBe(fresh.buildId);
+  });
+
+  it('keeps unrelated source edits out of the build identity while checking clone options', async () => {
+    const app = await application({
+      'domain/copy-options.ts': 'export const options={transfer:[]};',
+      'domain/notes.ts': 'export const note="first";',
+      'components/todo-filter.reactive.tsx': consumer('@/domain/copy-options'),
+    });
+    apps.push(app);
+    const before = compile(app);
+    const notes = path.join(app.src, 'domain/notes.ts');
+    await writeFile(notes, 'export const note="second";');
+    const after = compile(app);
+
+    expect(before.refusals).toStrictEqual([]);
+    expect(after.refusals).toStrictEqual([]);
+    expect(after.buildId).toBe(before.buildId);
+    expect(after.reads.has(notes)).toBe(false);
+  });
 
   it.each([
     ['empty list', 'export const options={transfer:[]};', false],

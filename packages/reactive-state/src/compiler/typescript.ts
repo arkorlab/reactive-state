@@ -53,10 +53,15 @@ export function parseModule(
   source: string,
   session: TypeSession = defaultTypeSession(api),
 ): RetainedSourceFile {
-  const kind = KINDS.get(path.extname(fileName)) ?? ScriptKind.TSX;
-  const parsed = api.createSourceFile(fileName, source, { scriptKind: kind });
+  const parsed = parseModuleSyntax(api, fileName, source);
   session.add(parsed.sourceFile, fileName, source);
   return parsed;
+}
+
+/** A syntax-only scan does not add unrelated files to the compiler's checker program. */
+export function parseModuleSyntax(api: API, fileName: string, source: string): RetainedSourceFile {
+  const kind = KINDS.get(path.extname(fileName)) ?? ScriptKind.TSX;
+  return api.createSourceFile(fileName, source, { scriptKind: kind });
 }
 
 /**

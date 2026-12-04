@@ -21,6 +21,7 @@ import {
   receiverMethodCalls,
 } from './receiver-method-calls.ts';
 import { superMethodsOf } from './super-methods.ts';
+import type { StreamReceiver } from './written-streams.ts';
 
 /** One receiver-method walk, optionally retaining every concrete receiver write. */
 export interface ThisWriting {
@@ -29,6 +30,7 @@ export interface ThisWriting {
   readonly receiver?: HeldMethods;
   readonly call: Invocation | undefined;
   readonly projection?: ReceiverProjection;
+  readonly invokedOn?: StreamReceiver;
   readonly onWrite?: (target: Node, operation: Node, projection?: ReceiverProjection) => void;
 }
 
