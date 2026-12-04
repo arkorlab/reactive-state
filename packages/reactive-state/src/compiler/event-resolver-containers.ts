@@ -15,7 +15,7 @@ import {
 import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { frameBindingOf, frameDeclarationOf } from './framed-bindings.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { isArrayIndexKey } from './statement-call-scopes.ts';
 import { membersOff } from './write-await-selections.ts';
@@ -51,20 +51,21 @@ export function addRestInputs(
   const rest = parameters[index];
   if (rest === undefined) return;
   const prefix = framedArgumentPrefix(call, args, Infinity);
-  if (prefix.alternatives !== undefined) return;
+  const fixed = prefix.values.slice(0, prefix.uncertainFrom);
   const sources = inputs.get(rest) ?? {
     fixed: new Map<string, Set<Expression>>(),
     shifted: new Map<Expression, number>(),
   };
-  for (let each = index; each < prefix.values.length; each += 1) {
-    const argument = prefix.values[each];
+  for (let each = index; each < fixed.length; each += 1) {
+    const argument = fixed[each];
     if (argument === undefined) continue;
     const key = String(each - index);
     const values = sources.fixed.get(key) ?? new Set<Expression>();
     values.add(argument);
     sources.fixed.set(key, values);
   }
-  addShiftedInputs(sources.shifted, args, prefix, index);
+  const shifted = [...prefix.values.slice(fixed.length), ...framedPossibleArguments(prefix)];
+  addShiftedInputs(sources.shifted, args, { fixed, shifted }, index);
   inputs.set(rest, sources);
 }
 
@@ -72,13 +73,13 @@ export function addRestInputs(
 function addShiftedInputs(
   shifted: Map<Expression, number>,
   args: readonly Expression[],
-  { past, values: fixed }: ReturnType<typeof framedArgumentPrefix>,
+  entries: { readonly fixed: readonly Expression[]; readonly shifted: readonly Expression[] },
   restIndex: number,
 ): void {
-  if (past === undefined) return;
-  const known = new Set(fixed);
+  if (entries.shifted.length === 0) return;
+  const known = new Set(entries.fixed);
   const directPositions = new Map<Expression, number>();
-  let before = fixed.length;
+  let before = entries.fixed.length;
   const pending = args.toReversed();
   for (let argument = pending.pop(); argument !== undefined; argument = pending.pop()) {
     if (isSpreadElement(argument)) {
@@ -90,8 +91,8 @@ function addShiftedInputs(
     directPositions.set(argument, directPositions.get(argument) ?? before);
     before += 1;
   }
-  for (const argument of past) {
-    const first = Math.max(0, (directPositions.get(argument) ?? fixed.length) - restIndex);
+  for (const argument of entries.shifted) {
+    const first = Math.max(0, (directPositions.get(argument) ?? entries.fixed.length) - restIndex);
     shifted.set(argument, Math.min(shifted.get(argument) ?? first, first));
   }
 }

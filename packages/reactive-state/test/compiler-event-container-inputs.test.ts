@@ -23,6 +23,69 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 describe('source-written event container inputs', () => {
   it.each([
     {
+      setup: 'const tail = [{ resolve }];',
+      signature: '...args: unknown[]',
+      invoked: 'args[1]?.resolve()',
+      supplied: 'prepare(), ...tail',
+      expected: true,
+    },
+    {
+      setup: 'const tail = [{ resolve }];',
+      signature: '...args: unknown[]',
+      invoked: 'args[0]?.resolve()',
+      supplied: 'prepare(), ...tail',
+      expected: false,
+    },
+    {
+      setup: 'const tail = []; external(tail);',
+      signature: '...args: unknown[]',
+      invoked: 'args[0]?.resolve()',
+      supplied: '{ resolve }, ...tail',
+      expected: true,
+    },
+    {
+      setup: 'const tail = [{ resolve }]; external(tail);',
+      signature: '...args: unknown[]',
+      invoked: 'args[0]?.resolve()',
+      supplied: '{ resolve: unrelated }, ...tail',
+      expected: false,
+    },
+    {
+      setup: 'const tail = []; external(tail);',
+      signature: '...args: unknown[]',
+      invoked: 'args[1]?.resolve()',
+      supplied: '{ resolve: unrelated }, ...tail, { resolve }',
+      expected: true,
+    },
+    {
+      setup: 'const tail = [{ resolve: unrelated }, { resolve }]; tail.shift();',
+      signature: '...args: unknown[]',
+      invoked: 'args[0]?.resolve()',
+      supplied: '...tail',
+      expected: true,
+    },
+    {
+      setup: 'const tail = [{ resolve: unrelated }]; tail[0] = { resolve };',
+      signature: '...args: unknown[]',
+      invoked: 'args[0]?.resolve()',
+      supplied: '...tail',
+      expected: true,
+    },
+    {
+      setup: 'const tail = []; external(tail);',
+      signature: 'ignored: unknown, ...args: unknown[]',
+      invoked: 'args[0]?.resolve()',
+      supplied: '{ resolve }, { resolve: unrelated }, ...tail',
+      expected: false,
+    },
+    {
+      setup: 'const tail = []; external(tail);',
+      signature: 'ignored: unknown, ...args: unknown[]',
+      invoked: 'args[0]?.resolve()',
+      supplied: '{ resolve: unrelated }, { resolve }, ...tail',
+      expected: true,
+    },
+    {
       signature: '...args: Array<{ resolve: () => void }>',
       invoked: 'args[0]?.resolve()',
       supplied: '...more, ...[{ resolve: unrelated }], { resolve }',
@@ -120,14 +183,15 @@ describe('source-written event container inputs', () => {
     },
   ])(
     'selects the original resolver in $invoked from $supplied',
-    ({ signature, invoked, supplied, expected }) => {
+    ({ setup = '', signature, invoked, supplied, expected }) => {
       using api = openTypeScript();
       using parsed = parseModule(
         api,
         'events.ts',
-        `function run(${signature}) { return ${invoked}; }\nrun(${supplied});`,
+        `function run(${signature}) { return ${invoked}; }\n${setup}\nrun(${supplied});`,
       );
-      const [fn, execution] = parsed.sourceFile.statements;
+      const [fn] = parsed.sourceFile.statements;
+      const execution = parsed.sourceFile.statements.at(-1);
       assert(fn !== undefined && isFunctionDeclaration(fn), 'Expected the source helper.');
       assert(
         execution !== undefined &&
