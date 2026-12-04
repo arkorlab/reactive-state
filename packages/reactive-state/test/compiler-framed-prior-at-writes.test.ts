@@ -9,6 +9,38 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const CASES = [
   {
     group: 'at',
+    id: 'row-saved-before-reverse',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}],[error]];const first=rows[0]!; rows.reverse();return first.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
+    id: 'row-saved-after-reverse',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}],[error]];rows.reverse(); const first=rows[0]!;return first.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-inner-write',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}],[error]];const first=rows[0]!; first[0]=error;return first.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-outer-replacement',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}],[error]];const first=rows[0]!; rows[0]=[error];return first.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
     id: 'reversed-void-index',
     source:
       "function frames(error:Error){const values=[{ stack:'fixed' },error];values.reverse();return values.at(void 0 as unknown as number)!.stack;}",
