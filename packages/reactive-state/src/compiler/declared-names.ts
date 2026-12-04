@@ -40,7 +40,7 @@ import {
   type VariableDeclaration,
 } from 'typescript/ast';
 
-import { bindingIdentifiers, readsBinding } from './scope.ts';
+import { bindingIdentifiers, isBlockScoped, readsBinding } from './scope.ts';
 
 /**
  * What declares a name where the code reads it — a variable or a function a scope around the read
@@ -236,8 +236,7 @@ export function parameterOf(name: Identifier): ParameterDeclaration | undefined 
 /** Whether `declaration` declares its name with `var`, which its function's whole scope holds. */
 function isVar(declaration: VariableDeclaration): boolean {
   const list = declaration.parent;
-  // eslint-disable-next-line no-bitwise -- TypeScript says `let` and `const` in these flags alone.
-  return isVariableDeclarationList(list) && (list.flags & (NodeFlags.Let | NodeFlags.Const)) === 0;
+  return isVariableDeclarationList(list) && !isBlockScoped(list);
 }
 
 /** Whether `node` is a scope a `var` within it belongs to: a function's body, a module's. */
