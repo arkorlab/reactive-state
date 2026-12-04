@@ -1,5 +1,5 @@
 /**
- * What may replace a native Map's, Set's, WeakMap's or WeakSet's methods where they live: on the
+ * What may replace a native Array's, Map's, Set's, WeakMap's or WeakSet's methods where they live: on the
  * collection's prototype, written by any route the file shows, or on an instance's, by giving it
  * another prototype. A method read counts as native only where nothing here may replace it.
  */
@@ -73,7 +73,7 @@ interface Installation {
 }
 
 /** The native collections whose methods the readers trust. */
-const COLLECTIONS: ReadonlySet<string> = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
+const COLLECTIONS: ReadonlySet<string> = new Set(['Array', 'Map', 'Set', 'WeakMap', 'WeakSet']);
 /** The global object's names. */
 const GLOBAL_OBJECTS = new Set(['global', 'globalThis', 'self', 'window']);
 /** The members whose replacement changes what a collection's iteration yields. */
