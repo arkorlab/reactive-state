@@ -54,7 +54,7 @@ catalog:
   typescript-eslint: 8.72.1
   # A required peer of Vitest and of the React plugin; named so both resolve the same copy.
   vite: 8.3.5
-  vitest: 5.0.5
+  vitest: 5.1.2
 
 catalogs:
   # The compiler runs on TypeScript 7.1's own API (`typescript/sync`, `typescript/ast`), which
