@@ -1,5 +1,7 @@
 import {
   type Expression,
+  isBinaryExpression,
+  SyntaxKind,
   type Node,
   isIdentifier,
   isVariableDeclaration,
@@ -28,9 +30,9 @@ export function mapperBranchValues(
     const value = unwrapped(next);
     if (seen.has(value)) continue;
     seen.add(value);
-    const alias = callbackAlias(value, fn);
-    if (alias !== undefined) {
-      pending.push(alias);
+    const forwarded = forwardedMapperValue(value, fn);
+    if (forwarded !== undefined) {
+      pending.push(forwarded);
       continue;
     }
     const branches = getterReturnBranches(value);
@@ -41,8 +43,10 @@ export function mapperBranchValues(
   return found;
 }
 
-/** Only a callback-local whole const initializer can replace its identifier here. */
-function callbackAlias(value: Expression, fn: Node): Expression | undefined {
+/** A comma returns its right operand, and a callback-local const forwards its original initializer. */
+function forwardedMapperValue(value: Expression, fn: Node): Expression | undefined {
+  if (isBinaryExpression(value) && value.operatorToken.kind === SyntaxKind.CommaToken)
+    return value.right;
   if (!isIdentifier(value)) return undefined;
   const selected = frameBindingOf(value);
   const binding = selected?.binding;

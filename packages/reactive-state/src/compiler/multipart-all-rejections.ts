@@ -1,6 +1,7 @@
 import {
   type CallExpression,
   type Expression,
+  type Node,
   isCallExpression,
   isExpression,
   isArrowFunction,
@@ -26,6 +27,7 @@ import { sourceHelperAnswers } from './multipart-promise-candidates.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { selectedThisKeys } from './write-array-mapper-this-origins.ts';
 import { callableAnswers } from './write-call-returns.ts';
+import { mapperBranchValues } from './write-mapper-branch-values.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 const ALL: ReadonlySet<string> = new Set(['Promise.all']);
@@ -148,15 +150,36 @@ function arrayFromAnswers(
   prefix: readonly Expression[] | undefined,
 ): readonly Expression[] | undefined {
   if (mapper === undefined) return [];
-  const receiver = prefix?.[2];
   const result: Expression[] = [];
   for (const fn of functionSources(mapper).functions) {
-    for (const answer of callableAnswers(fn, true)) {
-      const path = isArrowFunction(fn) ? undefined : selectedThisKeys(answer, fn);
-      if (path === undefined) result.push(answer);
-      else if (prefix === undefined) return undefined;
-      else if (receiver !== undefined) result.push(...mapperReceiverValues(receiver, path));
+    const answers = callableAnswers(fn, true);
+    if (isArrowFunction(fn)) result.push(...answers);
+    else {
+      for (const answer of answers) {
+        const values = receiverAnswerBranches(answer, fn, prefix);
+        if (values === undefined) return undefined;
+        result.push(...values);
+      }
     }
+  }
+  return result;
+}
+
+/** Resolve the observable return branches in the original callback's receiver frame. */
+function receiverAnswerBranches(
+  answer: Expression,
+  fn: Node,
+  prefix: readonly Expression[] | undefined,
+): readonly Expression[] | undefined {
+  const branches = mapperBranchValues(answer, fn);
+  if (branches === undefined) return undefined;
+  const receiver = prefix?.[2];
+  const result: Expression[] = [];
+  for (const branch of branches) {
+    const path = selectedThisKeys(branch, fn);
+    if (path === undefined) result.push(branch);
+    else if (prefix === undefined) return undefined;
+    else if (receiver !== undefined) result.push(...mapperReceiverValues(receiver, path));
   }
   return result;
 }
