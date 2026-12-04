@@ -47,7 +47,10 @@ function constructorClass(value: Node): ClassDeclaration | ClassExpression | und
 
 /** A direct super() and no value returns keep the constructed receiver. */
 function forwardedBase(candidate: ClassDeclaration | ClassExpression): Expression | undefined {
-  const ctor = candidate.members.find(isConstructorDeclaration);
+  const ctor = candidate.members.find(
+    (member): member is ConstructorDeclaration =>
+      isConstructorDeclaration(member) && member.body !== undefined,
+  );
   if (ctor?.body === undefined || callableAnswers(ctor).length > 0) return undefined;
   if (!callsSuperWithoutArguments(ctor)) return undefined;
   const heritage = candidate.heritageClauses?.find(

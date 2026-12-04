@@ -28,7 +28,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
-import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { frameBindingOf, frameDeclarationOf } from './framed-bindings.ts';
 import { framedHeldVariable, framedPrototypeWrites } from './framed-member-writes.ts';
 import { nativeArrayFactoryCall } from './native-array-factory-call.ts';
 import {
@@ -38,7 +38,7 @@ import {
   TYPED_ARRAY_CONSTRUCTOR,
   TYPED_ARRAY_PROTOTYPE,
 } from './native-constructor-ancestors.ts';
-import { literalNativeHolders } from './native-literal-prototype.ts';
+import { literalInheritsObject, literalNativeHolders } from './native-literal-prototype.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import {
   nativeCallableInheritsFunction,
@@ -153,11 +153,7 @@ function holdersOf(object: Expression, seen = new Set<Node>()): readonly string[
 }
 
 function objectLiteralHolders(value: ObjectLiteralExpression): readonly string[] {
-  if (value.properties.some((each) => nullPrototype(each))) {
-    return value.properties.every((each) => nullPrototype(each) || safeNullProtoEntry(each))
-      ? []
-      : ALL_PROTOTYPE_HOLDERS;
-  }
+  if (!literalInheritsObject(value)) return [];
   return value.properties.some((each) => customPrototype(each))
     ? ALL_PROTOTYPE_HOLDERS
     : [OBJECT_PROTOTYPE];
@@ -273,19 +269,5 @@ function customPrototype(entry: Node): boolean {
     isPropertyAssignment(entry) &&
     (isIdentifier(entry.name) || isStringLiteral(entry.name)) &&
     entry.name.text === '__proto__'
-  );
-}
-
-function safeNullProtoEntry(entry: Node): boolean {
-  const name = frameMemberName(entry);
-  return name !== undefined && name !== '__proto__';
-}
-
-/** A written `__proto__: null` entry, which makes the literal one of no prototype. */
-function nullPrototype(entry: Node): boolean {
-  return (
-    isPropertyAssignment(entry) &&
-    customPrototype(entry) &&
-    unwrapped(entry.initializer).kind === SyntaxKind.NullKeyword
   );
 }

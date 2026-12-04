@@ -54,10 +54,12 @@ function functionMetadataSelection(
   name: 'length' | 'name',
 ): { readonly receiver: Expression; readonly point: Expression } | undefined {
   const value = unwrapped(source);
-  if (isPropertyAccessExpression(value) || isElementAccessExpression(value))
-    return frameMemberName(value) === name
-      ? { receiver: value.expression, point: value }
-      : undefined;
+  if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+    const keys = isElementAccessExpression(value)
+      ? framedKeyNames(value.argumentExpression)
+      : [frameMemberName(value)];
+    return keys?.includes(name) === true ? { receiver: value.expression, point: value } : undefined;
+  }
   if (!isCallExpression(value)) return undefined;
   const read = reflectedRead(value);
   if (read?.key === undefined || !unchangedNativeBind(value.expression, value, REFLECT))
