@@ -1,7 +1,6 @@
 import {
   type CallExpression,
   type Expression,
-  type Node,
   isCallExpression,
   isExpression,
   isArrowFunction,
@@ -23,11 +22,10 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { yieldedAnswers } from './generator-yields.ts';
 import { multipartMapperInputs } from './multipart-mapper-inputs.ts';
+import { mapperReceiverAnswers } from './multipart-mapper-receivers.ts';
 import { sourceHelperAnswers } from './multipart-promise-candidates.ts';
 import { receiverSources } from './receiver-sources.ts';
-import { selectedThisKeys } from './write-array-mapper-this-origins.ts';
 import { callableAnswers } from './write-call-returns.ts';
-import { mapperBranchValues } from './write-mapper-branch-values.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 const ALL: ReadonlySet<string> = new Set(['Promise.all']);
@@ -156,40 +154,13 @@ function arrayFromAnswers(
     if (isArrowFunction(fn)) result.push(...answers);
     else {
       for (const answer of answers) {
-        const values = receiverAnswerBranches(answer, fn, prefix);
+        const values = mapperReceiverAnswers(answer, fn, prefix);
         if (values === undefined) return undefined;
         result.push(...values);
       }
     }
   }
   return result;
-}
-
-/** Resolve the observable return branches in the original callback's receiver frame. */
-function receiverAnswerBranches(
-  answer: Expression,
-  fn: Node,
-  prefix: readonly Expression[] | undefined,
-): readonly Expression[] | undefined {
-  const branches = mapperBranchValues(answer, fn);
-  if (branches === undefined) return undefined;
-  const receiver = prefix?.[2];
-  const result: Expression[] = [];
-  for (const branch of branches) {
-    const path = selectedThisKeys(branch, fn);
-    if (path === undefined) result.push(branch);
-    else if (prefix === undefined) return undefined;
-    else if (receiver !== undefined) result.push(...mapperReceiverValues(receiver, path));
-  }
-  return result;
-}
-
-/** Select only the receiver member named by the written mapper return. */
-function mapperReceiverValues(
-  receiver: Expression,
-  path: readonly string[],
-): readonly Expression[] {
-  return path.length === 0 ? [receiver] : receiverSources(receiver, path).filter(isExpression);
 }
 
 /** Native enumeration can supply both data values and written getter answers. */

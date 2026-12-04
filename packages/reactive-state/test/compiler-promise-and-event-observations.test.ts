@@ -56,6 +56,43 @@ describe('native promise batch inputs', () => {
   });
 
   it.each([
+    [
+      'await Promise.race(Array.from([0],async function(){return await this},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.any(Array.from([0],async function(){return await this.body},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.any(Array.from([0],async function(){const v=await this.body;return ok ? v : null},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],async function(){return await (ok ? this : null)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],async function(){return await Promise.resolve(this)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],async function(){return await this},Promise.resolve(new FormData())))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],async function(){return await [this]},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],async function(){return await this.other},{other:1,body:new FormData()}))',
+      false,
+    ],
+    ['await Promise.race(Array.from([0],async ()=>await this,new FormData()))', false],
+    [
+      'await Promise.race(Array.from([0],async function(){return (await this).body},Promise.resolve({body:new FormData()})))',
+      true,
+    ],
     ['await Promise.race(Array.from([0],function(){return (0,this)},new FormData()))', true],
     [
       'await Promise.race(Array.from([0],function(){return this.body || null},{body:new FormData()}))',
