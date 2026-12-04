@@ -12,7 +12,7 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { nativeNumericGetterSelection } from './native-typed-array-length.ts';
+import { nativePropertySelection } from './native-property-selection.ts';
 
 const BUFFER_BRANDS = new Set(['ArrayBuffer', 'SharedArrayBuffer']);
 const NUMBER_FIELDS = new Set(['byteLength', 'maxByteLength']);
@@ -21,7 +21,7 @@ const NUMBER_FIELDS = new Set(['byteLength', 'maxByteLength']);
 export function nativeBufferNumberValue(expression: Expression): boolean {
   const value = framedQuietSource(expression, undefined, expression.end);
   if (value === undefined) return false;
-  const selected = nativeNumericGetterSelection(value, NUMBER_FIELDS);
+  const selected = nativePropertySelection(value, NUMBER_FIELDS);
   if (selected === undefined) return false;
   const brand = nativeBufferBrand(selected.receiver, selected.point);
   if (brand === undefined) return false;

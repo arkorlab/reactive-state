@@ -432,7 +432,18 @@ export function literalArrayBinding(node: Expression): FrameBinding | undefined 
     if (root.initializer === undefined) return undefined;
     value = soleTarget(unwrapped(root.initializer));
   }
-  return isArrayLiteralExpression(value) ? root : undefined;
+  if (isArrayLiteralExpression(value)) return root;
+  if (!isElementAccessExpression(value)) return undefined;
+  // The saved row is a distinct binding whose element writes occur after the outer selection.
+  const parent = unwrapped(value.expression);
+  const source = isIdentifier(parent) ? arrayIdentity(parent)?.initializer : parent;
+  if (source === undefined) return undefined;
+  const rows = unwrapped(source);
+  return isArrayLiteralExpression(rows) &&
+    rows.elements.length > 0 &&
+    rows.elements.every((row) => isArrayLiteralExpression(unwrapped(row)))
+    ? root
+    : undefined;
 }
 
 /** Borrowed insertion calls bypass receiver-owned mutators and retain opaque apply lists as arrays. */

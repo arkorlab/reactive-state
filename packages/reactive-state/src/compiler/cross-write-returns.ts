@@ -159,7 +159,7 @@ function importedFunctions(
   }
   return {
     functions: [...functions],
-    unresolved: pending.map((each) => each.file),
+    unresolved: pending.filter((each) => !seen.has(JSON.stringify(each))).map((each) => each.file),
     opaque,
   };
 }

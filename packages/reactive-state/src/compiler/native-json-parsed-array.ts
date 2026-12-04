@@ -4,10 +4,8 @@ import {
   isArrayLiteralExpression,
   isArrowFunction,
   isBlock,
-  isElementAccessExpression,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
-  isPropertyAccessExpression,
   isStringLiteral,
   isVoidExpression,
   SyntaxKind,
@@ -15,21 +13,19 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { frameMemberName } from './framed-bindings.ts';
-import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
+import { unchangedNativeMethod } from './native-method-forwarding.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 const PARSE = new Set(['JSON.parse']);
 const JSON_OWNERS = new Set(['JSON', 'JSON.parse']);
-const REFLECT = new Set(['Reflect']);
 
 /** Original native frame and source-written JSON text without running application code. */
 export function nativeJsonInput(
   call: CallExpression,
 ): { readonly text: string; readonly reviver: Expression | undefined } | undefined {
   const args = nativePrefixArguments(call, PARSE, 2);
-  if (args === undefined || !unchangedJsonParse(call)) return undefined;
+  if (args === undefined || !unchangedNativeMethod(call, JSON_OWNERS)) return undefined;
   const text = args[0];
   if (text === undefined) return undefined;
   const source = framedQuietSource(text, undefined, call.end);
@@ -99,23 +95,4 @@ export function nativeJsonParsedPrimitiveHolders(call: CallExpression): readonly
 /** A source-known JSON array keeps the existing factory proof. */
 export function nativeJsonParsedArray(call: CallExpression): boolean {
   return nativeJsonParsedHolder(call) === 'Array';
-}
-
-/** Original native target and Reflect.apply keep their own distinct identity checks. */
-function unchangedJsonParse(call: CallExpression): boolean {
-  const callee = unwrapped(call.expression);
-  if (globalPathOf(callee)?.join('.') === 'Reflect.apply') {
-    const target = call.arguments[0];
-    return (
-      target !== undefined &&
-      unchangedNativeBind(target, call, JSON_OWNERS) &&
-      unchangedNativeBind(callee, call, REFLECT)
-    );
-  }
-  if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
-    const name = frameMemberName(callee);
-    if (name === 'call' || name === 'apply')
-      return unchangedNativeBind(callee.expression, call, JSON_OWNERS);
-  }
-  return unchangedNativeBind(callee, call, JSON_OWNERS);
 }

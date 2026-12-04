@@ -5,34 +5,23 @@ import { globalPathOf } from './code-globals.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { nativeNumericGetterSelection } from './native-typed-array-length.ts';
+import { WELL_KNOWN_SYMBOLS } from './framed-symbol-keys.ts';
+import { nativePropertySelection } from './native-property-selection.ts';
 
 const DESCRIPTION = new Set(['description']);
 const SYMBOL = new Set(['Symbol', 'Symbol.prototype.description']);
 const OBJECT = new Set(['Object']);
 const LIMIT = { expressions: 2048 } as const;
-const WELL_KNOWN = new Set([
-  'Symbol.asyncIterator',
-  'Symbol.hasInstance',
-  'Symbol.isConcatSpreadable',
-  'Symbol.iterator',
-  'Symbol.match',
-  'Symbol.matchAll',
-  'Symbol.replace',
-  'Symbol.search',
-  'Symbol.species',
-  'Symbol.split',
-  'Symbol.toPrimitive',
-  'Symbol.toStringTag',
-  'Symbol.unscopables',
-]);
-
 /** A well-known native Symbol's description is a String. */
 export function nativeSymbolDescriptionValue(expression: Expression): boolean {
   const value = framedQuietSource(expression, undefined, expression.end);
   if (value === undefined) return false;
-  const selected = nativeNumericGetterSelection(value, DESCRIPTION);
-  if (selected === undefined || !nativeSymbolValue(selected.receiver, selected.point)) return false;
+  const selected = nativePropertySelection(value, DESCRIPTION);
+  if (
+    selected === undefined ||
+    !nativeSymbolValue(selected.receiver, selected.point, isCallExpression(selected.point))
+  )
+    return false;
   return (
     selected.explicitReceiver === undefined ||
     nativeSymbolValue(selected.explicitReceiver, selected.point)
@@ -40,7 +29,7 @@ export function nativeSymbolDescriptionValue(expression: Expression): boolean {
 }
 
 /** Original well-known Symbol values and their native Object wrappers retain symbol identity. */
-function nativeSymbolValue(receiver: Expression, point: Expression): boolean {
+function nativeSymbolValue(receiver: Expression, point: Expression, objectTarget = false): boolean {
   const seen = new Set<Expression>();
   const wrappers: { readonly callee: Expression; readonly point: Expression }[] = [];
   let current = receiver;
@@ -51,8 +40,9 @@ function nativeSymbolValue(receiver: Expression, point: Expression): boolean {
     const value = unwrapped(source);
     if (seen.has(value)) return false;
     seen.add(value);
-    if (WELL_KNOWN.has(globalPathOf(value)?.join('.') ?? '')) {
-      if (!unchangedNativeBind(value, readPoint, SYMBOL)) return false;
+    if (WELL_KNOWN_SYMBOLS.has(globalPathOf(value)?.join('.') ?? '')) {
+      if ((objectTarget && wrappers.length === 0) || !unchangedNativeBind(value, readPoint, SYMBOL))
+        return false;
       return wrappers
         .toReversed()
         .every(({ callee, point: at }) => unchangedNativeBind(callee, at, OBJECT));

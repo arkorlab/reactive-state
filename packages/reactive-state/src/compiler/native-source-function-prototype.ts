@@ -6,6 +6,8 @@ import {
   type Identifier,
   isClassDeclaration,
   isConstructorDeclaration,
+  isComputedPropertyName,
+  isMethodDeclaration,
   isFunctionDeclaration,
   isIdentifier,
   isTypeNode,
@@ -75,7 +77,20 @@ function ordinaryDeclaration(declaration: SourceDeclaration): boolean {
     return false;
   if (isFunctionDeclaration(declaration))
     return declaration.asteriskToken === undefined && declaration.body !== undefined;
-  return declaration.heritageClauses === undefined && declaration.members.length === 0;
+  return (
+    declaration.heritageClauses === undefined &&
+    declaration.members.every((member) => {
+      if (!isMethodDeclaration(member) || isComputedPropertyName(member.name)) return false;
+      return (
+        member.modifiers?.some((modifier) => modifier.kind === SyntaxKind.Decorator) !== true &&
+        member.parameters.every((parameter) => {
+          return (
+            parameter.modifiers?.some((modifier) => modifier.kind === SyntaxKind.Decorator) !== true
+          );
+        })
+      );
+    })
+  );
 }
 
 /** Function parameters do not run on creation; class members can replace the own length. */

@@ -20,10 +20,11 @@ export function nativeImportedReturns(
   reading: WriteReading | undefined,
   awaited = false,
 ): readonly NativeReturnedSource[] | undefined {
-  if (reading === undefined) return [];
+  const origins = heldByValue(call.expression, []);
+  if (reading === undefined) return origins.some((held) => held.local !== true) ? undefined : [];
   const source = call.getSourceFile().fileName;
   const found: NativeReturnedSource[] = [];
-  for (const held of heldByValue(call.expression, [])) {
+  for (const held of origins) {
     const selected = importedCallableSourcesBounded(held, source, reading);
     if (selected.overflow) return undefined;
     for (const fn of selected.functions)
