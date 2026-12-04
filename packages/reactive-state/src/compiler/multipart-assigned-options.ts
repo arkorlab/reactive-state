@@ -3,6 +3,7 @@ import {
   type CallExpression,
   type Identifier,
   type ObjectLiteralExpression,
+  type SetAccessorDeclaration,
   type Node,
   type VariableDeclaration,
   isTypeNode,
@@ -82,24 +83,51 @@ export function discardingAssignTarget(
   if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
   if (unwrapped(target) !== literal && !framedQuietCopyInputs(sources, emptyNativeFormData))
     return undefined;
+  if (copiedSetterMayRun(literal, sources)) return undefined;
   let drops = false;
   for (const member of literal.properties) {
     const key = isSpreadAssignment(member) ? undefined : writtenArrayKey(member.name);
     if (key === undefined) drops = false;
-    else if (key === 'body' && !isGetAccessorDeclaration(member)) {
-      drops =
-        isSetAccessorDeclaration(member) &&
-        member.body?.statements.length === 0 &&
-        member.parameters.every((parameter) => {
-          return (
-            isIdentifier(parameter.name) &&
-            parameter.initializer === undefined &&
-            parameter.dotDotDotToken === undefined
-          );
-        });
-    }
+    else if (key === 'body' && !isGetAccessorDeclaration(member))
+      drops = isSetAccessorDeclaration(member) && emptySetter(member);
   }
   return drops ? literal : undefined;
+}
+
+function emptySetter(member: SetAccessorDeclaration): boolean {
+  return (
+    member.body?.statements.length === 0 &&
+    member.parameters.every((parameter) => {
+      return (
+        isIdentifier(parameter.name) &&
+        parameter.initializer === undefined &&
+        parameter.dotDotDotToken === undefined
+      );
+    })
+  );
+}
+
+/** Copying another field can invoke a target setter that removes or replaces the body accessor. */
+export function copiedSetterMayRun(
+  target: ObjectLiteralExpression,
+  sources: readonly Expression[],
+): boolean {
+  const setters = new Set<string>();
+  for (const member of target.properties) {
+    if (!isSetAccessorDeclaration(member) || emptySetter(member)) continue;
+    const key = writtenArrayKey(member.name);
+    if (key === undefined) return true;
+    if (key !== 'body') setters.add(key);
+  }
+  if (setters.size === 0) return false;
+  return sources.some((source) => {
+    const literal = framedQuietSource(source, true);
+    if (literal === undefined || !isObjectLiteralExpression(literal)) return true;
+    return literal.properties.some((member) => {
+      const key = isSpreadAssignment(member) ? undefined : writtenArrayKey(member.name);
+      return key === undefined || setters.has(key);
+    });
+  });
 }
 
 /** Constructing an empty native FormData has no caller-supplied evaluation that can change the target. */

@@ -9,6 +9,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import {
+  copiedSetterMayRun,
   discardingAssignTarget,
   literalAssignedBody,
   originalOptionsAssign,
@@ -44,6 +45,7 @@ export function literalAssignReading(call: CallExpression): BodyReading | undefi
     isObjectLiteralExpression(target) &&
     originalOptionsAssign(call) &&
     (discardingAssignTarget(target, call.arguments.slice(1)) !== undefined ||
+      copiedSetterMayRun(target, call.arguments.slice(1)) ||
       target.properties.every(
         (entry) => isPropertyAssignment(entry) || isShorthandPropertyAssignment(entry),
       ))

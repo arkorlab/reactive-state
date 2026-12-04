@@ -233,6 +233,31 @@ describe('multipart body and options tracking across assignments and mutations',
 
   it.each([
     [
+      'a preceding field setter releases the target body',
+      "const target={get body(){return 'fixed'},set body(value){},set method(value){delete this.body}};Object.assign(target,{method:'submit',body:'incoming'})",
+      ["'incoming'"],
+    ],
+    [
+      'a preceding setter on an inline target',
+      "Object.assign({get body(){return 'fixed'},set body(value){},set method(value){delete this.body}},{method:'submit',body:'incoming'})",
+      ["'incoming'"],
+    ],
+    [
+      'a preceding setter copied from a separate source',
+      "const target={get body(){return 'fixed'},set body(value){},set method(value){delete this.body}};Object.assign(target,{method:'submit'},{body:'incoming'})",
+      ["'incoming'"],
+    ],
+    [
+      'an unselected setter on the target',
+      "const target={get body(){return 'fixed'},set body(value){},set method(value){delete this.body}};Object.assign(target,{body:'discarded'})",
+      ["'fixed'"],
+    ],
+    [
+      'an empty sibling setter',
+      "const target={get body(){return 'fixed'},set body(value){},set method(value){}};Object.assign(target,{method:'submit',body:'discarded'})",
+      ["'fixed'"],
+    ],
+    [
       'a source getter allocating verified native data',
       "const target={get body(){return 'fixed'},set body(value){}};Object.assign(target,{get body(){return new FormData()}})",
       ["'fixed'"],
