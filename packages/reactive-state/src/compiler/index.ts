@@ -46,7 +46,7 @@ import { containsDirectory, directoryMatcher } from './output-paths.ts';
 import { NO_ROUTING, scanRouting } from './routes.ts';
 import { byCodeUnits } from './splice.ts';
 import { typeNames } from './type-names.ts';
-import { openTypeScript } from './typescript.ts';
+import { isScript, openTypeScript } from './typescript.ts';
 
 export { ReactiveCompileError } from './errors.ts';
 export type { Manifest } from './manifest.ts';
@@ -198,7 +198,8 @@ function compileWith(api: API, options: CompileOptions): Compiled {
     throw error;
   }
   const appDir = path.resolve(options.appDir);
-  using modules = new Modules(api, srcDir, outDir);
+  const named = namedFiles(srcDir, realOutDir);
+  using modules = new Modules(api, srcDir, outDir, named.scripts);
   const hooks = new HookModules(modules);
   const refusals: ReactiveCompileError[] = [];
   const attempt = <T>(run: () => T): T | undefined => {
@@ -214,9 +215,6 @@ function compileWith(api: API, options: CompileOptions): Compiled {
       throw error;
     }
   };
-  // Skip the physical output directory: each stub of a named operation is a `'use server'` module
-  // of the same name.
-  const named = namedFiles(srcDir, realOutDir);
   const components = named.components.flatMap((file) => {
     const compiled = attempt(() => compileComponent(file, { hooks, modules }));
     return compiled === undefined ? [] : [compiled];
@@ -342,6 +340,8 @@ function isHidden(name: string): boolean {
 
 /** The files the compile finds by their names under its source directory, in a stable order. */
 interface NamedFiles {
+  /** Application sources that can import a shared binding. */
+  readonly scripts: readonly string[];
   /** Each component (`COMPONENT_SUFFIX`). */
   readonly components: readonly string[];
   /** Each module of server operations (`OPERATIONS_SUFFIX`), which nothing need import. */
@@ -353,8 +353,7 @@ interface NamedFiles {
  * none of a hidden directory's or of what the compile wrote, and none through a link.
  */
 function namedFiles(srcDir: string, outDir: string): NamedFiles {
-  const components: string[] = [];
-  const operations: string[] = [];
+  const scripts: string[] = [];
   const isOutput = directoryMatcher(outDir);
   const visit = (directory: string): void => {
     const entries = readdirSync(directory, { withFileTypes: true });
@@ -365,17 +364,17 @@ function namedFiles(srcDir: string, outDir: string): NamedFiles {
       }
       if (entry.isDirectory()) {
         if (!isOutput(full)) visit(full);
-      } else if (entry.isFile() && entry.name.endsWith(COMPONENT_SUFFIX)) {
-        components.push(full);
-      } else if (entry.isFile() && entry.name.endsWith(OPERATIONS_SUFFIX)) {
-        operations.push(full);
+      } else if (entry.isFile() && isScript(full)) {
+        scripts.push(full);
       }
     }
   };
   visit(srcDir);
+  scripts.sort(byCodeUnits);
   return {
-    components: components.toSorted(byCodeUnits),
-    operations: operations.toSorted(byCodeUnits),
+    components: scripts.filter((file) => file.endsWith(COMPONENT_SUFFIX)),
+    operations: scripts.filter((file) => file.endsWith(OPERATIONS_SUFFIX)),
+    scripts,
   };
 }
 

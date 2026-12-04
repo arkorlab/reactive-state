@@ -87,6 +87,24 @@ describe('shared targets of native writes', () => {
   });
 
   it.each([
+    ['retained array body, local target', 'let chunk;for await(chunk of this.body){}', false],
+    ['retained array body, declared target', "for await(const chunk of this['body']){}", false],
+    ['saved retained array body', 'const rows=this.body;for await(const chunk of rows){}', false],
+    [
+      'destructured retained array body',
+      'const {body:rows}=this;for await(const chunk of rows){}',
+      false,
+    ],
+    ['retained array body, retained target', 'for await(this.chunk of this.body){}', true],
+    ['retained native stream field', 'for await(const chunk of this.native.body){}', true],
+    ['retained message text', 'for await(const part of this.text.body){}', false],
+    ['possible native body', 'for await(const part of this.mixed.body){}', true],
+    [
+      'body overwritten with a native stream',
+      'for await(const part of this.body){}',
+      true,
+      'reader.body=new ReadableStream();',
+    ],
     ['fresh chunk, retained stream', 'let chunk;for await(chunk of this.response.body){}', true],
     [
       'fresh chunk, retained stream alias',
@@ -97,12 +115,13 @@ describe('shared targets of native writes', () => {
     ['retained chunk, fresh stream', 'for await(this.chunk of new ReadableStream()){}', true],
     ['local stream and chunk', 'let chunk;for await(chunk of new ReadableStream()){}', false],
     ['ordinary iteration', 'let chunk;for(chunk of this.rows){}', false],
-  ] as const)('tracks %s in a retained method', (_name, body, expected) => {
+  ] as const)('tracks %s in a retained method', (...args) => {
+    const [, body, expected, setup = ''] = args;
     using api = openTypeScript();
     using module = parseModule(
       api,
       'reader.ts',
-      `const reader={response:new Response(),async consume(){${body}}};export function run(){reader.consume()}`,
+      `const reader={response:new Response(),body:['intro'],text:{body:'intro'},mixed:{body:flag ? [] : new ReadableStream()},native:{body:new ReadableStream()},async consume(){${body}}};${setup}export function run(){reader.consume()}`,
     );
     const pending: Node[] = [...module.sourceFile.statements];
     let found: string | undefined;
@@ -195,6 +214,17 @@ describe('shared targets of native writes', () => {
   });
 });
 
+function consumer(specifier: string): string {
+  return [
+    "import {useReactiveState} from 'framework/react';",
+    `import {options} from '${specifier}';`,
+    "import TodoCommands from '@/components/todo-commands.reactive';",
+    'export default function TodoFilter({projectId,first}:{projectId:string;first:string}){',
+    'structuredClone({count:1},options);const [value,setValue]=useReactiveState(first);',
+    'return<section><button onClick={()=>setValue(first)}>reset</button><TodoCommands projectId={projectId} id={value}/></section>}',
+  ].join('\n');
+}
+
 describe('shared options of a native clone', () => {
   const { apps, compile } = compilerApplications();
 
@@ -215,14 +245,58 @@ describe('shared options of a native clone', () => {
   ] as const)('checks the imported %s', async (_name, declaration, written) => {
     const app = await application({
       'domain/copy-options.ts': declaration,
-      'components/todo-filter.reactive.tsx': [
-        "import {useReactiveState} from 'framework/react';",
-        "import {options} from '@/domain/copy-options';",
-        "import TodoCommands from '@/components/todo-commands.reactive';",
-        'export default function TodoFilter({projectId,first}:{projectId:string;first:string}){',
-        'structuredClone({count:1},options);const [value,setValue]=useReactiveState(first);',
-        'return<section><button onClick={()=>setValue(first)}>reset</button><TodoCommands projectId={projectId} id={value}/></section>}',
-      ].join('\n'),
+      'components/todo-filter.reactive.tsx': consumer('@/domain/copy-options'),
+    });
+    apps.push(app);
+    const result = compile(app);
+    const diagnostic = expect.stringContaining('a write here stays');
+
+    expect(result.refusals.map((each) => each.reason)).toStrictEqual(written ? [diagnostic] : []);
+  });
+
+  it.each([
+    [
+      'another module populates the same export',
+      "import {options as copy} from './copy-options';copy.transfer.push(new ArrayBuffer(4));",
+      './copy-options',
+      true,
+    ],
+    [
+      'barrel mutates the same export',
+      "import {options} from './copy-options';options.transfer.push(new ArrayBuffer(4));export {options};",
+      './other-user',
+      true,
+    ],
+    [
+      'namespace consumer populates the same export',
+      "import * as data from './copy-options';data.options.transfer.push(new ArrayBuffer(4));",
+      './copy-options',
+      true,
+    ],
+    [
+      'a second clone-only consumer',
+      "import {options as copy} from './copy-options';export const copied=()=>structuredClone({},copy);",
+      './copy-options',
+      false,
+    ],
+    [
+      'a type-only import',
+      "import type {options} from './copy-options';export type Copy=typeof options;",
+      './copy-options',
+      false,
+    ],
+    [
+      'unrelated value from the same module',
+      "import {other} from './copy-options';other.push(1);",
+      './copy-options',
+      false,
+    ],
+    ['pure re-export', "export {options} from './copy-options';", './other-user', false],
+  ] as const)('checks %s across application modules', async (_name, source, specifier, written) => {
+    const app = await application({
+      'domain/copy-options.ts': 'export const options={transfer:[]};export const other=[];',
+      'domain/other-user.ts': source,
+      'components/todo-filter.reactive.tsx': consumer(specifier.replace('./', '@/domain/')),
     });
     apps.push(app);
     const result = compile(app);

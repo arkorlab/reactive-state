@@ -1,6 +1,16 @@
 import {
   type Expression,
+  isArrayLiteralExpression,
+  isArrowFunction,
   isCallExpression,
+  isFunctionLikeDeclaration,
+  isMethodDeclaration,
+  isNoSubstitutionTemplateLiteral,
+  isObjectLiteralExpression,
+  isSourceFile,
+  SyntaxKind,
+  isStringLiteral,
+  isVariableDeclaration,
   isElementAccessExpression,
   isForOfStatement,
   isIdentifier,
@@ -13,6 +23,8 @@ import { bodyOwner } from './body-owners.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { keyOf } from './decode-reads.ts';
+import { framedSelectedValues } from './framed-forwarded-selections.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { initializerOf, takenApartOf } from './framed.ts';
 import { memberNameOf } from './written-arguments.ts';
 
@@ -32,11 +44,78 @@ const STREAM_PARTS: ReadonlySet<string> = new Set(['getReader', 'getWriter', 'pi
 
 /** Native async iteration consumes the stream or the response whose body it reads. */
 export function consumedStream(node: Node): Expression | undefined {
-  return isForOfStatement(node) &&
-    node.awaitModifier !== undefined &&
-    isStream(node.expression, new Set())
-    ? (bodyOwner(node.expression) ?? node.expression)
-    : undefined;
+  if (
+    !isForOfStatement(node) ||
+    node.awaitModifier === undefined ||
+    !isStream(node.expression, new Set())
+  )
+    return undefined;
+  const owner = bodyOwner(node.expression);
+  if (owner !== undefined && synchronousBody(owner, node)) return undefined;
+  return owner ?? node.expression;
+}
+
+/** A body written as a synchronous iterable yields through a fresh iterator on each loop. */
+function synchronousBody(owner: Expression, point: Node): boolean {
+  const keys = ['body'];
+  const source = bodySource(owner, keys);
+  if (source === undefined) return false;
+  const selected = framedSelectedValues(source, keys, point);
+  return (
+    selected.length > 0 &&
+    selected.every((entry) => {
+      const value = constantOrigin(entry.value);
+      return (
+        entry.keys.length === 0 &&
+        value !== undefined &&
+        (isArrayLiteralExpression(value) ||
+          isStringLiteral(value) ||
+          isNoSubstitutionTemplateLiteral(value))
+      );
+    })
+  );
+}
+
+/** Select the body from its named holder or the object that declares the enclosing method. */
+function bodySource(owner: Expression, keys: string[]): Expression | undefined {
+  const seen = new Set<Expression>();
+  let value = unwrapped(owner);
+  while (!seen.has(value)) {
+    seen.add(value);
+    if (value.kind === SyntaxKind.ThisKeyword) return literalReceiver(value);
+    if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+      const key = keyOf(value);
+      if (key === undefined) return undefined;
+      keys.unshift(key);
+      value = unwrapped(value.expression);
+      continue;
+    }
+    if (!isIdentifier(value)) return value;
+    const initial = constantOrigin(value);
+    if (
+      initial === undefined ||
+      (initial.kind !== SyntaxKind.ThisKeyword &&
+        !isPropertyAccessExpression(initial) &&
+        !isElementAccessExpression(initial))
+    )
+      return value;
+    value = initial;
+  }
+  return undefined;
+}
+
+/** A literal method owns its receiver through arrows; nested regular functions bind their own. */
+function literalReceiver(value: Expression): Expression | undefined {
+  for (let at: Node = value.parent; !isSourceFile(at); at = at.parent) {
+    if (!isFunctionLikeDeclaration(at) || isArrowFunction(at)) continue;
+    if (!isMethodDeclaration(at) || !isObjectLiteralExpression(at.parent)) return undefined;
+    const object = at.parent;
+    const declaration = object.parent;
+    return isVariableDeclaration(declaration) && isIdentifier(declaration.name)
+      ? declaration.name
+      : object;
+  }
+  return undefined;
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   type Identifier,
   isArrayLiteralExpression,
   isCallExpression,
+  isExportSpecifier,
   isImportDeclaration,
   isObjectLiteralExpression,
   isPropertyAssignment,
@@ -12,6 +13,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { closedCloneOptionImports } from './clone-option-imports.ts';
 import { useOf } from './code-globals.ts';
 import { laterPrototypeWork } from './exported-prototypes.ts';
 import { moduleValue } from './exported-values.ts';
@@ -45,7 +47,7 @@ export function emptyImportedCloneOptions(
     })
   )
     return false;
-  return onlyUsedForCloning(name);
+  return onlyUsedForCloning(name) && closedCloneOptionImports(modules, initial, onlyUsedForCloning);
 }
 
 /** A native call that reads this exact binding in its options slot. */
@@ -67,7 +69,7 @@ function onlyUsedForCloning(name: Identifier): boolean {
   return name.getSourceFile().statements.every((statement) => {
     if (isImportDeclaration(statement)) return true;
     return freeReads(statement).every((read) => {
-      if (read.text !== name.text) return true;
+      if (read.text !== name.text || isExportSpecifier(read.parent)) return true;
       let at: Node = read;
       while (!isSourceFile(at) && !isCallExpression(at)) at = at.parent;
       return isCallExpression(at) && cloneOptionsUse(at, read);

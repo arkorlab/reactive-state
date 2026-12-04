@@ -133,6 +133,7 @@ export interface ParsedModule {
 
 /** One import of a module, as its classification reads it. */
 interface Dependency {
+  readonly site: Node;
   readonly specifier: string;
   /** Whether it brings types alone, which run nothing. */
   readonly typeOnly: boolean;
@@ -153,6 +154,9 @@ const RANK: Readonly<Record<DependedKind, number>> = {
  * and the text of every file read, which the build's id hashes.
  */
 export class Modules implements Disposable {
+  /** Source files present at discovery, when the caller has inventoried the application. */
+  readonly #scripts: readonly string[] | undefined;
+  #runtimeImports: ReadonlyMap<string, readonly Node[]> | undefined;
   readonly #api: API;
   readonly #srcDir: string;
   readonly #isOutputDirectory: ((candidate: string) => boolean) | undefined;
@@ -181,7 +185,8 @@ export class Modules implements Disposable {
   readonly #types: TypeSession;
 
   /** `outDir`, where given, is where the compile writes: none of it is an input of the checker's. */
-  constructor(api: API, srcDir: string, outDir?: string) {
+  constructor(api: API, srcDir: string, outDir?: string, scripts?: readonly string[]) {
+    this.#scripts = scripts;
     this.#api = api;
     this.#srcDir = srcDir;
     this.#isOutputDirectory = outDir === undefined ? undefined : directoryMatcher(realFile(outDir));
@@ -299,6 +304,31 @@ export class Modules implements Disposable {
     return this.#types.reads();
   }
 
+  /** Runtime import sites that may expose a shared value to another module in this application. */
+  runtimeImportSites(): ReadonlyMap<string, readonly Node[]> | undefined {
+    if (this.#scripts === undefined || this.#runtimeImports !== undefined)
+      return this.#runtimeImports;
+    const imports = new Map<string, Node[]>();
+    // A resolved local dependency may live outside the scanned directory, including through a link.
+    const scripts = [...this.#scripts];
+    const visited = new Set<string>();
+    for (let file = scripts.pop(); file !== undefined; file = scripts.pop()) {
+      if (visited.has(file)) continue;
+      visited.add(file);
+      for (const dep of dependenciesOf(this.parse(file, false).sourceFile)) {
+        if (dep.typeOnly) continue;
+        const target = this.resolve(dep.specifier, file);
+        if (target === undefined || !isScript(target)) continue;
+        scripts.push(target);
+        const sites = imports.get(target) ?? [];
+        sites.push(dep.site);
+        imports.set(target, sites);
+      }
+    }
+    this.#runtimeImports = imports;
+    return imports;
+  }
+
   /** Every file the compile has read, by its path, with its text. */
   sources(): ReadonlyMap<string, string> {
     return new Map([...this.#parsed].map(([file, parsed]) => [file, parsed.text]));
@@ -412,10 +442,11 @@ export class Modules implements Disposable {
       return cached ?? undefined;
     }
     const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
-    this.#resolved.set(key, file ?? null);
+    const input = file !== undefined && this.#operationOutput(file) ? undefined : file;
+    this.#resolved.set(key, input ?? null);
     const resolution = { importer, specifier, file: file ?? null };
     this.#resolutions.set(JSON.stringify(resolution), resolution);
-    return file !== undefined && this.#operationOutput(file) ? undefined : file;
+    return input;
   }
 
   /**
@@ -545,7 +576,7 @@ function importDependency(statement: ImportDeclaration): Dependency | undefined 
     return undefined;
   }
   const typeOnly = statement.importClause?.phaseModifier === SyntaxKind.TypeKeyword;
-  return { specifier: statement.moduleSpecifier.text, typeOnly };
+  return { site: statement, specifier: statement.moduleSpecifier.text, typeOnly };
 }
 
 /**
@@ -557,7 +588,7 @@ function exportDependency(statement: ExportDeclaration): Dependency | undefined 
   if (moduleSpecifier === undefined || !isStringLiteral(moduleSpecifier)) {
     return undefined;
   }
-  return { specifier: moduleSpecifier.text, typeOnly: statement.isTypeOnly };
+  return { site: statement, specifier: moduleSpecifier.text, typeOnly: statement.isTypeOnly };
 }
 
 /** Each module a module imports or exports from, and whether it brings types alone. */
@@ -579,6 +610,7 @@ function declaredDependencies(sourceFile: SourceFile): readonly Dependency[] {
       isStringLiteral(statement.moduleReference.expression)
     ) {
       dependency = {
+        site: statement,
         specifier: statement.moduleReference.expression.text,
         typeOnly: statement.isTypeOnly,
       };
@@ -608,7 +640,7 @@ function runtimeLoads(sourceFile: SourceFile): readonly Dependency[] {
     if (isRuntimeLoad(node)) {
       const specifier = literalSpecifier(node.arguments[0]);
       if (specifier !== undefined) {
-        loads.push({ specifier, typeOnly: false });
+        loads.push({ site: node, specifier, typeOnly: false });
       }
     }
     node.forEachChild(visit);
