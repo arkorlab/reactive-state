@@ -30,6 +30,14 @@ import type { Callees } from './write-handed-formals.ts';
 import { changesReceiver } from './write-handed-natives.ts';
 import { membersGiven, prototypesGiven } from './write-members.ts';
 
+const ARRAY_LISTINGS: ReadonlySet<string> = new Set([
+  'Object.entries',
+  'Object.getOwnPropertyNames',
+  'Object.getOwnPropertySymbols',
+  'Object.keys',
+  'Object.values',
+  'Reflect.ownKeys',
+]);
 const ARRAY_COPIES: ReadonlySet<string> = new Set([
   'concat',
   'filter',
@@ -212,8 +220,9 @@ function nativeCallbackReceiver(
   if (path === undefined) return false;
   const [owner, factory, ...rest] = path.split('.');
   if (owner === undefined || rest.length > 0 || callees.nativeOpen(owner)) return false;
-  if (factory !== undefined && (constructed || (factory !== 'from' && factory !== 'of')))
-    return false;
+  if (!constructed && ARRAY_LISTINGS.has(path))
+    return !callees.nativeOpen('Array') && isListingMethod('Array', name);
+  if (factory !== undefined && (constructed || !['from', 'of'].includes(factory))) return false;
   if (owner === 'Array') return isListingMethod(owner, name);
   if (TYPED_ARRAY_CONSTRUCTORS.has(owner))
     return (

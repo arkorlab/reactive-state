@@ -60,7 +60,7 @@ import {
   isLibraryImport,
   PRIMITIVES,
 } from './write-handed-alternatives.ts';
-import { boundActuals, exposedReceiver } from './write-handed-bound.ts';
+import { boundActuals, exposedName, exposedReceiver } from './write-handed-bound.ts';
 import { exposedHeld } from './write-handed-exposure.ts';
 import { type Callees, type Resolved, sameNode } from './write-handed-formals.ts';
 import { outsideOf, type Sight } from './write-handed-importers.ts';
@@ -165,6 +165,15 @@ function importedReceiver(name: Identifier, method: string, sight: Sight): Expre
   )
     return undefined;
   const actual = importedValue(name, sight.reading);
+  if (
+    actual !== undefined &&
+    isIdentifier(actual) &&
+    exposedName(
+      { name: actual, whole: true },
+      { key: method, object: constantInitializer(actual), linked: new Set() },
+    )
+  )
+    return undefined;
   return actual !== undefined && isExpression(actual) ? actual : undefined;
 }
 

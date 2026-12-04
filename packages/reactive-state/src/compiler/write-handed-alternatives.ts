@@ -43,6 +43,7 @@ import { declaredName } from './cross-declarations.ts';
 import { exportedValue } from './cross-exports.ts';
 import { followed } from './cross-write-origins.ts';
 import type { WriteReading } from './cross-write-types.ts';
+import { isPrototypeEntry, nullPrototype } from './exported-prototypes.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { answersOf } from './kept-code.ts';
@@ -519,6 +520,7 @@ function memberItems(
   // What a spread copies is its own members alone.
   const prototype = item.ownAt === keys.length ? undefined : supply.prototype;
   if (prototype === undefined && members.length === 0 && spreads.length === 0) {
+    if (Object.hasOwn(Object.prototype, key) && !nullPrototype(object)) return undefined;
     // None of the application's: a call of it throws, or runs the language's.
     found.idle += 1;
     return [];
@@ -571,8 +573,7 @@ function supplied(property: ObjectLiteralElementLike, key: string, supply: Suppl
     return;
   }
   const name = memberName(property.name);
-  if (name === '__proto__' && isPropertyAssignment(property))
-    supply.prototype = property.initializer;
+  if (isPrototypeEntry(property)) supply.prototype = property.initializer;
   else if (name === key) owned(property, supply);
   else if (name === undefined) supply.members.push(property);
 }

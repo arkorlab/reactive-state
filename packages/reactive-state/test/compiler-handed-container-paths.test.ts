@@ -59,6 +59,17 @@ describe('paths through mapped container elements', () => {
     ['const array = []; array.push({}, item); array[1].label = 1;', true],
     ['const array = []; array.splice(0, 0, item); array[0].label = 1;', true],
     ['const bag = { [key]: item }; bag.size.count++;', true],
+    ['const bag={...item,__proto__:null};bag.__proto__.count++;', true],
+    ['const bag={...item,["__proto__"]:{count:0}};bag.__proto__.count++;', false],
+    ['const __proto__={count:0};const bag={...item,__proto__};bag.__proto__.count++;', false],
+    [
+      'const defaults={enabled:true};function choose(flag){if(flag)return {constructor(){return {count:0}}};return {...defaults};}choose(flag).constructor(item).count++;',
+      true,
+    ],
+    [
+      'const defaults={constructor(){return {count:0}}};function choose(flag){if(flag)return {constructor(){return {count:0}}};return {...defaults};}choose(flag).constructor(item).count++;',
+      false,
+    ],
     ['const bag = { [key]: item }; bag.sort.count++;', true],
     ['const bag = { [key]: item, size: {count:0} }; bag.size.count++;', false],
     ['const bag = { size: {count:0}, [key]: item }; bag.size.count++;', true],

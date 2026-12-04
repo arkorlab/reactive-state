@@ -20,6 +20,7 @@ import { type WriteReading, writtenAcross } from '../src/compiler/cross-writes.t
 import { rememberPrototypeLending } from '../src/compiler/native-prototype-lending.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { handedCallees } from '../src/compiler/write-handed-callees.ts';
+import { declaredMethod } from '../src/compiler/write-handed-classes.ts';
 import { outsideOf } from '../src/compiler/write-handed-importers.ts';
 import { formalsWritten } from '../src/compiler/write-handed-uses.ts';
 import { handedKept, handedValues } from '../src/compiler/write-handed-values.ts';
@@ -260,6 +261,14 @@ describe('callable writes and discarded return values', () => {
     ],
     ['function run(target) { target.map(() => 0); } run(new Array(2));', false],
     ['function run(target) { target.map(() => 0); } run(Array.from([1]));', false],
+    ['function run(rows){rows.map(row=>row.id);}run(Object.values(records));', false],
+    ['function run(rows){rows.map(row=>row[1]);}run(Object.entries(records));', false],
+    ['function run(rows){rows.map(row=>row.id++);}run(Object.values(records));', true],
+    ['function run(rows){rows.slice().map(row=>row.id);}run(Object.values(records));', false],
+    [
+      'function run(rows){rows.map(row=>row.id);}const Object={values:()=>custom};run(Object.values(records));',
+      true,
+    ],
     ['function run(target) { target.map(() => 0); } run(new Uint8Array(2));', false],
     ['function run(target) { target.reduce(() => 0, 0); } run(Uint8Array.of(2));', false],
     ['function run(target) { target.forEach(() => 0); } run(new Map());', false],
@@ -293,6 +302,34 @@ describe('callable writes and discarded return values', () => {
 });
 
 describe('receiver writes across ordinary module imports', () => {
+  it.each([false, true])(
+    'shares repeated type projections while preserving a distinct method (%s)',
+    (method) => {
+      const input = [
+        'class Quiet{} class Writer{forEach(){this.changed=true;}}',
+        'type Pair<T>={kind:"a",child:T}|{kind:"b",child:T};',
+        `type Leaf={rows:Quiet}|${method ? '{rows:Writer}' : '{rows:Quiet}'};`,
+        'function read(data:Pair<Pair<Pair<Leaf>>>) {data.child.child.child.rows.forEach(()=>{});}',
+      ].join('\n');
+      const result = inspect({ 'app.ts': input }, (reading) => {
+        const call = lastCall(reading.parse('app.ts'));
+        const callees = handedCallees(reading);
+        let checks = 0;
+        const found = declaredMethod(call.expression, 'forEach', {
+          ...callees,
+          classesOf: (callee) => {
+            checks += 1;
+            return callees.classesOf(callee);
+          },
+        });
+        return { found, checks };
+      });
+
+      expect(result.found).toBe(method);
+      expect(result.checks).toBeLessThanOrEqual(4);
+    },
+  );
+
   it.each([
     ['rows.filter(x=>true).map(x=>x.id);', false],
     ['rows.filter(x=>true).map(x=>x.id++);', true],
@@ -311,6 +348,8 @@ describe('receiver writes across ordinary module imports', () => {
 
   it.each([
     ['entries.filter=()=>custom;', ''],
+    ['function install(rows){rows.filter=()=>custom;}install(entries);', ''],
+    ['const alias=entries;function install(rows){rows.filter=()=>custom;}install(alias);', ''],
     ['', 'entries.filter=()=>custom;'],
     ['', 'expose(entries);'],
   ] as const)('retains an open imported array method after %s %s', (atSource, inApp) => {

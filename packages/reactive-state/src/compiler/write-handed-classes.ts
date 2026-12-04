@@ -20,7 +20,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { frameTypeOf } from './framed-bindings.ts';
 import { constrainedOperands } from './local-type-constrained-operands.ts';
-import { initialTypeReading } from './local-type-environment.ts';
+import { initialTypeReading, type TypeReading, typeReadingKey } from './local-type-environment.ts';
 import { operandReadings } from './local-type-reading.ts';
 import { memberReadings } from './local-type-selections.ts';
 import type { Callees } from './write-handed-formals.ts';
@@ -34,6 +34,7 @@ import { memberName } from './write-member-names.ts';
 
 /** How far a class's bases are read. */
 const BASES = 8;
+const RECEIVER_TYPES = 256;
 const NO_BUILTINS = new Set<string>();
 const receiverOperands = constrainedOperands((at) => operandReadings(at, NO_BUILTINS));
 
@@ -93,14 +94,41 @@ export function declaredMethod(at: Node, name: string, callees: Callees): boolea
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   const typed = frameTypeOf(member.expression);
   if (typed === undefined) return false;
-  const selected = memberReadings(initialTypeReading(typed.type), typed.keys, receiverOperands);
-  return selected
-    .flatMap((reading) => receiverOperands(reading))
-    .some(({ type }) => {
+  const selected = projectedReceiverTypes(initialTypeReading(typed.type), typed.keys);
+  if (selected === undefined) return true;
+  return selected.some((reading) => {
+    return receiverOperands(reading).some(({ type }) => {
       return (
         isTypeReferenceNode(type) &&
         isIdentifier(type.typeName) &&
         callees.classesOf(type.typeName).some((made) => declaresMember(made, name, callees))
       );
     });
+  });
+}
+
+/** Equivalent projected receivers share subsequent lookups while retaining generic and cycle context. */
+function projectedReceiverTypes(
+  start: TypeReading,
+  keys: readonly string[],
+): readonly TypeReading[] | undefined {
+  let current = [start];
+  let remaining = RECEIVER_TYPES;
+  for (const key of keys) {
+    const next = new Map<string, TypeReading>();
+    for (const reading of current) {
+      for (const entry of memberReadings(reading, [key], receiverOperands)) {
+        const identity = JSON.stringify([
+          typeReadingKey(entry),
+          [...entry.aliases].toSorted((left, right) => left.localeCompare(right)),
+        ]);
+        if (next.has(identity)) continue;
+        remaining -= 1;
+        if (remaining < 0) return undefined;
+        next.set(identity, entry);
+      }
+    }
+    current = [...next.values()];
+  }
+  return current;
 }
