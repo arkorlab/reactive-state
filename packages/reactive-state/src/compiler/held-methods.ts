@@ -20,7 +20,6 @@ import {
   isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
-  isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isReturnStatement,
@@ -43,6 +42,7 @@ import { deferredBody } from './method-deferred.ts';
 import { calleeOf, isInvocation } from './method-invocations.ts';
 import { combinedUncertainty, uncertainMethods, unknownMethod } from './method-uncertainty.ts';
 import { MethodWalk } from './method-walk.ts';
+import { privateGetterWrites, returnedGetterArrows } from './private-getter-writes.ts';
 import { nestedMethodWrites, type ThisWriting } from './receiver-method-writes.ts';
 import { combinedSuperMethods, rememberSuperMethods } from './super-methods.ts';
 import { receiverOf, receiverWrite } from './this-aliases.ts';
@@ -392,16 +392,24 @@ export function methodWritesThis(
   methods: HeldMethods,
   method: Node,
   writtenBy: (node: Node) => Node | undefined,
-  context: ThisWriting,
+  context: ThisWriting & { readonly observedGetter?: Node | undefined },
 ): boolean {
   const { call } = context;
   const seen = new Set([...context.seen, methodKey(method)]);
   const deferred = deferredBody(method, call);
   const walked = context.walked ?? new MethodWalk();
-  if (!walked.enter(methods, method, deferred, context)) return false;
+  const observeResult = context.observedGetter === method;
+  const next = { ...context, seen, walked };
+  if (!walked.enter(methods, method, observeResult ? method : deferred, context)) return false;
+  const suspended = observeResult ? returnedGetterArrows(method) : undefined;
   let found = false;
   const visit = (node: Node): void => {
-    if (node === deferred || (found && context.onWrite === undefined)) return;
+    if (
+      node === deferred ||
+      suspended?.has(node) === true ||
+      (found && context.onWrite === undefined)
+    )
+      return;
     if (node !== method && ownsThis(node)) {
       for (const each of definedExpressions(node)) visit(each);
       return;
@@ -411,33 +419,29 @@ export function methodWritesThis(
     const nested =
       invocation !== undefined &&
       nestedMethodWrites(methods, invocation, writtenBy, {
-        context: { ...context, seen, walked },
+        context: next,
         walking: { writesThis, methodWritesThis, methodKey, thisCalled },
       });
-    const getter = privateGetterBodies(node, methods).some((body) => {
-      return (
-        !seen.has(methodKey(body)) &&
-        methodWritesThis(methods, body, writtenBy, { ...context, seen, walked })
-      );
-    });
+    const getter = privateGetterWrites(
+      node,
+      methods,
+      context.projection,
+      (body, projection, observe) => {
+        return (
+          !seen.has(methodKey(body)) &&
+          methodWritesThis(methods, body, writtenBy, {
+            ...next,
+            projection,
+            observedGetter: observe ? body : undefined,
+          })
+        );
+      },
+    );
     found = changes || nested || getter || found;
     if (!found || context.onWrite !== undefined) node.forEachChild(visit);
   };
   visit(method);
   return found;
-}
-
-/** A private property read executes the getter of the class that declared its name. */
-function privateGetterBodies(node: Node, methods: HeldMethods): readonly Node[] {
-  if (
-    !isPropertyAccessExpression(node) ||
-    !isPrivateIdentifier(node.name) ||
-    !receiverOf(node.expression, true)
-  )
-    return [];
-  const key = keyOf(node.name);
-  const entry = key === undefined ? undefined : methods.get(key);
-  return entry === undefined ? [] : methodBodies(entry).filter(isGetAccessorDeclaration);
 }
 
 /** Whether `node` writes into the receiver, through any target of a pattern it assigns. */

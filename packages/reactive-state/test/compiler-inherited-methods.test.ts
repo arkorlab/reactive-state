@@ -313,6 +313,28 @@ describe('retained method selection and explicit receivers', () => {
     },
   );
 
+  it.each([
+    { access: 'this.peer!.#next', getter: 'return ++this.n;', changed: true },
+    { access: 'this.peer!.#next', getter: 'return this.n;', changed: false },
+    { access: 'this.#next !== undefined', getter: 'return () => ++this.n;', changed: false },
+    { access: 'Boolean(this.#next)', getter: 'return () => ++this.n;', changed: false },
+    { access: 'this.#next()', getter: 'return () => ++this.n;', changed: true },
+    { access: 'use(this.#next)', getter: 'return () => ++this.n;', changed: true },
+    { access: 'this.#next !== undefined', getter: 'return (() => ++this.n)();', changed: true },
+  ])(
+    'follows the effects of the selected private getter in $access with $getter',
+    async ({ access, getter, changed }) => {
+      const app = await fixture(
+        `function use(fn:()=>number){return fn();} class Counter { n=0; peer?:Counter; constructor(root:boolean){if(root)this.peer=new Counter(false);} get #next() { ${getter} } a=()=>${access}; b=()=>1; read=(key:'a'|'b')=>this[key](); } const counter=new Counter(true); export function label(key:'a'|'b'){return String(counter.read(key));}`,
+      );
+      apps.push(app);
+
+      expect(compile(app).refusals.map(({ reason }) => reason.includes(retained))).toStrictEqual(
+        changed ? [true] : [],
+      );
+    },
+  );
+
   it('keeps unknown superclass dispatch on a replacement instance', async () => {
     const app = await fixture(
       'class Root { update() { return ++this.n; } } function getRoot() { return Root; } class Base extends getRoot() { constructor() { super(); return {n: 0}; } } class Child extends Base { read = () => super.update(); } const counter = new Child(); export function label(value:string) { return value + counter.read(); }',
@@ -373,6 +395,22 @@ describe('retained method selection and explicit receivers', () => {
     const installed = choices.flatMap((methods) => [...methods.keys()]);
 
     expect(installed).toContain('installed');
+  });
+
+  it('projects writes from a private getter onto the peer that receives the read', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'peer.ts',
+      'class Counter { peer?:Counter; totals={n:0}; get #next(){return ++this.totals.n;} run(){return this.peer!.#next;} } const c=new Counter(); c.run();',
+    );
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(statement && isExpressionStatement(statement) && isCallExpression(statement.expression));
+    const call = statement.expression;
+    assert(isPropertyAccessExpression(call.expression));
+    const writes = methodWritePaths(methodsOf(call.expression.expression), 'run', call);
+
+    expect(writes.map(({ path }) => path)).toContainEqual(['peer', 'totals']);
   });
 
   it('reports the explicit scratch receiver to detailed write-path consumers', () => {
