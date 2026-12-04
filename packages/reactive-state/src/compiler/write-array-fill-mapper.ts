@@ -28,20 +28,15 @@ export function heldByFilledMapper(
 ): readonly HeldImport[] {
   const slot = path[0];
   if (slot === undefined || !/^(?:0|[1-9]\d*)$/u.test(slot)) return [];
-  const receiver = retainedFillReceiver(call, Number(slot));
+  const receiver = retainedFillReceiver(call, Number(slot), mappedLength);
   if (receiver === undefined || !quietCopyReceiver(call)) return [];
   const prior = heldByMutatorMapper(call, path, scene, held);
   if (!isCallExpression(receiver)) return prior;
   const mapping = mappedCall(receiver);
   if (mapping?.method !== 'map') return prior;
-  const input = framedWrittenArray(mapping.receiver, true);
+  const input = mappedArray(mapping.receiver);
   const element = input?.elements[Number(slot)];
-  if (
-    element === undefined ||
-    isOmittedExpression(element) ||
-    input?.elements.some((each) => isSpreadElement(each)) === true
-  )
-    return prior;
+  if (element === undefined || isOmittedExpression(element)) return prior;
   const functions = mapperInputs(receiver)?.functions ?? [];
   const selected = shiftedContext(scene, 1);
   const mapped = functions.flatMap((fn) => {
@@ -57,4 +52,17 @@ export function heldByFilledMapper(
     });
   });
   return [...prior, ...mapped];
+}
+
+/** Map keeps the source length, including vacant positions, on a fresh native output. */
+function mappedLength(receiver: Expression): number | undefined {
+  if (!isCallExpression(receiver)) return undefined;
+  const mapping = mappedCall(receiver);
+  return mapping?.method === 'map' ? mappedArray(mapping.receiver)?.elements.length : undefined;
+}
+
+/** A fixed literal exposes a trustworthy mapper input length and selected element. */
+function mappedArray(receiver: Expression): ReturnType<typeof framedWrittenArray> {
+  const input = framedWrittenArray(receiver, true);
+  return input?.elements.some((each) => isSpreadElement(each)) === false ? input : undefined;
 }

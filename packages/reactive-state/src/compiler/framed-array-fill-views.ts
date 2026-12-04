@@ -70,22 +70,32 @@ export function fillDefinitelyWritesSlot(call: CallExpression, index: number): b
 }
 
 /** A native fill with a supplied value may leave the original mapper result in this slot. */
-export function retainedFillReceiver(call: CallExpression, index: number): Expression | undefined {
+export function retainedFillReceiver(
+  call: CallExpression,
+  index: number,
+  lengthOf: (receiver: Expression) => number | undefined,
+): Expression | undefined {
   const fill = nativeFill(call);
-  return fill?.knownValue === true && !definitelyWrites(fill, index) ? fill.receiver : undefined;
+  return fill?.knownValue === true && !definitelyWrites(fill, index, lengthOf)
+    ? fill.receiver
+    : undefined;
 }
 
-function definitelyWrites(fill: Fill, index: number): boolean {
+function definitelyWrites(
+  fill: Fill,
+  index: number,
+  lengthOf?: (receiver: Expression) => number | undefined,
+): boolean {
   if (fill.unknown || (fill.alternatives?.length ?? 0) > 0) return false;
   const start = fillBound(fill.given[1], 0);
   const end = fillBound(fill.given[2], Infinity);
+  if (start === undefined || end === undefined) return false;
+  if (start >= 0 && end >= 0) return start <= index && end > index;
+  const length = lengthOf?.(fill.receiver);
+  if (length === undefined || index >= length) return false;
   return (
-    start !== undefined &&
-    start >= 0 &&
-    start <= index &&
-    end !== undefined &&
-    end >= 0 &&
-    end > index
+    (start < 0 ? Math.max(0, length + start) : start) <= index &&
+    (end < 0 ? Math.max(0, length + end) : end) > index
   );
 }
 

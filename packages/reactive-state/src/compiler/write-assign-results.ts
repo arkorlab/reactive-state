@@ -9,7 +9,8 @@ import {
 } from 'typescript/ast';
 
 import { isPrototypeEntry, prototypeInitializer } from './exported-prototypes.ts';
-import { assignArguments, assignedCopyMembers } from './write-assign-members.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { assignArguments, assignedSourceMembers, assignSource } from './write-assign-members.ts';
 import { knownKeys } from './write-binding-paths.ts';
 import {
   containedContext,
@@ -77,36 +78,79 @@ function assignedResultValues(
   if (given === undefined) return undefined;
   const target = given[0];
   if (target === undefined) return [];
+  const result: AssignedResultValue[] = [{ value: target, path }];
+  let legacy = legacyPrototypeSlot(target);
+  for (const source of given.slice(1)) {
+    const members = assignedSourceMembers(target, source);
+    for (const member of members) result.push(...selectedCopy(member, path, legacy));
+    legacy = nextLegacySlot(legacy, source, members);
+  }
+  return result;
+}
+
+type Copied = ReturnType<typeof assignedSourceMembers>[number];
+
+/** Project a copied own field or the object installed by the legacy accessor. */
+function selectedCopy(
+  member: Copied,
+  path: readonly string[],
+  legacy: boolean | undefined,
+): readonly AssignedResultValue[] {
   const [key, ...rest] = path;
-  return [
-    { value: target, path },
-    ...assignedCopyMembers(call).flatMap(({ key: named, value, returned }) => {
-      const copied = { value, ...(returned === true && { returned: true as const }) };
-      const own =
-        key === undefined || key === named ? [{ ...copied, path: rest, consumed: 1 as const }] : [];
-      if (named !== '__proto__') return own;
-      const legacy = legacyPrototypeSlot(target);
-      if (legacy === false) return own;
-      const inherited = { ...copied, path, consumed: 0 as const };
-      if (key !== named) return [...own, inherited];
-      const selected = legacyPrototypeSlot(value);
-      if (selected === true) return own;
-      return legacy === true && selected === false ? [inherited] : [...own, inherited];
-    }),
-  ];
+  const { value, key: named, returned } = member;
+  const copied = { value, ...(returned === true && { returned: true as const }) };
+  const own =
+    key === undefined || key === named ? [{ ...copied, path: rest, consumed: 1 as const }] : [];
+  if (named !== '__proto__' || legacy === false) return own;
+  const inherited = { ...copied, path, consumed: 0 as const };
+  if (key !== named) return [...own, inherited];
+  const selected = legacyPrototypeSlot(value);
+  if (selected === true) return own;
+  return legacy === true && selected === false ? [inherited] : [...own, inherited];
+}
+
+/** Each source sees the prototype left by all previous assignments. */
+function nextLegacySlot(
+  legacy: boolean | undefined,
+  source: Expression,
+  members: readonly Copied[],
+): boolean | undefined {
+  if (legacy === false) return false;
+  const written = assignSource(source);
+  if (framedQuietPrimitive(written)) return legacy;
+  if (!isObjectLiteralExpression(written)) return undefined;
+  const own = unshadowedPrototypeKey(written);
+  if (own === true) return legacy;
+  if (own === undefined) return undefined;
+  const replacements = members
+    .filter((each) => each.key === '__proto__')
+    .map((each) => {
+      const replacement = assignSource(each.value);
+      return replacement.kind !== SyntaxKind.NullKeyword && framedQuietPrimitive(replacement)
+        ? legacy
+        : legacyPrototypeSlot(replacement);
+    });
+  if (replacements.length === 0) return legacy;
+  const [first] = replacements;
+  return replacements.every((state) => state === first) && (first === false || legacy === true)
+    ? first
+    : undefined;
 }
 
 const CREATE = new Set(['Object.create']);
 
 /** Whether a read reaches Object.prototype's legacy accessor on the written object. */
 function legacyPrototypeSlot(value: Expression): boolean | undefined {
-  let at = value;
+  let at = assignSource(value);
+  const visited = new Set<ObjectLiteralExpression>();
   while (isObjectLiteralExpression(at)) {
+    if (visited.has(at)) return undefined;
+    visited.add(at);
     const ordinary = unshadowedPrototypeKey(at);
     if (ordinary !== true) return ordinary;
     const parent = prototypeInitializer(at);
     if (parent === undefined) return true;
-    at = parent;
+    at = assignSource(parent);
   }
   if (isCallExpression(at)) {
     const args = nativePrefixArguments(at, CREATE, 1);

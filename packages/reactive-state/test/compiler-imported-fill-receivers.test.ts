@@ -7,6 +7,34 @@ import { heldByValue } from '../src/compiler/write-origins.ts';
 describe('imported mapper values retained after a fill', () => {
   it.each([
     [
+      'await [0].map(function () { return this.value }, {value:Promise.resolve(original)}).fill({},-1).at(0)',
+      false,
+    ],
+    [
+      'await [0,1].map(function () { return this.value }, {value:Promise.resolve(original)}).fill({},-1).at(0)',
+      true,
+    ],
+    [
+      'await [0,1].map(function () { return this.value }, {value:Promise.resolve(original)}).fill({},-1).at(1)',
+      false,
+    ],
+    [
+      'await [0,1].map(function () { return this.value }, {value:Promise.resolve(original)}).fill({},0,-1).at(0)',
+      false,
+    ],
+    [
+      'await [0,1].map(function () { return this.value }, {value:Promise.resolve(original)}).fill({},0,-1).at(1)',
+      true,
+    ],
+    [
+      'await [0].map(function () { return this.value }, {value:Promise.resolve(original)}).fill({},-8).at(0)',
+      false,
+    ],
+    [
+      'await [0].map(function () { return this.value }, {value:Promise.resolve(original)}).fill({},start).at(0)',
+      true,
+    ],
+    [
       'await [0].map(function () { return this.value }, {value: Promise.resolve(original)}).fill(...[{},1]).at(0)',
       true,
     ],

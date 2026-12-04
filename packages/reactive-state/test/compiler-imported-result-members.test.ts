@@ -8,9 +8,51 @@ import { heldBySetComposition } from '../src/compiler/write-set-composition-orig
 
 describe('imported values held by selected native results', () => {
   it.each([
+    [
+      'const h={buffer:new ArrayBuffer(8),other:original}; new Uint8Array(h.buffer).buffer.metadata',
+      false,
+    ],
+    [
+      "Object.assign({}, 0, {['__proto__']:{['__proto__']:{item:{}},item:original}}).__proto__.item",
+      false,
+    ],
+    [
+      "Object.assign({}, {['__proto__']:1}, {['__proto__']:{['__proto__']:{item:{}},item:original}}).__proto__.item",
+      false,
+    ],
+    ['new Uint8Array(original.buffer).buffer.metadata', true],
+    ['new DataView(original.buffer).buffer.metadata.details', true],
+    ['const saved = original.buffer; new Uint8Array(saved).buffer.metadata', true],
+    ["new Uint16Array(original.buffer).buffer['byteLength']", false],
+    ['new Uint16Array(new ArrayBuffer(8)).buffer.metadata', false],
+    ['new Uint8Array(original.buffer).byteLength', false],
     ['new Uint8Array(original.buffer).buffer.byteLength', false],
     ['new DataView(original.buffer).buffer.resizable', false],
     ['new Uint16Array(original.buffer).buffer.maxByteLength', false],
+    [
+      "Object.assign({}, {['__proto__']:null}, {['__proto__']:{['__proto__']:{},item:original}}).__proto__.item",
+      true,
+    ],
+    [
+      "Object.assign({}, {['__proto__']:null}, {['__proto__']:{['__proto__']:{item:original},item:{}}}).__proto__.item",
+      false,
+    ],
+    [
+      "Object.assign({}, {['__proto__']:{['__proto__']:{}}}, {['__proto__']:{['__proto__']:{},item:original}}).__proto__.item",
+      true,
+    ],
+    [
+      "Object.assign({}, {['__proto__']:{}}, {['__proto__']:{['__proto__']:{item:{}},item:original}}).__proto__.item",
+      false,
+    ],
+    [
+      "Object.assign({}, unknown, {['__proto__']:{['__proto__']:{},item:original}}).__proto__.item",
+      true,
+    ],
+    [
+      "Object.assign({}, { unrelated:null }, {['__proto__']:{['__proto__']:{item:{}},item:original}}).__proto__.item",
+      false,
+    ],
     ["Object.assign({}, {['__proto__']: {item:original}}).__proto__.item", true],
     [
       "Object.assign({}, {['__proto__']: {['__proto__']: {item:{}},item:original}}).__proto__.item",
