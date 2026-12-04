@@ -19,6 +19,51 @@ interface Case {
 const CASES: readonly Case[] = [
   ...(
     [
+      [
+        'copied-after-json-parse',
+        'const fallback=JSON.parse("1");return Array.from([...[error]],x=>x)[0]!.stack??fallback;',
+        true,
+      ],
+      [
+        'copied-after-json-constant',
+        'const json="1";const fallback=JSON.parse(json);return Array.from([...[error]],x=>x)[0]!.stack??fallback;',
+        true,
+      ],
+      [
+        'copied-after-json-fresh',
+        'const fallback=JSON.parse("1");return Array.from([...[{stack:"known"}]],x=>x)[0]!.stack??fallback;',
+        false,
+      ],
+      [
+        'copied-after-json-reviver',
+        'const fallback=JSON.parse("1",()=>{Object.assign(error,{stack:"fixed"});return 1;});return Array.from([...[error]],x=>x)[0]!.stack??fallback;',
+        false,
+      ],
+      [
+        'copied-after-json-shadow',
+        'const JSON={parse(){Object.assign(error,{stack:"fixed"});return 1;}};const fallback=JSON.parse();return Array.from([...[error]],x=>x)[0]!.stack??fallback;',
+        false,
+      ],
+      [
+        'copied-shorthand-field',
+        'const row={error};const item=row.error;return Array.from([...[item]],x=>x)[0]!.stack;',
+        true,
+      ],
+      [
+        'copied-explicit-field',
+        'const row={error:error};const item=row.error;return Array.from([...[item]],x=>x)[0]!.stack;',
+        true,
+      ],
+      [
+        'copied-shorthand-fresh',
+        'const field={stack:"fixed"};const row={field};const item=row.field;return Array.from([...[item]],x=>x)[0]!.stack;',
+        false,
+      ],
+      [
+        'copied-own-getter',
+        'const row={get error(){return {stack:"fixed"};}};const item=row.error;return Array.from([...[item]],x=>x)[0]!.stack;',
+        false,
+      ],
       ['spread-character', 'return Array.from([..."abc"],x=>x)[1]!.toString();', false],
       ['spread-code-point-after', 'return Array.from([..."😀",error],x=>x)[1]!.stack;', true],
       ['spread-code-point-at', 'return Array.from([..."😀",error],x=>x)[0]!.toString();', false],

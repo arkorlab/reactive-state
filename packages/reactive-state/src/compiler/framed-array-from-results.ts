@@ -33,7 +33,12 @@ import {
 
 import { answersLater, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
-import { literalMapperText, spreadMapperPrefix } from './framed-array-from-prefix.ts';
+import {
+  copiedCharacter,
+  copiedOwnField,
+  literalMapperText,
+  spreadMapperPrefix,
+} from './framed-array-from-prefix.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
@@ -175,8 +180,10 @@ function spreadSlotError(
   const pending = values.toReversed();
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
     if (!isSpreadElement(item)) {
-      if (state.placed.length === selected.index)
-        return selectedSlotError(item, selected, error, point);
+      if (state.placed.length === selected.index) {
+        const sources = copiedOwnField(item) ?? [item];
+        return sources.some((source) => selectedSlotError(source, selected, error, point));
+      }
       state.placed.push(item);
       continue;
     }
@@ -201,21 +208,6 @@ function copiedList(
   const source = framedQuietSource(input, false);
   if (source === undefined || !isArrayLiteralExpression(source)) return undefined;
   return expandsList(state, index + 1, source) && !state.open ? source.elements : undefined;
-}
-
-/** Literal string iteration contributes one non-Error slot per Unicode code point. */
-function copiedCharacter(
-  text: string,
-  index: number,
-  placed: Expression[],
-  source: Expression,
-): boolean {
-  const characters = text[Symbol.iterator]();
-  for (let next = characters.next(); next.done !== true; next = characters.next()) {
-    if (placed.length === index) return true;
-    placed.push(source);
-  }
-  return false;
 }
 
 /** A copied reference selects its current member, while a native Error keeps its own message. */
