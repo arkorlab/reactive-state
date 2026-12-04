@@ -222,7 +222,7 @@ const CASES = [
       'export function Widget(){const read=Intl.NumberFormat.prototype.resolvedOptions;Object.defineProperty(read,"call",{value:()=>({locale:"fixed"})});return <p>{String(read.call(new Intl.NumberFormat()).locale)}</p>;}',
     runtime:
       'function probe(){const read=Intl.NumberFormat.prototype.resolvedOptions;Object.defineProperty(read,"call",{value:()=>({locale:"fixed"})});return String(read.call(new Intl.NumberFormat()).locale);}',
-    input: null,
+    input: 'retained Intl',
     client: true,
     reader: true,
     nativeData: 'fixed',
@@ -233,7 +233,7 @@ const CASES = [
       'export function Widget(){const read=Intl.NumberFormat.prototype.resolvedOptions;Object.defineProperty(read,"apply",{value:()=>({locale:"fixed"})});return <p>{String(read.apply(new Intl.NumberFormat(),[]).locale)}</p>;}',
     runtime:
       'function probe(){const read=Intl.NumberFormat.prototype.resolvedOptions;Object.defineProperty(read,"apply",{value:()=>({locale:"fixed"})});return String(read.apply(new Intl.NumberFormat(),[]).locale);}',
-    input: null,
+    input: 'retained Intl',
     client: true,
     reader: true,
     nativeData: 'fixed',
@@ -352,8 +352,9 @@ describe('borrowed Intl environment readers', () => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'render-borrowed-intl.tsx', source);
     const read = firstIn([parsed.sourceFile], untrackedAt, () => false);
+    const expected = input === null || input === 'retained Intl' ? undefined : input;
 
-    expect(read).toBe(input ?? undefined);
+    expect(read).toBe(expected);
   });
 });
 

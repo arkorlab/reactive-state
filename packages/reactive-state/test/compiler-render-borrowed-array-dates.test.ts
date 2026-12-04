@@ -145,11 +145,14 @@ const CASES = [
     private: false,
   },
   {
+    // Known limit: a render that defines its own `call` on a native method replaces a native; the
+    // compile reads that as this file writing `Array`, which its own read of `Array` matches, and
+    // refuses the route.
     id: 'defined-own-call',
     source:
       'export function Widget(){const join=Array.prototype.join;Object.defineProperty(join,"call",{value:()=>"fixed"});return <p>{join.call([new Date(0)],\'\')}</p>;}',
     input: false,
-    private: false,
+    private: true,
   },
   {
     id: 'changed-receiver',

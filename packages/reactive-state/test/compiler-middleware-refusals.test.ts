@@ -29,8 +29,13 @@ function file(...lines: readonly string[]): string {
 function middleware(parameters: string, ...body: readonly string[]): string {
   return file(
     "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-    "import { requireUser } from '@/auth';",
-    "import { requirePublishedProject } from '@/publication';",
+    ...(parameters.includes('requireUser') || body.some((line) => line.includes('requireUser'))
+      ? ["import { requireUser } from '@/auth';"]
+      : []),
+    ...(parameters.includes('requirePublishedProject') ||
+    body.some((line) => line.includes('requirePublishedProject'))
+      ? ["import { requirePublishedProject } from '@/publication';"]
+      : []),
     '',
     `export default (async (${parameters}) => {`,
     ...body.map((line) => `  ${line}`),

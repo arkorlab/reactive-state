@@ -13,7 +13,7 @@ import { type Application, checkOf, cleanUp } from './support/shared-imports.ts'
 const STATE =
   'let count = 0;\nexport const bump = () => ++count;\nexport const current = () => count;\n';
 const OTHER = 'export const current = () => 0;\n';
-const REFUSED = 'is read by both the guard and the envelope';
+const REFUSED = 'reaches a dependency evaluated by both the guard and the envelope';
 
 /** The files of the package `state-package`, whose `package.json` is `manifest`. */
 function pkg(

@@ -35,9 +35,6 @@ const SET_COMPLETED = setId(EDITOR, 'completed');
 const SET_CAN_EDIT = setId('components/member-editor', 'canEdit');
 const WORKSPACE = 'components/project-workspace';
 
-/** Five separate CLI processes compile and inspect the application in this integration case. */
-const CLI_TIMEOUT_MS = 30_000;
-
 /** Every file a compile of the application writes, from its root. */
 const OUTPUTS = [
   '.reactive/actions/publication.ts',
@@ -97,6 +94,7 @@ const OUTPUTS = [
   '.reactive/manifest.json',
   '.reactive/routes.ts',
   '.reactive/server-functions.ts',
+  '.reactive/shared-child.tsx',
   'src/app/api/reactive-state/[...path]/route.ts',
 ];
 
@@ -547,13 +545,14 @@ export const updaters = Object.freeze({});
         "import type { TodoFilter } from '@/navigation';",
         "import { elements } from '../elements';",
         "import { update, view } from '../server-functions';",
+        "import { SharedChild } from '../shared-child';",
         '',
         'export default async function Project(props: {',
         '  projectId: string;',
         '  filter: TodoFilter;',
         '  selectedId?: string;',
         '}) {',
-        '  return renderRoot({ component: "components/project", elements, props, route: "/projects/[projectId]", update, view });',
+        '  return renderRoot({ component: "components/project", elements: { ...elements, sharedChild: SharedChild }, props, route: "/projects/[projectId]", sharedRoute: false, update, view });',
         '}',
         '',
       ].join('\n'),
@@ -587,11 +586,8 @@ export const updaters = Object.freeze({});
     expect(elements).not.toContain('todo-list.client');
   });
 
-  it('writes the authority’s registry, the stubs, the Server Function and the route', () => {
+  it('writes the authority’s registry, the stubs and the Server Function', () => {
     const registry = read('authority.mts');
-    const route = compiled.outputs.get(
-      path.join(app.appDir, 'api/reactive-state/[...path]/route.ts'),
-    );
 
     expect(registry).toContain(
       "import * as program$components$project from './components/project.authority.mts';",
@@ -622,11 +618,31 @@ export const updaters = Object.freeze({});
         "import { updateField, viewRoot, type ViewAnswer } from '@arkorlab/reactive-state/next';",
         "import type { FieldReceipt, Result } from '@arkorlab/reactive-state/program';",
         "import { elements } from './elements';",
+        "import { SharedChild } from './shared-child';",
       ].join('\n'),
     );
     expect(read('server-functions.ts')).toContain(
-      'export async function view(input: unknown): Promise<Result<ViewAnswer>> {\n  return viewRoot(input, elements);\n}',
+      'export async function view(input: unknown): Promise<Result<ViewAnswer>> {\n  return viewRoot(input, { ...elements, sharedChild: SharedChild });\n}',
     );
+  });
+
+  it('writes the cached component a shared child’s rendering renders through, once for every request, its expiry past its revalidation', () => {
+    expect(read('shared-child.tsx')).toContain(
+      [
+        'export async function SharedChild({ child, digest }: { readonly child: string; readonly digest: string }) {',
+        "  'use cache';",
+        '  cacheLife({ expire: 604_800, revalidate: 86_400, stale: 30 });',
+        '  return renderSharedChild(child, digest, elements);',
+        '}',
+      ].join('\n'),
+    );
+  });
+
+  it('writes the route the host serves, handed its registry', () => {
+    const route = compiled.outputs.get(
+      path.join(app.appDir, 'api/reactive-state/[...path]/route.ts'),
+    );
+
     expect(route).toContain(
       [
         "import { routeHandlers } from '@arkorlab/reactive-state/next/route';",
@@ -1096,6 +1112,9 @@ describe('the TodoEditor’s hook inlined (T17), and its update given by name (T
   });
 });
 
+/** Five full compiles of the fixture, each its own process: past vitest's 5 s default on CI. */
+const FIVE_COMPILES_MS = 30_000;
+
 describe('its command line', () => {
   const apps: Application[] = [];
 
@@ -1117,8 +1136,10 @@ describe('its command line', () => {
     expect(ran.stderr).toContain(said);
   });
 
+  // Five compiles, one after another, each a process of its own: longer than one test is given.
   it(
     'writes the build, says it is current, then which of it is stale and what is left over',
+    { timeout: FIVE_COMPILES_MS },
     async () => {
       const app = await application();
       apps.push(app);
@@ -1151,7 +1172,6 @@ describe('its command line', () => {
       expect(existsSync(leftover)).toBe(false);
       expect(run('--check').status).toBe(0);
     },
-    CLI_TIMEOUT_MS,
   );
 
   describe('a compile that refuses components', () => {

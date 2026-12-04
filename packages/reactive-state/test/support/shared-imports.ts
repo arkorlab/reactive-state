@@ -33,6 +33,11 @@ export interface Application {
   readonly envelope: readonly string[];
 }
 
+/** A part of the middleware that reads the names `values` of its imports, and nothing else of them. */
+function readingOnly(values: readonly string[]): Record<string, unknown> {
+  return { context: [], types: new Set<string>(), values: new Set(values) };
+}
+
 /** Why the check refuses the application, or `taken`. */
 export function checkOf({ envelope, files, guard, middleware }: Application): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'reactive-state-shared-imports-'));
@@ -61,16 +66,16 @@ export function checkOf({ envelope, files, guard, middleware }: Application): st
     const bindings = imported.flatMap((module) => module.bindings);
     checkSharedImports(
       {
-        after: { values: new Set(envelope) },
+        after: readingOnly(envelope),
         before: undefined,
-        guard: { values: new Set(guard) },
-      },
+        guard: readingOnly(guard),
+      } as never,
       {
         fail,
         imports: new Map(bindings.map((binding) => [binding.name.text, binding])),
         sourceFile: parsed.sourceFile,
       } as never,
-      modules,
+      { contextTypes: undefined, modules },
     );
     return 'taken';
   } catch (error) {

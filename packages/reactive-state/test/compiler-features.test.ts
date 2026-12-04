@@ -3315,7 +3315,7 @@ describe('the compiler, beyond the application as it is written', () => {
       'export function evaluate(_props: Readonly<Record<string, unknown>>, $: RenderScope) {\n  return $.h("p", null, "plain");\n}',
     );
     expect(output(compiled, app, 'components/plain.root.tsx')).toContain(
-      'export default async function Plain() {\n  return renderRoot({ component: "components/plain", elements, props: {}, update, view });\n}',
+      'export default async function Plain() {\n  return renderRoot({ component: "components/plain", elements: { ...elements, sharedChild: SharedChild }, props: {}, update, view });\n}',
     );
     expect(output(compiled, app, 'components/renamed.authority.mts')).toContain(
       '    props: { id: todoId },\n    states: { title: db.todos.ref(todoId).title },',
@@ -4720,6 +4720,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
         "import type { TodoFilter } from '@/navigation';",
         "import { elements } from '../elements';",
         "import { update, view } from '../server-functions';",
+        "import { SharedChild } from '../shared-child';",
         '',
         'export default async function Workspace(props: Omit<{',
         '  projectId: string;',
@@ -4728,7 +4729,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
         '  choices: readonly { readonly id: string; readonly title: string }[];',
         '  children: ReactNode;',
         '}, "children">) {',
-        '  return renderRoot({ component: "components/workspace", elements, props, update, view });',
+        '  return renderRoot({ component: "components/workspace", elements: { ...elements, sharedChild: SharedChild }, props, update, view });',
         '}',
       ].join('\n'),
     );
@@ -7634,10 +7635,12 @@ describe('commonjs root main pins', () => {
   const { apps, compile } = compilerApplications();
   const cases: readonly {
     readonly id: string;
+    readonly expected: boolean;
     readonly files: Readonly<Record<string, string>>;
   }[] = [
     {
       id: 'ordinary-commonjs-root-pin',
+      expected: false,
       files: {
         'app/boards/[projectId]/page.tsx':
           "const {default:Board}=require('@/controls/ordinary');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
@@ -7649,6 +7652,7 @@ describe('commonjs root main pins', () => {
     },
     {
       id: 'shadowed-require-pin',
+      expected: false,
       files: {
         'app/boards/[projectId]/page.tsx':
           "function require(_name:string){return{default:({projectId}:{projectId:string})=><p>{projectId}</p>};}\nconst {default:Board}=require('@/components/public-board.reactive');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",

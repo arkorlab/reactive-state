@@ -23,27 +23,33 @@ import {
   emitElements,
   emitDurableObject,
   emitRegistry,
-  emitRoot,
   emitRoute,
   emitServerFunctions,
+  emitSharedChild,
   manifestOf,
   relativeSpecifier,
 } from './emit-app.ts';
 import { emitAuthority } from './emit-authority.ts';
 import { emitClient } from './emit-client.ts';
 import { emitHookModule } from './emit-hooks.ts';
-import { type HostOptions, namedOf } from './emit-host.ts';
+import { type HostOptions, namedOf, SHARING_OFF } from './emit-host.ts';
+import { emitRoot } from './emit-root.ts';
 import { emitRoutesModule, middlewareOutputs, ROUTES_MODULE } from './emit-routes.ts';
 import { ReactiveCompileError } from './errors.ts';
 import { type HookModule, HookModules } from './hooks.ts';
 import { emitStubs, hostOf, rootPrefetch, rootRemote } from './host.ts';
-import type { Manifest } from './manifest.ts';
+import type { ChildJudgement, Manifest } from './manifest.ts';
 import { rememberModuleResolutions } from './module-resolutions.ts';
 import { COMPONENT_SUFFIX, type ModuleClass, Modules, OPERATIONS_SUFFIX } from './modules.ts';
 import { checkNodeArguments } from './node-arguments.ts';
 import { operationModules } from './operation-modules.ts';
 import { containsDirectory, directoryMatcher } from './output-paths.ts';
-import { NO_ROUTING, scanRouting } from './routes.ts';
+import { outputSet } from './outputs.ts';
+import { type Facts, Reach } from './reach.ts';
+import { scanApp } from './route-scan.ts';
+import { filesRun, NO_ROUTING, scanRouting } from './routes.ts';
+import { childJudgements } from './shareability.ts';
+import { SHARED_CHILD } from './shared-child.ts';
 import { byCodeUnits } from './splice.ts';
 import { typeNames } from './type-names.ts';
 import { openTypeScript } from './typescript.ts';
@@ -113,8 +119,9 @@ export interface CompileOptions {
    */
   readonly prefetchCache?: string;
   /**
-   * `false` turns sharing off: the compile shares no route's view, and every root renders for its
-   * own session. Not given, it shares what it shows renders alike for every visitor.
+   * `false` turns sharing off: the compile shares nothing — no route's view, no child — and every
+   * root and child renders for its own session. Not given, it shares what it shows renders alike for
+   * every visitor.
    */
   readonly share?: boolean;
   /** A compiler already open, for a caller that compiles many times; else one is opened. */
@@ -238,15 +245,33 @@ function compileWith(api: API, options: CompileOptions): Compiled {
   const exported = database === undefined ? undefined : resolvedDatabase(database, modules, outDir);
   // The pages, the layouts and the route middleware it reads are the build's as much as a
   // component is: each is read through `modules`, whose sources the build's id hashes.
+  const layout = scanApp(appDir, outDir);
+  const reach = new Reach(modules, exported);
+  const judged = new Map<string, Facts>();
   const routing = scanRouting({
     appDir,
     attempt,
     components,
     database: exported,
+    judged,
+    layout,
     modules,
     outDir,
+    reach,
     unshared: host.share === false,
   });
+  // Which components every viewer's rendering of is alike for their props: shared children. Of a
+  // build that shares nothing (`share: false`), none is judged — none is shared, and every child
+  // renders for its own session — and no page is read for the files it runs.
+  const children =
+    host.share === false
+      ? unsharedChildren(components)
+      : childJudgements(components, {
+          judged,
+          modules,
+          reach,
+          roots: filesRun(layout, { appDir, components, modules }, routing.middleware),
+        });
   // Nothing of the application's is written over, nor served beside the compile's route.
   for (const { file, reason } of routeCollisions(appDir, outDir)) {
     attempt(() => {
@@ -285,6 +310,7 @@ function compileWith(api: API, options: CompileOptions): Compiled {
   const app = (buildId: string): AppInput => {
     return {
       buildId,
+      children,
       classes: classesOf(components, hooks.all()),
       components,
       database,
@@ -322,6 +348,15 @@ function compileWith(api: API, options: CompileOptions): Compiled {
     reads: readsOf(modules),
     refusals,
   };
+}
+
+/** Each component's judgement of a build that shares nothing (`share: false`): no shared child. */
+function unsharedChildren(
+  components: readonly CompiledComponent[],
+): ReadonlyMap<string, ChildJudgement> {
+  return new Map(
+    components.map((each) => [each.component.id, { reason: SHARING_OFF, shareable: false }]),
+  );
 }
 
 /** `file`'s path from `directory`, its parts joined by `/` on every system, as the build's id hashes it. */
@@ -415,39 +450,23 @@ interface Emitting {
 }
 
 /**
- * Every file of the build, by its path. No two are one file: not by their paths, nor by their
- * paths in lower case, which a file system that keeps no case (macOS, Windows) writes one over the
- * other — a module of the application's named as a file the compile names itself, `Elements.ts`
- * beside `elements.ts`, or two components whose ids differ in case alone — whichever the system the
- * compile runs on. The outputs of route middleware are held against the other outputs, not against
- * each other: each is written at the path of its route, and two routes that differ in case alone
- * are two directories of the application's own — one directory where no case is kept, so no two
- * files there. Which routes are one to a request is Next.js's to say and the adapter's to refuse
- * (`caseShadowsOf`), not the compile's.
+ * Whether any component of the build is shared: one judged so that another renders — never a root
+ * alone, which the authority does not share. The cached component is written for one alone.
  */
+function sharesAny(app: Pick<AppInput, 'children' | 'components'>): boolean {
+  for (const { sides } of app.components) {
+    for (const id of sides.refs.components.values()) {
+      if (app.children.get(id)?.shareable === true) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function emitAll(emitting: Emitting): Map<string, string> {
   const { app, appDir, outDir } = emitting;
-  const outputs = new Map<string, string>();
-  /** Each path put, by its lower case: what a file system that keeps no case calls the file. */
-  const folded = new Map<string, string>();
-  const put = (file: string, text: string, folds = true): void => {
-    const taken = folded.get(file.toLowerCase());
-    if (taken !== undefined) {
-      const name = path.relative(outDir, file);
-      const message =
-        taken === file
-          ? `Two of what the compile writes are \`${name}\`: rename the module of the application's that takes the name.`
-          : `Two of what the compile writes, \`${path.relative(outDir, taken)}\` and \`${name}\`, are one file where the file system keeps no case (macOS, Windows): rename the module of the application's that takes the name.`;
-      throw new ReactiveCompileError(message, {
-        fileName: name,
-        position: { character: 0, line: 0 },
-      });
-    }
-    outputs.set(file, text);
-    if (folds) {
-      folded.set(file.toLowerCase(), file);
-    }
-  };
+  const { outputs, put } = outputSet(outDir);
   const outputOf = (from: string) => {
     return (target: ModuleClass): string | undefined => {
       return (target.kind === 'hooks' || target.kind === 'operations') && target.id !== undefined
@@ -455,6 +474,7 @@ function emitAll(emitting: Emitting): Map<string, string> {
         : undefined;
     };
   };
+  const shares = sharesAny(app);
   const byId = new Map(app.components.map((compiled) => [compiled.component.id, compiled]));
   for (const compiled of app.components) {
     const { component, sides, writes } = compiled;
@@ -465,6 +485,7 @@ function emitAll(emitting: Emitting): Map<string, string> {
         buildId: app.buildId,
         component,
         propTypes: typeNames(component.propsType),
+        shareable: app.children.get(component.id)?.shareable === true,
         sides,
         updaters: compiled.updaters,
         writable: compiled.writable,
@@ -474,14 +495,12 @@ function emitAll(emitting: Emitting): Map<string, string> {
       const file = `${base}.client.tsx`;
       put(file, emitClient({ component, outputOf: outputOf(file), sides, writes }));
     }
+    const file = `${base}.root.tsx`;
     const route = app.routing?.roots.get(component.id);
     const sharedRoute = app.routing?.routes.find((each) => each.route === route)?.shared;
     const prefetch = rootPrefetch(app.host, { route, sharedRoute });
     const remote = rootRemote(app.host, { compiled, life: prefetch, route }, byId);
-    put(
-      `${base}.root.tsx`,
-      emitRoot(compiled, `${base}.root.tsx`, outDir, { prefetch, remote, route }),
-    );
+    put(file, emitRoot(compiled, { file, outDir, prefetch, remote, route, sharedRoute, shares }));
   }
   for (const module of app.hooks) {
     const file = path.join(outDir, `${module.id}${path.extname(module.file)}`);
@@ -492,8 +511,13 @@ function emitAll(emitting: Emitting): Map<string, string> {
   put(path.join(outDir, 'elements.ts'), emitElements(app));
   put(
     path.join(outDir, 'server-functions.ts'),
-    emitServerFunctions(session !== undefined, app.host?.prefetchCache === 'remote'),
+    emitServerFunctions(shares, session !== undefined, app.host?.prefetchCache === 'remote'),
   );
+  // A `'use cache'` module, which Next.js builds with Cache Components on alone: none for a build of
+  // no shared component, which builds as it did before shared children were.
+  if (shares) {
+    put(path.join(outDir, `${SHARED_CHILD}.tsx`), emitSharedChild());
+  }
   const registry = path.join(outDir, 'authority.mts');
   put(registry, emitRegistry(app, registry));
   put(path.join(outDir, DURABLE_OBJECT_MODULE), emitDurableObject());

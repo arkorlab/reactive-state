@@ -264,6 +264,7 @@ function program(files: Readonly<Record<string, string>>): string {
     buildId: 'build',
     component: analyzed,
     propTypes: typeNames(analyzed.propsType),
+    shareable: false,
     sides,
     updaters: writes.updaters,
     writable: sides.evaluated.map((state) => state.key).filter((key) => written.has(key)),

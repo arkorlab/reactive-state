@@ -33,8 +33,12 @@ function middleware(body: string, parameters = '_context, next', form = 'arrow')
   }
   return [
     "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-    "import { forbidden } from '@arkorlab/reactive-state/server';",
-    "import { requirePublishedProject } from '@/publication';",
+    ...(parameters.includes('forbidden') || body.includes('forbidden')
+      ? ["import { forbidden } from '@arkorlab/reactive-state/server';"]
+      : []),
+    ...(body.includes('requirePublishedProject')
+      ? ["import { requirePublishedProject } from '@/publication';"]
+      : []),
     declaration,
     '',
   ].join('\n');

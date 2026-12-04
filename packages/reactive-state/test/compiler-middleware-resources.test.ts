@@ -66,7 +66,7 @@ const TAKEN: readonly Row[] = [
     body: '  const lease = acquireLease();\n  check(lease);\n  return await next();',
     id: 'const-only',
   },
-  { body: '  return await next();', id: 'no-resource' },
+  { body: '  check({ id: 1 });\n  return await next();', id: 'no-resource' },
 ];
 
 describe('a resource a route middleware holds across next', () => {

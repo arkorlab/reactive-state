@@ -11,3 +11,13 @@ export const SHARED_CHILD = 'shared-child';
  * (`ShellRegistration`).
  */
 export const SHELL_OUTER = 'shell-outer';
+
+/**
+ * The flag of a shared child's program (`shareable`): declared under `local`, a name none of the
+ * program's own takes (`ImportPlan.free`), and exported as the flag.
+ */
+export function shareableFlag(local: string): readonly string[] {
+  return local === 'shareable'
+    ? ['export const shareable = true;']
+    : [`const ${local} = true;`, `export { ${local} as shareable };`];
+}

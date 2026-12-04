@@ -9,6 +9,7 @@ import {
 
 import type { Component } from './analyze.ts';
 import type { Fail } from './errors.ts';
+import { PROGRAM_NAMES } from './imports.ts';
 import { isJsx } from './jsx.ts';
 import { freeReads } from './scope.ts';
 import type { Sides } from './sides.ts';
@@ -25,30 +26,18 @@ const ALIAS = /\$\d+$/u;
 const PROGRAM_READS: ReadonlySet<string> = new Set(['Object', 'undefined']);
 
 /**
- * The names a program declares itself, or reads as a global in what it writes of its own — the
- * `PROGRAM_READS`, and `Readonly` and `Record` of the types it writes — which an import it writes
- * for an update may not take.
+ * The names a program declares itself (`PROGRAM_NAMES`), or reads as a global in what it writes of
+ * its own — the `PROGRAM_READS`, and `Readonly` and `Record` of the types it writes — which an
+ * import it writes for an update may not take.
  */
 export const OWN_NAMES: ReadonlySet<string> = new Set([
+  ...PROGRAM_NAMES,
   '_$',
   '_props',
-  'actionRef',
-  'buildId',
-  'component',
-  'componentRef',
-  'evaluate',
-  'moduleRef',
   'Object',
-  'ProgramUpdater',
-  'protocolVersion',
   'Readonly',
   'Record',
-  'RenderScope',
-  'States',
-  'StatesOf',
   'undefined',
-  'updaters',
-  'writable',
 ]);
 
 /**
