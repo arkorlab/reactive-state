@@ -22,3 +22,16 @@ export function namesLocalMemberTypeArgument(
   const operands = constrainedOperands((at) => operandReadings(at, names));
   return namesReadings(memberReadings(initialTypeReading(type), keys, operands), names, selection);
 }
+
+/** Every reachable constituent must name a requested native type to treat all branches as that native. */
+export function onlyNamedMemberTypes(
+  type: TypeNode,
+  keys: readonly string[],
+  names: ReadonlySet<string>,
+): boolean {
+  const operands = constrainedOperands((at) => operandReadings(at, names));
+  const selected = memberReadings(initialTypeReading(type), keys, operands).flatMap((at) =>
+    operands(at),
+  );
+  return selected.length > 0 && selected.every((at) => namesReadings([at], names));
+}

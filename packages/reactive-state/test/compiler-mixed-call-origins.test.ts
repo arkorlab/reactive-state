@@ -579,6 +579,60 @@ describe('mutated shells returned from Promise continuations', () => {
 describe('awaited answers of Promise continuations', () => {
   it.each([
     [
+      'mixed receiver source method returns the captured input',
+      'type CachedResult = {then(callback:()=>object): Promise<object>}; const task: Promise<number> | CachedResult=flag ? Promise.resolve(1) : {then(){return Promise.resolve(original)}}; return await task.then(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'mixed receiver ordinary branch returns the boxed input',
+      'type CachedResult = {then(callback:()=>object): Promise<object>}; const task: CachedResult | Promise<number>=flag ? {then(){return {slot:original}}} : Promise.resolve(1); return await task.then(()=>({}));',
+      false,
+      true,
+    ],
+    [
+      'mixed receiver union alias retains a captured source result',
+      'type CachedResult = {then(callback:()=>object): Promise<object>}; type Task = Promise<number> | CachedResult; const task: Task=flag ? Promise.resolve(1) : {then(){return original}}; const saved=task; return await saved.then(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'mixed receiver native and source branches both return fresh',
+      'type CachedResult = {then(callback:()=>object): Promise<object>}; const task: Promise<number> | CachedResult=flag ? Promise.resolve(1) : {then(){return {}}}; return await task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'mixed receiver discarded source branch cannot run',
+      'type CachedResult = {then(callback:()=>object): Promise<object>}; const task: Promise<number> | CachedResult=false ? {then(){return original}} : Promise.resolve(1); return await task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'mixed receiver native branch returns callback capture',
+      'type CachedResult = {then(callback:()=>object): Promise<object>}; const task: Promise<number> | CachedResult=flag ? Promise.resolve(1) : {then(){return {}}}; return await task.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed receiver native union adopts a callback from opaque loaders',
+      'type Task=Promise<string> | Promise<number>; const task:Task=flag?readText():readNumber(); return await task.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed receiver native union has two fresh callbacks',
+      'type Task=Promise<string> | Promise<number>; const task:Task=flag?readText():readNumber(); return await task.then(()=>({}),()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'mixed receiver opaque sibling and native result do not receive capture',
+      'type CachedResult = {then(callback:()=>object): Promise<object>}; const task: Promise<number> | CachedResult=flag ? Promise.resolve(1) : readCached(); return await task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
       'typed conditional direct typed loader capture',
       'const task: Promise<number> = loadFirst(); return await task.then(()=>original);',
       true,

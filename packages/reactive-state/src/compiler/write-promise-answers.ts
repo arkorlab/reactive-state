@@ -30,7 +30,7 @@ import { constantInitializer, constantOrigin, framedSourceValues } from './frame
 import { type MetadataArgument, metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { answersOf } from './kept-code.ts';
-import { namesLocalMemberType } from './local-type-reading.ts';
+import { onlyNamedMemberTypes } from './local-type-member-arguments.ts';
 import { nonCallableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import type { Source } from './write-origin-values.ts';
@@ -65,6 +65,13 @@ interface Operation {
   readonly name: string;
   readonly call: CallExpression;
 }
+export interface ContinuationReads {
+  readonly captures: (fn: Node, context: AnswerContext, value?: Expression) => Reached;
+  readonly ordinary: (
+    call: CallExpression,
+    source: Source,
+  ) => { readonly sources: readonly Source[]; readonly reached: Reached };
+}
 interface Read {
   readonly source: Source;
   readonly callees: Callees;
@@ -76,24 +83,42 @@ export function promiseContinuationAnswers(
   node: Expression,
   source: Source,
   callees: Callees,
-  captures: Read['captures'],
+  reads: ContinuationReads,
 ): Origin | undefined {
   const awaited = isAwaitExpression(node) || source.awaited === true;
-  const start = isAwaitExpression(node)
-    ? (constantOrigin(node.expression) ?? unwrapped(node.expression))
-    : node;
-  if (!isCallExpression(start)) return undefined;
+  const start = continuationCall(node);
+  if (start === undefined) return undefined;
   const chain = promiseChain(start) ?? adoptedFactory(start, awaited, callees);
   if (chain === undefined) return undefined;
-  const read = { source, callees, captures };
+  const read = { source, callees, captures: reads.captures };
   const receiver = promiseReceiver(chain.root, read);
-  if (receiver.mixed) return UNKNOWN;
   let { state } = receiver;
-  if (state === undefined) return undefined;
+  if (state === undefined) return receiver.mixed ? UNKNOWN : undefined;
   if (callees.nativeOpen('Promise')) return UNKNOWN;
-  if (!awaited && !source.deep) return FRESH;
-  for (const op of chain.links.toReversed()) state = continued(state, op, read);
+  const first = receiver.mixed ? chain.links.at(-1) : undefined;
+  const ordinary = first === undefined ? undefined : ordinaryOrigin(first.call, source, reads);
+  if (!awaited && !source.deep) return ordinary ?? FRESH;
+  for (const op of chain.links.toReversed()) {
+    state = continued(state, op, read);
+    if (op === first && ordinary !== undefined)
+      state = { fulfilled: alternative(state.fulfilled, ordinary), rejected: state.rejected };
+  }
   return (awaited ? state.fulfilled : combined(state.fulfilled, state.rejected)) ?? FRESH;
+}
+
+/** The call observed at an await or returned directly from the enclosing helper. */
+function continuationCall(node: Expression): CallExpression | undefined {
+  const value = isAwaitExpression(node)
+    ? (constantOrigin(node.expression) ?? unwrapped(node.expression))
+    : node;
+  return isCallExpression(value) ? value : undefined;
+}
+
+function ordinaryOrigin(call: CallExpression, source: Source, reads: ContinuationReads): Origin {
+  const answer = reads.ordinary(call, source);
+  return answer.reached === 'none'
+    ? { ...FRESH, sources: answer.sources, argument: 'unknown' }
+    : UNKNOWN;
 }
 
 /** A returned native resolve or reject is itself adopted by the enclosing handler. */
@@ -142,7 +167,7 @@ interface ReceiverBranch {
 /** A binding's written Promise type also describes its reachable initializer alternatives. */
 function typedPromise(value: Expression): boolean {
   const typed = frameTypeOf(value);
-  return typed !== undefined && namesLocalMemberType(typed.type, typed.keys, PROMISE_TYPES);
+  return typed !== undefined && onlyNamedMemberTypes(typed.type, typed.keys, PROMISE_TYPES);
 }
 
 function nativePath(callee: Expression, callees: Callees): string | undefined {
