@@ -53,7 +53,7 @@ import {
 import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedNativeErrorCreation } from './framed-receivers.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { framedQuietTextPrefix } from './framed-text-prefix.ts';
+import { framedQuietTextPrefix, quietJsonParse } from './framed-text-prefix.ts';
 import { type Expansion, expandsList, startExpansion } from './framed-tuple-entries.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
@@ -143,13 +143,7 @@ function arrayFromResult(
   const slots = mappedSlots(values, selected.index);
   const identity = inputReturn(fn, returned);
   if (identity && point !== undefined && slots.some((value) => isSpreadElement(value))) {
-    return (
-      quietArguments(
-        call.arguments.filter((argument) => argument !== source),
-        callback,
-        false,
-      ) && spreadSlotError(values, selected, error, point)
-    );
+    return spreadSlotError(values, selected, error, point);
   }
   if (!quietArguments(call.arguments, callback, !original)) return false;
   if (original && !originalPrefixQuiet(node, call)) return false;
@@ -223,7 +217,12 @@ function selectedSlotError(
   )
     return true;
   const value = framedQuietSource(item);
-  if (value !== undefined && (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)))
+  if (
+    value !== undefined &&
+    (isObjectLiteralExpression(value) ||
+      isArrayLiteralExpression(value) ||
+      (isCallExpression(value) && quietJsonParse(value)))
+  )
     return false;
   return !originalError(item, selected.call) && !framedQuietData(item);
 }

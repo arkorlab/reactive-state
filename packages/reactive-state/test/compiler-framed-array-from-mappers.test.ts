@@ -20,6 +20,61 @@ const CASES: readonly Case[] = [
   ...(
     [
       [
+        'copied-json-record-direct',
+        'return Array.from([...[JSON.parse(\'{"stack":"fixed"}\')]],x=>x)[0]!.stack;',
+        false,
+      ],
+      [
+        'copied-json-record-alias',
+        'const record=JSON.parse(\'{"stack":"fixed"}\');const alias=record;return Array.from([...[alias]],x=>x)[0]!.stack;',
+        false,
+      ],
+      [
+        'copied-json-record-nested',
+        'const record=JSON.parse(\'{"detail":{"stack":"fixed"}}\');return Array.from([...[record]],x=>x)[0]!.detail.stack;',
+        false,
+      ],
+      [
+        'copied-json-nearby-real-error',
+        'const record=JSON.parse(\'{"stack":"fixed"}\');return Array.from([...[record,error]],x=>x)[1]!.stack;',
+        true,
+      ],
+      [
+        'copied-json-selected-reviver',
+        "const record=JSON.parse('1',()=>({stack:'fixed'}));return Array.from([...[record]],x=>x)[0]!.stack;",
+        false,
+      ],
+      [
+        'copied-json-selected-shadow',
+        "const JSON={parse(){return {stack:'fixed'};}};return Array.from([...[JSON.parse()]],x=>x)[0]!.stack;",
+        false,
+      ],
+      [
+        'copied-evaluation-later-native',
+        "return Array.from([...[error],Object.assign(error,{stack:'fixed'})],x=>x)[0]!.stack;",
+        false,
+      ],
+      [
+        'copied-evaluation-earlier-native',
+        "return Array.from([Object.assign(error,{stack:'fixed'}),...[error]],x=>x)[1]!.stack;",
+        false,
+      ],
+      [
+        'copied-evaluation-nested-effect',
+        "return Array.from([...[error,...[Object.assign(error,{stack:'fixed'})]]],x=>x)[0]!.stack;",
+        false,
+      ],
+      [
+        'copied-evaluation-getter',
+        "const row={get value(){Object.assign(error,{stack:'fixed'});return 0;}};return Array.from([...[error],row.value],x=>x)[0]!.stack;",
+        false,
+      ],
+      [
+        'copied-evaluation-quiet-tail',
+        "return Array.from([...[error],{ok:true},'text'.trim()],x=>x)[0]!.stack;",
+        true,
+      ],
+      [
         'copied-after-json-parse',
         'const fallback=JSON.parse("1");return Array.from([...[error]],x=>x)[0]!.stack??fallback;',
         true,

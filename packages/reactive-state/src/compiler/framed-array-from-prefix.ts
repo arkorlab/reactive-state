@@ -29,7 +29,11 @@ import {
   framedQuietSource,
   framedWrittenSource,
 } from './framed-native-evaluation.ts';
-import { framedQuietOwnerPrefix } from './framed-native-prefix.ts';
+import {
+  type FramedOwnerPrefixProof,
+  framedQuietEvaluation,
+  framedQuietOwnerPrefix,
+} from './framed-native-prefix.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { quietJsonParse } from './framed-text-prefix.ts';
 
@@ -84,35 +88,37 @@ export function spreadMapperPrefix(
   point: Node,
   natives: ReadonlySet<string>,
 ): boolean {
-  const quiet = (consumer: Expression): boolean => {
-    return framedQuietOwnerPrefix(consumer, {
-      primitive: (value) => {
-        return (
-          framedQuietPrimitive(value) ||
-          (isBinaryExpression(value) &&
-            value.operatorToken.kind === SyntaxKind.EqualsToken &&
-            ownDataSlot(value.left))
-        );
-      },
-      value: (value) => framedNativeConstructor(value, natives) || ownDataSlot(value),
-      call: (prior) =>
-        prior === call || quietJsonParse(prior) || literalMapperText(prior) !== undefined,
-      construct: (prior) => {
-        return (
-          framedNativeConstructor(prior.expression, natives) &&
-          (prior.arguments ?? []).every((arg) => framedQuietData(arg))
-        );
-      },
-      spread: (input) => {
-        const value = framedWrittenSource(input);
-        return (
-          value !== undefined &&
-          (isArrayLiteralExpression(value) || literalMapperText(value) !== undefined)
-        );
-      },
-    });
+  const proof: FramedOwnerPrefixProof = {
+    primitive: (value) => {
+      return (
+        framedQuietPrimitive(value) ||
+        (isBinaryExpression(value) &&
+          value.operatorToken.kind === SyntaxKind.EqualsToken &&
+          ownDataSlot(value.left))
+      );
+    },
+    value: (value) => framedNativeConstructor(value, natives) || ownDataSlot(value),
+    call: (prior) =>
+      prior === call || quietJsonParse(prior) || literalMapperText(prior) !== undefined,
+    construct: (prior) => {
+      return (
+        framedNativeConstructor(prior.expression, natives) &&
+        (prior.arguments ?? []).every((arg) => framedQuietData(arg))
+      );
+    },
+    spread: (input) => {
+      const value = framedWrittenSource(input);
+      return (
+        value !== undefined &&
+        (isArrayLiteralExpression(value) || literalMapperText(value) !== undefined)
+      );
+    },
   };
-  return quiet(call) && (!isExpression(point) || quiet(point));
+  return (
+    call.arguments.every((argument) => framedQuietEvaluation(argument, proof)) &&
+    framedQuietOwnerPrefix(call, proof) &&
+    (!isExpression(point) || framedQuietOwnerPrefix(point, proof))
+  );
 }
 
 /** Values observed when a copied element was read from a known own data field. */
