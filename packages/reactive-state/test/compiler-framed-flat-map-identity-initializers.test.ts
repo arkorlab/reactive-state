@@ -9,6 +9,30 @@ import { compilerApplications } from './support/compiler-applications.ts';
 /** Source-known native array results and writes preserve selected error identities. */
 const CASES = [
   {
+    id: 'typed-flat-mixed-width-default',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'fixed'}]].flatMap(function(this:void,item:Data|Data[]=error){return item})[0]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'typed-flat-mixed-width-assignment',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [{stack:'fixed'},[{stack:'other'}]].flatMap(function(this:void,item:Data|Data[]){item=error;return item})[1]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'typed-flat-mixed-width-array-default',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'fixed'}]].flatMap(function(this:void,item:Data|Data[]=[error]){return item})[0]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
     id: 'typed-flat-spreads-data',
     source:
       "type Data={stack?:string};function frames(error:Error){return [ [{stack:'first'},{stack:'second'}],error ].flatMap(function(this:void, item:Data|Data[]){return item})[1]!.stack;}",

@@ -1,4 +1,5 @@
 import {
+  type ArrayLiteralExpression,
   type CallExpression,
   type Expression,
   type Identifier,
@@ -317,4 +318,27 @@ export function directMappedInput(returned: Expression, owner: Answering | undef
     owner !== undefined &&
     binding.binding === parametersOf(owner)[0]
   );
+}
+
+/** Fixed leading array returns occupy their output slots before later inputs can take a default. */
+export function flatMapArrayPrefixContains(
+  receiver: ArrayLiteralExpression,
+  index: number | undefined,
+  stable: (value: Expression) => boolean,
+): boolean {
+  if (index === undefined) return false;
+  let prefix = 0;
+  for (const input of receiver.elements) {
+    if (isOmittedExpression(input)) continue;
+    const value = unwrapped(input);
+    if (
+      !isArrayLiteralExpression(value) ||
+      !stable(value) ||
+      value.elements.some((entry) => isSpreadElement(entry))
+    )
+      return false;
+    prefix += value.elements.filter((element) => !isOmittedExpression(element)).length;
+    if (index < prefix) return true;
+  }
+  return false;
 }

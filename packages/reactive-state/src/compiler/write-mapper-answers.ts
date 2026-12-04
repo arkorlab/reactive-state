@@ -160,6 +160,12 @@ function callbackParameter(
   )
     return undefined;
   const parameters = metadataParameters(parameter.parent);
+  if (parameter.dotDotDotToken !== undefined) {
+    const position = parameters.indexOf(parameter);
+    const holdsInput =
+      position === 0 || (mapping.factory !== true && position >= 1 && position <= 2);
+    return deep && holdsInput ? [{ node: mapping.receiver, deep: true }] : [];
+  }
   if (parameters[1] === parameter) return [];
   if (parameters[2] !== parameter) return undefined;
   return mapping.factory === true ? [] : [{ node: mapping.receiver, deep }];

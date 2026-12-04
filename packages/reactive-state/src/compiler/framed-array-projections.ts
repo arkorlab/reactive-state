@@ -48,6 +48,7 @@ import { framedUnreadCallback } from './framed-copied-inputs.ts';
 import { flatReturnAlternatives } from './framed-flat-alternatives.ts';
 import {
   directMappedInput,
+  flatMapArrayPrefixContains,
   flatMapOwnedSource,
   flatMapReturnSource,
   flatMapWrittenArray,
@@ -391,18 +392,20 @@ function identityMappedViews(
     emptyMapPosition(source, undefined)
   )
     return original;
+  const replacements = mapperReplacementViews(name, declaration, mapping);
   const origins = (at: number | undefined) => {
     const read = { ...mapping, index: at };
-    return [
-      ...mapperDefaultViews(name, declaration, read),
-      ...mapperReplacementViews(name, declaration, read),
-    ];
+    return [...mapperDefaultViews(name, declaration, read), ...replacements];
   };
   const all = origins(undefined);
   const scalars =
     source.elements.every((each) => isOmittedExpression(each) || identityScalar(each)) &&
     all.every((each) => (each.keys?.length ?? 0) === 0 && identityScalar(each.value));
-  if (!scalars && !singleMapInput(source)) return original;
+  if (!scalars && !singleMapInput(source)) {
+    if (replacements.length === 0 && flatMapArrayPrefixContains(source, index, stable))
+      return original;
+    return [...original, ...all.flatMap((each) => identityOriginViews(each, undefined))];
+  }
   const at = flatMappedSourceIndex(source, index);
   if (at === Infinity && scalars) return original;
   const added = scalars ? origins(at) : all;

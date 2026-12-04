@@ -1983,6 +1983,42 @@ describe('return origins of array reducers', () => {
 describe('return origins of native array mappers', () => {
   it.each([
     [
+      'method rest after the item',
+      '[original].map(function(this: void, item, ...tail){return tail})[0]',
+      true,
+    ],
+    [
+      'factory rest after the item',
+      'Array.from([original], function(this: void, item, ...tail){return tail})[0]',
+      false,
+    ],
+    [
+      'method rest after the index',
+      '[original].map(function(this: void, item, index, ...tail){return tail})[0]',
+      true,
+    ],
+    [
+      'method rest after all arguments',
+      '[original].map(function(this: void, item, index, input, ...tail){return tail})[0]',
+      false,
+    ],
+  ] as const)('keeps the packed arguments for %s', (_name, expression, deep) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'mapper-rest.ts',
+      `function outer(original) { return ${expression}; }`,
+    );
+    const [outer] = parsed.sourceFile.statements;
+    assert(outer !== undefined && isFunctionDeclaration(outer));
+    const [answer] = answersOf(outer);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, true, CALLEES)).toBe(deep);
+  });
+
+  it.each([
+    [
       'typed mapper element',
       'return [original].map(function(this: void, item){return item})[0];',
       true,
