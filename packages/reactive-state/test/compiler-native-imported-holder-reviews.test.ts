@@ -64,6 +64,23 @@ describe('native imported returns and source prototype selections', () => {
     ["JSON.parse('{}')", ['toString'], ['Object.prototype']],
     ["JSON.parse('{}')", ['constructor'], ['Object.prototype']],
     ["JSON.parse('{}')", ['userKey'], ['Object.prototype']],
+    ["JSON.parse('[]')", ['map'], ['literal:Array', 'Object.prototype']],
+    [
+      "JSON.parse('[]')",
+      ['map', 'name'],
+      ['literal:Number', 'literal:String', 'literal:Boolean', 'literal:Array', 'Object.prototype'],
+    ],
+    [
+      "JSON.parse('{}')",
+      ['constructor', 'prototype'],
+      ['literal:Number', 'literal:String', 'literal:Boolean', 'literal:Array', 'Object.prototype'],
+    ],
+    [`JSON.parse('{"word":"abc"}')`, ['word', 'length'], ['literal:Number', 'Object.prototype']],
+    [
+      `JSON.parse('{"word":"abc"}')`,
+      ['word', 'toUpperCase'],
+      ['literal:String', 'Object.prototype'],
+    ],
     ["JSON.parse('null')", ['toString'], []],
     [
       `JSON.parse('{"child":{"value":1}}')`,

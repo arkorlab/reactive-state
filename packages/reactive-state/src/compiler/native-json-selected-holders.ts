@@ -31,10 +31,11 @@ export function nativeJsonSelectedHolders(
   } catch {
     return [];
   }
-  for (const key of keys) {
-    if (value === null || typeof value !== 'object') return [];
-    if (!Object.hasOwn(value, key)) return [OBJECT_PROTOTYPE];
-    value = (value as Record<string, unknown>)[key];
+  for (const [index, key] of keys.entries()) {
+    if (value === null || value === undefined) return [];
+    const own = Object.getOwnPropertyDescriptor(value, key);
+    if (own === undefined) return index === keys.length - 1 ? parsedValueHolders(value) : ALL;
+    value = own.value as unknown;
   }
   return parsedValueHolders(value);
 }
