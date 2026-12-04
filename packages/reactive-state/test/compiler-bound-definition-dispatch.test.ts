@@ -7,6 +7,70 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 describe('a bound native property definition on a fresh array', () => {
   it.each([
     {
+      setup: 'class Reader { constructor(o){this.run(o);} run(o){o[name]();} }',
+      method: 'function(){new Reader(this);}',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { constructor(o){this.run(o);} run(o){return o.fixed;} }',
+      method: 'function(){new Reader(this);}',
+      changed: false,
+    },
+    {
+      setup:
+        'class Base { run(o){this.inspect(o);} inspect(o){return o.fixed;} } class Reader extends Base { inspect(o){o[name]();} }',
+      method: 'function(){new Reader().run(this);}',
+      changed: true,
+    },
+    {
+      setup:
+        'class Base { run(o){this.inspect(o);} inspect(o){o[name]();} } class Reader extends Base { inspect(o){return o.fixed;} }',
+      method: 'function(){new Reader().run(this);}',
+      changed: false,
+    },
+    {
+      setup: 'class Reader { field=this.check(); check(){this[name]();} }',
+      method: 'function(){new Reader();}',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { run(o){this.read(o);} read(o){o[name]();} }',
+      method: 'function(){new Reader().run(this);}',
+      changed: true,
+    },
+    {
+      setup: 'class Reader { run(o){this.read(o);} read(o){return o.fixed;} }',
+      method: 'function(){new Reader().run(this);}',
+      changed: false,
+    },
+    {
+      setup: 'class Reader { constructor(fn,o){fn(o);} }',
+      method: 'function(){new Reader(o=>o[name](),this);}',
+      changed: true,
+    },
+    {
+      setup: 'function check(o){o[name]();} class Reader { constructor(fn,o){fn(o);} }',
+      method: 'function(){new Reader(check,this);}',
+      changed: true,
+    },
+    {
+      setup: 'function check(o){o[name]();} class Reader { constructor(fn,o){void o.fixed;} }',
+      method: 'function(){new Reader(check,this);}',
+      changed: false,
+    },
+    { setup: '', method: 'function(){ class Reader { [this[name]()] = 1; } }', changed: true },
+    {
+      setup: 'const o={}; class Reader { [o[name]()] = 1; }',
+      method: 'function(){new Reader();}',
+      changed: false,
+    },
+    { setup: '', method: 'function(){new Map();}', changed: false },
+    {
+      setup: 'class Map {constructor(){this[name]();}}',
+      method: 'function(){new Map();}',
+      changed: true,
+    },
+    {
       setup: 'class Reader { constructor(o) { o[name](); } }',
       method: 'function () { new Reader(this); }',
       changed: true,

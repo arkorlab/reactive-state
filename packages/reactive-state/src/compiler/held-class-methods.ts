@@ -99,10 +99,7 @@ export function definedExpressions(node: Node): readonly Expression[] {
   if (isClassDeclaration(node) || isClassExpression(node)) {
     return heritageExpressions(node);
   }
-  const name =
-    isMethodDeclaration(node) || isGetAccessorDeclaration(node) || isSetAccessorDeclaration(node)
-      ? node.name
-      : undefined;
+  const name = isNamedMember(node) ? node.name : undefined;
   return name !== undefined && isComputedPropertyName(name) ? [name.expression] : [];
 }
 
