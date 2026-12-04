@@ -579,6 +579,96 @@ describe('mutated shells returned from Promise continuations', () => {
 describe('awaited answers of Promise continuations', () => {
   it.each([
     [
+      'ordinary return review nested fulfilled native chain',
+      'const task=flag?Promise.reject(1):{then(){return Promise.resolve(0).then(()=>({}))}};return await task.then(()=>({})).then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'ordinary return review nested rejected chain',
+      'const task=flag?Promise.resolve(1):{then(){return Promise.reject(0).then(()=>({}))}};return await task.then(()=>({})).catch(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'ordinary return review nested fulfilled dead rejection',
+      'const task=flag?Promise.resolve(1):{then(){return Promise.resolve(0).then(()=>({}))}};return await task.then(()=>({})).catch(()=>original);',
+      false,
+      false,
+    ],
+    [
+      'ordinary return review fresh this returned raw',
+      'const task=flag?Promise.resolve(1):{then(){return this}};return task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'ordinary return review fresh this returned raw with captured field',
+      'const task=flag?Promise.resolve(1):{item:original,then(){return this}};return task.then(()=>({}));',
+      false,
+      true,
+    ],
+    [
+      'ordinary return review shared function distinguishes actual receivers',
+      'function method(){return this}const task=flag?Promise.resolve(1):other?{then:method}:{item:original,then:method};return task.then(()=>({}));',
+      false,
+      true,
+    ],
+    [
+      'ordinary return review ordinary returns supplied fresh argument',
+      'const task=flag?Promise.resolve(1):{then(x){return x}};return task.then({});',
+      false,
+      false,
+    ],
+    [
+      'ordinary return review ordinary returns supplied captured argument',
+      'const task=flag?Promise.resolve(1):{then(x){return x}};return task.then(original);',
+      true,
+      true,
+    ],
+    [
+      'ordinary return review async return assimilates a thenable',
+      'const task=flag?Promise.resolve(1):{async then(){return {then(resolve){resolve(original)}}}};return await task.then(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'ordinary return review async return with data named then stays ordinary',
+      'const task=flag?Promise.resolve(1):{async then(){return {then:1}}};return await task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'ordinary return review ordinary generator yields its captured argument',
+      'const task=flag?Promise.resolve(1):{*then(){yield original}};return await task.then(()=>({}));',
+      false,
+      true,
+    ],
+    [
+      'ordinary return review ordinary generator yields fresh values',
+      'const task=flag?Promise.resolve(1):{*then(){yield {}}};return await task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'ordinary return review ordinary async generator yields its capture',
+      'const task=flag?Promise.resolve(1):{async *then(){yield original}};return await task.then(()=>({}));',
+      false,
+      true,
+    ],
+    [
+      'ordinary return review async method throws a promise adopted by identity catch',
+      'const task=flag?Promise.resolve(1):{async then(){throw Promise.resolve().then(()=>original)}};return await task.then(()=>({})).catch(reason=>reason);',
+      true,
+      true,
+    ],
+    [
+      'ordinary return review async method throws a promise ignored by catch',
+      'const task=flag?Promise.resolve(1):{async then(){throw Promise.resolve().then(()=>original)}};return await task.then(()=>({})).catch(()=>({}));',
+      false,
+      false,
+    ],
+    [
       'intersected receiver augmented promise returns capture',
       'const task: Promise<number> & {tag:string}=loadTask(); return await task.then(()=>original);',
       true,

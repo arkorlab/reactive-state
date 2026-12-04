@@ -2,6 +2,9 @@ import {
   type Expression,
   type CallExpression,
   isCallExpression,
+  isArrowFunction,
+  isPropertyAssignment,
+  SyntaxKind,
   isNewExpression,
   isSpreadAssignment,
   isArrayLiteralExpression,
@@ -14,11 +17,13 @@ import { keyOf } from './class-member-entries.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { answersOf } from './kept-code.ts';
+import { nonCallableWritten } from './throw-collections.ts';
 import { getterReturnBranches } from './write-getter-return-branches.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { asyncMethodBindingFailure, promiseHandlerFailures } from './write-promise-failures.ts';
 import { type Origin, FRESH, UNKNOWN, alternative } from './write-promise-origins.ts';
 import { promiseReturnMayThrow } from './write-promise-return-evaluation.ts';
+import { returnedArguments } from './write-return-arguments.ts';
 import { asyncNonGenerator } from './write-traced-native-calls.ts';
 
 export interface Settlement {
@@ -30,6 +35,9 @@ interface MethodSettlement extends Settlement {
 }
 interface MethodRead {
   readonly call: CallExpression;
+  readonly input: (value: Expression, awaited: boolean) => Origin;
+  readonly generator: (fn: Answering) => 'own' | 'formal' | 'none';
+  readonly direct: boolean;
   readonly next: Set<Expression> | undefined;
   readonly fallback: () => Origin;
   readonly opaque: (receiver: Expression) => Origin;
@@ -37,6 +45,8 @@ interface MethodRead {
   readonly native: (answer: Expression) => Settlement | undefined;
   readonly origin: (fn: Answering, answer: Expression, awaited: boolean) => Origin;
 }
+
+const ACTIVE_METHODS = new WeakSet<Answering>();
 
 /** A source method contributes the settlements of its returned value alongside the native receiver. */
 export function ordinaryMethodSettlement(
@@ -47,7 +57,6 @@ export function ordinaryMethodSettlement(
   let fulfilled: Origin | undefined;
   let rejected: Origin | undefined;
   let raw: Origin | undefined;
-  const visited = new Set<Answering>();
   for (const receiver of receivers) {
     const targets = read.callees.functionsOf(receiver, [name]);
     if (targets.functions.length === 0 && missingMethod(receiver, name, read)) continue;
@@ -59,9 +68,8 @@ export function ordinaryMethodSettlement(
       rejected = UNKNOWN;
     }
     for (const fn of targets.functions) {
-      if (!isAnswering(fn) || visited.has(fn)) continue;
-      visited.add(fn);
-      const state = methodResult(fn, read);
+      if (!isAnswering(fn)) continue;
+      const state = guardedMethod(fn, receiver, read);
       raw = alternative(raw, state.raw);
       fulfilled = alternative(fulfilled, state.fulfilled);
       rejected = alternative(rejected, state.rejected);
@@ -82,6 +90,45 @@ function missingMethod(receiver: Expression, name: string, read: MethodRead): bo
   );
 }
 
+/** Reentrant reads of an ordinary method may depend on the active invocation. */
+function guardedMethod(fn: Answering, receiver: Expression, read: MethodRead): MethodSettlement {
+  if (ACTIVE_METHODS.has(fn)) {
+    read.next?.add(read.call);
+    return { raw: UNKNOWN, fulfilled: UNKNOWN, rejected: UNKNOWN };
+  }
+  ACTIVE_METHODS.add(fn);
+  try {
+    if (!isArrowFunction(fn) && fn.asteriskToken !== undefined) {
+      if (read.next !== undefined) return {};
+      const reached = read.generator(fn);
+      const contents =
+        reached === 'own' ? read.opaque(receiver) : { formal: UNKNOWN, none: FRESH }[reached];
+      return { raw: FRESH, fulfilled: { ...contents, iterator: read.call, argument: read.call } };
+    }
+    return methodResult(fn, { ...read, origin: invocationOrigin(receiver, read) });
+  } finally {
+    ACTIVE_METHODS.delete(fn);
+  }
+}
+
+/** A returned receiver or positional formal belongs to this particular invocation. */
+function invocationOrigin(receiver: Expression, read: MethodRead): MethodRead['origin'] {
+  return (owner: Answering, answer: Expression, awaited: boolean) => {
+    const value = constantOrigin(answer) ?? unwrapped(answer);
+    if (value.kind === SyntaxKind.ThisKeyword && !isArrowFunction(owner))
+      return read.input(receiver, awaited);
+    const args = returnedArguments(owner, value, { call: read.call, borrowed: false });
+    let bound: Origin | undefined;
+    for (const actual of args) {
+      if (actual.path.length > 0 || actual.contained === true)
+        return read.origin(owner, answer, awaited);
+      bound = alternative(bound, read.input(actual.value, awaited));
+    }
+    if (bound !== undefined) return bound;
+    return read.origin(owner, answer, awaited);
+  };
+}
+
 function methodResult(fn: Answering, read: MethodRead): MethodSettlement {
   if (!asyncNonGenerator(fn)) return initializedMethodResult(fn, read);
   const binding = asyncMethodBindingFailure(fn, read.call);
@@ -98,8 +145,13 @@ function initializedMethodResult(fn: Answering, read: MethodRead): MethodSettlem
   let raw: Origin | undefined;
   if (asyncNonGenerator(fn)) {
     if (failures.precedingMayThrow) rejected = UNKNOWN;
-    for (const reason of failures.reasons)
-      rejected = alternative(rejected, read.origin(fn, reason, false));
+    for (const reason of failures.reasons) {
+      const rawReason = read.origin(fn, reason, false);
+      const adopted =
+        read.native(constantOrigin(reason) ?? unwrapped(reason))?.fulfilled ??
+        read.origin(fn, reason, true);
+      rejected = alternative(rejected, { ...rawReason, adopted });
+    }
   }
   if (failures.returnsValue) {
     for (const answer of answersOf(fn)) {
@@ -124,25 +176,49 @@ function returnedValue(fn: Answering, value: Expression, read: MethodRead): Meth
   const at = constantOrigin(value) ?? unwrapped(value);
   const native = read.native(at);
   const asyncMethod = asyncNonGenerator(fn);
-  if (native !== undefined) {
-    const args = isCallExpression(at) || isNewExpression(at) ? at.arguments : undefined;
-    return asyncMethod && args !== undefined && promiseReturnMayThrow(args)
-      ? { ...native, rejected: UNKNOWN }
-      : native;
-  }
+  if (native !== undefined)
+    return asyncMethod && factoryArgumentsMayThrow(at) ? { ...native, rejected: UNKNOWN } : native;
   const raw = asyncMethod ? undefined : read.origin(fn, value, false);
+  if (raw !== undefined && read.direct) return { raw, fulfilled: raw };
   if (!asyncMethod && read.next !== undefined) {
-    read.next.add(at);
+    read.next.add(typeof raw?.argument === 'object' ? raw.argument : at);
     return { raw };
   }
+  return { ...adoptedMethodValue(fn, value, at, read), raw };
+}
+
+/** Awaiting a literal preserves its selected members unless the literal can adopt another value. */
+function adoptedMethodValue(
+  fn: Answering,
+  value: Expression,
+  at: Expression,
+  read: MethodRead,
+): Settlement {
+  if (writtenThenable(at)) return { fulfilled: UNKNOWN, rejected: UNKNOWN };
   const origin = read.origin(fn, value, true);
   if (isObjectLiteralExpression(at) || isArrayLiteralExpression(at)) {
     const field = (member: Expression, awaited: boolean) => read.origin(fn, member, awaited);
     return {
-      raw,
       fulfilled: { ...origin, argument: value, field },
-      rejected: asyncMethod && promiseReturnMayThrow([value]) ? UNKNOWN : undefined,
+      rejected: asyncNonGenerator(fn) && promiseReturnMayThrow([value]) ? UNKNOWN : undefined,
     };
   }
-  return { raw, fulfilled: origin, rejected: framedQuietData(at) ? undefined : UNKNOWN };
+  return { fulfilled: origin, rejected: framedQuietData(at) ? undefined : UNKNOWN };
+}
+
+/** Native factory arguments are evaluated before an async method can return its Promise. */
+function factoryArgumentsMayThrow(value: Expression): boolean {
+  if (!isCallExpression(value) && !isNewExpression(value)) return false;
+  return value.arguments !== undefined && promiseReturnMayThrow(value.arguments);
+}
+
+/** A written callable then can settle its enclosing await with either channel. */
+function writtenThenable(value: Expression): boolean {
+  if (!isObjectLiteralExpression(value)) return false;
+  return value.properties.some((property) => {
+    if (isSpreadAssignment(property) || keyOf(property.name) !== 'then') return false;
+    return (
+      !isPropertyAssignment(property) || !nonCallableWritten(property.initializer, constantOrigin)
+    );
+  });
 }
