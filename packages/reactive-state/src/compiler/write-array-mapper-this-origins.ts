@@ -16,7 +16,6 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
-import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
@@ -24,7 +23,7 @@ import { unchangedNativeBind } from './framed-native-bind.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { returnedContext, shiftedContext } from './write-call-returns.ts';
 import type { HeldImport } from './write-import-origins.ts';
-import { mapperBranchValues } from './write-mapper-branch-values.ts';
+import { mapperBranchValues, mapperReceiverOwner } from './write-mapper-branch-values.ts';
 
 type Scene = Map<Node, Set<string>> & Parameters<typeof returnedContext>[0];
 type Hold = (value: Expression, path: readonly string[], scene: Scene) => readonly HeldImport[];
@@ -149,7 +148,7 @@ export function selectedThisKeys(answer: Expression, fn: Node): readonly string[
       !isVariableDeclarationList(binding.parent) ||
       !/^const\b/u.test(binding.parent.getText(binding.getSourceFile())) ||
       binding.initializer === undefined ||
-      executionOwner(binding) !== fn ||
+      mapperReceiverOwner(binding) !== fn ||
       seen.has(binding) ||
       takenApart(binding.name, value.text).defaults.length > 0
     )
@@ -158,5 +157,7 @@ export function selectedThisKeys(answer: Expression, fn: Node): readonly string[
     keys.unshift(...selected.keys);
     value = unwrapped(binding.initializer);
   }
-  return value.kind === SyntaxKind.ThisKeyword && executionOwner(value) === fn ? keys : undefined;
+  return value.kind === SyntaxKind.ThisKeyword && mapperReceiverOwner(value) === fn
+    ? keys
+    : undefined;
 }

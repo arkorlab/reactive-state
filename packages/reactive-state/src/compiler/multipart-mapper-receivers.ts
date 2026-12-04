@@ -57,6 +57,12 @@ function appendBranch(
 ): boolean {
   const path = selectedThisKeys(item.value, fn);
   if (path !== undefined && prefix === undefined) return false;
+  const settlements = executorSelections(item);
+  if (settlements !== undefined) {
+    if (item.steps.length === 0) walk.result.push(item.value);
+    walk.pending.push(...settlements);
+    return true;
+  }
   const part = path === undefined ? returnOperand(item.value) : undefined;
   if (part !== undefined) {
     if (item.steps.length === 0) walk.result.push(item.value);
@@ -69,6 +75,17 @@ function appendBranch(
   if (values === undefined || walk.result.length + values.length > LIMIT) return false;
   walk.result.push(...values);
   return true;
+}
+
+/** The enclosing receiver is still in scope while an executor fulfills a returned or awaited promise. */
+function executorSelections(item: Selection): readonly Selection[] | undefined {
+  const value = unwrapped(item.value);
+  if (!isNewExpression(value) || (item.steps.length > 0 && item.steps[0] !== null))
+    return undefined;
+  const settled = eventPromiseExecutorInputs(value);
+  if (settled.length === 0) return undefined;
+  const steps = item.steps.slice(1);
+  return settled.map((input) => ({ value: input, steps }));
 }
 
 /** Fulfillment and member selection are recorded in JavaScript evaluation order. */

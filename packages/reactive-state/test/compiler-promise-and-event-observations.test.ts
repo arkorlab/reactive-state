@@ -57,6 +57,54 @@ describe('native promise batch inputs', () => {
 
   it.each([
     [
+      'await Promise.race(Array.from([0],function(){return new Promise(resolve=>{const settled=Promise.resolve(this);resolve(settled);})},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise(resolve=>{const {body}=this;resolve(body);})},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise(resolve=>resolve(this))},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise(resolve=>resolve(this.body))},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){const receiver=this;return new Promise(resolve=>resolve(receiver.body))},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],async function(){return (await new Promise(resolve=>resolve(this))).body},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise(resolve=>resolve(Promise.resolve(this)))},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise(function(resolve){resolve(this)})},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise(resolve=>resolve([this]))},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise((_,reject)=>reject(this))},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise(resolve=>resolve(this.other))},{other:1,body:new FormData()}))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise(resolve=>resolve(this)).body},{body:new FormData()}))',
+      false,
+    ],
+    [
       'await Promise.race(Array.from([0],async function(){return await this},new FormData()))',
       true,
     ],

@@ -1,5 +1,6 @@
 import {
   type Expression,
+  isArrowFunction,
   isBinaryExpression,
   SyntaxKind,
   type Node,
@@ -54,11 +55,18 @@ function forwardedMapperValue(value: Expression, fn: Node): Expression | undefin
     selected === undefined ||
     binding === undefined ||
     selected.keys.length > 0 ||
-    executionOwner(binding) !== fn ||
+    (executionOwner(binding) !== fn && mapperReceiverOwner(binding) !== fn) ||
     !isVariableDeclaration(binding) ||
     !isVariableDeclarationList(binding.parent) ||
     !/^const\b/u.test(binding.parent.getText(binding.getSourceFile()))
   )
     return undefined;
   return binding.initializer;
+}
+
+/** Arrow functions inherit their enclosing receiver, including when used as native promise executors. */
+export function mapperReceiverOwner(value: Node): Node {
+  let owner = executionOwner(value);
+  while (isArrowFunction(owner)) owner = executionOwner(owner);
+  return owner;
 }
