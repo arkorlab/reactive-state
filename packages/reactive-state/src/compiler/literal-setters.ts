@@ -34,7 +34,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { readsOf } from './declared-names.ts';
 import { standing, writesInto } from './primitive-writes.ts';
-import { declaringOf } from './write-declarations.ts';
+import { assignedTo, declaringOf } from './write-declarations.ts';
 import { keyName, memberName } from './write-member-names.ts';
 import { ownKind } from './write-reflect-members.ts';
 
@@ -250,15 +250,20 @@ const UPDATING: ReadonlySet<SyntaxKind> = new Set([
  */
 function handedAt(setter: SetAccessorDeclaration): readonly string[] | undefined {
   const [parameter] = setter.parameters;
-  const handed = parameter !== undefined && isIdentifier(parameter.name) ? parameter.name.text : '';
-  const keys: string[] = [];
-  let other = handed === '';
+  if (
+    parameter === undefined ||
+    !isIdentifier(parameter.name) ||
+    assignedTo(parameter).length > 0
+  ) {
+    return undefined;
+  }
+  let keys: string[] | undefined = [];
   const visit = (node: Node): void => {
-    if (other || ownsThis(node)) {
+    if (keys === undefined || ownsThis(node)) {
       return;
     }
     if (node.kind === SyntaxKind.SuperKeyword) {
-      other = true;
+      keys = undefined;
       return;
     }
     if (node.kind === SyntaxKind.ThisKeyword) {
@@ -266,6 +271,7 @@ function handedAt(setter: SetAccessorDeclaration): readonly string[] | undefined
       const access = at.parent;
       const key = isPropertyAccessExpression(access) ? access.name.text : undefined;
       const assignment = standing(access).parent;
+      const value = isBinaryExpression(assignment) ? unwrapped(assignment.right) : undefined;
       const put =
         key !== undefined &&
         isPropertyAccessExpression(access) &&
@@ -273,19 +279,20 @@ function handedAt(setter: SetAccessorDeclaration): readonly string[] | undefined
         isBinaryExpression(assignment) &&
         assignment.left === standing(access) &&
         assignment.operatorToken.kind === SyntaxKind.EqualsToken &&
-        isIdentifier(unwrapped(assignment.right)) &&
-        (unwrapped(assignment.right) as Identifier).text === handed;
+        value !== undefined &&
+        isIdentifier(value) &&
+        declaringOf(value)?.variable === parameter;
       if (put) {
         keys.push(key);
       } else {
-        other = true;
+        keys = undefined;
       }
       return;
     }
     node.forEachChild(visit);
   };
   setter.body?.forEachChild(visit);
-  return other ? undefined : keys;
+  return keys;
 }
 
 /**
