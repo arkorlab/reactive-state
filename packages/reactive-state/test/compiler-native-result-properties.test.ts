@@ -1,4 +1,4 @@
-import { isExpressionStatement, isCallExpression } from 'typescript/ast';
+import { isExpressionStatement, isCallExpression, isWhileStatement, isBlock } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
 import { nativeArrayIncludesResult } from '../src/compiler/native-array-includes-result.ts';
@@ -109,6 +109,24 @@ describe('native results for computed and reflected property keys', () => {
 });
 
 describe('native primitive results', () => {
+  it.each([
+    ["JSON.parse('1')", true],
+    ["globalThis.JSON['parse']('1')", true],
+    ["Reflect.apply(JSON.parse, null, ['1'])", true],
+    ["JSON.parse.call(null, '1')", true],
+    ["JSON.parse('1'); globalThis.JSON.parse = () => true", false],
+    ["JSON.parse.call(null, '1'); globalThis.JSON.parse.call = () => true", false],
+  ] as const)('checks native dispatch across loop iterations with %s', (source, native) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'loop.ts', `while (again) { ${source}; }`);
+    const loop = parsed.sourceFile.statements[0];
+    assert(loop && isWhileStatement(loop) && isBlock(loop.statement));
+    const first = loop.statement.statements[0];
+    assert(first && isExpressionStatement(first));
+
+    expect(nativePrimitiveCallHolders(first.expression)).toStrictEqual(native ? ['Number'] : []);
+  });
+
   it.each([
     ["'abc'.codePointAt(index)", []],
     ["'a'.codePointAt(2)", []],
