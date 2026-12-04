@@ -5,6 +5,8 @@ import {
   isIdentifier,
   isMethodDeclaration,
   isObjectLiteralExpression,
+  type Node,
+  type ObjectLiteralExpression,
   isVariableStatement,
 } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
@@ -194,30 +196,43 @@ describe('source-written event container inputs', () => {
     expect(inputs).not.toContain('otherWritten');
   });
 
-  it('resolves a nested object field initializer in the enclosing method', () => {
+  it.each([
+    ['build() { BODY }', true],
+    ['build: function () { BODY }', true],
+    ['build: (function named() { BODY }) as Function', true],
+    ['build: function () { return (() => { BODY })(); }', true],
+    ['build: () => { BODY }', false],
+    ['build() { return (function () { BODY })(); }', false],
+    ['build() { class Nested { run() { BODY } } return new Nested().run(); }', false],
+  ] as const)('resolves a nested object field initializer in %s', (member, fromOuter) => {
     using api = openTypeScript();
+    const body =
+      'const inner = { external: fromInner, child: this.external, read() { return this.child; } }; return inner;';
     using parsed = parseModule(
       api,
       'events.ts',
-      'const outer = { external: fromOuter, build() { const inner = { external: fromInner, child: this.external, read() { return this.child; } }; return inner; } };',
+      `const outer = { external: fromOuter, ${member.replace('BODY', () => body)} }; outer.build();`,
     );
-    const [declaration] = parsed.sourceFile.statements;
-    assert(declaration !== undefined && isVariableStatement(declaration));
-    const outer = declaration.declarationList.declarations[0]?.initializer;
-    assert(outer !== undefined && isObjectLiteralExpression(outer));
-    const method = outer.properties.find((member) => isMethodDeclaration(member));
-    const innerDeclaration = method?.body?.statements[0];
-    assert(innerDeclaration !== undefined && isVariableStatement(innerDeclaration));
-    const inner = innerDeclaration.declarationList.declarations[0]?.initializer;
-    assert(inner !== undefined && isObjectLiteralExpression(inner));
-    const read = inner.properties.find((member) => isMethodDeclaration(member));
+    function innerLiteral(node: Node): ObjectLiteralExpression | undefined {
+      if (
+        isObjectLiteralExpression(node) &&
+        node.properties.some(
+          (property) => isMethodDeclaration(property) && property.name.getText() === 'read',
+        )
+      )
+        return node;
+      return node.forEachChild(innerLiteral);
+    }
+    const inner = innerLiteral(parsed.sourceFile);
+    assert(inner !== undefined);
+    const read = inner.properties.find((property) => isMethodDeclaration(property));
     assert(read !== undefined);
     const [answer] = answersOf(read);
     assert(answer !== undefined);
 
     const inputs = objectThisInputs(inner, answer).map((each) => each.getText());
 
-    expect(inputs).toContain('fromOuter');
+    expect(inputs.includes('fromOuter')).toBe(fromOuter);
     expect(inputs).not.toContain('fromInner');
   });
 

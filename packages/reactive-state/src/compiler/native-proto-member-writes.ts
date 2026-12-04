@@ -26,6 +26,7 @@ import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { possibleKey } from './framed-mutator-keys.ts';
 import { framedWrittenTargets } from './framed-written-targets.ts';
+import { descriptorGetterSelections } from './native-descriptor-getter-writes.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { containsOrigin, originsOf, sharesOrigin } from './native-proto-aliases.ts';
 import { type ExpressionSelection, assignedTargetSelections } from './native-proto-selections.ts';
@@ -207,7 +208,8 @@ function collectDefinePropertyWrite(
   if (target === undefined || isSpreadElement(target)) return;
   if (!sharesOrigin(target, query.origins)) return;
   if (!matchesKey(query.head, staticKeyArgument(prop))) return;
-  results.push(...argumentSelections(call, prefix, descriptor, ['value', ...query.tail]));
+  const entries = argumentSelections(call, prefix, descriptor, []);
+  results.push(...descriptorSelections(entries, query.tail));
 }
 
 function collectDefinePropertiesWrite(
@@ -219,9 +221,17 @@ function collectDefinePropertiesWrite(
   const [target, descriptors] = prefix.values;
   if (target === undefined || isSpreadElement(target)) return;
   if (!sharesOrigin(target, query.origins)) return;
-  results.push(
-    ...argumentSelections(call, prefix, descriptors, [query.head, 'value', ...query.tail]),
-  );
+  const entries = argumentSelections(call, prefix, descriptors, [query.head]);
+  results.push(...descriptorSelections(entries, query.tail));
+}
+
+/** A data descriptor carries its value path, and an accessor carries its getter's answers. */
+function descriptorSelections(
+  entries: readonly ExpressionSelection[],
+  tail: ExpressionSelection['keys'],
+): readonly ExpressionSelection[] {
+  const data = entries.map(({ value, keys }) => ({ value, keys: [...keys, 'value', ...tail] }));
+  return [...data, ...descriptorGetterSelections(entries, tail)];
 }
 
 function staticKeyArgument(arg: Expression | undefined): string | undefined {

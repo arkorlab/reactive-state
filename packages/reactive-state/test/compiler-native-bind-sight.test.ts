@@ -30,6 +30,48 @@ describe('native bind in the modules in sight', () => {
   });
 
   it.each([
+    {
+      source:
+        "import {createRequire} from 'node:module'; const vm = createRequire(import.meta.url)('node:vm'); export const inspect = vm.isContext;",
+      closed: false,
+    },
+    {
+      source:
+        "import {createRequire as make} from 'module'; const load = make(import.meta.url); const other = load; export const api = other('vm');",
+      closed: false,
+    },
+    {
+      source:
+        "import * as modules from 'node:module'; const load = modules.createRequire(import.meta.url); export const api = load('node:inspector');",
+      closed: false,
+    },
+    {
+      source: "const vm = require('node:vm'); export const inspect = vm.isContext;",
+      closed: false,
+    },
+    { source: "const load = require; export const api = load('node:repl');", closed: false },
+    { source: "import {createRequire} from 'node:module'; export const value = 1;", closed: true },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const load=createRequire(import.meta.url); export const basename=load('node:path').basename;",
+      closed: true,
+    },
+    {
+      source:
+        "import {createRequire} from './helpers'; const load = createRequire('sample'); export const value = load('node:vm');",
+      closed: true,
+    },
+    {
+      source:
+        "import type {createRequire} from 'node:module'; export type Factory = typeof createRequire;",
+      closed: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; function sample(createRequire) { return createRequire('sample')('node:vm'); }",
+      closed: true,
+    },
+    { source: "function sample(require) { return require('node:vm'); }", closed: true },
     { source: "import vm from 'node:vm'; vm.runInThisContext('1 + 1');", closed: false },
     { source: "import * as context from 'vm'; context.runInContext('1 + 1', {});", closed: false },
     {

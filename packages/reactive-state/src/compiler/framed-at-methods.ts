@@ -67,7 +67,7 @@ interface ReceiverReading {
 
 /** Whether a method value names only source-written callables rather than a native implementation. */
 export function framedOwnMethod(value: MethodValue): boolean {
-  return writtenFunctions(value) !== undefined;
+  return framedWrittenFunctions(value) !== undefined;
 }
 
 /**
@@ -79,7 +79,7 @@ export function framedReceiverDispatch(
   value: MethodValue,
   receiver: (node: Identifier) => boolean,
 ): boolean {
-  return writtenFunctions(value)?.some((fn) => receiverUsed(fn, receiver)) === true;
+  return framedWrittenFunctions(value)?.some((fn) => receiverUsed(fn, receiver)) === true;
 }
 
 /**
@@ -181,7 +181,7 @@ export function framedAtMethod(
   awaited = false,
 ): boolean | undefined {
   if (value === undefined) return undefined;
-  const functions = writtenFunctions(value);
+  const functions = framedWrittenFunctions(value);
   if (functions === undefined) return undefined;
   let unknown = false;
   for (const fn of functions) {
@@ -232,7 +232,7 @@ function quietStatement(statement: Node): boolean {
 }
 
 /** A proven own callable keeps its original lexical declaration through const aliases. */
-function writtenFunctions(value: MethodValue): readonly Answering[] | undefined {
+export function framedWrittenFunctions(value: MethodValue): readonly Answering[] | undefined {
   const node =
     isMethodDeclaration(value) || isFunctionDeclaration(value) ? value : unwrapped(value);
   const pending: FunctionReading[] = [{ node, seen: new Set<Node>() }];

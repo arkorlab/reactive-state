@@ -1,5 +1,6 @@
 import {
   type BindingElement,
+  type Expression,
   type Identifier,
   isBindingElement,
   isCallExpression,
@@ -32,6 +33,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { GLOBAL_OBJECTS, KEY_READERS, patternKey } from './code-globals.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { isBlockScoped, readsBinding } from './scope.ts';
 import { assignedTo, declaringOf, type Imported, readsGlobal } from './write-declarations.ts';
 
@@ -118,14 +120,24 @@ export function isAmbientDeclaration(node: Node): boolean {
   return node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) === true;
 }
 
-/** Whether `node` dynamically imports a code or loader module, inline data, or an unread specifier. */
+/** A dynamic import or a createRequire handle loads a code or loader module, inline data, or an unread specifier. */
 export function loadsRuntimeModule(node: Node): boolean {
-  if (!isCallExpression(node) || node.expression.kind !== SyntaxKind.ImportKeyword) return false;
+  if (!isCallExpression(node)) return false;
+  if (node.expression.kind !== SyntaxKind.ImportKeyword && !createdRequire(node.expression))
+    return false;
   const [specifier] = node.arguments;
   const key = specifier === undefined ? undefined : constantKey(specifier);
   if (key === undefined || key.startsWith(DATA_PREFIX)) return true;
   const bare = bareModuleName(key);
   return CODE_IMPORTS.has(bare) || bare === 'module' || bare === 'process';
+}
+
+/** A loader created by Node's imported createRequire, directly or through a saved binding. */
+function createdRequire(callee: Expression): boolean {
+  const made = constantOrigin(callee);
+  if (made === undefined || !isCallExpression(made)) return false;
+  const factory = constantOrigin(made.expression) ?? unwrapped(made.expression);
+  return globalPath(factory)?.join('.') === 'module.createRequire';
 }
 
 /** Strips Node's `node:` scheme from a builtin module specifier. */

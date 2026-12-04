@@ -196,6 +196,65 @@ describe('source origins written into a member', () => {
   });
 });
 
+describe('answers of getters installed on a local holder', () => {
+  it.each([
+    {
+      code: 'Object.defineProperty(holder, "label", { get() { return sample; } });',
+      key: 'label',
+      values: ['sample'],
+    },
+    {
+      code: 'Reflect.defineProperty(holder, "label", { get: () => sample });',
+      key: 'label',
+      values: ['sample'],
+    },
+    {
+      code: 'const get = () => sample; const desc = { get }; const alias = desc; Object.defineProperty(holder, "label", alias);',
+      key: 'label',
+      values: ['sample'],
+    },
+    {
+      code: 'const desc = { get() { return sample; } }; const map = { label: desc, other: { get: () => spare } }; Object.defineProperties(holder, map);',
+      key: 'label',
+      values: ['sample'],
+    },
+    {
+      code: 'const map = { label: { get() { return sample; } }, other: { get: () => spare } }; Object.defineProperties(holder, map);',
+      key: undefined,
+      values: ['sample', 'spare'],
+    },
+    {
+      code: 'Object.defineProperty(holder, "label", { get() { function nested() { return spare; } return sample; } });',
+      key: 'label',
+      values: ['sample'],
+    },
+    {
+      code: 'Object.defineProperty(holder, "label", { get() { return sample; } });',
+      key: 'other',
+      values: [],
+    },
+    {
+      code: 'Object.defineProperties(holder, { label: { value: sample }, other: { get: () => spare } });',
+      key: 'label',
+      values: [],
+    },
+    {
+      code: 'Object.defineProperty(holder, "label", { set(value) { record(value); } });',
+      key: 'label',
+      values: [],
+    },
+  ])('retains the getter result in $code at $key', ({ code, key, values }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'getter.ts', `const holder = {}; ${code} holder;`);
+    const written = memberWriteSelections(lastValue(parsed.sourceFile), [key, 'title']);
+
+    const answers = written.filter((entry) => entry.keys.length === 1);
+
+    expect(new Set(answers.map((entry) => entry.value.getText()))).toStrictEqual(new Set(values));
+    expect(answers.map((entry) => entry.keys)).toStrictEqual(values.map(() => ['title']));
+  });
+});
+
 describe('a source-known own-property reader', () => {
   it.each([
     { source: `const bag = JSON.parse('{"name":"sample"}');`, overrides: false },

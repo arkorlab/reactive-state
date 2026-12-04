@@ -31,7 +31,11 @@ import { keptConstant } from './decode-reads.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedKeyNames } from './framed-keys.ts';
 import { chainWritten, written } from './member-writes.ts';
-import { hasSeparateRuntimeExport, readsCodeImport } from './native-prototype-globals.ts';
+import {
+  hasSeparateRuntimeExport,
+  loadsRuntimeModule,
+  readsCodeImport,
+} from './native-prototype-globals.ts';
 import { readsBinding } from './scope.ts';
 import { isScript } from './typescript.ts';
 import { declaringOf } from './write-declarations.ts';
@@ -162,7 +166,7 @@ function opensAt(node: Node): boolean {
   if (path !== undefined && GLOBAL_HOLDERS.has(path)) return globalEscapes(node);
   if (path !== undefined && (KEY_WRITERS.has(path) || ENTRY_WRITERS.has(path)))
     return writerUse(node, path);
-  return readsCodeGlobal(node) || loadsComputedAt(node, true);
+  return readsCodeGlobal(node) || loadsRuntimeModule(node) || loadsComputedAt(node, true);
 }
 
 /**

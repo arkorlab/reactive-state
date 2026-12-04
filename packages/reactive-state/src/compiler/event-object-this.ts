@@ -4,21 +4,18 @@ import {
   type Identifier,
   type Node,
   type ObjectLiteralExpression,
-  isAsExpression,
   isArrowFunction,
   isClassDeclaration,
   isClassExpression,
   isExpression,
   isGetAccessorDeclaration,
   isFunctionLikeDeclaration,
+  isFunctionExpression,
   isIdentifier,
-  isNonNullExpression,
   isObjectLiteralExpression,
-  isParenthesizedExpression,
-  isSatisfiesExpression,
+  isPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
-  isTypeAssertion,
   isVariableDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
@@ -33,6 +30,7 @@ import {
   MAX_SELECTION_KEYS,
 } from './native-proto-selections.ts';
 import { receiverSources } from './receiver-sources.ts';
+import { useOf } from './uses.ts';
 import { membersOff } from './write-await-selections.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -108,22 +106,25 @@ function enclosingReceiver(value: Expression): ObjectLiteralExpression | undefin
     if (isClassDeclaration(parent) || isClassExpression(parent)) return undefined;
     if (!isFunctionLikeDeclaration(parent) || isArrowFunction(parent)) continue;
     if ('name' in parent && Object.is(parent.name, at)) continue;
-    return isObjectLiteralExpression(parent.parent) ? parent.parent : undefined;
+    return propertyReceiver(parent);
   }
   return undefined;
 }
 
+/** A concise method belongs to its literal, as does a function supplied as a property value. */
+function propertyReceiver(callable: Node): ObjectLiteralExpression | undefined {
+  let holder = callable.parent;
+  if (isFunctionExpression(callable)) {
+    const { at, parent } = useOf(callable);
+    if (!isPropertyAssignment(parent) || !Object.is(at, parent.initializer)) return undefined;
+    holder = parent.parent;
+  }
+  return isObjectLiteralExpression(holder) ? holder : undefined;
+}
+
 /** Written object wrappers retain the same outer binding and its possible member writes. */
 export function objectBinding(owner: ObjectLiteralExpression): Identifier | undefined {
-  let parent = owner.parent;
-  while (
-    isParenthesizedExpression(parent) ||
-    isAsExpression(parent) ||
-    isSatisfiesExpression(parent) ||
-    isNonNullExpression(parent) ||
-    isTypeAssertion(parent)
-  )
-    parent = parent.parent;
+  const { parent } = useOf(owner);
   return isVariableDeclaration(parent) && isIdentifier(parent.name) ? parent.name : undefined;
 }
 
