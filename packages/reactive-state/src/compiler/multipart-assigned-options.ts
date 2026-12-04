@@ -1,6 +1,9 @@
 import {
   type Expression,
   type CallExpression,
+  SyntaxKind,
+  isDeleteExpression,
+  isExpressionStatement,
   type Identifier,
   type ObjectLiteralExpression,
   type SetAccessorDeclaration,
@@ -26,7 +29,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { readsCodeGlobal, useOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
-import { frameDeclarationOf } from './framed-bindings.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import {
   framedQuietData,
@@ -83,7 +86,7 @@ export function discardingAssignTarget(
   if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
   if (unwrapped(target) !== literal && !framedQuietCopyInputs(sources, emptyNativeFormData))
     return undefined;
-  if (copiedSetterMayRun(literal, sources)) return undefined;
+  if (copiedSetterEffect(literal, sources) !== 'none') return undefined;
   let drops = false;
   for (const member of literal.properties) {
     const key = isSpreadAssignment(member) ? undefined : writtenArrayKey(member.name);
@@ -107,27 +110,70 @@ function emptySetter(member: SetAccessorDeclaration): boolean {
   );
 }
 
-/** Copying another field can invoke a target setter that removes or replaces the body accessor. */
-export function copiedSetterMayRun(
+/** A sibling setter may change the body descriptor before or after a source copies its body. */
+export function copiedSetterEffect(
   target: ObjectLiteralExpression,
   sources: readonly Expression[],
-): boolean {
-  const setters = new Set<string>();
+): 'none' | 'unknown' | 'accepted' {
+  const setters = siblingSetters(target);
+  if (setters === undefined) return 'unknown';
+  if (setters.size === 0) return 'none';
+  const keys = copiedKeys(sources);
+  if (keys === undefined) return 'unknown';
+  let effect: 'none' | 'unknown' | 'accepted' = 'none';
+  let deleted = false;
+  for (const key of keys) {
+    if (setters.has(key)) {
+      deleted = setters.get(key) === true;
+      effect = 'unknown';
+    } else if (key === 'body' && deleted) effect = 'accepted';
+  }
+  return effect;
+}
+
+/** A sequence of simple source literals supplies these keys in native copy order. */
+function copiedKeys(sources: readonly Expression[]): readonly string[] | undefined {
+  const keys: string[] = [];
+  for (const source of sources) {
+    const literal = framedQuietSource(source, true);
+    if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
+    const own = new Map<string, boolean>();
+    for (const property of literal.properties) {
+      if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property))
+        return undefined;
+      const key = writtenArrayKey(property.name);
+      if (key === undefined || key === '__proto__') return undefined;
+      own.set(key, true);
+    }
+    keys.push(...Object.keys(Object.fromEntries(own)));
+  }
+  return keys;
+}
+
+function siblingSetters(target: ObjectLiteralExpression): ReadonlyMap<string, boolean> | undefined {
+  const setters = new Map<string, boolean>();
   for (const member of target.properties) {
     if (!isSetAccessorDeclaration(member) || emptySetter(member)) continue;
     const key = writtenArrayKey(member.name);
-    if (key === undefined) return true;
-    if (key !== 'body') setters.add(key);
+    if (key === undefined) return undefined;
+    if (key !== 'body') setters.set(key, deletesReceiverBody(member));
   }
-  if (setters.size === 0) return false;
-  return sources.some((source) => {
-    const literal = framedQuietSource(source, true);
-    if (literal === undefined || !isObjectLiteralExpression(literal)) return true;
-    return literal.properties.some((member) => {
-      const key = isSpreadAssignment(member) ? undefined : writtenArrayKey(member.name);
-      return key === undefined || setters.has(key);
-    });
-  });
+  return setters;
+}
+
+/** A sole direct deletion releases the setter before the next copied data property is written. */
+function deletesReceiverBody(setter: SetAccessorDeclaration): boolean {
+  const only = setter.body?.statements[0];
+  if (only === undefined || setter.body?.statements.length !== 1 || !isExpressionStatement(only))
+    return false;
+  const value = unwrapped(only.expression);
+  if (!isDeleteExpression(value)) return false;
+  const member = unwrapped(value.expression);
+  return (
+    isPropertyAccessExpression(member) &&
+    member.expression.kind === SyntaxKind.ThisKeyword &&
+    frameMemberName(member) === 'body'
+  );
 }
 
 /** Constructing an empty native FormData has no caller-supplied evaluation that can change the target. */

@@ -233,6 +233,31 @@ describe('multipart body and options tracking across assignments and mutations',
 
   it.each([
     [
+      'a copied sibling setter can leave the previous getter',
+      "Object.assign({get body(){return 'fixed'},set body(value){},set mode(value){if(value)log(value)}},{mode:'on',body:'incoming'})",
+      ["'fixed'", "'incoming'"],
+    ],
+    [
+      'a target alias can retain its getter alongside a copied input',
+      "const options={get body(){return 'fixed'},set body(value){},set mode(value){if(value)log(value)}};Object.assign(options,{mode:'on'},{body:'incoming'})",
+      ["'fixed'", "'incoming'"],
+    ],
+    [
+      'a sibling setter can delete the inline data field and leave the outer value',
+      "({body:'fallback',...Object.assign({body:'local',set omit(value){if(value)delete this.body}},{omit:true})})",
+      ["'fallback'", "'local'"],
+    ],
+    [
+      'a copied setter can delete a field on an aliased target',
+      "const options={body:'local',set omit(value){if(value)delete this.body}};({body:'fallback',...Object.assign(options,{omit:true})})",
+      ["'fallback'", "'local'"],
+    ],
+    [
+      'a distinct unwritten setter leaves the data field installed',
+      "({body:'fallback',...Object.assign({body:'local',set omit(value){if(value)delete this.body}},{name:'x'})})",
+      ["'local'"],
+    ],
+    [
       'a preceding field setter releases the target body',
       "const target={get body(){return 'fixed'},set body(value){},set method(value){delete this.body}};Object.assign(target,{method:'submit',body:'incoming'})",
       ["'incoming'"],

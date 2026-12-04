@@ -8,8 +8,9 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { writtenArrayKey } from './framed-array-functions.ts';
 import {
-  copiedSetterMayRun,
+  copiedSetterEffect,
   discardingAssignTarget,
   literalAssignedBody,
   originalOptionsAssign,
@@ -45,7 +46,13 @@ export function literalAssignReading(call: CallExpression): BodyReading | undefi
     isObjectLiteralExpression(target) &&
     originalOptionsAssign(call) &&
     (discardingAssignTarget(target, call.arguments.slice(1)) !== undefined ||
-      copiedSetterMayRun(target, call.arguments.slice(1)) ||
+      copiedSetterEffect(target, call.arguments.slice(1)) !== 'none' ||
+      target.properties.some((entry) => {
+        return (
+          (isPropertyAssignment(entry) || isShorthandPropertyAssignment(entry)) &&
+          writtenArrayKey(entry.name) === 'body'
+        );
+      }) ||
       target.properties.every(
         (entry) => isPropertyAssignment(entry) || isShorthandPropertyAssignment(entry),
       ))

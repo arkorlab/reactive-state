@@ -20,7 +20,12 @@ import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedLiteralAccessor } from './framed-member-accessors.ts';
 import { framedHeldVariable, framedMemberWrites } from './framed-member-writes.ts';
-import { discardingAssignTarget, originalOptionsAssign } from './multipart-assigned-options.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
+import {
+  copiedSetterEffect,
+  discardingAssignTarget,
+  originalOptionsAssign,
+} from './multipart-assigned-options.ts';
 import { variableMayHideBody } from './multipart-descriptors.ts';
 import { isUnrepeatedSelfWrite } from './multipart-held-bindings.ts';
 import { selectedValues, uniqueExpressions } from './multipart-held-paths.ts';
@@ -88,7 +93,17 @@ function objectAssignArgumentsBodies(
   const targetReading = isSpreadElement(first)
     ? spreadArgumentBodies(call, first.expression, context)
     : context.readOptions(first, context.point, context.state);
-  return mergeSpread(targetReading, objectAssignSourcesBodies(call, rest, context));
+  const sources = objectAssignSourcesBodies(call, rest, context);
+  const target = isSpreadElement(first) ? undefined : framedQuietSource(first, true);
+  if (
+    target !== undefined &&
+    isObjectLiteralExpression(target) &&
+    copiedSetterEffect(target, rest) === 'unknown'
+  ) {
+    const either = mergeSpread(targetReading, { ...sources, overwrites: false });
+    return { ...either, overwrites: false };
+  }
+  return mergeSpread(targetReading, sources);
 }
 
 /** Peels leading tuple and closed array-literal spread arguments until a positional or opaque head is reached. */
