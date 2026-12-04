@@ -57,6 +57,46 @@ describe('native promise batch inputs', () => {
 
   it.each([
     [
+      'await Promise.race(Array.from([0],function(){const pending=Promise.withResolvers();pending.reject(this);return pending.promise.catch(value=>value)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(Promise.resolve(this)).catch(value=>value)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(Promise.resolve(this)).catch(value=>value.body)},{body:new FormData()}))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(this).catch(value=>value)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(this).then(undefined,value=>value.body)},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return new Promise((_,reject)=>reject(this)).catch(value=>value)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(this).catch(value=>value.other)},{body:new FormData(),other:0}))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve(0).then(()=>0,value=>value)},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(this).catch(value=>[value])},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(this).catch(()=>0)},new FormData()))',
+      false,
+    ],
+    [
       'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this).then(value=>value.body)},{body:new FormData()}))',
       true,
     ],

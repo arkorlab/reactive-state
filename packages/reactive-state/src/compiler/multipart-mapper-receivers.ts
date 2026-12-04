@@ -14,6 +14,9 @@ import { unwrapped } from './bounded.ts';
 import { eventPromiseExecutorInputs, eventThenableInputs } from './event-promise-executors.ts';
 import { eventPromiseThenAnswers, nativePromiseReceiver } from './event-promise-then-answers.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { continuationForwarded } from './multipart-promise-forward.ts';
+import { forwardedRejectionArguments } from './multipart-rejection-arguments.ts';
+import { withResolversRejections } from './multipart-with-resolvers.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { selectedThisKeys } from './write-array-mapper-this-origins.ts';
 import { callableAnswers } from './write-call-returns.ts';
@@ -22,6 +25,7 @@ import { nativePrefixArguments } from './write-prototype-arguments.ts';
 import { returnedArguments } from './write-return-arguments.ts';
 
 const RESOLVE = new Set(['Promise.resolve']);
+const REJECT = new Set(['Promise.reject']);
 const LIMIT = 2048;
 /** A string or dynamic key selects a member. A null step adopts a promise or thenable. */
 type Step = string | undefined | null;
@@ -61,13 +65,14 @@ function appendBranch(
 ): boolean {
   const path = selectedThisKeys(item.value, fn);
   if (path !== undefined && prefix === undefined) return false;
-  const settlements = settlementSelections(item);
+  const settlements = settlementSelections(item, fn);
+  if (settlements === null) return false;
   if (settlements !== undefined) {
     if (item.steps.length === 0) walk.result.push(item.value);
     walk.pending.push(...settlements);
     return true;
   }
-  const part = path === undefined ? returnOperand(item.value) : undefined;
+  const part = path === undefined ? returnOperand(item) : undefined;
   if (part !== undefined) {
     if (item.steps.length === 0) walk.result.push(item.value);
     walk.pending.push({ value: part.value, steps: [part.step, ...item.steps] });
@@ -82,11 +87,11 @@ function appendBranch(
 }
 
 /** A returned or awaited promise adopts its executor or continuation answer in the mapper’s lexical scope. */
-function settlementSelections(item: Selection): readonly Selection[] | undefined {
+function settlementSelections(item: Selection, fn: Node): readonly Selection[] | null | undefined {
   const value = unwrapped(item.value);
   if (item.steps.length > 0 && item.steps[0] !== null) return undefined;
   const steps = item.steps.slice(1);
-  if (isCallExpression(value)) return continuationSelections(value, steps);
+  if (isCallExpression(value)) return continuationSelections(value, steps, fn);
   if (!isNewExpression(value)) return undefined;
   const settled = eventPromiseExecutorInputs(value);
   return settled.length === 0 ? undefined : settled.map((input) => ({ value: input, steps }));
@@ -96,7 +101,8 @@ function settlementSelections(item: Selection): readonly Selection[] | undefined
 function continuationSelections(
   call: CallExpression,
   steps: readonly Step[],
-): readonly Selection[] | undefined {
+  mapper: Node,
+): readonly Selection[] | null | undefined {
   const selected: Selection[] = [];
   const settled = eventPromiseThenAnswers(call, nativePromiseReceiver, (fn, receiver) => {
     const answers = callableAnswers(fn, true);
@@ -111,15 +117,43 @@ function continuationSelections(
     }
     return answers;
   });
+  const forwards = continuationForwarded(call, undefined, { receiverProof: nativePromiseReceiver });
+  for (const forwarded of forwards) {
+    if (forwarded.overflow === true) return null;
+    if (forwarded.rejection !== true) continue;
+    const reasons = mapperRejections(forwarded.value, mapper);
+    if (reasons === undefined || selected.length + reasons.length > LIMIT) return null;
+    for (const reason of reasons)
+      selected.push({ value: reason, steps: [...forwarded.keys, ...steps] });
+  }
   for (const value of settled) selected.push({ value, steps });
   return selected.length === 0 ? undefined : selected;
 }
 
+/** Rejection handlers read the unadopted reason passed to reject, including a mapper-local alias. */
+function mapperRejections(source: Expression, fn: Node): readonly Expression[] | undefined {
+  const branches = mapperBranchValues(source, fn);
+  if (branches === undefined) return undefined;
+  const values: Expression[] = [];
+  for (const branch of branches) {
+    values.push(...withResolversRejections(branch));
+    if (isNewExpression(branch)) values.push(...eventPromiseExecutorInputs(branch, 1));
+    else if (isCallExpression(branch)) {
+      const direct = nativePrefixArguments(branch, REJECT, 1)?.[0];
+      if (direct !== undefined) values.push(direct);
+      const forwarded = forwardedRejectionArguments(branch);
+      if (forwarded === undefined) return undefined;
+      values.push(...forwarded);
+    }
+  }
+  return values;
+}
+
 /** Fulfillment and member selection are recorded in JavaScript evaluation order. */
-function returnOperand(expression: Expression): { value: Expression; step: Step } | undefined {
-  const value = unwrapped(expression);
+function returnOperand(item: Selection): { value: Expression; step: Step } | undefined {
+  const value = unwrapped(item.value);
   if (isAwaitExpression(value)) return { value: value.expression, step: null };
-  if (isCallExpression(value)) {
+  if (isCallExpression(value) && (item.steps.length === 0 || item.steps[0] === null)) {
     const resolved = nativePrefixArguments(value, RESOLVE, 1)?.[0];
     if (resolved !== undefined) return { value: resolved, step: null };
   }
