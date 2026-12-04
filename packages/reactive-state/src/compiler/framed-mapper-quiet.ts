@@ -2,6 +2,7 @@ import {
   type ArrowFunction,
   type CallExpression,
   type Expression,
+  type FunctionDeclaration,
   type FunctionExpression,
   type Identifier,
   isArrayBindingPattern,
@@ -14,6 +15,7 @@ import {
   isConditionalExpression,
   isElementAccessExpression,
   isExpressionStatement,
+  isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
   isObjectBindingPattern,
@@ -85,7 +87,7 @@ export function quietMapperCall(
   const evaluated = framedArgumentPrefix(capture, capture.arguments, Infinity);
   return (
     !evaluated.unknown &&
-    (isArrowFunction(fn) || isFunctionExpression(fn)) &&
+    (isArrowFunction(fn) || isFunctionExpression(fn) || isFunctionDeclaration(fn)) &&
     fn.parameters.length > 0 &&
     quietMapperFunction(fn, capture, receiver, { ...options, evaluated: evaluated.values })
   );
@@ -93,7 +95,7 @@ export function quietMapperCall(
 
 /** A source callback retains quiet evaluation after a caller proves the full original argument list. */
 export function quietMapperFunction(
-  fn: ArrowFunction | FunctionExpression,
+  fn: ArrowFunction | FunctionExpression | FunctionDeclaration,
   capture: CallExpression,
   receiver: Expression,
   options: {
@@ -144,7 +146,7 @@ function quietValues(
 
 /** Quiet parameter patterns and defaults, and a quiet body ending in a return. */
 function quietBody(
-  fn: ArrowFunction | FunctionExpression,
+  fn: ArrowFunction | FunctionExpression | FunctionDeclaration,
   writable: Writable,
   read?: Expression,
   packedRest?: ParameterDeclaration,
@@ -152,6 +154,7 @@ function quietBody(
   const parameters = fn.parameters;
   if (parameters.some((each) => !quietPattern(each, writable, each === packedRest))) return false;
   const { body } = fn;
+  if (body === undefined) return false;
   if (!isBlock(body)) return quietValues([body], writable, read);
   const statements = body.statements;
   for (const [at, statement] of statements.entries()) {

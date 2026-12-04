@@ -27,7 +27,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { argumentArrayExposed, type ExposureReach } from './framed-array-selections.ts';
+import { argumentArrayExposed, type ExposureReach } from './framed-array-exposure.ts';
 import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
 import { framedNativeErrorInput } from './framed-native-error-inputs.ts';
 import { framedQuietOperand } from './framed-quiet-operands.ts';

@@ -26,9 +26,9 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { isPrototypeEntry } from './exported-prototypes.ts';
+import { isPrototypeEntry, nullPrototype } from './exported-prototypes.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { type Constructible, constructiblesOf } from './instance-fields.ts';
+import { basesOf, type Constructible, constructiblesOf } from './instance-fields.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
@@ -116,7 +116,11 @@ function literalPatches(value: Expression): readonly PrototypePatch[] | undefine
   const patches: PrototypePatch[] = [];
   for (const member of literal.properties) {
     const prototype: boolean = isPrototypeEntry(member);
-    if (prototype || isSpreadAssignment(member)) return undefined;
+    if (prototype) {
+      if (!nullPrototype(literal)) return undefined;
+      continue;
+    }
+    if (isSpreadAssignment(member)) return undefined;
     if (isPropertyAssignment(member))
       patches.push({ key: memberName(member.name), value: member.initializer });
     else if (isShorthandPropertyAssignment(member) && isIdentifier(member.name))
@@ -145,13 +149,17 @@ function usePatches(access: Node): readonly PrototypePatch[] | undefined {
       giving.left === member &&
       GIVING.has(giving.operatorToken.kind)
     )
-      return [{ key: frameMemberName(parent), value: giving.right }];
+      return patternTarget(giving)
+        ? undefined
+        : [{ key: frameMemberName(parent), value: giving.right }];
     // A read of a member gives the prototype nothing; a pattern's target may give it anything.
     return patternTarget(parent) ? undefined : [];
   }
   if (!isBinaryExpression(parent)) return undefined;
   if (COMPARING.has(parent.operatorToken.kind)) return [];
-  return parent.left === use && parent.operatorToken.kind === SyntaxKind.EqualsToken
+  return parent.left === use &&
+    parent.operatorToken.kind === SyntaxKind.EqualsToken &&
+    !patternTarget(parent)
     ? literalPatches(parent.right)
     : undefined;
 }
@@ -181,4 +189,23 @@ export function prototypePatches(declared: Constructible): Patches {
   const read: Patches = { patches, opaque };
   PATCHES.set(declared, read);
   return read;
+}
+
+/** The classes that contribute to an alternate `new.target`'s prototype, without running them. */
+export function alternatePrototypeOwners(value: Expression | undefined): {
+  readonly owners: readonly Constructible[];
+  readonly opaque: boolean;
+} {
+  const pending = value === undefined ? [] : [...constructiblesOf(value)];
+  const owners = new Set<Constructible>();
+  let opaque = false;
+  for (let owner = pending.pop(); owner !== undefined; owner = pending.pop()) {
+    if (owners.has(owner)) continue;
+    owners.add(owner);
+    const bases = basesOf(owner);
+    if (bases === undefined) continue;
+    pending.push(...bases.classes);
+    opaque ||= bases.other;
+  }
+  return { owners: [...owners], opaque };
 }

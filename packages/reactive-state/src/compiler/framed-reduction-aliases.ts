@@ -1,6 +1,7 @@
 import {
   type Expression,
   type ArrowFunction,
+  type FunctionDeclaration,
   type FunctionExpression,
   type CallExpression,
   isIdentifier,
@@ -36,7 +37,7 @@ export function framedReductionAlias(value: Expression): Expression | undefined 
 
 /** Original callback, receiver and arguments must be quiet before a returned alias gains an origin. */
 export function framedReductionAliasesQuiet(
-  fn: ArrowFunction | FunctionExpression,
+  fn: ArrowFunction | FunctionExpression | FunctionDeclaration,
   call: CallExpression,
   receiver: Expression,
 ): boolean {

@@ -4,17 +4,25 @@ import {
   type FunctionExpression,
   type FunctionDeclaration,
   type Expression,
+  type Identifier,
   type ParameterDeclaration,
   isArrowFunction,
+  isDeleteExpression,
   isElementAccessExpression,
   isFunctionExpression,
   isIdentifier,
   isParameterDeclaration,
+  isPostfixUnaryExpression,
+  isPrefixUnaryExpression,
   isPropertyAccessExpression,
   isSpreadElement,
+  isVariableDeclaration,
+  isVariableDeclarationList,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { useOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
 import { selectedError } from './framed-array-selections.ts';
 import { literalArrayElements, literalArraySlots } from './framed-array-slots.ts';
@@ -24,13 +32,15 @@ import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bi
 import { framedDeclaredResult } from './framed-copied-inputs.ts';
 import { framedMemberAdmitted } from './framed-error-admission.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
-import { parameterDefaults } from './framed-mapper-defaults.ts';
+import { bindingUses } from './framed-local-uses.ts';
 import { quietMapperFunction } from './framed-mapper-quiet.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedReductionAlias, framedReductionAliasesQuiet } from './framed-reduction-aliases.ts';
 import { reductionDefaults } from './framed-reduction-defaults.ts';
 import { framedSourceValues } from './framed-sources.ts';
+import { isWrittenMember } from './framed-written-members.ts';
 
 /** Native reductions retain initial accumulators, uncalled sole elements and written callback results. */
 
@@ -62,8 +72,9 @@ export function framedArrayReduction(
   const carried = reductionProof(selected, call, proof);
   if (carried === undefined) return undefined;
   const initial = selected.given[1];
-  const slots = literalArraySlots(selected.receiver);
-  const first = selected.method === 'reduceRight' ? slots?.at(-1) : slots?.[0];
+  const slots = reductionSlots(selected.receiver, call);
+  const reverse = selected.method === 'reduceRight';
+  const first = reverse ? slots?.at(-1) : slots?.[0];
   const accumulator = () => {
     return initial === undefined
       ? selectedError(selected.receiver, first, carried, call)
@@ -83,10 +94,49 @@ export function framedArrayReduction(
     carried,
     initial,
     first,
-    slots,
+    last: reverse ? slots?.[0] : slots?.at(-1),
     projectMembers: options.projectMembers ?? false,
     awaited: options.awaited ?? false,
   });
+}
+
+/** The receiver's present slots remain exact only if its aliases survive argument evaluation unchanged. */
+function reductionSlots(receiver: Expression, call: CallExpression): readonly number[] | undefined {
+  const source = framedQuietSource(receiver, readsLength, call.end);
+  return source === undefined ? undefined : literalArraySlots(source);
+}
+
+/** An immutable alias used only for native length reads also leaves the present slots unchanged. */
+function readsLength(name: Identifier): boolean {
+  const { parent } = useOf(name);
+  if (
+    isVariableDeclaration(parent) &&
+    parent.initializer !== undefined &&
+    unwrapped(parent.initializer) === name &&
+    isIdentifier(parent.name) &&
+    isVariableDeclarationList(parent.parent) &&
+    /^const\b/u.test(parent.parent.getText(parent.getSourceFile()))
+  ) {
+    return bindingUses(name.getSourceFile(), parent).every((use) => lengthMemberRead(use));
+  }
+  return lengthMemberRead(name);
+}
+
+function lengthMemberRead(name: Identifier): boolean {
+  const { at, parent } = useOf(name);
+  if (
+    (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) ||
+    parent.expression !== at ||
+    frameMemberName(parent) !== 'length' ||
+    isWrittenMember(parent)
+  )
+    return false;
+  const { parent: usage } = useOf(parent);
+  if (isDeleteExpression(usage) || isPostfixUnaryExpression(usage)) return false;
+  return (
+    !isPrefixUnaryExpression(usage) ||
+    (usage.operator !== SyntaxKind.PlusPlusToken && usage.operator !== SyntaxKind.MinusMinusToken)
+  );
 }
 
 type Reducer = ArrowFunction | FunctionExpression | FunctionDeclaration;
@@ -105,7 +155,7 @@ interface ReductionContext {
   readonly carried: ElementProof;
   readonly initial: Expression | undefined;
   readonly first: number | undefined;
-  readonly slots: ReturnType<typeof literalArraySlots>;
+  readonly last: number | undefined;
   readonly projectMembers: boolean;
   readonly awaited: boolean;
 }
@@ -115,13 +165,11 @@ function reductionResults(
   functions: readonly Reducer[],
   context: ReductionContext,
 ): boolean | undefined {
-  const { selected, call, carried, initial, first, slots, projectMembers, awaited } = context;
+  const { selected, call, carried, initial, first, last, projectMembers, awaited } = context;
   const results = new Set(
     functions.map((fn) => {
       const parameters = runtimeParameters(fn);
-      const aliases =
-        (isArrowFunction(fn) || isFunctionExpression(fn)) &&
-        framedReductionAliasesQuiet(fn, call, selected.receiver);
+      const aliases = framedReductionAliasesQuiet(fn, call, selected.receiver);
       return framedAtMethod(
         fn,
         (answer) => {
@@ -137,19 +185,19 @@ function reductionResults(
             const { name } = selection;
             const declaration = frameBindingOf(name)?.binding;
             if (declaration === undefined || !isParameterDeclaration(declaration)) return false;
-            const read = { call, receiver: selected.receiver, incoming };
+            const read = {
+              call,
+              receiver: selected.receiver,
+              incoming: projectMembers && selection.keys.length > 0 ? undefined : incoming,
+            };
             const replaced = mapperReplacementViews(
               name,
               declaration,
               { receiver: selected.receiver, capture: call },
               true,
             );
-            const possible =
-              projectMembers && selection.keys.length > 0
-                ? parameterDefaults(name, declaration, ['unknown'])
-                : [];
-            return [...reductionDefaults(name, declaration, read), ...replaced, ...possible].some(
-              (each) => carried.error(each.value, [...(each.keys ?? []), ...selection.keys]),
+            return [...reductionDefaults(name, declaration, read), ...replaced].some((each) =>
+              carried.error(each.value, [...(each.keys ?? []), ...selection.keys]),
             );
           };
           return callbackError(outputs, {
@@ -174,7 +222,6 @@ function reductionResults(
                   defaulted(candidate, incomingAccumulators(selected, first, outputs, fn))
                 );
               if (declaration !== parameters[1]) return;
-              const last = selected.method === 'reduceRight' ? slots?.[0] : slots?.at(-1);
               return (
                 selectedError(selected.receiver, carries ? undefined : last, projected, call) ||
                 defaulted(

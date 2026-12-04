@@ -1,6 +1,7 @@
-import type { Node } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import { isCallExpression, isExpressionStatement, isIdentifier, type Node } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { selectedError } from '../src/compiler/framed-array-selections.ts';
 import { framedRead } from '../src/compiler/framed.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { application } from './fixtures/application.ts';
@@ -8,6 +9,38 @@ import { compilerApplications } from './support/compiler-applications.ts';
 
 /** Source-known native array results and writes preserve selected error identities. */
 const CASES = [
+  {
+    group: 'mutator',
+    id: 'object-method-returns-captured-error',
+    source:
+      'function frames(error:Error){const formatter={reverse:()=>[error]};return formatter.reverse().at(0)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'mutator',
+    id: 'object-method-returns-fresh-value',
+    source:
+      'function frames(error:Error){const formatter={reverse:()=>[{stack:"fixed"}]};return formatter.reverse().at(0)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'mutator',
+    id: 'own-method-selects-fresh-result-slot',
+    source:
+      'function frames(error:Error){const helper={sort(){return [error,{stack:"fixed"}];}};return helper.sort().at(-1)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'mutator',
+    id: 'array-override-returns-captured-error',
+    source:
+      'function frames(error:Error){const values:unknown[]=[];values.reverse=()=>[error];return values.reverse().at(0)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
   {
     group: 'mutator',
     id: 'push-borrowed-call',
@@ -124,5 +157,33 @@ describe('native array mutator shared', () => {
     const expected = refused ? [shared] : [];
 
     expect(reasons).toStrictEqual(expected);
+  });
+});
+
+describe('writer origins of a native copyWithin result', () => {
+  const outside = 3;
+
+  it.each([
+    { index: outside, hasOrigin: false },
+    { index: -outside, hasOrigin: false },
+    { index: 0, hasOrigin: true },
+  ])('has the selected origin at $index: $hasOrigin', ({ index, hasOrigin }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'copy-within.ts',
+      `const item = { label: 'fixed' }; [{ label: 'other' }, item].copyWithin(0, 1);`,
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last));
+    assert(isCallExpression(last.expression), 'Expected a copyWithin call.');
+
+    expect(
+      selectedError(last.expression, index, {
+        writerOrigins: true,
+        error: (value) => isIdentifier(value) && value.text === 'item',
+        typed: () => false,
+      }),
+    ).toBe(hasOrigin);
   });
 });

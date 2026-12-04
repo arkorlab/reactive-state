@@ -95,7 +95,26 @@ export function framedQuietOwnerPrefix(
       pending.push(deferred);
       continue;
     }
-    if (!quietPrefixNode(node, consumer, proof, first)) return false;
+    if (
+      isVariableDeclaration(node) &&
+      !isIdentifier(node.name) &&
+      !patternAfter(node.name, consumer)
+    )
+      return false;
+    if (!quietPrefixNode(node, first || node.end <= consumer.pos, proof)) return false;
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return true;
+}
+
+/** Evaluate every operand of a complete expression, including elements following a selected slot. */
+export function framedQuietEvaluation(value: Expression, proof: FramedOwnerPrefixProof): boolean {
+  const pending: Node[] = [value];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeOnly(node) || deferCallable(node, pending)) continue;
+    if (!quietPrefixNode(node, true, proof)) return false;
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -178,16 +197,9 @@ function callable(node: Node): node is PrefixOwner {
 }
 
 /** Repeated work and implicit application evaluation lose the added origin proof. */
-function quietPrefixNode(
-  node: Node,
-  consumer: Expression,
-  proof: FramedOwnerPrefixProof,
-  first: boolean,
-): boolean {
-  const completed = first || node.end <= consumer.pos;
+function quietPrefixNode(node: Node, completed: boolean, proof: FramedOwnerPrefixProof): boolean {
   if (opaqueBoundary(node, completed)) return false;
-  if (isVariableDeclaration(node) && !isIdentifier(node.name) && !patternAfter(node.name, consumer))
-    return false;
+
   if (!completed) return true;
   if (isCallExpression(node)) return proof.call?.(node) === true;
   if (isNewExpression(node)) return proof.construct?.(node) === true;
