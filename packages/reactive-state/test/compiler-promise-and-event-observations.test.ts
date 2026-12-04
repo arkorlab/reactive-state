@@ -184,6 +184,18 @@ describe('native event and regular expression reads', () => {
   });
 
   it.each([
+    ["const pattern=choose ? /a/ : /b/; pattern.compile('c')", 'pattern'],
+    ["let pattern=/a/; pattern.compile('c')", 'pattern'],
+    ["let pattern=/a/; pattern.compile=local; pattern.compile('c')", null],
+    ["let pattern=/a/; if(flag) pattern.compile=local; pattern.compile('c')", null],
+    ["let pattern=/a/; pattern.name='test'; pattern.compile('c')", 'pattern'],
+    ["let pattern=local; pattern=/b/; pattern.compile('c')", 'pattern'],
+    ["let pattern=/a/; pattern={compile(){return 1}}; pattern.compile('c')", undefined],
+    ["const pattern=choose ? /a/ : {compile(){return 1}}; pattern.compile('c')", null],
+    ["let pattern=/a/; if(flag) pattern=local; pattern.compile('c')", null],
+    ["const pattern=choose ? {compile(){}} : {compile(){}}; pattern.compile('c')", undefined],
+    ["unknown.compile('c')", null],
+    ["function get(){return /a/}; const pattern=get(); pattern.compile('c')", null],
     ['const obj={compile(){return 1}}; obj.compile()', undefined],
     ["const pattern=/fixed/; pattern.compile('other')", 'pattern'],
     ['function inputs(xs){return [...xs,/target/,[]]} Reflect.apply(...inputs(args))', null],
