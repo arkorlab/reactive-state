@@ -233,6 +233,36 @@ describe('multipart body and options tracking across assignments and mutations',
 
   it.each([
     [
+      'quiet unselected source getter next to a named body',
+      "Object.assign({get body(){return 'fixed'},set body(value){},set mode(value){log(value)}},{get headers(){return {kind:'label'}},body:'incoming'})",
+      ["'fixed'"],
+    ],
+    [
+      'quiet source getter beside a selected setter',
+      "Object.assign({body:'old',set mode(value){delete this.body}},{get headers(){return {}},mode:true,body:'incoming'})",
+      ["'incoming'"],
+    ],
+    [
+      'final sibling setter drops data after an earlier assignment',
+      "Object.assign({body:'old',set omit(value){delete this.body}},{body:'text'},{omit:true})",
+      [],
+    ],
+    [
+      'a definitely deleted body leaves the earlier spread value',
+      "({body:'fallback',...Object.assign({body:'old',set omit(value){delete this.body}},{body:'text'},{omit:true})})",
+      ["'fallback'"],
+    ],
+    [
+      'a final deletion on a named receiver',
+      "const options={body:'old',set omit(value){delete this.body}};Object.assign(options,{body:'text',omit:true})",
+      [],
+    ],
+    [
+      'a later data property recreates the deleted body',
+      "Object.assign({body:'old',set omit(value){delete this.body}},{omit:true},{body:'new'})",
+      ["'new'"],
+    ],
+    [
       'a copied sibling setter can leave the previous getter',
       "Object.assign({get body(){return 'fixed'},set body(value){},set mode(value){if(value)log(value)}},{mode:'on',body:'incoming'})",
       ["'fixed'", "'incoming'"],

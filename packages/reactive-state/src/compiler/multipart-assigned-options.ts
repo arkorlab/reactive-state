@@ -1,6 +1,7 @@
 import {
   type Expression,
   type CallExpression,
+  type ObjectLiteralElementLike,
   SyntaxKind,
   isDeleteExpression,
   isExpressionStatement,
@@ -33,6 +34,7 @@ import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import {
   framedQuietData,
+  framedQuietGetter,
   framedQuietCopyInputs,
   framedQuietInputs,
   framedQuietSource,
@@ -114,19 +116,17 @@ function emptySetter(member: SetAccessorDeclaration): boolean {
 export function copiedSetterEffect(
   target: ObjectLiteralExpression,
   sources: readonly Expression[],
-): 'none' | 'unknown' | 'accepted' {
+): 'none' | 'unknown' | 'accepted' | 'deleted' {
   const setters = siblingSetters(target);
   if (setters === undefined) return 'unknown';
   if (setters.size === 0) return 'none';
   const keys = copiedKeys(sources);
   if (keys === undefined) return 'unknown';
-  let effect: 'none' | 'unknown' | 'accepted' = 'none';
-  let deleted = false;
+  let effect: 'none' | 'unknown' | 'accepted' | 'deleted' = 'none';
   for (const key of keys) {
     if (setters.has(key)) {
-      deleted = setters.get(key) === true;
-      effect = 'unknown';
-    } else if (key === 'body' && deleted) effect = 'accepted';
+      effect = setters.get(key) === true ? 'deleted' : 'unknown';
+    } else if (key === 'body' && effect === 'deleted') effect = 'accepted';
   }
   return effect;
 }
@@ -139,15 +139,25 @@ function copiedKeys(sources: readonly Expression[]): readonly string[] | undefin
     if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
     const own = new Map<string, boolean>();
     for (const property of literal.properties) {
-      if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property))
-        return undefined;
-      const key = writtenArrayKey(property.name);
-      if (key === undefined || key === '__proto__') return undefined;
+      const key = quietCopiedKey(property);
+      if (key === undefined) return undefined;
       own.set(key, true);
     }
     keys.push(...Object.keys(Object.fromEntries(own)));
   }
   return keys;
+}
+
+/** A data field or a quiet getter can be copied without changing the descriptors on the target. */
+function quietCopiedKey(property: ObjectLiteralElementLike): string | undefined {
+  if (isSpreadAssignment(property)) return undefined;
+  if (isGetAccessorDeclaration(property)) {
+    const answer = framedQuietGetter(property);
+    if (answer === undefined || !framedQuietCopyInputs([answer], emptyNativeFormData))
+      return undefined;
+  }
+  const key = writtenArrayKey(property.name);
+  return key === '__proto__' ? undefined : key;
 }
 
 function siblingSetters(target: ObjectLiteralExpression): ReadonlyMap<string, boolean> | undefined {

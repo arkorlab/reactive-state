@@ -95,11 +95,12 @@ function objectAssignArgumentsBodies(
     : context.readOptions(first, context.point, context.state);
   const sources = objectAssignSourcesBodies(call, rest, context);
   const target = isSpreadElement(first) ? undefined : framedQuietSource(first, true);
-  if (
-    target !== undefined &&
-    isObjectLiteralExpression(target) &&
-    copiedSetterEffect(target, rest) === 'unknown'
-  ) {
+  const effect =
+    target !== undefined && isObjectLiteralExpression(target)
+      ? copiedSetterEffect(target, rest)
+      : 'none';
+  if (effect === 'deleted') return PLAIN_EMPTY_BODIES;
+  if (effect === 'unknown') {
     const either = mergeSpread(targetReading, { ...sources, overwrites: false });
     return { ...either, overwrites: false };
   }
