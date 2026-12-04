@@ -97,6 +97,36 @@ describe('actual arguments of selected returned values', () => {
       expected: [['input', ['keep']]],
     },
     {
+      what: 'a retained named member beside a numeric exclusion',
+      source: 'function pick({ 0: ignored, ...rest }) { return rest.keep; }',
+      expected: [['input', ['keep']]],
+    },
+    {
+      what: 'a retained member after querying the rest result',
+      source: 'function pick({ 1.0: ignored, ...rest }) { return rest; }',
+      path: ['keep'],
+      expected: [['input', []]],
+    },
+    {
+      what: 'a direct selection of an excluded numeric key',
+      source: 'function pick({ 0x10: ignored, ...rest }) { return rest["16"]; }',
+    },
+    {
+      what: 'a query for a normalized numeric exclusion',
+      source: 'function pick({ [1.50]: ignored, ...rest }) { return rest; }',
+      path: ['1.5'],
+    },
+    {
+      what: 'a retained member below a nested numeric exclusion',
+      source: 'function pick(...[{ [0]: ignored, ...rest }]) { return rest.keep; }',
+      expected: [['input', ['keep']]],
+    },
+    {
+      what: 'a retained member beside an asserted string exclusion',
+      source: "function pick({ [<string>'skip']: ignored, ...rest }) { return rest.keep; }",
+      expected: [['input', ['keep']]],
+    },
+    {
       what: 'an unread excluded property name',
       source: 'function pick({ [key]: skip, ...rest }) { return rest.keep; }',
     },

@@ -35,6 +35,55 @@ describe('stream locks through bound reflected constructors', () => {
       held: [],
     },
     {
+      what: 'captures the replacement callback when the write precedes the alias',
+      source: `let construct = Reflect.construct.bind(Reflect, ReadableStreamDefaultReader);
+        construct = () => null; const invoke = construct; invoke([stream]);`,
+      held: [],
+    },
+    {
+      what: 'keeps the captured native callback when its original binding changes later',
+      source: `let construct = Reflect.construct.bind(Reflect, ReadableStreamDefaultReader);
+        const invoke = construct; construct = () => null; invoke([stream]);`,
+      held: ['stream'],
+    },
+    {
+      what: 'retains a constructor that may survive a conditional replacement',
+      source: `let construct = Reflect.construct.bind(Reflect, ReadableStreamDefaultReader);
+        if (flag) construct = () => null; const invoke = construct; invoke([stream]);`,
+      held: ['stream'],
+    },
+    {
+      what: 'uses a native callback installed before capture',
+      source: `let construct = () => null; construct = Reflect.construct.bind(Reflect, WritableStreamDefaultWriter);
+        const invoke = construct; invoke([stream]);`,
+      held: ['stream'],
+    },
+    {
+      what: 'keeps the replacement reader constructor out of a new expression',
+      source: `let Reader = ReadableStreamDefaultReader.bind(null, stream);
+        Reader = class {}; const Local = Reader; new Local();`,
+      held: [],
+    },
+    {
+      what: 'retains both possible captured native streams',
+      source: `let construct = Reflect.construct.bind(Reflect, ReadableStreamDefaultReader, [first]);
+        if (flag) construct = Reflect.construct.bind(Reflect, WritableStreamDefaultWriter, [second]);
+        const invoke = construct; invoke();`,
+      held: ['first', 'second'],
+    },
+    {
+      what: 'keeps the first argument captured by nested constructor bindings',
+      source: `const Reader = ReadableStreamDefaultReader.bind(null, stream);
+        const Local = Reader.bind(null, spare); new Local(other);`,
+      held: ['stream'],
+    },
+    {
+      what: 'requires the reflected construction to receive its argument list',
+      source: `const Reader = ReadableStreamDefaultReader.bind(null, stream);
+        Reflect.construct(Reader);`,
+      held: [],
+    },
+    {
       what: 'keeps an unrelated bound callable separate',
       source: `const mock = { construct() {} };
         const construct = mock.construct.bind(mock, ReadableStreamDefaultReader);

@@ -29,7 +29,7 @@ export function excludedObjectKeys(rest: BindingElement): ReadonlySet<string> | 
   const excluded = new Set<string>();
   for (const element of rest.parent.elements) {
     if (element === rest) break;
-    const key = patternKey(element);
+    const key = bindingMemberName(element) ?? patternKey(element);
     if (key === undefined) return undefined;
     excluded.add(key);
   }
