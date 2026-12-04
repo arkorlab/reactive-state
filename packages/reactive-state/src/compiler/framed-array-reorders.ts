@@ -35,10 +35,11 @@ function priorArrayReorder(value: Expression, point: Node): boolean {
 export function priorReorderedView(
   reading: ArrayElementView,
   read: Node | undefined,
-  enabled: boolean,
 ): ArrayElementView {
   const point = reading.capture ?? read;
-  return enabled && point !== undefined && priorArrayReorder(reading.value, point)
+  const selected =
+    reading.index !== undefined || reading.start !== undefined || reading.end !== undefined;
+  return selected && point !== undefined && priorArrayReorder(reading.value, point)
     ? { ...reading, index: undefined, start: undefined, end: undefined }
     : reading;
 }

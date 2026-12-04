@@ -9,6 +9,38 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const CASES = [
   {
     group: 'at',
+    id: 'reversed-void-index',
+    source:
+      "function frames(error:Error){const values=[{ stack:'fixed' },error];values.reverse();return values.at(void 0 as unknown as number)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'unchanged-void-index',
+    source:
+      "function frames(error:Error){const values=[{ stack:'fixed' },error];return values.at(void 0 as unknown as number)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
+    id: 'reversed-explicit-index',
+    source:
+      "function frames(error:Error){const values=[{ stack:'fixed' },error];values.reverse();return values.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'reverse-after-void-read',
+    source:
+      "function frames(error:Error){const values=[{ stack:'fixed' },error];const selected=values.at(void 0 as unknown as number)!;values.reverse();return selected.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
     id: 'at-push',
     source:
       'function frames(error:Error){const values:unknown[]=[];values.push(error);return values.at(0)!.stack;}',
