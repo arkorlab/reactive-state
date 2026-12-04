@@ -92,57 +92,79 @@ export function promiseContinuationAnswers(
   if (chain === undefined) return undefined;
   const read = { source, callees, captures: reads.captures };
   const receiver = promiseReceiver(chain.root, read);
-  let { state } = receiver;
-  if (state === undefined) return receiver.ordinary === undefined ? UNKNOWN : undefined;
+  if (receiver.state === undefined) return receiver.ordinary === undefined ? UNKNOWN : undefined;
   if (callees.nativeOpen('Promise')) return UNKNOWN;
-  const ordinary = sourceOperation(chain.links, receiver.ordinary, source, reads);
-  if (!awaited && !source.deep) return ordinary?.origin ?? FRESH;
-  for (const op of chain.links.toReversed()) {
-    state = continued(state, op, read);
-    if (op === ordinary?.op) {
-      state = withOrdinarySettlement(state, ordinary, read);
-    }
-  }
-  return (awaited ? state.fulfilled : combined(state.fulfilled, state.rejected)) ?? FRESH;
+  if (!awaited && !source.deep && (receiver.ordinary?.length ?? 0) === 0) return FRESH;
+  return runContinuations(
+    chain.links,
+    { state: receiver.state, ordinary: receiver.ordinary ?? [] },
+    read,
+    {
+      awaited,
+      ordinary: reads.ordinary,
+    },
+  );
 }
 
-interface OrdinaryOperation {
-  readonly op: Operation;
-  readonly receivers: readonly Expression[];
-  readonly origin: Origin;
+interface ChainRead {
+  readonly state: Settlement;
+  readonly ordinary: readonly Expression[];
+}
+interface ChainMode {
+  readonly awaited: boolean;
+  readonly ordinary: ContinuationReads['ordinary'];
 }
 
-function sourceOperation(
+function runContinuations(
   links: readonly Operation[],
-  receivers: readonly Expression[] | undefined,
-  source: Source,
-  reads: ContinuationReads,
-): OrdinaryOperation | undefined {
-  if (receivers === undefined || receivers.length === 0) return undefined;
-  const op = links.at(-1);
-  return op === undefined
-    ? undefined
-    : { op, receivers, origin: ordinaryOrigin(op.call, source, reads) };
+  initial: ChainRead,
+  read: Read,
+  mode: ChainMode,
+): Origin {
+  const raw = !mode.awaited && !read.source.deep;
+  let { state, ordinary } = initial;
+  for (const op of links.toReversed()) {
+    state = continued(state, op, read);
+    if (ordinary.length === 0) continue;
+    const next = op === links[0] ? undefined : new Set<Expression>();
+    const other = ordinaryOperation(ordinary, op, read, { next, mode });
+    if (next === undefined && raw) return other.raw ?? FRESH;
+    if (next !== undefined && next.size > MAX_RECEIVERS) return UNKNOWN;
+    state = {
+      fulfilled: alternative(state.fulfilled, other.fulfilled),
+      rejected: alternative(state.rejected, other.rejected),
+    };
+    ordinary = [...(next ?? [])];
+  }
+  if (raw) return FRESH;
+  return (mode.awaited ? state.fulfilled : combined(state.fulfilled, state.rejected)) ?? FRESH;
 }
 
-function withOrdinarySettlement(
-  state: Settlement,
-  ordinary: OrdinaryOperation,
+function ordinaryOperation(
+  receivers: readonly Expression[],
+  op: Operation,
   read: Read,
-): Settlement {
-  const other = ordinaryMethodSettlement(ordinary.receivers, ordinary.op.name, {
-    fallback: ordinary.origin,
-    callees: read.callees,
+  { next, mode }: { readonly next: Set<Expression> | undefined; readonly mode: ChainMode },
+) {
+  const { source, callees } = read;
+  return ordinaryMethodSettlement(receivers, op.name, {
+    call: op.call,
+    next,
+    fallback: () => ordinaryOrigin(op.call, source, mode.ordinary),
+    opaque: (value) => {
+      return {
+        ...FRESH,
+        argument: 'unknown',
+        sources: [value, ...op.call.arguments].map((node) => ({ ...source, node, deep: true })),
+      };
+    },
+    callees,
     native: (value) => promiseRoot(value, read),
-    origin: (fn, value, awaited) => {
-      const reached = read.captures(fn, { awaited }, value);
-      return reached === 'own' ? UNKNOWN : supplied(value, { ...read.source, awaited });
+    origin: (fn, value, adopted) => {
+      const reached = read.captures(fn, { awaited: adopted }, value);
+      return reached === 'own' ? UNKNOWN : supplied(value, { ...source, awaited: adopted });
     },
   });
-  return {
-    fulfilled: alternative(state.fulfilled, other.fulfilled),
-    rejected: alternative(state.rejected, other.rejected),
-  };
 }
 
 /** The call observed at an await or returned directly from the enclosing helper. */
@@ -153,8 +175,12 @@ function continuationCall(node: Expression): CallExpression | undefined {
   return isCallExpression(value) ? value : undefined;
 }
 
-function ordinaryOrigin(call: CallExpression, source: Source, reads: ContinuationReads): Origin {
-  const answer = reads.ordinary(call, source);
+function ordinaryOrigin(
+  call: CallExpression,
+  source: Source,
+  ordinary: ContinuationReads['ordinary'],
+): Origin {
+  const answer = ordinary(call, source);
   return answer.reached === 'none'
     ? { ...FRESH, sources: answer.sources, argument: 'unknown' }
     : UNKNOWN;

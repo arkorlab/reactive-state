@@ -1,5 +1,6 @@
 import {
   type BindingName,
+  type CallExpression,
   type Expression,
   type Node,
   type ParameterDeclaration,
@@ -11,6 +12,7 @@ import {
   isIfStatement,
   isReturnStatement,
   isStatement,
+  isSpreadElement,
   isThrowStatement,
 } from 'typescript/ast';
 
@@ -21,6 +23,7 @@ import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { framedQuietData, framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { type MetadataArgument, metadataParameters, omittedArgument } from './input-bindings.ts';
+import { expandedInvocation } from './throw-arguments.ts';
 import { parameterInitialization } from './throw-parameters.ts';
 
 interface Failures {
@@ -31,6 +34,31 @@ interface Failures {
   readonly returnsUndefined: boolean;
 }
 const FAILURES = new WeakMap<Answering, Failures>();
+
+/** An async source method turns failures while binding its own call arguments into a rejection. */
+export function asyncMethodBindingFailure(
+  fn: Answering,
+  call: CallExpression,
+): {
+  readonly invalid: boolean;
+  readonly unread: boolean;
+} {
+  const given = expandedInvocation(call, constantInitializer).arguments;
+  const spread = given.findIndex((argument) => isSpreadElement(argument));
+  const parameters = metadataParameters(fn);
+  const exact = spread === -1 ? parameters : parameters.slice(0, spread);
+  const init = parameterInitialization({ parameters: exact }, given, constantInitializer);
+  const unread =
+    init.initializers.some(({ expression }) => accessorTargetMayThrow(expression)) ||
+    parameters.some((parameter, index) => {
+      if (spread === -1 || index < spread) return patternMayReject(parameter, given[index]);
+      return (
+        !isIdentifier(parameter.name) ||
+        (parameter.initializer !== undefined && accessorTargetMayThrow(parameter.initializer))
+      );
+    });
+  return { invalid: init.invalid, unread };
+}
 
 /** Promise callbacks bind their delivered input before the body can return or throw. */
 export function promiseBindingFailure(

@@ -675,6 +675,120 @@ describe('awaited answers of Promise continuations', () => {
       false,
     ],
     [
+      'mixed subsequent call: runs the second ordinary method',
+      'const task = flag ? Promise.resolve(1) : {then(){return {then(){return original}}}};return await task.then(()=>({})).then(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'mixed subsequent call: selects the second ordinary method boxed result',
+      'const task = flag ? Promise.resolve(1) : {then(){return {then(){return {slot:original}}}}};return await task.then(()=>({})).then(()=>({}));',
+      false,
+      true,
+    ],
+    [
+      'mixed subsequent call: runs an ordinary catch after returning a holder',
+      'const task = flag ? Promise.resolve(1) : {then(){return {catch(){return original}}}};return await task.then(()=>({})).catch(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'mixed subsequent call: runs a third ordinary method',
+      'const task = flag ? Promise.resolve(1) : {then(){return {then(){return {finally(){return original}}}}}};return await task.then(()=>({})).then(()=>({})).finally(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'mixed subsequent call: does not treat input to an ordinary method as a native callback',
+      'const task = flag ? Promise.reject(1) : {then(){return {then(){return {}}}}};return await task.then(()=>({})).then(()=>original);',
+      false,
+      false,
+    ],
+    [
+      'mixed subsequent call: re-enters the native chain after known Promise.resolve',
+      'const task = flag ? Promise.resolve(1) : {then(){return {then(){return Promise.resolve(1)}}}};return await task.then(()=>({})).then(()=>({})).then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed subsequent call: stops after a missing second method',
+      'const task = flag ? Promise.reject(1) : {then(){return {other:original}}};return await task.then(()=>({})).then(()=>original);',
+      false,
+      false,
+    ],
+    [
+      'mixed returned literal: native factory arguments can throw',
+      'const task=flag?Promise.resolve(0):{async then(){return Promise.resolve(0,load())}};return await task.then(()=>({})).then(()=>({}),()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed returned literal: quiet native factory arguments do not throw',
+      'const task=flag?Promise.resolve(0):{async then(){return Promise.resolve(0,1)}};return await task.then(()=>({})).then(()=>({}),()=>original);',
+      false,
+      false,
+    ],
+    [
+      'mixed returned literal: an object property initializer can fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{async then(){return {label:load()}}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed returned literal: an object spread can fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{async then(){return {...load()}}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed returned literal: an array spread can fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{async then(){return [...load()]}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed returned literal: an async concise callback literal can fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{then:async()=>({label:load()})}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed returned literal: an array entry can fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{async then(){return [load()]}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed returned literal: a nested literal initializer can fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{async then(){return {entry:[load()]}}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      true,
+      true,
+    ],
+    [
+      'mixed returned literal: a primitive field does not fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{async then(){return {entry:1}}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      false,
+      false,
+    ],
+    [
+      'mixed returned literal: reading an ordinary parameter does not fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{async then(){return {entry:original}}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      false,
+      false,
+    ],
+    [
+      'mixed returned literal: a literal object spread of ordinary fields does not fail',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{async then(){return {...{entry:1}}}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      false,
+      false,
+    ],
+    [
+      'mixed returned literal: a synchronous literal initializer throws before the call returns',
+      'type Cached={then(f:()=>object):Promise<unknown>}; const task:Promise<number>|Cached=flag?Promise.resolve(1):{then(){return {entry:load()}}}; return await task.then(()=>({})).then(()=>({}),()=>original);',
+      false,
+      false,
+    ],
+    [
       'mixed ordinary shape: exposes the captured member',
       'type Cached = { then(fn:()=>object):Promise<unknown> }; const task: Promise<number> | Cached=flag ? Promise.resolve(1) : {async then(){return {slot:original}}};return await task.then(()=>({slot:{inner:{}}})).then(value=>value.slot);',
       true,
@@ -770,6 +884,25 @@ describe('awaited answers of Promise continuations', () => {
       true,
       true,
     ],
+    ...(
+      [
+        ['async then(_cb, extra=fail())', '()=>({})', true],
+        ['async then(_cb, extra=fail())', '()=>({}), undefined', true],
+        ['async then(_cb, extra=fail())', '()=>({}), ()=>0', false],
+        ['async then(_cb, extra=0)', '()=>({})', false],
+        ['async then(_cb, {tag})', '()=>({})', true],
+        ['async then(_cb, {tag=fail()}={})', '()=>({})', true],
+        ['async then(_cb, {tag=fail()}={tag:1})', '()=>({})', false],
+        ['then(_cb, extra=fail())', '()=>({})', false],
+      ] as const
+    ).map(([method, given, expected]) => {
+      return [
+        `async source parameter initialization for ${method} with ${given}`,
+        `function fail(){throw 1;} const task=flag ? Promise.resolve(1) : { ${method} { return Promise.resolve(0); } }; return await task.then(${given}).catch(()=>original);`,
+        expected,
+        expected,
+      ] as const;
+    }),
     [
       'mixed source rejection: a synchronous source throw ends evaluation before catch',
       'type Cached = { then(callback:()=>object): Promise<unknown> }; const task: Promise<number> | Cached=flag ? Promise.resolve(1) : {then(){throw original}};return await task.then(()=>({})).catch(()=>original);',
