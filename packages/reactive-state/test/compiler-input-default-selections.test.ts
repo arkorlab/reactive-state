@@ -542,6 +542,38 @@ describe('metadata parameter and pattern default selections', () => {
   }
 
   it.each([
+    [
+      "const props={get tone(){value={label:'chosen'};return 'blue'}};const view=<Panel {...props}/>;",
+      false,
+    ],
+    [
+      "function unused(){value={label:'chosen'}};const props={tone:'blue'};const view=<Panel {...props}/>;",
+      true,
+    ],
+    [
+      "const props={get tone(){value={label:'chosen'};return 'blue'}};const view=<Panel tone='blue'/>;",
+      true,
+    ],
+    [
+      "const key={toString(){value={label:'chosen'};return 'x'}};class Read{constructor({[key]:item}){}}new Read({x:1})",
+      false,
+    ],
+    [
+      "function unused(){value={label:'chosen'}};const key='x';class Read{constructor({[key]:item}){}}new Read({x:1})",
+      true,
+    ],
+    ["const key={toString(){value={label:'chosen'};return 'x'}};class Read{[key]=0}", false],
+    ["function unused(){value={label:'chosen'}};const key='x';class Read{[key]=0}", true],
+    [
+      `const parts=[''];parts[0]={toString(){value={label:'chosen'};return 'x'}};void \`\${parts}\``,
+      false,
+    ],
+    [
+      `const key={valueOf(){value={label:'chosen'};return 1}};function tag(text,item){return 0};tag\`\${key}\``,
+      true,
+    ],
+    [`const key={valueOf(){value={label:'chosen'};return 1}};void \`\${key}\``, false],
+    ["function change(){value={label:'chosen'}};void({} instanceof Date)", true],
     ["function unused(){value={label:'chosen'}};void((1+2)*3)", true],
     ["const n=1+2;function unused(){value={label:'chosen'}};void(n*3)", true],
     ["const item={valueOf(){value={label:'chosen'};return 1}};void((item+2)*3)", false],
@@ -604,7 +636,7 @@ describe('metadata parameter and pattern default selections', () => {
     ['class Worker { a=(value=input); constructor(){} } value=undefined;new Preparation()', true],
   ] as const)('tracks the omitted binding across %s', (before, expected) => {
     using parsed = api.createSourceFile(
-      'forwarding.ts',
+      before.includes('<Panel') ? 'forwarding.tsx' : 'forwarding.ts',
       `class Preparation {} class Outer { constructor(value?: object) { ${before}; consume(value); } }`,
     );
     const outer = parsed.sourceFile.statements.at(-1);

@@ -7,6 +7,7 @@ import {
   isPostfixUnaryExpression,
   isComputedPropertyName,
   isTemplateExpression,
+  isTaggedTemplateExpression,
   isForOfStatement,
   isIdentifier,
   isBigIntLiteral,
@@ -68,6 +69,15 @@ const COMPARISON_RESULTS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.InKeyword,
   SyntaxKind.InstanceOfKeyword,
 ]);
+const NATIVE_INSTANCE_TARGETS = new Set([
+  'Array',
+  'Date',
+  'Error',
+  'Map',
+  'Object',
+  'RegExp',
+  'Set',
+]);
 const SYMBOL_KEYS = new Set([
   'Symbol.asyncIterator',
   'Symbol.hasInstance',
@@ -81,7 +91,10 @@ export function implicitOperandMayInvoke(node: Node): boolean {
   if (isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node))
     return node.operator !== SyntaxKind.ExclamationToken && !quietConversion(node.operand);
   if (isTemplateExpression(node))
-    return node.templateSpans.some((span) => !quietConversion(span.expression));
+    return (
+      !isTaggedTemplateExpression(node.parent) &&
+      node.templateSpans.some((span) => !quietConversion(span.expression))
+    );
   if (isComputedPropertyName(node)) return !quietConversion(node.expression);
   if (isForOfStatement(node)) {
     const value = framedQuietSource(node.expression, true);
@@ -128,7 +141,7 @@ function quietConversion(value: Expression): boolean {
     choices.length > 0 &&
     choices.every(
       ({ value: part, keys }) =>
-        keys.length === 0 && (primitiveResult(part) || framedQuietData(part)),
+        keys.length === 0 && (primitiveResult(part) || framedQuietPrimitive(part)),
     )
   );
 }
@@ -136,7 +149,7 @@ function quietConversion(value: Expression): boolean {
 /** Numeric or text conversion can execute an operand's own primitive conversion method. */
 function binaryMayInvokeConversion(node: BinaryExpression): boolean {
   const operator = node.operatorToken.kind;
-  if (operator === SyntaxKind.InstanceOfKeyword) return true;
+  if (operator === SyntaxKind.InstanceOfKeyword) return instanceMayInvoke(node);
   if (operator === SyntaxKind.InKeyword) {
     const holder = framedQuietSource(node.right, true);
     return !quietConversion(node.left) || holder === undefined || !literalObject(holder);
@@ -152,6 +165,18 @@ function binaryMayInvokeConversion(node: BinaryExpression): boolean {
       return false;
   } else if (!COERCING_OPERATORS.has(operator)) return false;
   return !quietConversion(node.left) || !quietConversion(node.right);
+}
+
+function instanceMayInvoke(node: BinaryExpression): boolean {
+  const left = framedQuietSource(node.left, true);
+  const right = framedQuietSource(node.right, true);
+  return (
+    left === undefined ||
+    !literalObject(left) ||
+    !framedQuietData(left) ||
+    right === undefined ||
+    !NATIVE_INSTANCE_TARGETS.has(globalPathOf(right)?.join('.') ?? '')
+  );
 }
 
 function literalObject(node: Expression): boolean {

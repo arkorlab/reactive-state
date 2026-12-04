@@ -22,6 +22,7 @@ import {
   isPropertyDeclaration,
   isSetAccessorDeclaration,
   isSpreadElement,
+  isJsxSpreadAttribute,
   isSpreadAssignment,
   isPropertyAccessExpression,
   isElementAccessExpression,
@@ -43,7 +44,7 @@ import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedQuietSource } from './framed-native-evaluation.ts';
+import { framedQuietSource, framedQuietData } from './framed-native-evaluation.ts';
 import { forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 import { writtenBy } from './written.ts';
 
@@ -134,6 +135,7 @@ export function argumentChanges(
 /** Reading a known own data slot runs no getter between two constructor arguments. */
 export function opaqueOperandRead(node: Node): boolean {
   if (isSpreadAssignment(node)) return true;
+  if (isJsxSpreadAttribute(node)) return !framedQuietData(node.expression);
   if (!isPropertyAccessExpression(node) && !isElementAccessExpression(node)) return false;
   if (wellKnownCoercionKey(node)) return false;
   const literal = framedQuietSource(node.expression, true);
@@ -288,7 +290,7 @@ function queuePatternElement(
     return undefined;
   }
   if (element.propertyName !== undefined && isComputedPropertyName(element.propertyName)) {
-    pending.push({ ...current, root: element.propertyName.expression, fn });
+    pending.push({ ...current, root: element.propertyName, fn });
   }
   if (element.initializer !== undefined) {
     pending.push({ ...current, root: element.initializer, fn });
@@ -330,7 +332,7 @@ function definedClass(node: ClassLikeDeclaration, visit: (node: Node) => void): 
       isGetAccessorDeclaration(member) ||
       isSetAccessorDeclaration(member);
     if (named && isComputedPropertyName(member.name)) {
-      visit(member.name.expression);
+      visit(member.name);
     }
     if (isPropertyDeclaration(member) && member.initializer !== undefined && isStatic(member)) {
       visit(member.initializer);

@@ -145,6 +145,22 @@ function testedArgument(file: SourceFile): Expression | undefined {
 
 describe('argument effects of parameter binding pattern defaults', () => {
   it.each([
+    [
+      'const item={valueOf(){return 2}};function tag(strings,x){return 0}',
+      `tag\`\${item}\``,
+      false,
+    ],
+    ['const item=["ok"];item[0]={toString(){return "x"}}', `\`\${item}\``, true],
+    ['const item=["ok"];const alias=item;alias[0]={toString(){return "x"}}', `\`\${item}\``, true],
+    ['const item=["ok"]', `\`\${item}\``, false],
+    ['const item={}', 'item instanceof Date', false],
+    [
+      'const item={};class Date{static [Symbol.hasInstance](){return false}}',
+      'item instanceof Date',
+      true,
+    ],
+    ['const item={};let target=unknown', 'target instanceof Date', true],
+    ['const item={toString(){return "x"}}', 'class { [item] = 0 }', true],
     ['const item={valueOf(){return 1}}', 'item+1', true],
     ['const item={toString(){return "label"}}', 'item in {}', true],
     ['const item={valueOf(){return 2}}', 'item * 2', true],

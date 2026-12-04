@@ -1,11 +1,13 @@
 import {
   type Identifier,
   type ConstructorDeclaration,
+  type ComputedPropertyName,
   type Expression,
   type NewExpression,
   isArrayLiteralExpression,
   isSpreadAssignment,
   isSpreadElement,
+  isJsxSpreadAttribute,
   isObjectLiteralExpression,
   isObjectBindingPattern,
   isArrayBindingPattern,
@@ -41,10 +43,14 @@ import { unwrapped } from './bounded.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { originalPackedDefaults, originalParameterDefaults } from './framed-mapper-defaults.ts';
 import { mapperSlotAbsent, mapperSlotValues, type MapperSlot } from './framed-mapper-slots.ts';
-import { framedQuietData, framedQuietSource } from './framed-native-evaluation.ts';
+import {
+  framedQuietData,
+  framedQuietPrimitive,
+  framedQuietSource,
+} from './framed-native-evaluation.ts';
 import { metadataCallee } from './input-callees.ts';
 import { literalPropertyName, selected, stableRestMember } from './input-selections.ts';
-import { targetsOf } from './kept-code.ts';
+import { answersOf, targetsOf } from './kept-code.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 import { evaluatesApplication } from './written-evaluation.ts';
@@ -88,7 +94,7 @@ function appendHeader(node: Node, pending: Node[]): void {
   if (isDeferredMember(node)) forEachHeaderNode(node, collect);
   else if (isPropertyDeclaration(node)) {
     forEachDecorator(node.modifiers, collect);
-    if (isComputedPropertyName(node.name)) pending.push(node.name.expression);
+    if (isComputedPropertyName(node.name)) pending.push(node.name);
   }
 }
 
@@ -195,8 +201,7 @@ function bindingKeyWrites(name: BindingName, writes: (at: Node) => boolean): boo
       pending.push(element.name);
       const { propertyName } = element;
       if (propertyName === undefined || !isComputedPropertyName(propertyName)) continue;
-      const key = unwrapped(propertyName.expression);
-      if (containsWrite(key, (at) => writes(at) || keyMayInvokeWriter(at, writes), true))
+      if (containsWrite(propertyName, (at) => writes(at) || keyMayInvokeWriter(at, writes), true))
         return true;
     }
   }
@@ -204,8 +209,21 @@ function bindingKeyWrites(name: BindingName, writes: (at: Node) => boolean): boo
 }
 
 function keyMayInvokeWriter(node: Node, writes: (at: Node) => boolean): boolean {
+  if (isComputedPropertyName(node) && returnedPrimitiveKey(node)) return false;
   if (isCallExpression(node)) return callableMayWrite(metadataCallee(node.expression), writes);
   return potentialInvocation(node);
+}
+
+/** Calling a source function that returns a literal may run work, but its key needs no user conversion. */
+function returnedPrimitiveKey(key: ComputedPropertyName): boolean {
+  const value = unwrapped(key.expression);
+  if (!isCallExpression(value)) return false;
+  const target = metadataCallee(value.expression);
+  return (
+    target !== undefined &&
+    isAnswering(target) &&
+    answersOf(target).every((answer) => framedQuietPrimitive(answer))
+  );
 }
 
 /** A nested rest binding destructures the corresponding actual, after the fresh outer array is created. */
@@ -270,7 +288,8 @@ function readsPattern(node: Node): boolean {
 
 /** Copying the slots of a fresh array does not invoke conversions on the values it contains. */
 function spreadMayInvoke(node: Node): boolean {
-  if (!isSpreadAssignment(node) && !isSpreadElement(node)) return false;
+  if (!isSpreadAssignment(node) && !isSpreadElement(node) && !isJsxSpreadAttribute(node))
+    return false;
   const source = framedQuietSource(node.expression, true);
   if (source !== undefined && isArrayLiteralExpression(source)) return false;
   return !framedQuietData(node.expression);
