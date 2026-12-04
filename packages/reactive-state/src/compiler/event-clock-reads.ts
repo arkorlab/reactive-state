@@ -59,6 +59,7 @@ import { framedObservedNames, framedPropertyNames } from './framed-symbol-keys.t
 import { initializerOf } from './framed.ts';
 import { reflectedRead } from './render-intl-reflections.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
+import { staticMemberKey } from './timed-event-bindings.ts';
 import { nativePairArguments, nativePrefixArguments } from './write-prototype-arguments.ts';
 
 /**
@@ -105,7 +106,7 @@ export function eventClockRead(node: Node): boolean {
 export function quietEventSubclassMember(node: Node): boolean {
   return (
     (isPropertyAccessExpression(node) || isElementAccessExpression(node)) &&
-    frameMemberName(node) === 'timeStamp' &&
+    (isElementAccessExpression(node) ? staticMemberKey(node) : node.name.text) === 'timeStamp' &&
     quietEventSubclassRead(node.expression, node)
   );
 }

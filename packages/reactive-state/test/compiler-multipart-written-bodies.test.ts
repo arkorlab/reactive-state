@@ -9,6 +9,36 @@ const MULTIPART_REASON =
 
 const CASES = [
   {
+    id: 'assigned-getter-only-form-data',
+    body: 'return new Request("https://example.com/", Object.assign({method: "POST", body: "fixed"}, Object.assign({}, {get body() {const data = new FormData(); return data;}})));',
+    expected: MULTIPART_REASON,
+  },
+  {
+    id: 'assigned-getter-opaque-replacement',
+    body: 'return new Request("https://example.com/", Object.assign({method: "POST", body: new FormData()}, Object.assign({}, {get body() {return unknownBody();}})));',
+    expected: MULTIPART_REASON,
+  },
+  {
+    id: 'assigned-getter-empty-replacement',
+    body: 'return new Request("https://example.com/", Object.assign({method: "POST", body: new FormData()}, Object.assign({}, {get body() {}})));',
+    expected: undefined,
+  },
+  {
+    id: 'assigned-getter-keeps-form-data',
+    body: 'return new Request("https://example.com/", Object.assign({method: "POST", body: new FormData()}, Object.assign({}, {get body() {const data = new FormData(); return data;}})));',
+    expected: MULTIPART_REASON,
+  },
+  {
+    id: 'assigned-getter-known-text',
+    body: 'return new Request("https://example.com/", Object.assign({method: "POST", body: new FormData()}, Object.assign({}, {get body() {return "fixed";}})));',
+    expected: undefined,
+  },
+  {
+    id: 'assigned-getter-conditional-form-data',
+    body: 'return new Request("https://example.com/", Object.assign({method: "POST", body: new FormData()}, Object.assign({}, {get body() {return flag ? new FormData() : "fixed";}})));',
+    expected: MULTIPART_REASON,
+  },
+  {
     body: "async function select() { let saved = Promise.resolve(new FormData()); expose(saved); const options = flag ? {body: await saved} : {get body() { return new FormData(); }}; return new Request('https://example.com/', options); } return select();",
     expected: MULTIPART_REASON,
     id: 'definite-getter-body-beside-a-possible-awaited-body',

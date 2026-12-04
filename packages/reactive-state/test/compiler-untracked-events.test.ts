@@ -125,6 +125,14 @@ describe('event timestamps in shared route admission', () => {
   });
 
   it.each([
+    [
+      "function show() { class Stable extends Event { get timeStamp() { return 42 } } let key: 'timeStamp' = 'timeStamp'; return new Stable('x')[key]; }",
+      undefined,
+    ],
+    [
+      "function show() { let key: 'timeStamp' = 'timeStamp'; return new Event('x')[key]; }",
+      'Event.timeStamp',
+    ],
     ['/x/ instanceof RegExp', undefined],
     ['/x/ instanceof (RegExp)', undefined],
     ["(RegExp)('x')", undefined],

@@ -72,7 +72,30 @@ export function originalOptionsAssign(call: CallExpression): boolean {
   return (
     !exposedGlobalHolder(call) &&
     framedNativeConstructor(call.expression, ASSIGN) &&
-    unchangedNativeBind(call.expression, call, OBJECTS, quietObjectKeysRead)
+    unchangedNativeBind(
+      call.expression,
+      call,
+      OBJECTS,
+      (name) => surroundingAssignRead(name, call) || quietObjectKeysRead(name),
+    )
+  );
+}
+
+/** The outer callee is read before its arguments, and its call runs after the inner assignment. */
+function surroundingAssignRead(name: Identifier, inner: CallExpression): boolean {
+  const { at, parent } = useOf(name);
+  if (
+    !isPropertyAccessExpression(parent) ||
+    parent.expression !== at ||
+    parent.name.text !== 'assign'
+  )
+    return false;
+  const { at: method, parent: outer } = useOf(parent);
+  return (
+    isCallExpression(outer) &&
+    outer.expression === method &&
+    outer.arguments.some((argument) => unwrapped(argument) === inner) &&
+    framedNativeConstructor(parent, ASSIGN)
   );
 }
 

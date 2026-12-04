@@ -4,6 +4,7 @@ import {
   type Identifier,
   isCallExpression,
   isIdentifier,
+  isGetAccessorDeclaration,
   isNewExpression,
   isObjectLiteralExpression,
   isParameterDeclaration,
@@ -22,6 +23,7 @@ import { frameBindingOf } from './framed-bindings.ts';
 import { framedHeldValues, type Held } from './framed-held-members.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedHeldVariable } from './framed-member-writes.ts';
+import { answersOf } from './kept-code.ts';
 import { objectAssignCallBodies, objectAssignSourcesBodies } from './multipart-assign-spreads.ts';
 import { resolveVariableDescriptorWrites } from './multipart-descriptor-cuts.ts';
 import {
@@ -46,6 +48,7 @@ import {
   holderMayDeleteBody,
   isFormData,
   mergeSpread,
+  opaqueBodyLeaf,
   opaqueTypedHolderBodies,
   PLAIN_EMPTY_BODIES,
   reachesHolderRead,
@@ -459,6 +462,10 @@ function propertyBodies(
   const key = optionPropertyKey(property.name);
   const held = optionPropertyValue(property);
   if (key === BODY_KEY) {
+    if (isGetAccessorDeclaration(property)) {
+      const bodies = answersOf(property);
+      return { bodies, overwrites: bodies.every((body) => !opaqueBodyLeaf(body, property)) };
+    }
     return { bodies: held === undefined ? [] : [held], overwrites: true };
   }
   if (key !== undefined) {
