@@ -27,7 +27,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
-import { framedDescriptorEntries } from './framed-descriptor-entries.ts';
+import { framedDescriptorChoices, framedDescriptorEntries } from './framed-descriptor-entries.ts';
 import {
   framedArgumentPrefix,
   framedKeyNames,
@@ -64,6 +64,8 @@ export interface MemberWrite {
    * source it does not follow, a spread it does not expand. The write is then no definite last one.
    */
   readonly reopened: boolean;
+  /** All possible payloads when a property descriptor always defines its value. */
+  readonly definedValues?: readonly Expression[];
 }
 
 /** The member writes of each module, read once. */
@@ -337,13 +339,16 @@ function definedEntry(node: CallExpression): readonly MemberWrite[] {
   const descriptors = descriptor === undefined ? framedPossibleArguments(prefix) : [descriptor];
   const names = key === undefined ? undefined : framedKeyNames(key);
   return descriptors.flatMap((each) => {
-    return (framedDescriptorEntries(each, ['value']) ?? []).map((value) => {
+    const choices = framedDescriptorChoices(each, 'value');
+    const values = choices?.values ?? framedDescriptorEntries(each, ['value']) ?? [];
+    return values.map((value, index) => {
       return {
         node,
         holder: written.holder,
         path: [...written.path, names],
         value,
-        reopened: descriptor === undefined,
+        reopened: descriptor === undefined || choices?.absent !== false || index > 0,
+        ...(descriptor !== undefined && choices?.absent === false && { definedValues: values }),
       };
     });
   });

@@ -417,9 +417,9 @@ function overwrites({ holder, path, point, assigned }: DefiniteSearch): readonly
  * or `Object.assign` does only where no accessor of the fresh object or its prototype may take the
  * name (a setter leaves its getter), along written literal members that no other write may replace.
  */
-function replacesMember(
+export function replacesMember(
   initializer: Expression,
-  write: MemberWrite,
+  write: Pick<MemberWrite, 'path' | 'node'>,
   writes: readonly MemberWrite[],
 ): boolean {
   const keys = write.path.map((names) => names?.[0]);
@@ -545,7 +545,7 @@ function ordinaryObject(node: Expression): boolean {
  * Whether a change certainly runs before the read, in the same function: as an earlier statement of
  * a block around it, or as an argument of the call that reads.
  */
-function definitelyBefore(change: Node, point: Node): boolean {
+export function definitelyBefore(change: Node, point: Node): boolean {
   if (executionOwner(change) !== executionOwner(point)) return false;
   if (change.parent === point && (isCallExpression(point) || isNewExpression(point))) return true;
   const statement = change.parent;

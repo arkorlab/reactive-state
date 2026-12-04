@@ -34,6 +34,16 @@ describe('native bind in the modules in sight', () => {
   it.each([
     {
       source:
+        "import {createRequire} from 'node:module'; const tools={make:createRequire}; const read=tools.make(import.meta.url); read(name);",
+      closed: false,
+    },
+    {
+      source:
+        "import {createRequire} from './local'; const tools={make:createRequire}; const read=tools.make(import.meta.url); read('node:path');",
+      closed: true,
+    },
+    {
+      source:
         "import host from 'node:process'; export const inspect = host.getBuiltinModule('vm').isContext;",
       closed: false,
     },
@@ -215,6 +225,56 @@ describe('native bind in the modules in sight', () => {
   it.each([
     {
       source:
+        "import {createRequire} from 'node:module'; ({make:createRequire}).make(import.meta.url)('node:vm');",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire as make} from 'node:module'; const tools={make}; const read=tools.make(import.meta.url); read(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'module'; const tools={nested:{make:createRequire}}; const key='make'; tools.nested[key](import.meta.url)(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const {make:factory}={make:createRequire}; factory(import.meta.url)(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const tools={make:localFactory}; tools.make=createRequire; tools.make(import.meta.url)(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const tools={make:createRequire}; tools.make=localFactory; tools.make(import.meta.url)(name);",
+      runtime: false,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; ({make(){ return local },other:createRequire}).make(import.meta.url)(name);",
+      runtime: false,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; ({make:createRequire}).make(import.meta.url)('node:path');",
+      runtime: false,
+    },
+    {
+      source:
+        "import {createRequire} from './local'; ({make:createRequire}).make(import.meta.url)(name);",
+      runtime: false,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const tools={make:local}; function f(createRequire){return ({make:createRequire}).make('x')(name)}; tools.make('x')(name);",
+      runtime: false,
+    },
+    {
+      source:
         "import {createRequire} from 'node:module'; const factory=createRequire; const read=factory(import.meta.url); read(name);",
       runtime: true,
     },
@@ -270,6 +330,36 @@ describe('native bind in the modules in sight', () => {
     {
       source:
         "import * as modules from 'node:module'; const read=(flag ? modules : local).createRequire(import.meta.url); read('node:path');",
+      runtime: false,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const tools=pick ? {make:createRequire} : {make:local}; tools.make(import.meta.url)(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const tools=pick ? {make:local} : {other:createRequire}; tools.make(import.meta.url)(name);",
+      runtime: false,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const tools={...{make:createRequire}}; tools.make(import.meta.url)(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const bag={read:createRequire(import.meta.url)}; bag.read(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const tools={make:createRequire}; const saved=tools.make; tools.make=localFactory; saved(import.meta.url)(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const tools={make:localFactory}; const saved=tools.make; tools.make=createRequire; saved(import.meta.url)(name);",
       runtime: false,
     },
   ])('reads the factory and specifier at the loader call in $source', ({ source, runtime }) => {
