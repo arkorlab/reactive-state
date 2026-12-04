@@ -526,6 +526,20 @@ describe('the route a compile writes', () => {
       expect(readSession.headers.get('allow')).toBe('POST, DELETE');
     });
 
+    it('serves no isolate counters even to the configured internal token', async () => {
+      vi.stubEnv('REACTIVE_ENGINE_TOKEN', 'fixture-token');
+      try {
+        const response = await get(
+          request('stats', { headers: { 'x-reactive-internal': 'fixture-token' } }),
+          segments('stats'),
+        );
+
+        expect(response.status).toBe(404);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('reads its path from the URL where it is handed no segments', async () => {
       hoisted.client['events']?.mockResolvedValue(refusal(503, 'AUTHORITY_UNAVAILABLE', 'No.'));
 

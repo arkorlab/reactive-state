@@ -1,4 +1,4 @@
-import { isValidElement, type ReactNode } from 'react';
+import { isValidElement, type ReactElement, type ReactNode, Suspense } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,13 +20,14 @@ import {
   type FieldReceipt,
   type OperationCall,
   type OperationReceipt,
+  type PartsAnswer,
   type RenderResult,
   type Result,
   SESSION_COOKIE,
   VIEW_LIMITS,
 } from '../src/program.ts';
 import { operationOutcome, operationRefusal } from '../src/react/index.tsx';
-import { LiveRoot } from '../src/react/live-root.tsx';
+import { LiveRoot, type LiveRootProps } from '../src/react/live-root.tsx';
 import type { ClientPartProps } from '../src/react/state.ts';
 import { BUILD, frameAt, projectTree, refusal } from './support/page.ts';
 
@@ -156,6 +157,7 @@ describe('the server runtime', () => {
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith('session-a', {
         build: BUILD,
         component: 'components/project',
+        defer: true,
         props: { filter: 'all', projectId: 'p1' },
       });
       expect(props).toMatchObject({
@@ -275,9 +277,68 @@ describe('the server runtime', () => {
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith('session-a', {
         build: BUILD,
         component: 'components/card',
+        defer: true,
         props: { data: { at: 1 }, label: 'card' },
       });
       expect([header, icons, mixed, ...modes]).toHaveLength(5);
+    });
+
+    it('takes the parts the authority deferred off the render’s own answer, and asks no render of no session to defer', async () => {
+      const parts: Result<PartsAnswer> = {
+        ok: true,
+        value: { frame: FRAME, parts: { part1: 'mine' } },
+      };
+      vi.spyOn(hoisted.client, 'render').mockResolvedValue({
+        ok: true,
+        value: {
+          parts: Promise.resolve(parts),
+          frame: { ...FRAME, deferred: true },
+          status: 'rendered',
+          tree: {
+            children: [{ key: null, kind: 'deferred', part: 'part1' }],
+            key: null,
+            kind: 'module',
+            module: 'react',
+            name: 'Suspense',
+            props: { fallback: 'Loading' },
+          },
+        },
+      });
+      const elements: Elements = { ...ELEMENTS, modules: { 'react#Suspense': Suspense } };
+
+      const hub = await renderRoot({
+        component: 'components/hub',
+        elements,
+        props: {},
+        update,
+        view: viewAgain,
+      });
+      const [[, asked]] = hoisted.client['render']?.mock.calls as [[unknown, { defer: true }]];
+
+      expect(asked.defer).toBe(true);
+      // One call to the authority: the parts come on it.
+      expect(hoisted.client['render']?.mock.calls).toHaveLength(1);
+
+      // The root is handed the frame the parts complete it with, wherever the page shows them.
+      const { completed } = (hub as ReactElement<LiveRootProps>).props;
+
+      await expect(completed).resolves.toBe(FRAME);
+
+      hoisted.session.current = null;
+      vi.spyOn(hoisted.client, 'render').mockResolvedValue(rendered('unauthenticated'));
+      await renderRoot({
+        component: 'components/hub',
+        elements,
+        props: {},
+        update,
+        view: viewAgain,
+      });
+
+      expect(hoisted.client['render']).toHaveBeenLastCalledWith(null, {
+        build: BUILD,
+        component: 'components/hub',
+        props: {},
+      });
     });
 
     it('refuses props JSON would not carry as they are', async () => {
