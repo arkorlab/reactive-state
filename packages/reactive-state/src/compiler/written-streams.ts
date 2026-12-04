@@ -2,11 +2,14 @@ import {
   type Expression,
   isCallExpression,
   isElementAccessExpression,
+  isForOfStatement,
   isIdentifier,
   isNewExpression,
   isPropertyAccessExpression,
+  type Node,
 } from 'typescript/ast';
 
+import { bodyOwner } from './body-owners.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { keyOf } from './decode-reads.ts';
@@ -26,6 +29,15 @@ const STREAMS: ReadonlySet<string> = new Set([
 
 /** The methods of a stream that answer its reader, its writer, or another stream of it. */
 const STREAM_PARTS: ReadonlySet<string> = new Set(['getReader', 'getWriter', 'pipeThrough']);
+
+/** Native async iteration consumes the stream or the response whose body it reads. */
+export function consumedStream(node: Node): Expression | undefined {
+  return isForOfStatement(node) &&
+    node.awaitModifier !== undefined &&
+    isStream(node.expression, new Set())
+    ? (bodyOwner(node.expression) ?? node.expression)
+    : undefined;
+}
 
 /**
  * Whether `receiver` is a stream, or its reader or writer, the code shows it makes: `new

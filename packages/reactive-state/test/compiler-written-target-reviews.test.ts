@@ -1,6 +1,7 @@
 import {
   type Node,
   isBinaryExpression,
+  isCallExpression,
   isExpressionStatement,
   isForOfStatement,
   isIdentifier,
@@ -9,9 +10,11 @@ import {
 import { assert, describe, expect, it } from 'vitest';
 
 import { installedArrayWrite } from '../src/compiler/array-installed-accessors.ts';
-import { keptWrite } from '../src/compiler/settled.ts';
+import { keptMethodWrite, keptWrite } from '../src/compiler/settled.ts';
 import { isWrittenAt } from '../src/compiler/shared-import-writes.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { application } from './fixtures/application.ts';
+import { compilerApplications } from './support/compiler-applications.ts';
 
 describe('shared targets of native writes', () => {
   it.each([
@@ -26,6 +29,33 @@ describe('shared targets of native writes', () => {
     ['destructured native alias', 'let {assign}=Object; assign(shared,{});', true],
     ['changed native alias', 'let assign=Object.assign;assign=local;assign(shared,{});', false],
     ['read-only native source', 'let assign=Object.assign; assign({},shared);', false],
+    [
+      'forwarded native target',
+      'const apply=Reflect.apply; apply(Object.assign,null,[shared,{}]);',
+      true,
+    ],
+    [
+      'forwarded native source',
+      'const apply=Reflect.apply; apply(Object.assign,null,[{},shared]);',
+      false,
+    ],
+    [
+      'changed forwarding function',
+      'let apply=Reflect.apply;apply=local;apply(Object.assign,null,[shared,{}]);',
+      false,
+    ],
+    [
+      'changed forwarded function',
+      'let assign=Object.assign;assign=local;const apply=Reflect.apply;apply(assign,null,[shared,{}]);',
+      false,
+    ],
+    ['unchanged clone alias', 'let clone=structuredClone;clone(0,shared);', true],
+    ['changed clone alias', 'let clone=structuredClone;clone=value=>value;clone(0,shared);', false],
+    [
+      'changed borrowed clone alias',
+      'let clone=structuredClone;clone=value=>value;clone.call(null,0,shared);',
+      false,
+    ],
     [
       'unrelated local method',
       'const Object={assign(){}}; let assign=Object.assign;assign(shared,{});',
@@ -54,6 +84,37 @@ describe('shared targets of native writes', () => {
     }
 
     expect(found).toBe(written);
+  });
+
+  it.each([
+    ['fresh chunk, retained stream', 'let chunk;for await(chunk of this.response.body){}', true],
+    [
+      'fresh chunk, retained stream alias',
+      'let chunk;const origin=this.response;for await(chunk of origin.body){}',
+      true,
+    ],
+    ['declared chunk, retained stream', 'for await(const chunk of this.response.body){}', true],
+    ['retained chunk, fresh stream', 'for await(this.chunk of new ReadableStream()){}', true],
+    ['local stream and chunk', 'let chunk;for await(chunk of new ReadableStream()){}', false],
+    ['ordinary iteration', 'let chunk;for(chunk of this.rows){}', false],
+  ] as const)('tracks %s in a retained method', (_name, body, expected) => {
+    using api = openTypeScript();
+    using module = parseModule(
+      api,
+      'reader.ts',
+      `const reader={response:new Response(),async consume(){${body}}};export function run(){reader.consume()}`,
+    );
+    const pending: Node[] = [...module.sourceFile.statements];
+    let found: string | undefined;
+    for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+      if (isCallExpression(each) && each.expression.getText() === 'reader.consume')
+        found = keptMethodWrite(each)?.text;
+      each.forEachChild((child) => {
+        pending.push(child);
+      });
+    }
+
+    expect(found).toBe(expected ? 'reader' : undefined);
   });
 
   it.each([
@@ -103,13 +164,25 @@ describe('shared targets of native writes', () => {
     ['unreached assignment', 'if(false)values[0].count=5', false],
     ['lexical receiver', 'this[0].count=5', false],
     ['deferred nested body', 'const later=()=>{values[0].count=5}', false],
+    ['declared chunk from captured stream', 'for await(const chunk of values[0].body){}', true],
+    ['assigned chunk from captured stream', 'let chunk;for await(chunk of values[0].body){}', true],
+    [
+      'fresh stream, loop replaces element',
+      'for await(values[0] of new ReadableStream()){}',
+      false,
+    ],
+    ['deferred instance field', 'class Pending { value=(values[0].count=5) }', false],
+    ['constructed instance field', 'class Built { value=(values[0].count=5) }new Built()', true],
+    ['static initializer', 'class Built { static value=(values[0].count=5) }', true],
+    ['eager computed name', 'class Built { [(values[0].count=5)]=0 }', true],
+    ['eager static block', 'class Built { static {values[0].count=5} }', true],
   ] as const)('reads an arrow setter writing %s', (_name, body, expected) => {
     using api = openTypeScript();
     using module = parseModule(
       api,
       'setters.ts',
       `const values=[{count:0,tags:[]}];const alias=values,other=[{}];
-       Object.defineProperty(values,'join',{set:()=>{${body}}}); values.join=1;`,
+       Object.defineProperty(values,'join',{set:async()=>{${body}}}); values.join=1;`,
     );
     const last = module.sourceFile.statements.at(-1);
     assert(
@@ -119,5 +192,42 @@ describe('shared targets of native writes', () => {
     assert(isPropertyAccessExpression(target));
 
     expect(installedArrayWrite(target.expression, last.expression)).toBe(expected);
+  });
+});
+
+describe('shared options of a native clone', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each([
+    ['empty list', 'export const options={transfer:[]};', false],
+    ['no transfer option', 'export const options={};', false],
+    ['nonempty list', 'export const options={transfer:[new ArrayBuffer(8)]};', true],
+    [
+      'populated after declaration',
+      'export const options={transfer:[]}; options.transfer.push(new ArrayBuffer(8));',
+      true,
+    ],
+    [
+      'inherited list',
+      'const base={transfer:[new ArrayBuffer(8)]};export const options={__proto__:base};',
+      true,
+    ],
+  ] as const)('checks the imported %s', async (_name, declaration, written) => {
+    const app = await application({
+      'domain/copy-options.ts': declaration,
+      'components/todo-filter.reactive.tsx': [
+        "import {useReactiveState} from 'framework/react';",
+        "import {options} from '@/domain/copy-options';",
+        "import TodoCommands from '@/components/todo-commands.reactive';",
+        'export default function TodoFilter({projectId,first}:{projectId:string;first:string}){',
+        'structuredClone({count:1},options);const [value,setValue]=useReactiveState(first);',
+        'return<section><button onClick={()=>setValue(first)}>reset</button><TodoCommands projectId={projectId} id={value}/></section>}',
+      ].join('\n'),
+    });
+    apps.push(app);
+    const result = compile(app);
+    const diagnostic = expect.stringContaining('a write here stays');
+
+    expect(result.refusals.map((each) => each.reason)).toStrictEqual(written ? [diagnostic] : []);
   });
 });

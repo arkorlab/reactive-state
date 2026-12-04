@@ -23,7 +23,9 @@ import {
 } from 'typescript/ast';
 
 import { namesNamespace, unwrapped } from './bounded.ts';
+import { emptyImportedCloneOptions } from './imported-clone-options.ts';
 import { targetsOf } from './kept.ts';
+import type { Modules } from './modules.ts';
 import { writtenArgumentBy, writtenBy } from './written.ts';
 
 /**
@@ -39,7 +41,7 @@ import { writtenArgumentBy, writtenBy } from './written.ts';
  * the namespace for its receiver and is no method of a collection, whatever its name; a member of
  * it, `math.items.push(x)`, `math.total = 1`, stays one.
  */
-export function isWrittenAt(identifier: Identifier): boolean {
+export function isWrittenAt(identifier: Identifier, modules?: Modules): boolean {
   const rooted = new Set<Expression>();
   let node: Expression = identifier;
   for (;;) {
@@ -57,18 +59,28 @@ export function isWrittenAt(identifier: Identifier): boolean {
     }
     node = parent;
   }
-  const namespace = namesNamespace(identifier);
   for (let below: Node = node, each = node.parent; ; below = each, each = each.parent) {
     const targets = writtenIn(each);
-    for (const target of rooted) {
-      if (targets.has(target) && !(namespace && unwrapped(target) === identifier)) {
+    for (const target of rooted)
+      if (
+        targets.has(target) &&
+        (unwrapped(target) !== identifier || writesWholeImport(identifier, each, modules))
+      )
         return true;
-      }
-    }
     if (!holds(each, below)) {
       return false;
     }
   }
+}
+
+/** Namespace calls and an empty native transfer list leave the imported object unchanged. */
+function writesWholeImport(name: Identifier, operation: Node, modules?: Modules): boolean {
+  return (
+    !namesNamespace(name) &&
+    (modules === undefined ||
+      !isCallExpression(operation) ||
+      !emptyImportedCloneOptions(operation, name, modules))
+  );
 }
 
 /**

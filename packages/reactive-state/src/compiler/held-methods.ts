@@ -45,6 +45,7 @@ import { MethodWalk } from './method-walk.ts';
 import { nestedMethodWrites, type ThisWriting } from './receiver-method-writes.ts';
 import { combinedSuperMethods, rememberSuperMethods } from './super-methods.ts';
 import { receiverOf, receiverWrite } from './this-aliases.ts';
+import { consumedStream } from './written-streams.ts';
 
 /** A source receiver's possible function bodies, including lexical alias alternatives. */
 export type HeldMethods = ReadonlyMap<string, Node | readonly Node[]>;
@@ -377,10 +378,13 @@ function writesReceiver(
   context: ThisWriting,
 ): boolean {
   const written = writtenBy(node);
-  const targets =
-    written === undefined ? [] : targetsOf(written).filter((each) => receiverWrite(each, node));
+  const stream = consumedStream(node);
+  const targets = new Set(
+    written === undefined ? [] : targetsOf(written).filter((each) => receiverWrite(each, node)),
+  );
+  if (stream !== undefined && receiverOf(stream)) targets.add(stream);
   for (const each of targets) context.onWrite?.(each, node, context.projection);
-  return targets.length > 0;
+  return targets.size > 0;
 }
 
 /** A method body is visited once per receiver walk, even when super and this select different names. */

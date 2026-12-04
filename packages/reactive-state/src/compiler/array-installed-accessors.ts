@@ -46,6 +46,7 @@ import type { ReceiverProjection } from './receiver-method-calls.ts';
 import { isTypeOnly } from './scope.ts';
 import { receiverPath } from './this-aliases.ts';
 import { memberName } from './write-declarations.ts';
+import { consumedStream } from './written-streams.ts';
 import { writtenArgumentBy, writtenBy } from './written.ts';
 
 /** Source-installed setters invoke writes below a local array's otherwise independent shell. */
@@ -455,7 +456,10 @@ function settersWrite(setters: readonly Node[], context: Context): boolean {
 function capturedArrayWrite(setter: Node, arrays: readonly ArrayLiteralExpression[]): boolean {
   if (!isAnswering(setter) || setter.body === undefined) return false;
   const pending: Node[] = [setter.body];
+  const visited = new Set<Node>();
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (visited.has(node)) continue;
+    visited.add(node);
     const primary = writtenBy(node);
     if (primary !== undefined && capturedElementWritten(primary, node, arrays)) return true;
     for (const target of writtenArgumentBy(node))
@@ -475,7 +479,11 @@ function capturedElementWritten(
 ): boolean {
   if (!isExpression(target)) return false;
   let at = unwrapped(target);
-  if (!isInvocation(operation) && (isPropertyAccessExpression(at) || isElementAccessExpression(at)))
+  if (
+    !isInvocation(operation) &&
+    target !== consumedStream(operation) &&
+    (isPropertyAccessExpression(at) || isElementAccessExpression(at))
+  )
     at = at.expression;
   at = constantOrigin(at) ?? at;
   const seen = new Set<Node>();
@@ -493,7 +501,8 @@ function nestedReceiver(target: Node, operation: Node, projection?: ReceiverProj
   let receiver = target;
   if (
     !isInvocation(operation) &&
-    (isPropertyAccessExpression(target) || isElementAccessExpression(target))
+    (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
+    target !== consumedStream(operation)
   )
     receiver = target.expression;
   const path = receiverPath(receiver);

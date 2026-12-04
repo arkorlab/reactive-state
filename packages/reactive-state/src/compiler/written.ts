@@ -48,7 +48,7 @@ import {
   memberNameOf,
 } from './written-arguments.ts';
 import { dispatchEventTargets, reflectSetReceivers } from './written-slot-targets.ts';
-import { isStream } from './written-streams.ts';
+import { consumedStream, isStream } from './written-streams.ts';
 import { transferredBy } from './written-transfers.ts';
 
 /**
@@ -310,14 +310,6 @@ function loopWrite(node: Node): Node | undefined {
   return isVariableDeclarationList(node.initializer) ? consumedStream(node) : node.initializer;
 }
 
-function consumedStream(node: Node): Expression | undefined {
-  return isForOfStatement(node) &&
-    node.awaitModifier !== undefined &&
-    isStream(node.expression, new Set())
-    ? (bodyOwner(node.expression) ?? node.expression)
-    : undefined;
-}
-
 /** The argument expressions supplied to `call`, including prebound and applied arguments. */
 export function writtenCallValues(call: CallExpression): readonly Expression[] {
   const globalCall = globalCallOf(call);
@@ -437,10 +429,7 @@ function calledWrite(call: CallExpression): Node | undefined {
   // `Atomics.add(counts, …)`, `Reflect.set(target, …)`: what a global's function is given, not the
   // global, though its name is a method's that changes what it is called on.
   const globalCall = globalCallOf(call);
-  // A name the code gives a global's function is one only where nothing assigns it anew
-  // (`nativeNameOf`): `let write = Object.assign; write = () => {}` calls none.
-  const named = !isIdentifier(callee) || CHANGING_FUNCTIONS.has(nativeNameOf(callee));
-  if (globalCall !== undefined && named && CHANGING_FUNCTIONS.has(globalCall.path)) {
+  if (globalCall !== undefined && CHANGING_FUNCTIONS.has(globalCall.path)) {
     return argumentAt(globalCall.given, 0);
   }
   if (CHANGING_FUNCTIONS.has(nativeNameOf(callee))) {
