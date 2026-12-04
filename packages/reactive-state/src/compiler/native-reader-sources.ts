@@ -33,10 +33,12 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { constructorCallables } from './held-class-methods.ts';
 import { answersOf } from './kept-code.ts';
 import { methodBodies } from './method-bodies.ts';
+import { BODY_TYPES } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import {
   explicitNativeReaderOwner,
   ordinaryBodyMember,
+  returnsReplacement,
 } from './native-reader-explicit-subclass.ts';
 import { generatorReaderReceivers } from './native-reader-generator-receivers.ts';
 import { receiverSources } from './receiver-sources.ts';
@@ -45,7 +47,6 @@ import { nativePairArguments } from './write-prototype-arguments.ts';
 /** Native readers selected from a source-written body's stream retain possible consumption writes. */
 
 const READER_CHANGES: ReadonlySet<string> = new Set(['cancel', 'read']);
-const BODIES: ReadonlySet<string> = new Set(['Request', 'Response']);
 const CONSTRUCTS: ReadonlySet<string> = new Set(['Reflect.construct']);
 const REFLECTS: ReadonlySet<string> = new Set(['Reflect']);
 const BODY_CLONES: ReadonlySet<string> = new Set([
@@ -135,6 +136,8 @@ export function nativeBodyOwner(expression: Expression, method?: string): boolea
     observations.add(next.selection);
     seen.set(value, observations);
     if (nativeBodyCreation(value, next.selection)) return true;
+    for (const answer of returnedBodyValues(value))
+      pending.push({ value: answer, selection: next.selection });
     if (isCallExpression(value)) pending.push(...cloneReceivers(value, next.selection));
     else if (!isNewExpression(value)) {
       for (const source of selectedBodySources(value))
@@ -142,6 +145,24 @@ export function nativeBodyOwner(expression: Expression, method?: string): boolea
     }
   }
   return false;
+}
+
+/** Objects a constructor can return in place of its receiver, including source-written native subclasses. */
+function returnedBodyValues(value: Expression): readonly Expression[] {
+  const answers: Expression[] = [];
+  const targets = framedConstructionTargets(value);
+  if (targets === undefined) return answers;
+  for (const target of targets) {
+    const chain = framedPossibleSubclassChain(target, BODY_TYPES);
+    if (chain === undefined) continue;
+    for (const declared of chain.classes) {
+      const ctor = declared.members.find(isConstructorDeclaration);
+      if (ctor === undefined) continue;
+      answers.push(...answersOf(ctor));
+      if (returnsReplacement(ctor)) break;
+    }
+  }
+  return answers;
 }
 
 /** Selected original receiver sources exclude the expression already visited. */
@@ -195,7 +216,7 @@ function cloneAnswers(receiver: Expression): Expression[] {
 
 /** Fields and constructor-installed methods can shadow the prototype clone on a constructed owner. */
 function constructedCloneAnswers(target: Expression): readonly Expression[] {
-  const classes = framedPossibleSubclassChain(target, BODIES)?.classes.toReversed();
+  const classes = framedPossibleSubclassChain(target, BODY_TYPES)?.classes.toReversed();
   if (classes === undefined) return [];
   const methods = new Map<string, Node | readonly Node[]>();
   for (const declared of classes)
@@ -219,7 +240,7 @@ function nativeCloneMethod(method: Expression): boolean {
     return false;
   const owner = nativeCallableSource(source.expression).source;
   if (isNewExpression(owner))
-    return BODIES.has(nativeCallableSource(owner.expression).path?.join('.') ?? '');
+    return BODY_TYPES.has(nativeCallableSource(owner.expression).path?.join('.') ?? '');
   return (
     isCallExpression(owner) &&
     bodyFactory(owner, (callee) => nativeCallableSource(callee).path?.join('.'))
@@ -263,10 +284,10 @@ function nativeBodyTarget(
   creation: Expression,
   method?: string | null,
 ): boolean {
-  if (BODIES.has(nativeCallableSource(target).path?.join('.') ?? ''))
+  if (BODY_TYPES.has(nativeCallableSource(target).path?.join('.') ?? ''))
     return !isNewExpression(creation) || constructedBodyMayChange(creation);
   if (boundBodyTarget(target, inputs, creation)) return true;
-  const chain = framedSubclassChain(target, BODIES);
+  const chain = framedSubclassChain(target, BODY_TYPES);
   return (
     chain?.classes.every((declared) => {
       return declared.members.every(
@@ -274,7 +295,7 @@ function nativeBodyTarget(
           !isConstructorDeclaration(member) && ordinaryBodyMember(member, method, chain.classes),
       );
     }) === true ||
-    explicitNativeReaderOwner(framedPossibleSubclassChain(target, BODIES), creation, method)
+    explicitNativeReaderOwner(framedPossibleSubclassChain(target, BODY_TYPES), creation, method)
   );
 }
 
@@ -284,22 +305,23 @@ function boundBodyTarget(
   inputs: readonly Expression[],
   creation: Expression,
 ): boolean {
-  if (!quietBoundCreation(creation) || !framedQuietInputs(inputs, BODIES)) return false;
+  if (!quietBoundCreation(creation) || !framedQuietInputs(inputs, BODY_TYPES)) return false;
   let source = nativeCallableSource(target).source;
   const seen = new Set<Expression>();
   const bindings: { source: Expression; binding: CallExpression }[] = [];
   while (isCallExpression(source) && !seen.has(source)) {
     seen.add(source);
     const bound = boundCallOf({ expression: source });
-    if (bound === undefined || !framedQuietInputs(bound.binding.arguments, BODIES)) return false;
+    if (bound === undefined || !framedQuietInputs(bound.binding.arguments, BODY_TYPES))
+      return false;
     bindings.push(bound);
-    if (framedNativeConstructor(bound.source, BODIES)) {
+    if (framedNativeConstructor(bound.source, BODY_TYPES)) {
       const selected = new Set(bindings.map((each) => unwrapped(each.source)));
       const quietRead = (name: Identifier) => selected.has(name);
       return bindings.every((each) => {
         return (
-          unchangedNativeBind(each.source, each.binding, BODIES, quietRead) &&
-          unchangedNativeBind(each.source, creation, BODIES, quietRead)
+          unchangedNativeBind(each.source, each.binding, BODY_TYPES, quietRead) &&
+          unchangedNativeBind(each.source, creation, BODY_TYPES, quietRead)
         );
       });
     }

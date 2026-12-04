@@ -26,12 +26,12 @@ import { globalPathOf } from './code-globals.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { initializerOf } from './framed.ts';
 import { calleeOf, type Invocation } from './method-invocations.ts';
+import { nativeBodyCall } from './native-body-consumers.ts';
 import {
   borrowedDecode,
   changesKept,
   keptDecoderRead,
   keptHandedBodies,
-  nativeBodyCall,
 } from './native-body-writes.ts';
 import { withBoundNativeArguments } from './native-bound-arguments.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';

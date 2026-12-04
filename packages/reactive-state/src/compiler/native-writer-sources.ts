@@ -11,6 +11,7 @@ import {
   isClassStaticBlockDeclaration,
   isGetAccessorDeclaration,
   isMethodDeclaration,
+  isPrivateIdentifier,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
   type Identifier,
@@ -34,6 +35,7 @@ import {
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietInputs, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { nativeMemberValue } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import {
   quietWriterClasses,
@@ -289,18 +291,30 @@ function ordinaryMember(value: Node, selected: string): boolean {
     !isSetAccessorDeclaration(value)
   )
     return true;
-  const name = memberName(value.name);
-  if (name === undefined) return false;
+  if (
+    selected === 'getWriter' &&
+    memberName(value.name) === selected &&
+    nativeMemberValue(value, isWriterFactory)
+  )
+    return true;
   if (
     isPropertyDeclaration(value) &&
     value.initializer !== undefined &&
     !framedQuietInputs([value.initializer], NO_NATIVE_CALLS)
   )
     return false;
+  if (isPrivateIdentifier(value.name)) return true;
+  const name = memberName(value.name);
   return (
-    value.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true ||
-    name !== selected
+    name !== undefined &&
+    (value.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true ||
+      name !== selected)
   );
+}
+
+/** Resolve a written alias to the native writer factory that owns its invocation receiver. */
+function isWriterFactory(value: Expression): boolean {
+  return WRITER_FACTORIES.has(nativeCallableSource(value).path?.join('.') ?? '');
 }
 
 /** A native construction keeps its original target through a fixed reflected frame. */

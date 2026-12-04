@@ -14,6 +14,7 @@ import {
   type ProgramReading,
 } from './decoder-streams.ts';
 import type { Invocation } from './method-invocations.ts';
+import { BODY_CONSUMERS, BODY_TYPES } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import {
   nativeBodyOwner,
@@ -35,8 +36,6 @@ import {
  * does not show never streamed into (`decoder-streams.ts`).
  */
 
-const CONSUMERS = new Set(['arrayBuffer', 'blob', 'bytes', 'formData', 'json', 'text']);
-const BODIES = new Set(['Request', 'Response']);
 /**
  * The platform's factories whose answer has a body to consume, in Node 24 and workerd alike:
  * `Response.json`. `Response.redirect` and `Response.error` answer a response of no body, whose
@@ -81,7 +80,7 @@ export function nativeMethodSources(
       changes ||=
         method === 'clone'
           ? clonedBodyStream(callee, reading)
-          : CONSUMERS.has(method) &&
+          : BODY_CONSUMERS.has(method) &&
             FACTORIES.has(nativeCallableSource(callee).path?.join('.') ?? '');
     },
     selected: (receiver) => {
@@ -90,7 +89,7 @@ export function nativeMethodSources(
         method === 'decode' &&
         possibleDecoderSubclass(receiver.expression) &&
         (mayStream(call) || !pristineDecoder(receiver));
-      changes ||= CONSUMERS.has(method) && nativeBodyOwner(receiver, method);
+      changes ||= BODY_CONSUMERS.has(method) && nativeBodyOwner(receiver, method);
       changes ||= nativeBodyStreamReceiver(receiver, method);
       changes ||= nativeBorrowedReader(receiver, method);
       changes ||= nativeWriterInvocation(receiver, method);
@@ -105,14 +104,14 @@ export function nativeMethodSources(
  * flushes where only the module's own whole decodes are shown to reach it (`pristineDecoder`).
  */
 export function changesKept(method: string, call: Invocation, receiver: Expression): boolean {
-  if (CONSUMERS.has(method) && nativeBodyOwner(receiver, method)) return true;
+  if (BODY_CONSUMERS.has(method) && nativeBodyOwner(receiver, method)) return true;
   const held = heldNative(receiver);
   if (held === undefined) return false;
   if (method === 'clone') return clonedBodyStream(held);
   const path = nativeCallableSource(held.expression).path;
   if (isNewExpression(held))
     return changesConstructed(held.expression, method, call, () => pristineDecoder(held));
-  return CONSUMERS.has(method) && FACTORIES.has(path?.join('.') ?? '');
+  return BODY_CONSUMERS.has(method) && FACTORIES.has(path?.join('.') ?? '');
 }
 
 /**
@@ -128,8 +127,8 @@ function changesConstructed(
 ): boolean {
   const path = nativeCallableSource(target).path;
   const name = path?.length === 1 ? path[0] : undefined;
-  if (name !== undefined && BODIES.has(name))
-    return CONSUMERS.has(method) && constructedBodyMayChange(target);
+  if (name !== undefined && BODY_TYPES.has(name))
+    return BODY_CONSUMERS.has(method) && constructedBodyMayChange(target);
   return method === 'decode' && possibleDecoderClass(target) && (mayStream(call) || !pristine());
 }
 
@@ -173,24 +172,9 @@ export function keptHandedBodies(node: Node): readonly Expression[] {
     if (held === undefined) return false;
     const path = nativeCallableSource(held.expression).path?.join('.') ?? '';
     return isNewExpression(held)
-      ? BODIES.has(path) && constructedBodyMayChange(held)
+      ? BODY_TYPES.has(path) && constructedBodyMayChange(held)
       : FACTORIES.has(path);
   });
-}
-
-/** Only Request and Response prototype consumers establish a native borrowed body write. */
-export function nativeBodyCall(source: Expression): boolean {
-  return nativeBodyPath(nativeCallableSource(source).path);
-}
-
-/** Only the existing native body consumer paths write a borrowed actual receiver. */
-export function nativeBodyPath(path: readonly string[] | undefined): boolean {
-  return (
-    path?.length === PROTOTYPE_PATH.parts &&
-    BODIES.has(path[0] ?? '') &&
-    path[1] === 'prototype' &&
-    CONSUMERS.has(path[2] ?? '')
-  );
 }
 
 /** A source-known native prototype clone, forwarded with an explicit actual receiver. */
@@ -202,7 +186,7 @@ export function nativeCloneCall(source: Expression): boolean {
 export function nativeClonePath(path: readonly string[] | undefined): boolean {
   return (
     path?.length === PROTOTYPE_PATH.parts &&
-    BODIES.has(path[0] ?? '') &&
+    BODY_TYPES.has(path[0] ?? '') &&
     path[1] === 'prototype' &&
     path[2] === 'clone'
   );

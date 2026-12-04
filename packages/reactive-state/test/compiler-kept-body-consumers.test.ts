@@ -14,6 +14,14 @@ describe('consuming a retained native body', () => {
   const retained = expect.stringContaining('keeps between calls');
 
   it.each([
+    {
+      made: "new (class extends Response { constructor(){super('unused');return {text(){return 'ready'}};} })()",
+      consumes: false,
+    },
+    {
+      made: "new (class extends (class extends Response {constructor(){super();return new Response('base');}}) { constructor(){super();return {text(){return 'ready'}};} text(){return this.statusText;} })()",
+      consumes: false,
+    },
     { made: 'new Response(null, { status: 204 })', consumes: false },
     { made: 'new Request("https://example.test/")', consumes: false },
     { made: 'new Response("text")', consumes: true },
@@ -37,6 +45,54 @@ describe('consuming a retained native body', () => {
   });
 
   it.each([
+    {
+      made: "new (class extends Response { #cached='fixed'; setCache(v){ this.#cached=v; } text(){return Promise.resolve(this.#cached);} })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { #cached='fixed'; text(){return this.#cached();} })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { #cached='fixed'; text(){return Promise.resolve(this.#cached);} reads(){return this.#cached;} })('payload')",
+      consumes: false,
+    },
+    {
+      made: 'new (class extends Response { constructor(){super(); return new Response(null);} text(){return Promise.resolve(this.statusText);} })()',
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response { constructor(){super(); return flag ? new Response('populated') : new Response(null);} text(){return Promise.resolve(this.statusText);} })()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { text = Response.prototype.text; })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { get text() { return Response.prototype.text; } })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { constructor() { super(); return new Response('payload'); } text() { return Promise.resolve(this.statusText); } })()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { constructor() { super('payload'); return this; } text() { return Promise.resolve(this.statusText); } })()",
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response { #cached='fixed'; text() { return Promise.resolve(this.#cached); } })('payload')",
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response { get #cached() { return super.text(); } text() { return this.#cached; } })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { #reader=Response.prototype.text; text() { return this.#reader(); } })('payload')",
+      consumes: true,
+    },
     { made: "new (class extends Response { #private = 1; })('payload')", consumes: true },
     {
       made: "new (class extends Response { #text() { return 'quiet'; } })('payload')",
@@ -292,6 +348,41 @@ describe('readers and writers on source-defined native instances', () => {
     {
       source:
         'class Local extends WritableStream {} const owner = new Local(); owner.getWriter = custom; inspect(owner); owner.getWriter();',
+      native: false,
+    },
+    {
+      source:
+        "class Local extends WritableStream { #label='audit'; getLabel(){ return this.#label; } } new Local().getWriter()",
+      native: true,
+    },
+    {
+      source:
+        "class Local extends WritableStream { #getWriter(){return 'independent'} } new Local().getWriter()",
+      native: true,
+    },
+    {
+      source:
+        "class Local extends TransformStream { #writable='private'; } new Local().writable.getWriter()",
+      native: true,
+    },
+    {
+      source:
+        "class Local extends WritableStream { #label='audit'; getWriter(){return custom} } new Local().getWriter()",
+      native: false,
+    },
+    {
+      source:
+        'const get=WritableStream.prototype.getWriter;class Local extends WritableStream { getWriter=get; } new Local().getWriter()',
+      native: true,
+    },
+    {
+      source:
+        'const get=WritableStream.prototype.getWriter;class Local extends WritableStream { get getWriter(){return get;} } new Local().getWriter()',
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream { get getWriter(){return function(){return {}};} } new Local().getWriter()',
       native: false,
     },
     { source: 'class Local extends WritableStream {} new Local().getWriter();', native: true },
