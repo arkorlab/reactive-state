@@ -36,7 +36,9 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { GLOBAL_OBJECTS, KEY_READERS, patternKey } from './code-globals.ts';
+import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { isBlockScoped, readsBinding } from './scope.ts';
@@ -198,13 +200,11 @@ function reachesFactory(callee: Expression): boolean {
 function addLoaderSources(value: Expression, role: LoaderRole, pending: LoaderRead[]): void {
   if (role === 'handle' && isCallExpression(value))
     pending.push({ value: value.expression, role: 'factory' });
-  else if (
-    role === 'factory' &&
-    (isPropertyAccessExpression(value) || isElementAccessExpression(value)) &&
-    frameMemberName(value) === 'createRequire'
-  )
-    pending.push({ value: value.expression, role: 'module' });
-  else if (isIdentifier(value)) addLoaderBindings(value, role, pending);
+  else if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+    const chain = memberChain(value);
+    if (chain !== undefined && isExpression(chain.root))
+      addLoaderSelection({ value: chain.root, keys: chain.names }, value, role, pending);
+  } else if (isIdentifier(value)) addLoaderBindings(value, role, pending);
   else if (isBinaryExpression(value) || isConditionalExpression(value)) {
     const values = framedSourceValues(value) ?? [];
     for (const branch of values) pending.push({ role, value: branch });
@@ -215,15 +215,51 @@ function addLoaderBindings(value: Identifier, role: LoaderRole, pending: LoaderR
   const held = framedHeldValues(value, [], value);
   if (held === undefined) return;
   const possible = held.initial === undefined ? held.held : [...held.held, held.initial];
-  for (const candidate of possible) {
-    if (candidate.keys.length === 0) pending.push({ role, value: candidate.value });
+  for (const candidate of possible) addLoaderSelection(candidate, value, role, pending);
+}
+
+/** A holder member supplies its selected value. A native namespace supplies its named factory. */
+function addLoaderSelection(
+  source: AssignedFrameSource,
+  point: Node,
+  role: LoaderRole,
+  pending: LoaderRead[],
+): void {
+  for (const selected of loaderMemberValues(source, point)) {
+    if (selected.keys.length === 0) pending.push({ role, value: selected.value });
     else if (
       role === 'factory' &&
-      candidate.keys.length === 1 &&
-      candidate.keys[0] === 'createRequire'
+      selected.keys.length === 1 &&
+      selected.keys[0] === 'createRequire'
     )
-      pending.push({ value: candidate.value, role: 'module' });
+      pending.push({ role: 'module', value: selected.value });
   }
+}
+
+/** Source-written branches can supply different holders for the same remaining member read. */
+function loaderMemberValues(
+  source: AssignedFrameSource,
+  point: Node,
+): readonly AssignedFrameSource[] {
+  const pending = [...framedSelectedValues(source.value, source.keys, point)];
+  const branches = new Set<Expression>();
+  const result: AssignedFrameSource[] = [];
+  for (let selected = pending.pop(); selected !== undefined; selected = pending.pop()) {
+    const value = unwrapped(selected.value);
+    const choices =
+      selected.keys.length > 0 &&
+      !branches.has(value) &&
+      (isConditionalExpression(value) || isBinaryExpression(value))
+        ? framedSourceValues(value)
+        : undefined;
+    if (choices === undefined) result.push(selected);
+    else {
+      branches.add(value);
+      for (const choice of choices)
+        pending.push(...framedSelectedValues(choice, selected.keys, point));
+    }
+  }
+  return result;
 }
 
 /** Strips Node's `node:` scheme from a builtin module specifier. */
