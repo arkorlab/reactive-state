@@ -577,15 +577,21 @@ describe('the object’s storage, as the authority before this one left it', () 
           .value,
         tables: sql
           .exec<{ name: string }>(
-            "SELECT name FROM sqlite_master WHERE name IN ('artifacts', 'ended', 'seeded', 'views') ORDER BY name",
+            "SELECT name FROM sqlite_master WHERE name IN ('artifacts', 'children', 'ended', 'seeded', 'views') ORDER BY name",
           )
           .toArray(),
       };
     });
 
     expect(kept).toStrictEqual({
-      schema: '5',
-      tables: [{ name: 'artifacts' }, { name: 'ended' }, { name: 'seeded' }, { name: 'views' }],
+      schema: '6',
+      tables: [
+        { name: 'artifacts' },
+        { name: 'children' },
+        { name: 'ended' },
+        { name: 'seeded' },
+        { name: 'views' },
+      ],
     });
     // P1 as it was left, by title: the to-do it made, t1 retitled, and the seed t2 not made again.
     expect(clientsIn(rendered.tree, 'components/todo-row').map(({ key }) => key)).toStrictEqual([
@@ -724,10 +730,14 @@ describe('the event stream', () => {
     valueOf(await stub.logout(alice));
     const ending = await events.next();
 
+    // At the revision the session ended at: a render of the root from before it is the refused one's.
     expect(ending).toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
+    expect((ending.data as { revision: number }).revision).toBeGreaterThanOrEqual(
+      rendered.frame.revision,
+    );
     await expect(events.next()).rejects.toThrow('The event stream ended.');
     await expect(stub.stats()).resolves.toMatchObject({ streams: 0 });
   });
@@ -744,10 +754,14 @@ describe('the event stream', () => {
 
     const ending = await events.next();
 
+    // At the revision the session ended at: a render of the root from before it is the refused one's.
     expect(ending).toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
+    expect((ending.data as { revision: number }).revision).toBeGreaterThanOrEqual(
+      rendered.frame.revision,
+    );
     await expect(events.next()).rejects.toThrow('The event stream ended.');
     await expect(stub.stats()).resolves.toMatchObject({ streams: 0 });
   });

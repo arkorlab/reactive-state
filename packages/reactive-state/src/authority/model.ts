@@ -1,5 +1,5 @@
 import type { PublicView } from '../client/contract.ts';
-import type { ChangeEvent, ComponentProgram, OperationModule } from '../program.ts';
+import type { ChangeEvent, ComponentProgram, OperationModule, RenderStatus } from '../program.ts';
 import type { AnyDatabase, DatabaseDefinition } from '../server/schema.ts';
 import type { Database } from './database.ts';
 import type { RowChange } from './dependencies.ts';
@@ -7,6 +7,7 @@ import type { Diagnostics, FollowStats } from './diagnostics.ts';
 import type { FaultOptions, Report } from './error-hook.ts';
 import type { Memo } from './memo.ts';
 import type { Registry } from './programs.ts';
+import type { ChildSharing } from './renderer.ts';
 import type { RouteOptions, RouteRegistry } from './route-registry.ts';
 import type { SessionMode } from './sessions.ts';
 import type { SqlDriver } from './sql.ts';
@@ -51,6 +52,24 @@ export interface ExternalOptions {
 export interface ExternalHost {
   readonly schedule?: ((at: number) => Promise<void>) | undefined;
   readonly keep?: ((work: Promise<unknown>) => void) | undefined;
+}
+
+/** What a render's second step is left to: run after its first, in the same turn (`parts.ts`). */
+export type Later = (work: () => Promise<void>) => void;
+
+/** Whether a session's render may defer parts — the request asks it to — and what runs its second step. */
+interface Deferrable {
+  readonly defer: boolean;
+  readonly later: Later;
+}
+
+/**
+ * How a session's render of a root is asked for: past the guards the request was admitted past
+ * (`admission`), where it was, and deferring parts where it may (`deferring`).
+ */
+export interface Asked {
+  readonly admission?: string | undefined;
+  readonly deferring?: Deferrable | undefined;
 }
 
 /** What the authority's engine is opened with, wherever its SQLite is. */
@@ -110,6 +129,8 @@ export interface Watched {
   readonly digest: string;
   readonly issued: string;
   readonly dependsOn: (event: CommitEvent) => boolean;
+  /** Whether the render shows the root, or the viewer may see it no more (`forbidden`). */
+  readonly status: RenderStatus;
 }
 
 export interface Stats {
@@ -165,6 +186,21 @@ export interface Stats {
   /** Shared views kept, and event streams following one now. */
   readonly sharedViews: number;
   readonly sharedStreams: number;
+  /**
+   * Shared children: evaluated for every viewer at once, taken from the kept rendering instead,
+   * found to be the request's, and given a new generation.
+   */
+  readonly childEvaluations: number;
+  readonly childReferences: number;
+  readonly childPrivate: number;
+  readonly childGenerations: number;
+  /**
+   * Renders that deferred parts, and the parts they deferred; the second steps that rendered them,
+   * each answered after its render on the call that asked for it.
+   */
+  readonly deferredRenders: number;
+  readonly deferredParts: number;
+  readonly partsAnswered: number;
 }
 
 export interface PublicSnapshot extends PublicView {
@@ -234,4 +270,44 @@ export interface Core {
   readonly sweep: () => void;
   /** Commits, and announces what it committed, before anything else reads. */
   readonly commit: (commit: Commit) => CommitEvent;
+  /** What renders a shared child once for every viewer (`shared-children.ts`). */
+  readonly children: ChildSharing;
+}
+
+/** What the engine counts, as it opens: nothing yet. */
+export function metricsAtStart(): Metrics {
+  return {
+    appReads: 0,
+    artifactBytes: 0,
+    artifactReads: 0,
+    artifactRenders: 0,
+    cacheHits: 0,
+    commits: 0,
+    deduplicated: 0,
+    evaluations: 0,
+    gateLookups: 0,
+    gateWaits: 0,
+    generationFailures: 0,
+    generations: 0,
+    guardEvaluations: 0,
+    invalidations: 0,
+    memoEvictions: 0,
+    memoHits: 0,
+    middlewareReads: 0,
+    nextRenders: 0,
+    operationRuns: 0,
+    queryEvaluations: 0,
+    renderQueries: 0,
+    renders: 0,
+    sharedEvaluations: 0,
+    siteRenders: 0,
+    updaterRuns: 0,
+    childEvaluations: 0,
+    childReferences: 0,
+    childPrivate: 0,
+    childGenerations: 0,
+    deferredRenders: 0,
+    deferredParts: 0,
+    partsAnswered: 0,
+  };
 }

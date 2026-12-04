@@ -55,8 +55,8 @@ async function open(
   };
   const rendered = await engine.render(session, PAGE);
   const expiresIn = engine.expiresIn.bind(engine);
-  const expiry = vi.spyOn(engine, 'expiresIn').mockImplementationOnce(async (presented) => {
-    const remaining = await expiresIn(presented);
+  const expiry = vi.spyOn(engine, 'expiresIn').mockImplementationOnce(async (presented, token) => {
+    const remaining = await expiresIn(presented, token);
     now += options.expiryLagMs ?? 0;
     return remaining;
   });
@@ -176,7 +176,7 @@ describe('asserted streams across a pending watch', () => {
     await opened.engine.endSession(opened.session.id);
 
     await expect(next).resolves.toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
 
@@ -206,7 +206,7 @@ describe('asserted streams across a pending watch', () => {
     held.resume();
 
     await expect(next).resolves.toStrictEqual({
-      data: { code: 'FORBIDDEN', error: 'Wrong subscription.' },
+      data: { code: 'FORBIDDEN', error: 'Wrong subscription.', revision: expect.any(Number) },
       event: 'revoked',
     });
 

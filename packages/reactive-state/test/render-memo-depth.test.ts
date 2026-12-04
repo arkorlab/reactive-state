@@ -5,7 +5,8 @@ import { reporterOf } from '../src/authority/error-hook.ts';
 import { Call } from '../src/authority/evaluation.ts';
 import { Memo } from '../src/authority/memo.ts';
 import { nodeSql } from '../src/authority/node-sql.ts';
-import { type Renderer, renderRoot } from '../src/authority/render.ts';
+import { renderRoot } from '../src/authority/render.ts';
+import type { Renderer } from '../src/authority/renderer.ts';
 import { Tables } from '../src/authority/tables.ts';
 import {
   type ComponentProgram,

@@ -87,12 +87,30 @@ export interface ClientOutput {
 
 /**
  * What a component rendered: nothing, where it refused the session (`forbidden()`); the tree a
- * component the server renders returned; or its client part.
+ * component the server renders returned; or its client part. Or nothing yet, in a render that
+ * defers it (`deferral.ts`): rendered in the same turn once the rest is answered.
  */
 export type Output =
   | ClientOutput
+  | SharedOutput
+  | { readonly kind: 'deferred' }
   | { readonly kind: 'refused' }
   | { readonly kind: 'tree'; readonly tree: Skeleton };
+
+/**
+ * A shared child's rendering, as a session's render holds it: the entry (`child`) and generation it
+ * is of, and what the child rendered for every viewer — its tree, or nothing where it refused.
+ */
+export interface SharedOutput {
+  readonly kind: 'shared';
+  readonly child: string;
+  readonly generation: number;
+  /** A digest of what it rendered, which a host keeps the rendering by beside the child. */
+  readonly digest: string;
+  readonly output:
+    | { readonly kind: 'refused' }
+    | { readonly kind: 'tree'; readonly tree: Skeleton };
+}
 
 /** One component a tree renders, as it rendered. */
 export interface SkeletonInstance {

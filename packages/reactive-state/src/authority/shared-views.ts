@@ -26,7 +26,7 @@ import {
   respondedAnswer,
   unavailableAnswer,
 } from './gate-answers.ts';
-import type { Core, Session } from './model.ts';
+import type { Asked, Core, Session } from './model.ts';
 import { paramsOfPath, rootPropsOf, viewParamsOf } from './route-registry.ts';
 import {
   type Entry,
@@ -87,7 +87,7 @@ export interface SharedViewsHost extends SharedJobsHost {
     route: RouteRegistration,
     props: Readonly<Record<string, Json>>,
     session: Session | undefined,
-    admission?: string,
+    asked?: Asked,
   ) => Promise<RenderResult>;
 }
 
@@ -153,13 +153,13 @@ export class SharedViews {
   async #rendered(
     entry: Entry,
     session: Session | undefined,
-    admission?: string,
+    asked: Asked,
   ): Promise<SharedRenderAnswer> {
     if (entry.status === 'private') {
       const props = rootPropsOf(entry.route, entry.params);
       return {
         kind: 'session',
-        result: await this.#host.renderSession(entry.route, props, session, admission),
+        result: await this.#host.renderSession(entry.route, props, session, asked),
       };
     }
     const shown = entry.status === 'pending' ? entry.candidate : entry.published;
@@ -559,6 +559,7 @@ export class SharedViews {
   async render(
     request: SharedRenderRequest,
     session: Session | undefined,
+    asked: Asked = {},
   ): Promise<SharedRenderAnswer> {
     this.#core.metrics.nextRenders += 1;
     this.#sites.learn(request.site);
@@ -580,7 +581,7 @@ export class SharedViews {
       // is, with the props the page gave it — never one view for all.
       return {
         kind: 'session',
-        result: await this.#host.renderSession(route, request.props, session, request.admission),
+        result: await this.#host.renderSession(route, request.props, session, asked),
       };
     }
     const key = this.keyOf(route.route, params);
@@ -590,7 +591,7 @@ export class SharedViews {
       await this.#evaluate(entry);
       this.#jobs.kick(entry);
     }
-    return this.#rendered(entry, session, request.admission);
+    return this.#rendered(entry, session, asked);
   }
 
   /**
@@ -689,5 +690,4 @@ export class SharedViews {
   }
 }
 
-export { type Entry } from './shared-entry.ts';
 export type { SharedFollowing } from './shared-following.ts';

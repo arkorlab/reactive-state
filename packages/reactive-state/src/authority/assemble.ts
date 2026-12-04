@@ -3,13 +3,14 @@ import {
   type ComponentProgram,
   fieldKey,
   type Rendered,
+  type RenderedClient,
   type RenderedItem,
   type RenderedProp,
   type RenderedSite,
   type StateSource,
   type Value,
 } from '../program.ts';
-import { keyTag } from './canonical.ts';
+import { keyTag, shortDigest } from './canonical.ts';
 import {
   type BoundField,
   type ClientOutput,
@@ -31,12 +32,20 @@ import type { Tables } from './tables.ts';
  * with the inputs it was rendered with — and the key of the item of a list — and the component's
  * own props' digest — and the value of every field the tree binds, read now. A part with sites is
  * named by its instance id, and holds what each site its view shows rendered.
+ *
+ * A component a render deferred (`deferral.ts`) is named by its path: a placeholder stands in its
+ * place, and the rendering of the whole, made in the same turn, keeps the component's rendering
+ * apart by that name (`Assembler.parts`), for the host to put in its place.
  */
 
 export interface Assembly {
   readonly tree: Rendered;
   /** Every bound field's value, by `fieldKey`. */
   readonly fields: Readonly<Record<string, Value>>;
+  /** The names of the parts the tree holds a placeholder for, deferred. */
+  readonly deferred: readonly string[];
+  /** The rendering of each part `Assembler.parts` names, by its name. */
+  readonly parts: Readonly<Record<string, Rendered>>;
 }
 
 export interface Assembler {
@@ -49,6 +58,13 @@ export interface Assembler {
    * compare.
    */
   readonly bind: ((path: readonly Step[], key: string, field: BoundField) => string) | undefined;
+  /** The parts whose rendering is kept apart, by name (`partName`): those a first step deferred. */
+  readonly parts?: ReadonlySet<string> | undefined;
+}
+
+/** A part's name in a render: of the path from the root to the component, which no other shares. */
+function partName(path: readonly Step[]): string {
+  return shortDigest(path);
 }
 
 /** The registered `set` of a state: the one its setter writes a value it is handed with. */
@@ -103,9 +119,23 @@ function valueOf(tables: Tables, { field, id, table }: BoundField): Value {
 class Assembling {
   readonly #assembler: Assembler;
   readonly fields: Record<string, Value> = {};
+  readonly deferred: string[] = [];
+  readonly parts: Record<string, Rendered> = {};
 
   constructor(assembler: Assembler) {
     this.#assembler = assembler;
+  }
+
+  /** Keeps `rendered`, the component at `path`, apart: where it is a part a first step deferred. */
+  #keepPart(rendered: Rendered, path: readonly Step[]): void {
+    const { parts } = this.#assembler;
+    if (parts === undefined || parts.size === 0) {
+      return;
+    }
+    const part = partName(path);
+    if (parts.has(part)) {
+      Object.defineProperty(this.parts, part, { enumerable: true, value: rendered });
+    }
   }
 
   /**
@@ -177,6 +207,78 @@ class Assembling {
     return { inputs, items };
   }
 
+  /** A component's client part, at `path`: its states, its slots, and its sites the view shows. */
+  #client(
+    { component, digest, key }: SkeletonInstance,
+    output: ClientOutput,
+    path: readonly Step[],
+  ): RenderedClient {
+    const program = this.#assembler.programs.get(component);
+    const states: Record<string, StateSource> = {};
+    for (const [name, origin] of Object.entries(output.states)) {
+      const state =
+        'value' in origin
+          ? { value: origin.value }
+          : this.#state(program, { digest, path }, name, origin.field);
+      Object.defineProperty(states, name, { enumerable: true, value: state });
+    }
+    const slots: Record<string, Rendered> = {};
+    for (const [name, slot] of Object.entries(output.slots)) {
+      Object.defineProperty(slots, name, { enumerable: true, value: this.node(slot, path) });
+    }
+    const part: ClientPart = { props: output.props, slots, states };
+    if (output.instance === undefined) {
+      return { component, key, kind: 'client', part };
+    }
+    const sites: Record<string, RenderedSite> = {};
+    const shown = output.shown ?? {};
+    for (const [name, site] of Object.entries(shown)) {
+      Object.defineProperty(sites, name, {
+        enumerable: true,
+        value: this.#site(name, site, path),
+      });
+    }
+    const reads = readsOf(output);
+    return {
+      component,
+      key,
+      kind: 'client',
+      part: {
+        ...part,
+        instance: output.instance,
+        ...(reads.length > 0 && { reads }),
+        sites,
+      },
+    };
+  }
+
+  /** What the component at `path` rendered; a deferred one's placeholder, named by its path. */
+  #rendered(instance: SkeletonInstance, path: readonly Step[]): Rendered {
+    const { component, key, output } = instance;
+    switch (output.kind) {
+      case 'deferred': {
+        const part = partName(path);
+        this.deferred.push(part);
+        return { key, kind: 'deferred', part };
+      }
+      case 'refused': {
+        return null;
+      }
+      case 'tree': {
+        return { children: [this.node(output.tree, path)], key, kind: 'fragment' };
+      }
+      case 'shared': {
+        // A shared child binds no field and holds no state: its tree is every viewer's as it is.
+        const { child, digest, generation, output: rendering } = output;
+        const tree = rendering.kind === 'tree' ? this.node(rendering.tree, path) : null;
+        return { child, component, digest, generation, key, kind: 'shared', tree };
+      }
+      case 'client': {
+        return this.#client(instance, output, path);
+      }
+    }
+  }
+
   node(skeleton: Skeleton, path: readonly Step[]): Rendered {
     let rendered: Rendered;
     if (Array.isArray(skeleton)) {
@@ -190,56 +292,14 @@ class Assembling {
     return rendered;
   }
 
-  /** A component, at `path`: what it rendered, under the key it was rendered with. */
+  /**
+   * A component, at `path`: what it rendered, under the key it was rendered with — kept apart too,
+   * where it is a part a first step deferred.
+   */
   instance(instance: SkeletonInstance, path: readonly Step[]): Rendered {
-    const { component, digest, key, output } = instance;
-    switch (output.kind) {
-      case 'refused': {
-        return null;
-      }
-      case 'tree': {
-        return { children: [this.node(output.tree, path)], key, kind: 'fragment' };
-      }
-      case 'client': {
-        const program = this.#assembler.programs.get(component);
-        const states: Record<string, StateSource> = {};
-        for (const [name, origin] of Object.entries(output.states)) {
-          const state =
-            'value' in origin
-              ? { value: origin.value }
-              : this.#state(program, { digest, path }, name, origin.field);
-          Object.defineProperty(states, name, { enumerable: true, value: state });
-        }
-        const slots: Record<string, Rendered> = {};
-        for (const [name, slot] of Object.entries(output.slots)) {
-          Object.defineProperty(slots, name, { enumerable: true, value: this.node(slot, path) });
-        }
-        const part: ClientPart = { props: output.props, slots, states };
-        if (output.instance === undefined) {
-          return { component, key, kind: 'client', part };
-        }
-        const sites: Record<string, RenderedSite> = {};
-        const shown = output.shown ?? {};
-        for (const [name, site] of Object.entries(shown)) {
-          Object.defineProperty(sites, name, {
-            enumerable: true,
-            value: this.#site(name, site, path),
-          });
-        }
-        const reads = readsOf(output);
-        return {
-          component,
-          key,
-          kind: 'client',
-          part: {
-            ...part,
-            instance: output.instance,
-            ...(reads.length > 0 && { reads }),
-            sites,
-          },
-        };
-      }
-    }
+    const rendered = this.#rendered(instance, path);
+    this.#keepPart(rendered, path);
+    return rendered;
   }
 }
 
@@ -257,10 +317,18 @@ function readsOf(output: ClientOutput): readonly string[] {
   return [...reads].toSorted((one, other) => one.localeCompare(other));
 }
 
-/** The session's render of the root's rendering, and the value of every field it binds. */
+/**
+ * The session's render of the root's rendering, and the value of every field it binds — and, of a
+ * render in two steps, the parts its first step deferred, or each part's rendering, of its second.
+ */
 export function assemble(assembler: Assembler, root: SkeletonInstance): Assembly {
   const assembling = new Assembling(assembler);
   // The root's own steps are the binding's `root`, and no step of its path.
   const tree = assembling.instance(root, []);
-  return { fields: assembling.fields, tree };
+  return {
+    deferred: assembling.deferred,
+    fields: assembling.fields,
+    parts: assembling.parts,
+    tree,
+  };
 }
