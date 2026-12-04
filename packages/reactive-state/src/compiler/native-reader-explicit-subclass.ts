@@ -27,7 +27,12 @@ import { frameMemberName } from './framed-bindings.ts';
 import type { SubclassChain } from './framed-constructors.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
-import { BODY_TYPES, nativeBodyCall, nativeMemberValue } from './native-body-consumers.ts';
+import {
+  BODY_TYPES,
+  nativeBodyCall,
+  nativeBodyClone,
+  nativeMemberValue,
+} from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -85,7 +90,10 @@ export function ordinaryBodyMember(
   if (key === undefined) return false;
   if (method === undefined) return key !== 'body' && key !== 'bodyUsed';
   if (key !== method) return true;
-  return nativeMemberValue(member, nativeBodyCall) || usesBodyReceiver(member, classes);
+  return (
+    nativeMemberValue(member, method === 'clone' ? nativeBodyClone : nativeBodyCall) ||
+    usesBodyReceiver(member, classes)
+  );
 }
 
 /** The body's receiver can be consumed when its override invokes or exposes it. */

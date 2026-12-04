@@ -180,8 +180,8 @@ function literalContainer(value: Node, parent: Node): Expression | undefined {
 }
 
 /** Only the selected native body origin matters; known bodyless constructions have no stream. */
-function mayHaveBody(made: BodyCreation): boolean {
-  const native = nativeCallableSource(made.expression).path?.join('.');
+export function mayHaveBody(made: BodyCreation, base?: string): boolean {
+  const native = base ?? nativeCallableSource(made.expression).path?.join('.');
   if (isCallExpression(made)) return native === 'Response.json';
   if (native !== 'Request' && native !== 'Response') return false;
   const prefix = framedArgumentPrefix(made, made.arguments ?? []);

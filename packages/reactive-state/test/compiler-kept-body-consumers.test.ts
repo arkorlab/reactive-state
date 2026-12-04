@@ -22,6 +22,34 @@ describe('consuming a retained native body', () => {
       made: "new (class extends (class extends Response {constructor(){super();return new Response('base');}}) { constructor(){super();return {text(){return 'ready'}};} text(){return this.statusText;} })()",
       consumes: false,
     },
+    {
+      made: "new (class extends Response { constructor(body:string); constructor(body:string){super();return new Response(body);} })('page')",
+      consumes: true,
+    },
+    {
+      made: "Reflect.construct.call(Reflect, class extends Response {constructor(){super();return new Response('page');}}, [])",
+      consumes: true,
+    },
+    {
+      made: "Reflect.construct.apply(Reflect, [class extends Response {constructor(){super();return new Response('page');}}, []])",
+      consumes: true,
+    },
+    {
+      made: "new (class extends (class extends Response {constructor(){super();return new Response('page');}}) {text=()=>Promise.resolve('cached');})()",
+      consumes: false,
+    },
+    {
+      made: "new (class extends (class extends Response {constructor(){super();return new Response('page');}}) {text(){return Promise.resolve('cached');}})()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends (class extends Response {constructor(){super();return new Response('page');}}) {declare text: () => Promise<string>;})()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends (class extends Response {constructor(){super();return new Response('page');}}) {text=()=>Promise.resolve('cached'); constructor(){super();this.text=Response.prototype.text;}})()",
+      consumes: true,
+    },
     { made: 'new Response(null, { status: 204 })', consumes: false },
     { made: 'new Request("https://example.test/")', consumes: false },
     { made: 'new Response("text")', consumes: true },
@@ -46,6 +74,14 @@ describe('consuming a retained native body', () => {
 
   it.each([
     {
+      made: "Reflect.construct.call(Reflect, class extends Response {constructor(){super();return new Response('page');}}, [])",
+      consumes: true,
+    },
+    {
+      made: "Reflect.construct.apply(Reflect, [class extends Response {constructor(){super();return new Response('page');}}, []])",
+      consumes: true,
+    },
+    {
       made: "new (class extends Response { #cached='fixed'; setCache(v){ this.#cached=v; } text(){return Promise.resolve(this.#cached);} })('payload')",
       consumes: true,
     },
@@ -64,6 +100,22 @@ describe('consuming a retained native body', () => {
     {
       made: "new (class extends Response { constructor(){super(); return flag ? new Response('populated') : new Response(null);} text(){return Promise.resolve(this.statusText);} })()",
       consumes: true,
+    },
+    {
+      made: "new (class extends Response { clone=Response.prototype.clone; })('payload').clone()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { get clone(){return Response.prototype.clone} })('payload').clone()",
+      consumes: true,
+    },
+    {
+      made: 'new (class extends Response { clone=Response.prototype.clone; })(null).clone()',
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response { clone=()=>({}); })('payload').clone()",
+      consumes: false,
     },
     {
       made: "new (class extends Response { text = Response.prototype.text; })('payload')",
@@ -385,6 +437,26 @@ describe('readers and writers on source-defined native instances', () => {
         'class Local extends WritableStream { get getWriter(){return function(){return {}};} } new Local().getWriter()',
       native: false,
     },
+    {
+      source:
+        'class Sink extends WritableStream {declare getWriter: () => WritableStreamDefaultWriter} new Sink().getWriter()',
+      native: true,
+    },
+    {
+      source:
+        'abstract class Base extends WritableStream {abstract getWriter: () => WritableStreamDefaultWriter} class Sink extends Base {} new Sink().getWriter()',
+      native: true,
+    },
+    {
+      source:
+        'class Sink extends WritableStream {getWriter: () => WritableStreamDefaultWriter} new Sink().getWriter()',
+      native: false,
+    },
+    {
+      source:
+        'class Sink extends TransformStream {declare writable: WritableStream} new Sink().writable.getWriter()',
+      native: true,
+    },
     { source: 'class Local extends WritableStream {} new Local().getWriter();', native: true },
     {
       source: 'class Local extends WritableStream {} const owner = new Local(); owner.getWriter();',
@@ -408,6 +480,25 @@ describe('readers and writers on source-defined native instances', () => {
     assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
 
     expect(nativeWriterFactory(last.expression.expression, 'write')).toBe(native);
+  });
+});
+
+describe('bodies selected from synchronous local return values', () => {
+  it.each([
+    ["function make(){return new Response('fixture')} make()", true],
+    ["function take(value){return value} take(new Response('fixture'))", true],
+    ['function make(){return new Response(null)} make()', false],
+    ["function make(){return {text(){return 'fixture'}}} make()", false],
+    ['function make(){return make()} make()', false],
+    ["async function make(){return new Response('fixture')} make()", false],
+  ] as const)('reads the ordinary return of %s', async (source, expected) => {
+    const { nativeBodyOwner } = await import('../src/compiler/native-reader-sources.ts');
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'returns.ts', source);
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(statement && isExpressionStatement(statement));
+
+    expect(nativeBodyOwner(statement.expression, 'text')).toBe(expected);
   });
 });
 

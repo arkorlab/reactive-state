@@ -17,11 +17,20 @@ export const BODY_CONSUMERS: ReadonlySet<string> = new Set([
   'text',
 ]);
 export const BODY_TYPES: ReadonlySet<string> = new Set(['Request', 'Response']);
+export const BODY_CLONES: ReadonlySet<string> = new Set([
+  'Request.prototype.clone',
+  'Response.prototype.clone',
+]);
 const PROTOTYPE_PARTS = 3;
 
 /** Only Request and Response prototype consumers establish a native borrowed body write. */
 export function nativeBodyCall(source: Expression): boolean {
   return nativeBodyPath(nativeCallableSource(source).path);
+}
+
+/** A selected native clone returns a body owner whose readable stream follows the original body. */
+export function nativeBodyClone(source: Expression): boolean {
+  return BODY_CLONES.has(nativeCallableSource(source).path?.join('.') ?? '');
 }
 
 /** Only the existing native body consumer paths write a borrowed actual receiver. */

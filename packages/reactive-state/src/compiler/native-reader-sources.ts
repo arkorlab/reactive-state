@@ -18,29 +18,26 @@ import { bodyOwner } from './body-owners.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { memberEntries } from './class-member-entries.ts';
-import { constructedBodyMayChange } from './clone-body-streams.ts';
+import { constructedBodyMayChange, mayHaveBody } from './clone-body-streams.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
-import { frameMemberName } from './framed-bindings.ts';
-import {
-  framedConstructionTargets,
-  framedPossibleSubclassChain,
-  framedSubclassChain,
-} from './framed-constructors.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedPossibleSubclassChain, framedSubclassChain } from './framed-constructors.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietInputs } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { framedCallReturns } from './framed-values.ts';
 import { constructorCallables } from './held-class-methods.ts';
 import { answersOf } from './kept-code.ts';
 import { methodBodies } from './method-bodies.ts';
-import { BODY_TYPES } from './native-body-consumers.ts';
+import { BODY_CLONES, BODY_TYPES } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import {
   explicitNativeReaderOwner,
   ordinaryBodyMember,
-  returnsReplacement,
 } from './native-reader-explicit-subclass.ts';
 import { generatorReaderReceivers } from './native-reader-generator-receivers.ts';
+import { bodyConstructionTargets, returnedBodyValues } from './native-reader-returned-bodies.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { nativePairArguments } from './write-prototype-arguments.ts';
 
@@ -49,10 +46,6 @@ import { nativePairArguments } from './write-prototype-arguments.ts';
 const READER_CHANGES: ReadonlySet<string> = new Set(['cancel', 'read']);
 const CONSTRUCTS: ReadonlySet<string> = new Set(['Reflect.construct']);
 const REFLECTS: ReadonlySet<string> = new Set(['Reflect']);
-const BODY_CLONES: ReadonlySet<string> = new Set([
-  'Request.prototype.clone',
-  'Response.prototype.clone',
-]);
 
 /** A reader factory keeps its original body owner independently of the request-time import path. */
 export function nativeReaderFactory(callee: Expression, method: string): boolean {
@@ -136,10 +129,12 @@ export function nativeBodyOwner(expression: Expression, method?: string): boolea
     observations.add(next.selection);
     seen.set(value, observations);
     if (nativeBodyCreation(value, next.selection)) return true;
-    for (const answer of returnedBodyValues(value))
-      pending.push({ value: answer, selection: next.selection });
-    if (isCallExpression(value)) pending.push(...cloneReceivers(value, next.selection));
-    else if (!isNewExpression(value)) {
+    pending.push(...returnedBodyValues(value, next.selection));
+    if (isCallExpression(value)) {
+      pending.push(...cloneReceivers(value, next.selection));
+      for (const answer of localBodyReturns(value))
+        pending.push({ value: answer, selection: next.selection });
+    } else if (!isNewExpression(value)) {
       for (const source of selectedBodySources(value))
         pending.push({ value: source, selection: next.selection });
     }
@@ -147,21 +142,14 @@ export function nativeBodyOwner(expression: Expression, method?: string): boolea
   return false;
 }
 
-/** Objects a constructor can return in place of its receiver, including source-written native subclasses. */
-function returnedBodyValues(value: Expression): readonly Expression[] {
-  const answers: Expression[] = [];
-  const targets = framedConstructionTargets(value);
-  if (targets === undefined) return answers;
-  for (const target of targets) {
-    const chain = framedPossibleSubclassChain(target, BODY_TYPES);
-    if (chain === undefined) continue;
-    for (const declared of chain.classes) {
-      const ctor = declared.members.find(isConstructorDeclaration);
-      if (ctor === undefined) continue;
-      answers.push(...answersOf(ctor));
-      if (returnsReplacement(ctor)) break;
-    }
-  }
+const LOCAL_RETURNS = new WeakMap<CallExpression, readonly Expression[]>();
+
+/** A local synchronous function returns the receiver constructed or passed at this invocation. */
+function localBodyReturns(call: CallExpression): readonly Expression[] {
+  const cached = LOCAL_RETURNS.get(call);
+  if (cached !== undefined) return cached;
+  const answers = framedCallReturns(call, frameDeclarationOf) ?? [];
+  LOCAL_RETURNS.set(call, answers);
   return answers;
 }
 
@@ -207,8 +195,7 @@ function cloneAnswers(receiver: Expression): Expression[] {
   const values = [receiver, ...selectedBodySources(receiver)];
   const answers: Expression[] = [];
   for (const value of values) {
-    const targets = framedConstructionTargets(nativeCallableSource(value).source);
-    if (targets === undefined) continue;
+    const targets = bodyConstructionTargets(nativeCallableSource(value).source);
     for (const target of targets) answers.push(...constructedCloneAnswers(target));
   }
   return answers;
@@ -288,14 +275,20 @@ function nativeBodyTarget(
     return !isNewExpression(creation) || constructedBodyMayChange(creation);
   if (boundBodyTarget(target, inputs, creation)) return true;
   const chain = framedSubclassChain(target, BODY_TYPES);
-  return (
+  if (
     chain?.classes.every((declared) => {
       return declared.members.every(
         (member) =>
           !isConstructorDeclaration(member) && ordinaryBodyMember(member, method, chain.classes),
       );
-    }) === true ||
-    explicitNativeReaderOwner(framedPossibleSubclassChain(target, BODY_TYPES), creation, method)
+    }) === true
+  ) {
+    return method !== 'clone' || !isNewExpression(creation) || mayHaveBody(creation, chain.base);
+  }
+  return explicitNativeReaderOwner(
+    framedPossibleSubclassChain(target, BODY_TYPES),
+    creation,
+    method,
   );
 }
 

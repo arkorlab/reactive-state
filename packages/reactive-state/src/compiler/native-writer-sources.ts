@@ -26,6 +26,7 @@ import {
 
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
+import { typeOnlyField } from './class-member-entries.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import {
   framedPossibleSubclassChain,
@@ -284,6 +285,7 @@ function quietStreamCreation(created: Expression): boolean {
 /** An instance override or explicit constructor may replace native stream semantics. */
 function ordinaryMember(value: Node, selected: string): boolean {
   if (isClassStaticBlockDeclaration(value)) return false;
+  if (typeOnlyField(value)) return true;
   if (
     !isPropertyDeclaration(value) &&
     !isMethodDeclaration(value) &&
