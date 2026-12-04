@@ -55,6 +55,7 @@ export function framedParameterWrites(
   fn: Answering,
   parameter: ParameterDeclaration,
   point: Node,
+  accepts?: (change: Node) => boolean,
 ): ParameterWrites {
   const values: Expression[] = [];
   const writes: Node[] = [];
@@ -67,7 +68,7 @@ export function framedParameterWrites(
     });
     if (!isIdentifier(node) || frameDeclarationOf(node) !== parameter) continue;
     const written = writeOf(node);
-    if (written === undefined) continue;
+    if (written === undefined || accepts?.(written.node) === false) continue;
     writes.push(written.node);
     if (written.value === undefined) unknown = true;
     else values.push(written.value);

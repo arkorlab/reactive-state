@@ -26,7 +26,7 @@ import {
   type VariableStatement,
 } from 'typescript/ast';
 
-import { isAnswering } from './answers.ts';
+import { type Answering, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { executionOwner } from './framed-array-mutations.ts';
@@ -58,7 +58,7 @@ interface ObservedConsumption extends GeneratorConsumption {
   readonly site: StaticExecutionSite;
 }
 
-const INVOCATIONS = new WeakMap<SourceFile, SourceInvocations>();
+const INVOCATIONS = new WeakMap<SourceFile | Answering, SourceInvocations>();
 const FIRST_ITERATOR_USE = new WeakMap<CallExpression, Node | null>();
 const FRESH_DELEGATIONS = new WeakMap<Node, Node>();
 const FIRST_RESUMES = new WeakMap<Node, Node>();
@@ -166,6 +166,18 @@ function projectedInvocations(
   );
 }
 
+/** Nested helpers run at their observed uses inside an already invoked source method. */
+export function methodInvocationSites(change: Node, fn: Answering): readonly Node[] {
+  const scope = executionOwner(change);
+  if (scope === fn || !localCallableScope(scope)) return [change];
+  return projectedCalls(
+    { scope, afterYield: followsFirstYield(scope, change) },
+    fn,
+    sourceInvocations(fn),
+    false,
+  );
+}
+
 function followsFirstYield(scope: Node, at: Node): boolean {
   return at.pos >= firstYield(scope);
 }
@@ -217,16 +229,16 @@ function isConstInitializer(at: Node, parent: Node): boolean {
 }
 
 /** Index local invocations and other uses that can expose a callable, once per source. */
-function sourceInvocations(source: SourceFile): SourceInvocations {
+function sourceInvocations(source: SourceFile | Answering): SourceInvocations {
   const known = INVOCATIONS.get(source);
   if (known !== undefined) return known;
   const found = new Map<Node, Node[]>();
   const awaited = new Map<Node, Node[]>();
   const consumers = new Map<CallExpression, ObservedConsumption[]>();
-  const browserOnly = browserOnlyIn(source);
+  const browserOnly = isSourceFile(source) ? browserOnlyIn(source) : undefined;
   const pending: Node[] = [source];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (browserOnly(node) || isTypeOnly(node)) continue;
+    if (browserOnly?.(node) === true || isTypeOnly(node)) continue;
     if (isCallExpression(node)) recordInvoked(node, found);
     if (isAwaitExpression(node)) recordAwaited(node, awaited);
     if (isIterationSite(node)) recordIteration(node, found, consumers);

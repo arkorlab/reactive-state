@@ -35,6 +35,7 @@ import { forwardedPromiseInput } from './write-promise-inputs.ts';
 import { ordinaryMethodSettlement, type Settlement } from './write-promise-method-settlements.ts';
 import { type Origin, FRESH, UNKNOWN, alternative, combined } from './write-promise-origins.ts';
 import { receiverBranches, type ReceiverBranch } from './write-promise-receivers.ts';
+import { writtenThenable } from './write-promise-return-evaluation.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { provenPromise } from './write-traced-native-calls.ts';
 
@@ -254,18 +255,34 @@ function promiseRoot(value: Expression, { source, callees }: Read): Settlement |
     if (name === undefined) return fallback;
     if (otherPromise(name, at)) return { fulfilled: UNKNOWN, rejected: UNKNOWN };
     if (!isCallExpression(at) || (name !== RESOLVE && name !== REJECT)) return fallback;
-    const args = framedArgumentPrefix(at, at.arguments, 1);
-    if (args.unknown || args.alternatives !== undefined)
-      return { fulfilled: UNKNOWN, rejected: UNKNOWN };
-    const [arg] = args.values;
-    const origin = supplied(arg, { ...source, awaited: true });
-    if (name === REJECT)
-      return { rejected: { ...supplied(arg, { ...source, awaited: false }), adopted: origin } };
-    if (arg === undefined || framedQuietData(arg)) return { fulfilled: origin };
-    fallback = { fulfilled: origin, rejected: UNKNOWN };
-    at = constantOrigin(arg) ?? unwrapped(arg);
+    const result = factorySettlement(at, name, source);
+    if (result.next === undefined) return result.state;
+    fallback = result.state;
+    at = result.next;
   }
   return fallback;
+}
+
+/** Promise.resolve adopts its input; Promise.reject preserves the raw reason. */
+function factorySettlement(
+  call: CallExpression,
+  name: string,
+  source: Source,
+): { readonly state: Settlement; readonly next?: Expression } {
+  const args = framedArgumentPrefix(call, call.arguments, 1);
+  if (args.unknown || args.alternatives !== undefined) return { state: UNKNOWN_SETTLEMENT };
+  const [argument] = args.values;
+  const origin = supplied(argument, { ...source, awaited: true });
+  if (name === REJECT) {
+    const raw = supplied(argument, { ...source, awaited: false });
+    return { state: { rejected: { ...raw, adopted: origin } } };
+  }
+  if (argument !== undefined && writtenThenable(argument)) return { state: UNKNOWN_SETTLEMENT };
+  if (argument === undefined || framedQuietData(argument)) return { state: { fulfilled: origin } };
+  return {
+    state: { fulfilled: origin, rejected: UNKNOWN },
+    next: constantOrigin(argument) ?? unwrapped(argument),
+  };
 }
 
 function supplied(arg: Expression | undefined, source: Source): Origin {

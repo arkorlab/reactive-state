@@ -1,13 +1,10 @@
 import {
   type Expression,
   type CallExpression,
-  isCallExpression,
   isArrowFunction,
   isIdentifier,
   isParameterDeclaration,
-  isPropertyAssignment,
   SyntaxKind,
-  isNewExpression,
   isSpreadAssignment,
   isArrayLiteralExpression,
   isObjectLiteralExpression,
@@ -22,12 +19,16 @@ import { framedQuietData } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { definedArgument, metadataParameters, omittedArgument } from './input-bindings.ts';
 import { answersOf } from './kept-code.ts';
-import { nonCallableWritten } from './throw-collections.ts';
 import { getterReturnBranches } from './write-getter-return-branches.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { asyncMethodBindingFailure, promiseHandlerFailures } from './write-promise-failures.ts';
 import { type Origin, FRESH, UNKNOWN, alternative } from './write-promise-origins.ts';
-import { promiseReturnMayThrow } from './write-promise-return-evaluation.ts';
+import { returnedParameterValues } from './write-promise-parameter-values.ts';
+import {
+  factoryArgumentsMayThrow,
+  promiseReturnMayThrow,
+  writtenThenable,
+} from './write-promise-return-evaluation.ts';
 import { returnedArguments } from './write-return-arguments.ts';
 import { asyncNonGenerator } from './write-traced-native-calls.ts';
 
@@ -118,22 +119,49 @@ function guardedMethod(fn: Answering, receiver: Expression, read: MethodRead): M
 
 /** A returned receiver or positional formal belongs to this particular invocation. */
 function invocationOrigin(receiver: Expression, read: MethodRead): MethodRead['origin'] {
-  return (owner: Answering, answer: Expression, awaited: boolean) => {
-    const value = constantOrigin(answer) ?? unwrapped(answer);
-    if (value.kind === SyntaxKind.ThisKeyword && !isArrowFunction(owner))
-      return read.input(receiver, awaited);
-    const withDefault = returnedDefault(owner, value, read, awaited);
-    if (withDefault !== undefined) return withDefault;
-    const args = returnedArguments(owner, value, { call: read.call, borrowed: false });
-    let bound: Origin | undefined;
-    for (const actual of args) {
-      if (actual.path.length > 0 || actual.contained === true)
-        return read.origin(owner, answer, awaited);
-      bound = alternative(bound, read.input(actual.value, awaited));
-    }
-    if (bound !== undefined) return bound;
-    return read.origin(owner, answer, awaited);
+  return (owner, answer, awaited) => {
+    const bound = (value: Expression) => {
+      const source = constantOrigin(value) ?? unwrapped(value);
+      return source.kind === SyntaxKind.ThisKeyword && !isArrowFunction(owner)
+        ? read.input(receiver, awaited)
+        : boundOrigin(owner, value, read, awaited);
+    };
+    const reference = constantOrigin(answer) ?? unwrapped(answer);
+    const parameter = methodParameter(owner, reference);
+    if (parameter === undefined || !isIdentifier(reference)) return bound(answer);
+    const writes = returnedParameterValues(owner, parameter, reference);
+    if (writes.unknown) return UNKNOWN;
+    let origin: Origin | undefined = writes.initial ? bound(answer) : undefined;
+    for (const written of writes.values) origin = alternative(origin, bound(written));
+    return origin ?? FRESH;
   };
+}
+
+function boundOrigin(
+  owner: Answering,
+  answer: Expression,
+  read: MethodRead,
+  awaited: boolean,
+): Origin {
+  const value = constantOrigin(answer) ?? unwrapped(answer);
+  const withDefault = returnedDefault(owner, value, read, awaited);
+  if (withDefault !== undefined) return withDefault;
+  const args = returnedArguments(owner, value, { call: read.call, borrowed: false });
+  let bound: Origin | undefined;
+  for (const actual of args) {
+    if (actual.path.length > 0 || actual.contained === true)
+      return read.origin(owner, answer, awaited);
+    bound = alternative(bound, read.input(actual.value, awaited));
+  }
+  return bound ?? read.origin(owner, answer, awaited);
+}
+
+function methodParameter(fn: Answering, expression: Expression) {
+  const name = constantOrigin(expression) ?? unwrapped(expression);
+  const declared = isIdentifier(name) ? frameDeclarationOf(name) : undefined;
+  return declared !== undefined && isParameterDeclaration(declared) && declared.parent === fn
+    ? declared
+    : undefined;
 }
 
 /** Bind a returned formal through the initializers selected for this invocation. */
@@ -143,14 +171,7 @@ function returnedDefault(
   read: MethodRead,
   awaited: boolean,
 ): Origin | undefined {
-  const parameterOf = (expression: Expression) => {
-    const name = constantOrigin(expression) ?? unwrapped(expression);
-    const declared = isIdentifier(name) ? frameDeclarationOf(name) : undefined;
-    return declared !== undefined && isParameterDeclaration(declared) && declared.parent === fn
-      ? declared
-      : undefined;
-  };
-  let parameter = parameterOf(value);
+  let parameter = methodParameter(fn, value);
   if (parameter?.initializer === undefined) return undefined;
   const parameters = metadataParameters(fn);
   const prefix = framedArgumentPrefix(read.call, read.call.arguments, parameters.length);
@@ -168,7 +189,7 @@ function returnedDefault(
     if (definedArgument(actual, bindings) || parameter.initializer === undefined)
       return origin ?? FRESH;
     const fallback = parameter.initializer;
-    parameter = parameterOf(fallback);
+    parameter = methodParameter(fn, fallback);
     if (parameter === undefined) return alternative(origin, read.origin(fn, fallback, awaited));
   }
   return UNKNOWN;
@@ -252,35 +273,4 @@ function adoptedMethodValue(
     };
   }
   return { fulfilled: origin, rejected: framedQuietData(at) ? undefined : UNKNOWN };
-}
-
-/** Native factory arguments are evaluated before an async method can return its Promise. */
-function factoryArgumentsMayThrow(value: Expression): boolean {
-  if (!isCallExpression(value) && !isNewExpression(value)) return false;
-  return value.arguments !== undefined && promiseReturnMayThrow(value.arguments);
-}
-
-/** A written callable then can settle its enclosing await with either channel. */
-function writtenThenable(value: Expression): boolean {
-  if (!isObjectLiteralExpression(value)) return false;
-  const pending = [...value.properties];
-  const seen = new Set<Expression>();
-  for (let property = pending.pop(); property !== undefined; property = pending.pop()) {
-    if (isSpreadAssignment(property)) {
-      const source = constantOrigin(property.expression) ?? unwrapped(property.expression);
-      if (!isObjectLiteralExpression(source)) return !framedQuietData(source);
-      if (!seen.has(source)) {
-        seen.add(source);
-        pending.push(...source.properties);
-      }
-      continue;
-    }
-    const key = keyOf(property.name);
-    if (key === undefined) return true;
-    if (key === 'then')
-      return (
-        !isPropertyAssignment(property) || !nonCallableWritten(property.initializer, constantOrigin)
-      );
-  }
-  return false;
 }
