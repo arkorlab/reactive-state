@@ -4,6 +4,7 @@ import {
   type Identifier,
   type ParameterDeclaration,
   isCallExpression,
+  isAwaitExpression,
   isArrowFunction,
   isIdentifier,
   isParameterDeclaration,
@@ -276,13 +277,16 @@ function initializedMethodResult(fn: Answering, read: MethodRead): MethodSettlem
 }
 
 function returnedValue(fn: Answering, value: Expression, read: MethodRead): MethodSettlement {
-  const at = constantOrigin(value) ?? unwrapped(value);
+  let at = constantOrigin(value) ?? unwrapped(value);
+  while (isAwaitExpression(at)) at = constantOrigin(at.expression) ?? unwrapped(at.expression);
   const callback = returnedCallback(fn, at, read);
   if (callback !== undefined) return callback;
   const native = read.native(at);
   const asyncMethod = asyncNonGenerator(fn);
   if (native !== undefined)
-    return asyncMethod && factoryArgumentsMayThrow(at) ? { ...native, rejected: UNKNOWN } : native;
+    return (asyncMethod || read.catchesSync === true) && factoryArgumentsMayThrow(at)
+      ? { ...native, rejected: UNKNOWN }
+      : native;
   const raw = asyncMethod ? undefined : read.origin(fn, value, false);
   if (raw !== undefined && read.direct) return { raw, fulfilled: raw };
   if (!asyncMethod && read.next !== undefined) {
@@ -355,8 +359,16 @@ function adoptedMethodValue(
   at: Expression,
   read: MethodRead,
 ): Settlement {
-  if (writtenThenable(at)) return { fulfilled: UNKNOWN, rejected: UNKNOWN };
   const origin = read.origin(fn, value, true);
+  const inputs = origin.alternatives ?? [origin];
+  if (
+    writtenThenable(at) ||
+    inputs.some(
+      ({ argument }) =>
+        typeof argument === 'object' && argument !== at && writtenThenable(argument),
+    )
+  )
+    return { fulfilled: UNKNOWN, rejected: UNKNOWN };
   if (isObjectLiteralExpression(at) || isArrayLiteralExpression(at)) {
     const field = (member: Expression, awaited: boolean) => read.origin(fn, member, awaited);
     return {

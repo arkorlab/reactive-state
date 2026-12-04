@@ -5,6 +5,72 @@ import { continuationOrigins } from './support/source-origin-callees.ts';
 describe('awaited continuations with native and source methods', () => {
   it.each([
     [
+      'an explicitly awaited supplied callback',
+      'const task=flag?Promise.reject(1):{async then(cb){return await cb()}};return await task.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'an explicitly awaited boxed callback result',
+      'const task=flag?Promise.reject(1):{async then(cb){return await cb()}};return await task.then(()=>({item:original}));',
+      false,
+      true,
+    ],
+    [
+      'an explicitly awaited fresh callback',
+      'const task=flag?Promise.reject(1):{async then(cb){return await cb()}};return await task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'an explicitly awaited callback reason',
+      'const task=flag?Promise.reject(1):{async then(cb){return await cb()}};return await task.then(()=>{throw original}).catch(x=>x);',
+      true,
+      true,
+    ],
+    [
+      'synchronous exception building a returned native chain',
+      'function fail(){throw 1}const task=flag?Promise.resolve(1):{async then(_ok,cb){return cb()}};return await task.then(()=>({}),()=>Promise.resolve(0).then(()=>({}),fail())).catch(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'ordinary quiet returned native chain',
+      'const task=flag?Promise.resolve(1):{async then(_ok,cb){return cb()}};return await task.then(()=>({}),()=>Promise.resolve(0).then(()=>({}))).catch(()=>original);',
+      false,
+      false,
+    ],
+    [
+      'a bound default thenable is adopted',
+      'const task=flag?Promise.resolve(1):{async then(_ok,v={then(resolve){resolve(original)}}){return v}};return await task.then(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'a bound actual thenable is adopted',
+      'const task=flag?Promise.resolve(1):{async then(_ok,v){return v}};return await task.then(()=>({}),{then(resolve){resolve(original)}});',
+      true,
+      true,
+    ],
+    [
+      'a bound default with a noncallable then is fresh',
+      'const task=flag?Promise.resolve(1):{async then(_ok,v={then:1}){return v}};return await task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'a supplied nonthenable bypasses a default thenable',
+      'const task=flag?Promise.resolve(1):{async then(_ok,v={then(resolve){resolve(original)}}){return v}};return await task.then(()=>({}),{});',
+      false,
+      false,
+    ],
+    [
+      'an alias of a selected default thenable',
+      'const task=flag?Promise.resolve(1):{async then(_ok,v={then(resolve){resolve(original)}}){const saved=v;return saved}};return await task.then(()=>({}));',
+      true,
+      true,
+    ],
+    [
       'async owner adopting a callback result before next reaction',
       'const task=flag?Promise.reject(1):{async then(cb){return cb()}};return await task.then(()=>({})).then(()=>original);',
       true,
