@@ -22,6 +22,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
+import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
@@ -168,7 +169,10 @@ function ownIterator(
  * Whole constant aliases, past quiet commas (`framedQuietOperand`), retain a fresh native array
  * identity without guessing arbitrary objects.
  */
-export function framedWrittenArray(node: Expression): ArrayLiteralExpression | undefined {
+export function framedWrittenArray(
+  node: Expression,
+  unexposed = false,
+): ArrayLiteralExpression | undefined {
   let value = framedQuietOperand(node);
   const seen = new Set<FrameBinding>();
   while (isIdentifier(value)) {
@@ -186,6 +190,7 @@ export function framedWrittenArray(node: Expression): ArrayLiteralExpression | u
     seen.add(binding);
     value = framedQuietOperand(binding.initializer);
   }
+  if (unexposed && argumentArrayExposed(node, seen, undefined, true)) return undefined;
   return isArrayLiteralExpression(value) ? value : undefined;
 }
 

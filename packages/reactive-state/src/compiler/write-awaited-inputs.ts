@@ -7,7 +7,7 @@ import { nativePrefixArguments } from './write-prototype-arguments.ts';
 /** The native that answers a promise fulfilled with what it is given first. */
 const RESOLVES: ReadonlySet<string> = new Set(['Promise.resolve']);
 
-/** Await adopts source-written thenable settlements and native resolve's first input. */
+/** Await follows source-written thenables, Promise executors, withResolvers settlements and native resolve inputs. */
 export function awaitedHolderInputs(source: Expression): readonly Expression[] {
   const resolved = isCallExpression(source)
     ? nativePrefixArguments(source, RESOLVES, 1)?.[0]

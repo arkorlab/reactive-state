@@ -8,6 +8,7 @@ import {
   returnedContext,
   shiftedContext,
 } from './write-call-returns.ts';
+import { heldByCreatedGetter } from './write-created-getter-origins.ts';
 import { createdDescriptorMembers, createdMembers } from './write-created-members.ts';
 import { fromCreatedGetter, type HeldImport } from './write-import-origins.ts';
 import { nativePairArguments, nativePrefixArguments } from './write-prototype-arguments.ts';
@@ -71,6 +72,16 @@ export function heldByDefinedResult(
   const own = held(definition.target, by, scene);
   const context = shiftedContext(containedContext(scene), 1);
   const installed = installedMembers(call, definition, by).flatMap((member) => {
+    if (member.receiver === true)
+      return heldByCreatedGetter(
+        {
+          answer: member.value,
+          receiver: call,
+          rest: member.path,
+          scene: returnedContext(context),
+        },
+        held,
+      );
     const origins = held(
       member.value,
       member.path,

@@ -37,6 +37,7 @@ interface ThisQuery {
   readonly functions: readonly Node[];
   readonly scene: Scene;
   readonly containerScene?: Scene;
+  readonly mappedSlot?: boolean;
   readonly held: Hold;
 }
 
@@ -44,7 +45,7 @@ interface ThisQuery {
 export function mapperThisOrigins(
   call: CallExpression,
   answer: Expression,
-  { path, factory, functions, scene, containerScene = scene, held }: ThisQuery,
+  { path, factory, functions, scene, containerScene = scene, mappedSlot = false, held }: ThisQuery,
 ): readonly HeldImport[] {
   const receiver = mapperThisArgument(call, factory);
   if (receiver === undefined) return [];
@@ -56,7 +57,12 @@ export function mapperThisOrigins(
     )
       return [];
     const keys = selectedThisKeys(answer, fn);
-    if (keys !== undefined) return held(receiver, [...keys, ...path], returnedContext(scene));
+    if (keys !== undefined)
+      return held(
+        receiver,
+        [...keys, ...path],
+        returnedContext(mappedSlot ? shiftedContext(scene, 0, keys.length) : scene),
+      );
     return framedSelectedValues(answer, path, answer).flatMap((selected) => {
       const consumed = path.length - selected.keys.length;
       if (consumed <= 0) return [];

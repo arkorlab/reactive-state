@@ -26,6 +26,7 @@ import { unwrapped } from './bounded.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { isPatternTarget } from './local-write-paths.ts';
 import { readsBinding } from './scope.ts';
 import { containedContext, heldByCall, originQuery } from './write-call-returns.ts';
 import type { HeldImport } from './write-import-origins.ts';
@@ -162,7 +163,10 @@ function selectedRead(value: Node, key: string): boolean {
     isDeleteExpression(operation) ||
     (isCallExpression(operation) && operation.expression === use) ||
     (isTaggedTemplateExpression(operation) && operation.tag === use) ||
-    isPrefixUnaryExpression(operation) ||
+    isPatternTarget(use) ||
+    (isPrefixUnaryExpression(operation) &&
+      (operation.operator === SyntaxKind.PlusPlusToken ||
+        operation.operator === SyntaxKind.MinusMinusToken)) ||
     isPostfixUnaryExpression(operation) ||
     (isBinaryExpression(operation) &&
       unwrapped(operation.left) === member &&

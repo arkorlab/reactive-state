@@ -12,13 +12,13 @@ import {
 import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import {
   withResolversInputs,
   withResolversPromise,
   withResolversRejections,
 } from './multipart-with-resolvers.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import {
   callableAnswers,
   containedContext,
@@ -50,30 +50,25 @@ export function heldByResolversContinuation(
     thenable.rejected.length === 0
   )
     return [];
-  const handlers = framedArgumentPrefix(call, call.arguments, name === 'then' ? 2 : 1);
+  const first = nativeArgumentAt(call, call.arguments, 0);
   const fulfilled = [...withResolversInputs(method.expression), ...thenable.fulfilled];
   const rejected =
     name === 'finally' ? [] : [...withResolversRejections(method.expression), ...thenable.rejected];
-  const first = handlers.values[0];
-  const forwards = name !== 'then' || first === undefined || absentHandler(first);
+  const forwards =
+    name !== 'then' || first.length === 0 || first.some((handler) => absentHandler(handler));
   const retained = forwards
     ? fulfilled.flatMap((input) => held(input, path, returnedContext(scene)))
     : [];
   if (name === 'finally') return retained;
-  const selected = [
-    ...handlers.values.map((value, index) => {
-      return {
-        value,
-        inputs: name === 'catch' || index === 1 ? rejected : fulfilled,
-      };
-    }),
-    ...(handlers.alternatives ?? []).map((value) => {
-      return {
-        value,
-        inputs: [...fulfilled, ...rejected],
-      };
-    }),
-  ];
+  const selected = first.map((value) => {
+    return {
+      value,
+      inputs: name === 'catch' ? rejected : fulfilled,
+    };
+  });
+  if (name === 'then')
+    for (const value of nativeArgumentAt(call, call.arguments, 1))
+      selected.push({ value, inputs: rejected });
   const handlersHeld = selected.flatMap(({ value: handler, inputs }) => {
     const sources = functionSources(handler);
     const direct = sources.functions.flatMap((fn) => {
