@@ -189,15 +189,26 @@ function reachesFactory(callee: Expression): boolean {
     if (seen[role].has(value)) continue;
     seen[role].add(value);
     if (role !== 'handle' && globalPath(value)?.join('.') === REQUIRE_PATHS[role]) return true;
-    if (role === 'handle' && isCallExpression(value))
-      pending.push({ value: value.expression, role: 'factory' });
-    else if (isIdentifier(value)) addLoaderBindings(value, role, pending);
-    else if (isBinaryExpression(value) || isConditionalExpression(value)) {
-      const values = framedSourceValues(value) ?? [];
-      for (const branch of values) pending.push({ role, value: branch });
-    }
+    addLoaderSources(value, role, pending);
   }
   return false;
+}
+
+/** Expressions that can supply a handle, its factory, or the module owning that factory. */
+function addLoaderSources(value: Expression, role: LoaderRole, pending: LoaderRead[]): void {
+  if (role === 'handle' && isCallExpression(value))
+    pending.push({ value: value.expression, role: 'factory' });
+  else if (
+    role === 'factory' &&
+    (isPropertyAccessExpression(value) || isElementAccessExpression(value)) &&
+    frameMemberName(value) === 'createRequire'
+  )
+    pending.push({ value: value.expression, role: 'module' });
+  else if (isIdentifier(value)) addLoaderBindings(value, role, pending);
+  else if (isBinaryExpression(value) || isConditionalExpression(value)) {
+    const values = framedSourceValues(value) ?? [];
+    for (const branch of values) pending.push({ role, value: branch });
+  }
 }
 
 function addLoaderBindings(value: Identifier, role: LoaderRole, pending: LoaderRead[]): void {

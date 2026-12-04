@@ -242,6 +242,36 @@ describe('native bind in the modules in sight', () => {
       source: "let left=right; let right=left; const read=left('sample');read(name);",
       runtime: false,
     },
+    {
+      source:
+        "import * as modules from 'node:module'; const read = (useNode ? modules : local).createRequire(import.meta.url); read(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import * as modules from 'node:module'; let receiver=local; if (useNode) receiver=modules; const key='createRequire'; const factory=receiver[key]; const read=factory(import.meta.url); read(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import * as modules from 'node:module'; import * as local from './loader'; const read=(flag ? local : fallback).createRequire(import.meta.url); read(name);",
+      runtime: false,
+    },
+    {
+      source:
+        "import * as modules from 'node:module'; const read=(flag ? modules : local).other(import.meta.url); read(name);",
+      runtime: false,
+    },
+    {
+      source:
+        "import * as modules from 'node:module'; let receiver=modules; receiver=local; const read=receiver.createRequire(import.meta.url); read(name);",
+      runtime: false,
+    },
+    {
+      source:
+        "import * as modules from 'node:module'; const read=(flag ? modules : local).createRequire(import.meta.url); read('node:path');",
+      runtime: false,
+    },
   ])('reads the factory and specifier at the loader call in $source', ({ source, runtime }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'module.ts', source);
