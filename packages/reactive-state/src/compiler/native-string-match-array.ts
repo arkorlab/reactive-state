@@ -18,6 +18,12 @@ import { nativeRegExpInstance } from './native-regexp-string-getter.ts';
 
 const STRING = new Set(['String', 'String.prototype.match']);
 const REFLECT = new Set(['Reflect']);
+const REGEXP_HOOKS = new Set([
+  'RegExp',
+  'RegExp.prototype',
+  'RegExp.prototype.exec',
+  'Symbol.match',
+]);
 
 /** Native String.match with an unchanged native pattern can return an Array match result. */
 export function nativeStringMatchArray(call: CallExpression): boolean {
@@ -26,7 +32,12 @@ export function nativeStringMatchArray(call: CallExpression): boolean {
   const prefix = framedArgumentPrefix(call, frame.given, Infinity);
   if (prefix.unknown || prefix.alternatives !== undefined) return false;
   const pattern = prefix.values[0];
-  if (pattern === undefined || !nativeRegExpInstance(pattern, call)) return false;
+  if (
+    pattern === undefined ||
+    !nativeRegExpInstance(pattern, call) ||
+    !unchangedNativeBind(pattern, call, REGEXP_HOOKS, { members: true })
+  )
+    return false;
   if (!prefix.values.slice(1).every(framedQuietPrimitive)) return false;
   return unchangedMethod(call, frame.borrowed);
 }

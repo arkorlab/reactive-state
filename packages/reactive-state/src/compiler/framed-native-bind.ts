@@ -26,27 +26,41 @@ import { isTypeOnly, readsBinding } from './scope.ts';
 
 /**
  * Selected constructor aliases do not excuse earlier own bind replacements or prototype exposures.
- * A reader whose proof an exposure drops passes `reach` false, to count only a loop body's uses; a
- * function `reach` names the reads that leave the bind unchanged, under main's loop rule.
+ * A reader whose proof an exposure drops passes `reach` false to count only a loop body's uses.
+ * A function `reach` names the reads that leave the bind unchanged under the normal loop rule.
+ * A reader checking native members also looks through accesses via the global object.
  */
 export function unchangedNativeBind(
   target: Expression,
   call: Expression,
   names: ReadonlySet<string>,
-  reach: boolean | ((name: Identifier) => boolean) = true,
+  reach: boolean | ((name: Identifier) => boolean) | { readonly members: true } = true,
 ): boolean {
+  const includesMembers = typeof reach === 'object';
   const quietRead = typeof reach === 'function' ? reach : undefined;
   const scope = { reads: constructorReads(target), later: reachedLoopRead(reach !== false) };
   const pending: Node[] = [call.getSourceFile()];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;
-    if (isIdentifier(node) && quietRead?.(node) !== true && bindExposure(node, call, names, scope))
+    if (
+      ((isIdentifier(node) && quietRead?.(node) !== true) ||
+        (includesMembers && namedMember(node, names))) &&
+      bindExposure(node, call, names, scope)
+    )
       return false;
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
   return true;
+}
+
+/** The source names the native owner or member through the global object or its own name. */
+function namedMember(node: Node, names: ReadonlySet<string>): node is Expression {
+  return (
+    (isPropertyAccessExpression(node) || isElementAccessExpression(node)) &&
+    names.has(globalPathOf(node)?.join('.') ?? '')
+  );
 }
 
 /** Whole constant constructor aliases retain only the exact initializer reads used by this bind. */
@@ -75,29 +89,34 @@ function constructorReads(target: Expression): ReadonlySet<Identifier> {
 
 /** Same-owner later reads are excluded unless repeated; captured earlier mutation remains possible. */
 function bindExposure(
-  name: Identifier,
+  value: Expression,
   call: Expression,
   names: ReadonlySet<string>,
   scope: { readonly reads: ReadonlySet<Identifier>; readonly later: typeof repeatedFrameRead },
 ): boolean {
-  if (!readsBinding(name) || scope.reads.has(name)) return false;
-  if (name === frameBindingOf(name)?.binding.name) return false;
+  if (
+    isIdentifier(value) &&
+    (!readsBinding(value) ||
+      scope.reads.has(value) ||
+      value === frameBindingOf(value)?.binding.name)
+  )
+    return false;
   const reader = executionOwner(call);
-  const writer = executionOwner(name);
+  const writer = executionOwner(value);
   if (
     reader === writer &&
-    (name.pos >= call.pos || destructuredFirst(call, name)) &&
-    !scope.later(name, call, name, reader)
+    (value.pos >= call.pos || destructuredFirst(call, value)) &&
+    !scope.later(value, call, value, reader)
   )
     return false;
   if (reader !== writer && unreferencedLocalFunction(writer, reader)) return false;
-  if (!framedPossibleBranch(name)) return false;
-  if (globalPathOf(name)?.join('.') === 'Function') return true;
-  return framedNativeConstructor(name, names) && !quietNativeCreation(name);
+  if (!framedPossibleBranch(value)) return false;
+  if (globalPathOf(value)?.join('.') === 'Function') return true;
+  return framedNativeConstructor(value, names) && !quietNativeCreation(value);
 }
 
 /** An ordinary native Error construction with literal data cannot replace a constructor's bind member. */
-function quietNativeCreation(name: Identifier): boolean {
+function quietNativeCreation(name: Expression): boolean {
   const call = name.parent;
   return (
     (isCallExpression(call) || isNewExpression(call)) &&

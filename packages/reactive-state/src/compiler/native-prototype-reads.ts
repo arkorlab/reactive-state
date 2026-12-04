@@ -135,9 +135,36 @@ function readOf(node: Node): Read | undefined {
 /** What a field of an object binding pattern reads (`Read`); none of its rest. */
 function boundRead(element: BindingElement): Read | undefined {
   if (element.dotDotDotToken !== undefined) return undefined;
-  const declared = element.parent.parent;
-  const receiver = isVariableDeclaration(declared) ? declared.initializer : undefined;
+  const keys: string[] = [];
+  let declared: Node = element.parent.parent;
+  while (isBindingElement(declared) && isObjectBindingPattern(declared.parent)) {
+    const key = frameMemberName(declared);
+    if (
+      key === undefined ||
+      declared.initializer !== undefined ||
+      declared.dotDotDotToken !== undefined
+    )
+      return { name: frameMemberName(element) };
+    keys.push(key);
+    declared = declared.parent.parent;
+  }
+  let receiver = isVariableDeclaration(declared) ? declared.initializer : undefined;
+  for (const key of keys.toReversed())
+    receiver = receiver === undefined ? undefined : selectedObjectField(receiver, key);
   return { name: frameMemberName(element), ...(receiver !== undefined && { receiver }) };
+}
+
+function selectedObjectField(receiver: Expression, key: string): Expression | undefined {
+  const value = unwrapped(receiver);
+  if (!isObjectLiteralExpression(value)) return undefined;
+  for (let index = value.properties.length - 1; index >= 0; index--) {
+    const field = value.properties[index];
+    if (field === undefined || isSpreadAssignment(field)) return undefined;
+    const name = memberName(field.name);
+    if (name === undefined) return undefined;
+    if (name === key) return isPropertyAssignment(field) ? field.initializer : undefined;
+  }
+  return undefined;
 }
 
 /** What a field of an object an assignment or a loop takes apart reads (`Read`); none else. */

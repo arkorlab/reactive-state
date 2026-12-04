@@ -32,9 +32,14 @@ export function nativeJsonSelectedHolders(
     return [];
   }
   for (const key of keys) {
-    if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) return [];
+    if (value === null || typeof value !== 'object') return [];
+    if (!Object.hasOwn(value, key)) return [OBJECT_PROTOTYPE];
     value = (value as Record<string, unknown>)[key];
   }
+  return parsedValueHolders(value);
+}
+
+function parsedValueHolders(value: unknown): readonly string[] {
   if (value === null || value === undefined) return [];
   if (Array.isArray(value)) return ['literal:Array', OBJECT_PROTOTYPE];
   if (typeof value === 'number') return ['literal:Number', OBJECT_PROTOTYPE];

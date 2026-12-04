@@ -38,7 +38,7 @@ export function nativeObjectPredicateResult(call: CallExpression): boolean {
   return (
     source !== undefined &&
     isObjectLiteralExpression(source) &&
-    framedLiteralObject(source) &&
+    framedLiteralObject(source, name) &&
     unchangedNativeBind(callee, call, OWNERS)
   );
 }
