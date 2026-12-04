@@ -4,11 +4,9 @@ import {
   type Identifier,
   isBinaryExpression,
   isBlock,
-  isCallExpression,
   isConditionalExpression,
   isExpressionStatement,
   isIdentifier,
-  isNewExpression,
   isSignatureDeclaration,
   isSourceFile,
   isVoidExpression,
@@ -21,19 +19,20 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { declarationOf } from './framed.ts';
 import { metadataInitializer } from './input-callees.ts';
+import { mayReassignParameter } from './input-parameter-changes.ts';
 import {
   assignmentProjection,
   type BindingProjection,
   bindingProjection,
   type LiteralSelection,
   selected,
+  stableRestMember,
   UNKNOWN_SELECTION,
 } from './input-selections.ts';
 import { targetsOf } from './kept.ts';
 import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { includesApplication } from './written-evaluation.ts';
-import { writtenBy } from './written.ts';
 
 export { selected } from './input-selections.ts';
 
@@ -356,12 +355,14 @@ function projectedSources(
   }: { readonly array: PresentParameterArray | undefined; readonly selectMember: typeof selected },
 ): readonly MetadataSource[] | undefined {
   let value = parameterValue(parameter, source);
+  let restActual: Expression | undefined;
   for (const [index, step] of projection.steps.entries()) {
-    if (value.unknown) return undefined;
-    value =
-      index === 0 && array !== undefined
-        ? selectedArrayEntry(array, step.key)
-        : selectMember(value.value, step.key);
+    if (value.unknown || (restActual !== undefined && !stableRestMember(value.value, restActual)))
+      return undefined;
+    if (index === 0 && array !== undefined) {
+      value = selectedArrayEntry(array, step.key);
+      restActual = value.value ?? source.value;
+    } else value = selectMember(value.value, step.key);
     if (value.unknown || step.fallback === undefined) continue;
     if (omittedArgument(value.value, source.bindings)) {
       value = { unknown: false, value: step.fallback };
@@ -441,38 +442,11 @@ function previousAssignment(
         return assigned;
       }
     }
-    if (mayReassign(statement, parameter, name)) {
+    if (mayReassignParameter(statement, parameter, name, parameterOf)) {
       return UNKNOWN_SELECTION;
     }
   }
   return { unknown: false, value: undefined };
-}
-
-/** Conditional assignments and calls can replace a captured parameter before the read. */
-function mayReassign(node: Node, parameter: ParameterDeclaration, name: string): boolean {
-  let found = false;
-  const visit = (each: Node): void => {
-    if (
-      isCallExpression(each) ||
-      isNewExpression(each) ||
-      changedParameter(each, parameter, name)
-    ) {
-      found = true;
-    }
-    if (!found) {
-      each.forEachChild(visit);
-    }
-  };
-  visit(node);
-  return found;
-}
-
-/** A source-proven write to the parameter binding, including compound and unary assignments. */
-function changedParameter(node: Node, parameter: ParameterDeclaration, name: string): boolean {
-  const written = writtenBy(node);
-  return (written === undefined ? [] : targetsOf(written)).some(
-    (target) => isIdentifier(target) && target.text === name && parameterOf(target) === parameter,
-  );
 }
 
 /** The last selected target of a plain assignment, without evaluating pattern effects. */

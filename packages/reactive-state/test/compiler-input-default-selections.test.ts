@@ -1,19 +1,65 @@
 import {
   type CallExpression,
   isCallExpression,
+  isConstructorDeclaration,
+  isClassDeclaration,
+  isExpressionStatement,
   isIdentifier,
   isPropertyAccessExpression,
   type Node,
 } from 'typescript/ast';
 import { API } from 'typescript/sync';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, assert, beforeAll, describe, expect, it } from 'vitest';
 
+import { metadataArguments, omittedArgument } from '../src/compiler/input-bindings.ts';
 import { inputMetadata } from '../src/compiler/input-metadata.ts';
 
 const FROZEN_REASON =
   "calls `Object.isFrozen()` on what may be an input, whose flags differ between the browser's mutable value and the authority's frozen copy";
 
+const INNER = 'class Inner { constructor(value: unknown = []) { return value as Inner; } }';
+
 const CASES = [
+  {
+    body: `${INNER} function prepare(){return 1} class Outer {constructor(value?:object){prepare();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'quiet helper before forwarding omission',
+  },
+  {
+    body: `${INNER}  class Outer {constructor(value?:object){function prepare(value){value=input} prepare(0);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'quiet local helper with shadowing',
+  },
+  {
+    body: `${INNER} function prepare(){return 1} class Outer {constructor(value?:object){value=input;prepare();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'unconditional assignment followed by quiet helper',
+  },
+  {
+    body: `${INNER}  class Outer {constructor(value?:object){function change(){value=input}change();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'capturing local helper writes a forwarded parameter',
+  },
+  {
+    body: `${INNER}  class Outer {constructor(value?:object){const change=()=>{value=input};external(change);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'unread callback can run a captured rebind',
+  },
+  {
+    body: `${INNER} function prepare(){return 1} class Outer {constructor(value?:object){prepare();return new Inner(value);function change(){value=input}}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'capturing assignment after using the forwarded value',
+  },
+  {
+    body: `${INNER} function prepare(){return 1} class Outer {constructor(value?:object){prepare();return new Inner(value);}} return Object.isFrozen(new Outer(input));`,
+    expected: FROZEN_REASON,
+    id: 'supplied reactive argument through quiet helper',
+  },
+  {
+    body: `${INNER} function prepare(){return 1} class Outer {constructor(value?:object){prepare();return new Inner(value);}} return Object.isFrozen(new Outer([]));`,
+    expected: undefined,
+    id: 'fresh supplied argument through quiet helper',
+  },
   {
     body: 'class Box { constructor(x = (input.n = 1)) {} } return Object.isFrozen(new Box(maybe));',
     expected: FROZEN_REASON,
@@ -144,6 +190,29 @@ describe('metadata parameter and pattern default selections', () => {
     }
     return inputMetadata(target);
   }
+
+  it.each(['new Preparation()', 'external()'])(
+    'preserves the omitted binding across %s',
+    (before) => {
+      using parsed = api.createSourceFile(
+        'forwarding.ts',
+        `class Preparation {} class Outer { constructor(value?: object) { ${before}; consume(value); } }`,
+      );
+      const outer = parsed.sourceFile.statements.at(-1);
+      assert(outer !== undefined && isClassDeclaration(outer));
+      const constructor = outer.members[0];
+      assert(constructor !== undefined && isConstructorDeclaration(constructor));
+      const forwarded = constructor.body?.statements.at(-1);
+      assert(
+        forwarded !== undefined &&
+          isExpressionStatement(forwarded) &&
+          isCallExpression(forwarded.expression),
+      );
+      const bindings = metadataArguments(constructor, [], new Map());
+
+      expect(omittedArgument(forwarded.expression.arguments[0], bindings)).toBe(true);
+    },
+  );
 
   it.each(CASES)('$id', ({ body, expected }) => {
     expect(metadataOf(body)).toBe(expected);
