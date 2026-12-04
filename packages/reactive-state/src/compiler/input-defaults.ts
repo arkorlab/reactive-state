@@ -22,6 +22,7 @@ import { unwrapped } from './bounded.ts';
 import {
   definedArgument,
   metadataParameters,
+  type MetadataArgument,
   type MetadataSource,
   type PresentParameterArray,
   omittedArgument,
@@ -34,20 +35,16 @@ import { literalPropertyName } from './input-selections.ts';
 
 /** Parameter defaults selected by known argument projections, with unknown projections conservative. */
 
-type Argument = Expression | 'unknown' | undefined;
-
 interface Selection {
   readonly value: Expression | undefined;
   readonly unknown: boolean;
   readonly present?: boolean;
-  readonly entries?: readonly Argument[];
+  readonly entries?: readonly MetadataArgument[];
   readonly raw?: PresentParameterArray['raw'];
   readonly unknownTail?: boolean;
   readonly unknownMembers?: boolean;
 }
 interface DefaultOptions {
-  /** Exact argument positions of a native invocation that supplies a value of unknown origin. */
-  readonly nativeArguments?: readonly Argument[] | undefined;
   readonly unknownFrom?: number | undefined;
   readonly provesMembers?: ((read: Expression, literal: Expression) => boolean) | undefined;
 }
@@ -134,13 +131,6 @@ function parameterSelection(
   reading: Reading,
 ): Selection {
   const { bindings, unknownFrom } = reading;
-  const given = reading.nativeArguments;
-  if (given !== undefined) {
-    if (parameter.dotDotDotToken !== undefined) {
-      return { entries: given.slice(index), present: true, unknown: false, value: undefined };
-    }
-    return argumentSelection(given[index]);
-  }
   const array = presentParameterArray(bindings, parameter);
   if (array !== undefined) {
     const { entries: items, raw } = array;
@@ -155,6 +145,7 @@ function parameterSelection(
   }
   if (unknownFrom !== undefined && index >= unknownFrom) return UNKNOWN;
   const actual = bindings.get(parameter);
+  if (actual === 'unknown') return UNKNOWN;
   if (
     actual === undefined ||
     (parameter.initializer !== undefined && actual === parameter.initializer)
@@ -280,7 +271,11 @@ function memberSource(actual: Selection, reading: Reading): Selection {
 }
 
 /** An indexed or inherited property read from a known array or template strings list. */
-function arraySelection(actual: Selection, array: readonly Argument[], key: string): Selection {
+function arraySelection(
+  actual: Selection,
+  array: readonly MetadataArgument[],
+  key: string,
+): Selection {
   if (hasSpreadArgument(array)) {
     return UNKNOWN;
   }
@@ -301,12 +296,12 @@ function arraySelection(actual: Selection, array: readonly Argument[], key: stri
 }
 
 /** A spread can shift later slots in a written list; native argument positions are exact. */
-function hasSpreadArgument(entries: readonly Argument[]): boolean {
+function hasSpreadArgument(entries: readonly MetadataArgument[]): boolean {
   return entries.some((entry) => typeof entry === 'object' && isSpreadElement(entry));
 }
 
 /** Preserve unknown native values through positional selection. */
-function argumentSelection(entry: Argument): Selection {
+function argumentSelection(entry: MetadataArgument): Selection {
   if (entry === 'unknown') return UNKNOWN;
   return {
     unknown: false,

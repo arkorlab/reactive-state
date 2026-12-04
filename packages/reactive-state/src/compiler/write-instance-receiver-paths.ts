@@ -196,10 +196,9 @@ export function passedInstanceCall(call: CallExpression, frame: Frame): PassedCa
   );
   if (source === undefined || source.given === null) return undefined;
   const inputs = writtenInputs(call, source.given);
-  const bound = invocationReceiver(call);
   const ownThis = isArrowFunction(source.fn)
     ? capturesReceiver(source.fn, call, frame)
-    : bound !== undefined && receiverPath(bound, frame)?.length === 0;
+    : invokedOnInstance(source.bindings?.[0] ?? call, call, frame);
   const possibleReceivers = suppliedReceivers(source.fn, inputs, frame);
   if (
     !immediate &&
@@ -249,16 +248,23 @@ function suppliedReceivers(
   return receivers;
 }
 
-/** A normalized call, apply or immediate bind supplies an explicit method receiver. */
-function invocationReceiver(call: CallExpression): Expression | undefined {
-  const target = unwrapped(call.expression);
-  const reflected = globalPathOf(target)?.join('.') === 'Reflect.apply';
-  const binding = isCallExpression(target) ? target : call;
-  const member = unwrapped(binding.expression);
-  if (!isElementAccessExpression(member) && !isPropertyAccessExpression(member)) return undefined;
-  const slot = reflected ? 1 : 0;
+/** A bound receiver belongs to the invocation frame that created the binding. */
+function invokedOnInstance(binding: CallExpression, call: CallExpression, frame: Frame): boolean {
+  const target = unwrapped(binding.expression);
+  if (!isElementAccessExpression(target) && !isPropertyAccessExpression(target)) return false;
+  const slot = globalPathOf(target)?.join('.') === 'Reflect.apply' ? 1 : 0;
   const prefix = framedArgumentPrefix(binding, binding.arguments, slot + 1);
-  return (prefix.knownLength ?? prefix.values.length) > slot ? prefix.values[slot] : undefined;
+  const receiver = prefix.values[slot];
+  if (receiver === undefined || (prefix.knownLength ?? prefix.values.length) <= slot) return false;
+  const scope = receiverScope(binding);
+  let context = frame;
+  let site: Expression = call;
+  while (receiverScope(site) !== scope) {
+    if (context === undefined) return false;
+    site = context.site;
+    context = context.caller;
+  }
+  return receiverPath(receiver, context)?.length === 0;
 }
 
 /** A computed name and a class's base expression use their definition's enclosing receiver. */

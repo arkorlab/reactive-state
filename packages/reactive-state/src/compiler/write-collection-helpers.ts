@@ -513,13 +513,18 @@ function helperFormalValues(
 }
 
 /** What one formal read stands for in the frame that called its source callable. */
-export function framedFormalValues(name: Identifier, frames: CallFrame): readonly UntracedValue[] {
+export function framedFormalValues(
+  name: Identifier,
+  frames: CallFrame,
+  elements = false,
+): readonly UntracedValue[] {
   const variable = declaringOf(name)?.variable;
   if (variable === undefined || !isParameterDeclaration(variable)) return [];
   const frame = frameInto(frames, variable.parent);
   if (frame === undefined) return [];
-  const helper = factoryFieldInputs(frame, variable, name) ?? helperFormalValues(frame, variable);
+  const helper =
+    factoryFieldInputs(frame, variable, name, elements) ?? helperFormalValues(frame, variable);
   if (helper !== undefined) return helper;
-  const actuals = formalArguments(variable.parent, { name, path: [], elements: false }, frame.call);
+  const actuals = formalArguments(variable.parent, { name, path: [], elements }, frame.call);
   return actuals.map((actual) => ({ value: actual.value, frames: frame.outer }));
 }

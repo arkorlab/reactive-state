@@ -117,13 +117,8 @@ function keyDefaults(
   const items = elements ?? (['unknown'] as const);
   for (const element of items) {
     const entry = element !== 'unknown' && isOmittedExpression(element) ? undefined : element;
-    const bindings = metadataArguments(
-      fn,
-      [entry === 'unknown' ? undefined : entry, INDEX],
-      new Map(),
-    );
+    const bindings = metadataArguments(fn, [entry, INDEX], new Map());
     const selected = metadataDefaults(fn, bindings, {
-      nativeArguments: entry === 'unknown' ? [entry, INDEX] : undefined,
       provesMembers: (read, literal) => read === literal || accessorLiteralArgument(read),
     });
     for (const value of selected) defaults.add(value);

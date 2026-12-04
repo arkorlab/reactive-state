@@ -33,6 +33,7 @@ import { immediateBody } from './immediate-body.ts';
 import {
   metadataArguments,
   metadataParameters,
+  type MetadataArgument,
   type MetadataSource,
   type PresentParameterArray,
   presentParameterArray,
@@ -267,7 +268,7 @@ function carriedBindings(
     ),
   );
   if (uncertain.size === 0) return bindings;
-  const fixed = new Map<ParameterDeclaration, Expression | undefined>();
+  const fixed = new Map<ParameterDeclaration, MetadataArgument>();
   const arrays = new Map<ParameterDeclaration, PresentParameterArray>();
   for (const [parameter, value] of bindings) {
     if (uncertain.has(parameter)) continue;

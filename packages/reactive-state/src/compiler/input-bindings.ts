@@ -39,13 +39,16 @@ export { selected } from './input-selections.ts';
 
 /** Actual constructor/trap arguments and their binding projections at a source read. */
 
+/** A native value of unknown origin occupies its argument slot and may be undefined. */
+export type MetadataArgument = Expression | 'unknown' | undefined;
+
 export interface MetadataSource {
   readonly value: Expression;
-  readonly bindings: ReadonlyMap<ParameterDeclaration, Expression | undefined>;
+  readonly bindings: ReadonlyMap<ParameterDeclaration, MetadataArgument>;
 }
 
 export interface PresentParameterArray {
-  readonly entries: readonly (Expression | undefined)[];
+  readonly entries: readonly MetadataArgument[];
   readonly raw?: readonly Expression[];
 }
 
@@ -117,7 +120,7 @@ export function metadataParameters(node: {
 /** Actual arguments, including defaults and the fresh array a rest parameter constructs. */
 export function metadataArguments(
   fn: { readonly parameters: readonly ParameterDeclaration[] },
-  given: readonly (Expression | undefined)[],
+  given: readonly MetadataArgument[],
   outer: MetadataSource['bindings'],
 ): MetadataSource['bindings'] {
   const bindings = new Map(outer);
@@ -131,7 +134,8 @@ export function metadataArguments(
     }
     const argument = given[index];
     arrays.delete(parameter);
-    bindings.set(parameter, omittedArgument(argument, outer) ? parameter.initializer : argument);
+    const omitted = argument !== 'unknown' && omittedArgument(argument, outer);
+    bindings.set(parameter, omitted ? parameter.initializer : argument);
   }
   recordParameterArrays(bindings, arrays);
   return bindings;
@@ -351,15 +355,7 @@ function projectedSources(
     selectMember,
   }: { readonly array: PresentParameterArray | undefined; readonly selectMember: typeof selected },
 ): readonly MetadataSource[] | undefined {
-  const argument = source.bindings.get(parameter);
-  if (
-    parameter.initializer !== undefined &&
-    argument !== parameter.initializer &&
-    !definedArgument(argument, source.bindings)
-  ) {
-    return undefined;
-  }
-  let value: LiteralSelection = { unknown: false, value: argument };
+  let value = parameterValue(parameter, source);
   for (const [index, step] of projection.steps.entries()) {
     if (value.unknown) return undefined;
     value =
@@ -379,6 +375,20 @@ function projectedSources(
   return value.value === undefined ? [] : [{ ...source, value: value.value }];
 }
 
+/** A supplied argument may remain unknown on its own or through its possible default. */
+function parameterValue(parameter: ParameterDeclaration, source: MetadataSource): LiteralSelection {
+  const argument = source.bindings.get(parameter);
+  if (argument === 'unknown') return UNKNOWN_SELECTION;
+  if (
+    parameter.initializer !== undefined &&
+    argument !== parameter.initializer &&
+    !definedArgument(argument, source.bindings)
+  ) {
+    return UNKNOWN_SELECTION;
+  }
+  return { unknown: false, value: argument };
+}
+
 /** Select a positional argument from the array supplied to a destructured rest parameter. */
 function selectedArrayEntry(
   { entries: items }: PresentParameterArray,
@@ -387,7 +397,8 @@ function selectedArrayEntry(
   const offset = Number(key);
   if (!Number.isSafeInteger(offset) || offset < 0 || String(offset) !== key)
     return UNKNOWN_SELECTION;
-  return { unknown: false, value: items[offset] };
+  const value = items[offset];
+  return value === 'unknown' ? UNKNOWN_SELECTION : { unknown: false, value };
 }
 
 /** An unconditional preceding assignment, unless later branches or calls can change the binding. */

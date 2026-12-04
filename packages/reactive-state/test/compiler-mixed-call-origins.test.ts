@@ -362,6 +362,51 @@ describe('keys and members retained by native Map.groupBy', () => {
       'return Map.groupBy([0], (_v, ...{1: i = original}) => i);',
       true,
     ],
+    [
+      'unknown element with null fallback read later',
+      'return Map.groupBy(external, (v = null, _i, { key = original } = v) => key);',
+      true,
+    ],
+    [
+      'unknown element with present key fallback read later',
+      'return Map.groupBy(external, (v = { key: 0 }, _i, { key = original } = v) => key);',
+      true,
+    ],
+    [
+      'unknown element forwarded through another default',
+      'return Map.groupBy(external, (v = null, _i, next = v, { key = original } = next) => key);',
+      true,
+    ],
+    [
+      'unknown element inside a leading rest read later',
+      'return Map.groupBy(external, (...[v = null, _i, { key = original } = v]) => key);',
+      true,
+    ],
+    [
+      'unknown element destructured before a later default',
+      'return Map.groupBy(external, ({ v = null } = {}, _i, { key = original } = v) => key);',
+      true,
+    ],
+    [
+      'known nullish element stops the later pattern',
+      'return Map.groupBy([null], (v = {}, _i, { key = original } = v) => key);',
+      false,
+    ],
+    [
+      'omitted element uses its null fallback',
+      'return Map.groupBy([undefined], (v = null, _i, { key = original } = v) => key);',
+      false,
+    ],
+    [
+      'known supplied object can use later fallback',
+      'return Map.groupBy([{}], (v = null, _i, { key = original } = v) => key);',
+      true,
+    ],
+    [
+      'known supplied value skips its own fallback',
+      'return Map.groupBy([{ key: 0 }], (v = original, _i, next = v) => next);',
+      false,
+    ],
     ['invalid selector', 'return Map.groupBy([0], 0);', false],
     ['captured member', 'return Map.groupBy([original], () => 0);', true],
     ['fresh input as key', 'return Map.groupBy([{}], (item) => item);', false],
@@ -835,6 +880,121 @@ describe('invoking a callable returned by a source factory', () => {
     [
       'bound factory receiver',
       'function make() { return () => this; } return make.bind(original)()();',
+      [true, true],
+    ],
+    [
+      'contents of a rest array captured by a closure',
+      'function make(...values) { return () => values; } return make(original)();',
+      [false, true],
+    ],
+    [
+      'bound rest array captured by a closure',
+      'function make(...values) { return () => values; } const run = make.bind(null, {}, original); return run()();',
+      [false, true],
+    ],
+    [
+      'fixed parameter excluded from the captured rest',
+      'function make(first, ...values) { return () => values; } return make(original, {})();',
+      [false, false],
+    ],
+    [
+      'captured rest receiving a spread after the first parameter',
+      'function make(first, ...values) { return () => values; } return make(...[{}, original])();',
+      [false, true],
+    ],
+    [
+      'unread spread can fill a fixed parameter and the captured rest',
+      'function make(first, ...values) { return () => values; } return make(...original)();',
+      [false, true],
+    ],
+    [
+      'caller input can follow fixed parameters after an unknown spread',
+      'function make(first, second, ...values) { return () => values; } return make(...unknown, original)();',
+      [false, true],
+    ],
+    [
+      'earlier fixed argument excluded before an unknown spread',
+      'function make(first, ...values) { return () => values; } return make(original, ...unknown)();',
+      [false, false],
+    ],
+    [
+      'finite spread consumed entirely before an unknown rest tail',
+      'function make(first, ...values) { return () => values; } return make(...[original], ...unknown)();',
+      [false, false],
+    ],
+    [
+      'same spread reused beyond an unknown rest tail',
+      'function make(first, ...values) { return () => values; } const xs = [original]; return make(...xs, ...unknown, ...xs)();',
+      [false, true],
+    ],
+    [
+      'unread bind receiver leaves possible captured rest contents',
+      'function make(first, ...values) { return () => values; } return make.bind(...unknown, original)()();',
+      [false, true],
+    ],
+    [
+      'empty captured rest after binding the first parameter',
+      'function make(first, ...values) { return () => values; } return make.bind(null, original)()();',
+      [false, false],
+    ],
+    [
+      'rest holding an input inside a fresh shell',
+      'function make(...values) { return () => values; } return make({ item: original })();',
+      [false, true],
+    ],
+    [
+      'second bound argument in a factory rest pattern',
+      'function make(...[, value]) { return () => value; } const run = make.bind(null, {}, original); return run()();',
+      [true, true],
+    ],
+    [
+      'neighbor skipped by a factory rest pattern',
+      'function make(...[, value]) { return () => value; } const run = make.bind(null, original, {}); return run()();',
+      [false, false],
+    ],
+    [
+      'earlier rest positions across repeated binds',
+      'function make(...[, second]) { return () => second; } return make.bind(null, {}, original).bind(null, {})()();',
+      [true, true],
+    ],
+    [
+      'later rest position across repeated binds',
+      'function make(...[,, third]) { return () => third; } return make.bind(null, {}, {}).bind(null, original)()();',
+      [true, true],
+    ],
+    [
+      'captured rest before invocation arguments',
+      'function make(...[, second]) { return () => second; } return make.bind(null, {}, {}).call(null, original)();',
+      [false, false],
+    ],
+    [
+      'bound rest after an ordinary parameter',
+      'function make(first, ...[, value]) { return () => value; } return make.bind(null, {}, {}, original)()();',
+      [true, true],
+    ],
+    [
+      'nested factory captures its own bound rest',
+      'function inner(...[, value]) { return () => value; } function outer(arg) { return inner.bind(null, {}, arg)(); } return outer(original)();',
+      [true, true],
+    ],
+    [
+      'known bound spread fills a rest default',
+      'function make(...[, value = original]) { return () => value; } return make.bind(...[null, {}, {}])()();',
+      [false, false],
+    ],
+    [
+      'missing rest position selects its default',
+      'function make(...[, value = original]) { return () => value; } return make.bind(null, {})()();',
+      [true, true],
+    ],
+    [
+      'caller input after an unknown bound rest spread',
+      'function make(...[, value]) { return () => value; } return make.bind(null, {}, ...unknown, original)()();',
+      [true, true],
+    ],
+    [
+      'rest selection after an unread bind receiver',
+      'function make(...[, value]) { return () => value; } return make.bind(...unknown, original)()();',
       [true, true],
     ],
     [

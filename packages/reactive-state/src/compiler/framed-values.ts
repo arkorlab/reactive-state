@@ -97,18 +97,23 @@ interface SourceCall extends FactoryInvocation {
   readonly returned: readonly Expression[];
 }
 
-/** Original source frames share their existing body, callable and native-invoker restrictions. */
+/** A creation frame follows preceding statements and keeps the complete arguments for later rest reads. */
 export function framedCallSource(
   call: CallExpression,
   resolve: Resolve,
-  statementEffects = false,
+  creationFrame = false,
 ): SourceCall | undefined {
-  const invocation = framedFactoryCall(call, (callee) => localFactory(callee, resolve), resolve);
+  const invocation = framedFactoryCall(
+    call,
+    (callee) => localFactory(callee, resolve),
+    resolve,
+    creationFrame,
+  );
   if (invocation === undefined) return undefined;
   const { fn } = invocation;
   if (answersLater(fn) || fn.body === undefined) return undefined;
   const returned = isBlock(fn.body)
-    ? framedFactoryReturns(fn.body, constantStatement, statementEffects)
+    ? framedFactoryReturns(fn.body, constantStatement, creationFrame)
     : returnedBy(fn);
   return returned === undefined ? undefined : { ...invocation, returned };
 }

@@ -1,13 +1,16 @@
 import {
   type Expression,
+  type CallExpression,
   type Identifier,
   isIdentifier,
+  isSpreadElement,
   type ParameterDeclaration,
 } from 'typescript/ast';
 
 import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { framedParameterInputs } from './framed-factory-arguments.ts';
+import type { FactoryInvocation } from './framed-factory-calls.ts';
 import { framedHeldValues, framedOwnMemberValues } from './framed-held-members.ts';
 import { ANY_FIELD } from './framed-pattern-members.ts';
 import { selectedValues } from './framed-selected-sources.ts';
@@ -19,10 +22,12 @@ import {
 } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { type LiteralSelection, selected, UNKNOWN_SELECTION } from './input-selections.ts';
+import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
 import { takenApart } from './write-binding-paths.ts';
 import type { CallFrame } from './write-call-frames.ts';
 import { writtenInputs } from './write-constructor-inputs.ts';
 import type { FactoryResult } from './write-instance-receivers.ts';
+import { restReturnSelection } from './write-rest-return-paths.ts';
 import type { UntracedValue } from './write-untraced-arguments.ts';
 
 /** Returning invocations from the outermost result back to the factory that evaluated a field. */
@@ -31,7 +36,7 @@ export interface FactoryFieldPath {
   readonly inner: FactoryFieldPath | undefined;
 }
 
-type FactoryCall = Pick<FactoryResult, 'fn' | 'call' | 'given'>;
+type FactoryCall = FactoryInvocation & Pick<FactoryResult, 'call'>;
 
 const FRAMES = new WeakMap<FactoryFieldPath, CallFrame>();
 const FACTORIES = new WeakMap<CallFrame, FactoryCall>();
@@ -78,11 +83,21 @@ export function factoryFieldInputs(
   frame: CallFrame,
   formal: ParameterDeclaration,
   name: Identifier,
+  contents = false,
 ): readonly UntracedValue[] | undefined {
   const factory = FACTORIES.get(frame);
   if (factory === undefined) return undefined;
+  if (formal.dotDotDotToken !== undefined && isIdentifier(formal.name)) {
+    if (!contents) return [];
+    if (factory.given !== null) {
+      const slot = metadataParameters(factory.fn).indexOf(formal);
+      return restContents(factory.call, factory.given, slot).map((value) =>
+        factoryValue(value, factory, frame),
+      );
+    }
+  }
   if (factory.given === null) {
-    const possible = [...factory.call.arguments];
+    const possible = possibleFactoryArguments(factory);
     if (formal.initializer !== undefined) possible.push(formal.initializer);
     for (const each of takenApart(formal.name, name.text).defaults) possible.push(each.value);
     return possible.map((value) => factoryValue(value, factory, frame));
@@ -93,6 +108,46 @@ export function factoryFieldInputs(
     const frames = value === formal.initializer ? frame : frame.outer;
     return { value, frames };
   });
+}
+
+/** An unread wrapper still captures its possible bound arguments as well as its invocation arguments. */
+function possibleFactoryArguments({ call, bindings }: FactoryCall): Expression[] {
+  const possible = [...argumentValues(call.arguments)];
+  if (bindings === undefined) return possible;
+  for (const binding of bindings) {
+    const first = binding.arguments[0];
+    const tail =
+      first !== undefined && isSpreadElement(first)
+        ? binding.arguments
+        : binding.arguments.slice(1);
+    possible.push(...argumentValues(tail));
+  }
+  return possible;
+}
+
+/** An unresolved spread can fill the remaining fixed positions, leaving every later argument for rest. */
+function restContents(
+  call: CallExpression,
+  given: readonly Expression[],
+  slot: number,
+): readonly Expression[] {
+  const inputs = writtenInputs(call, given);
+  const tail = inputs.given.slice(slot).filter((value) => value !== undefined);
+  if (inputs.unknownFrom === undefined) return tail;
+  const possible = new Set(tail);
+  let known = inputs.unknownFrom;
+  for (const argument of given) {
+    if (known > 0) {
+      const part = writtenInputs(call, [argument]);
+      if (part.unknownFrom === undefined && part.given.length <= known) {
+        known -= part.given.length;
+        continue;
+      }
+      known = 0;
+    }
+    possible.add(isSpreadElement(argument) ? argument.expression : argument);
+  }
+  return [...possible];
 }
 
 /** Build argument bindings only when a destructuring pattern needs its enclosing invocations. */
@@ -129,7 +184,12 @@ function patternInputs(
   const bindings = bindingsAt(frame);
   const inputs = writtenInputs(factory.call, factory.given);
   const slot = metadataParameters(factory.fn).indexOf(formal);
-  const exactSlot = inputs.unknownFrom === undefined || slot < inputs.unknownFrom;
+  const rest =
+    inputs.unknownFrom === undefined || formal.dotDotDotToken === undefined
+      ? undefined
+      : restReturnSelection(formal, name, [], { selected: [] });
+  const exactSlot =
+    inputs.unknownFrom === undefined || slot + (rest?.argumentOffset ?? 0) < inputs.unknownFrom;
   const exact = exactSlot
     ? boundParameterSources(name, formal, { value: name, bindings }, factoryMembers(factory))
     : undefined;
@@ -146,8 +206,12 @@ function patternInputs(
   DEFAULTS.set(frame, defaults);
   const path = takenApart(formal.name, name.text, 'unknown');
   const values =
-    framedParameterInputs(factory.call, factory.fn, formal, factory.given) ?? factory.given;
-  const result = values.flatMap((value) => selectedInputs(value, path.keys, factory, frame));
+    rest === undefined || rest.opaque
+      ? (framedParameterInputs(factory.call, factory.fn, formal, factory.given) ?? factory.given)
+      : nativeArgumentAt(factory.call, factory.given, slot + rest.argumentOffset);
+  const result = values.flatMap((value) =>
+    selectedInputs(value, rest?.path ?? path.keys, factory, frame),
+  );
   for (const fallback of path.defaults)
     if (defaults.has(fallback.value))
       result.push(...selectedInputs(fallback.value, fallback.keys, factory, frame));

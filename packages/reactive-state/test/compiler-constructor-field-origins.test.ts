@@ -1236,6 +1236,42 @@ describe('source helpers during construction', () => {
   });
 
   it.each([
+    ['const save = store.bind({}); save.call(this, input);', false],
+    ['const save = store.bind(this); save.call({}, input);', true],
+    ['const save = store.bind({}); save.apply(this, [input]);', false],
+    ['const save = store.bind(this); Reflect.apply(save, {}, [input]);', true],
+    ['const save = store.bind(this); save(input);', true],
+    ['const save = store.bind({}); save.bind(this)(input);', false],
+    ['const save = store.bind(this, input); save.bind({}, spare)();', true],
+    ['const self = this; const save = store.bind(...[self]); save.apply({}, [input]);', true],
+    ['outside.call(this, input);', false],
+    [
+      'const save = store.bind(this); function run(target) { save.call({}, input); } run(this);',
+      true,
+    ],
+    [
+      'const save = store.bind({}); function run() { save.call(this, input); } run.call(this);',
+      false,
+    ],
+    ['store.call(this, input);', true],
+    ['store.apply({}, [input]);', false],
+  ] as const)('uses the bound instance for %s', (call, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'bound-instance-helper.ts',
+      `function store(value) { this.item = value; }
+      const outside = store.bind(this);
+      class Box { constructor(input) { ${call} } }`,
+    );
+    const declared = parsed.sourceFile.statements.at(-1);
+    assert(declared !== undefined && isClassDeclaration(declared));
+    const fields = instanceFields(declared)?.filter(({ keys }) => keys[0] === 'item');
+
+    expect(fields?.map(({ value }) => value.getText())).toStrictEqual(expected ? ['input'] : []);
+  });
+
+  it.each([
     {
       body: 'function fill(target) { target.item = original; }',
       call: 'fill(this);',

@@ -29,6 +29,9 @@ import { isTypeOnly, readsBinding } from './scope.ts';
 
 /** Native call/apply wrappers retain the local factory and proven argument positions. */
 
+/** A rest reader keeps written spread syntax. An Error proof checks every evaluated argument. */
+type RetainArguments = boolean | 'all';
+
 type Resolve = (name: Identifier) => Node | undefined;
 type Factory = (callee: Expression) => Answering | undefined;
 type CallableBinding = FunctionDeclaration | VariableDeclaration;
@@ -37,7 +40,7 @@ const REFLECT_ARGUMENTS = 3;
 export interface FactoryInvocation {
   readonly fn: Answering;
   readonly given: readonly Expression[] | null;
-  readonly binding?: CallExpression;
+  readonly bindings?: readonly CallExpression[];
 }
 
 /** Only unchanged native invokers normalize; ordinary calls keep their existing argument syntax. */
@@ -45,7 +48,7 @@ export function framedFactoryCall(
   call: CallExpression,
   factory: Factory,
   resolve: Resolve,
-  retainRest = false,
+  retainArguments: RetainArguments = false,
 ): FactoryInvocation | undefined {
   const callee = unwrapped(call.expression);
   const targetOf = (value: Expression) => factoryTarget(value, factory, resolve);
@@ -58,21 +61,21 @@ export function framedFactoryCall(
     const list = prefix.values[2];
     const given =
       list === undefined || prefix.unknown ? null : (framedAppliedArguments(call, list) ?? null);
-    return invocationOf(resolved, given, retainRest);
+    return invocationOf(resolved, given, retainArguments);
   }
   if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
     const method = frameMemberName(callee);
     if (method === 'call' || method === 'apply') {
       const resolved = targetOf(callee.expression);
       if (resolved === undefined || !nativeInvokers(callee.expression, resolve)) return undefined;
-      const given = methodArguments(call, method, resolved.fn.parameters, retainRest);
-      return invocationOf(resolved, given, retainRest);
+      const given = methodArguments(call, method, resolved.fn.parameters, retainArguments);
+      return invocationOf(resolved, given, retainArguments);
     }
   }
   const resolved = targetOf(call.expression);
   if (resolved === undefined || (isCallExpression(callee) && resolved.bindings.length === 0))
     return undefined;
-  return invocationOf(resolved, call.arguments, retainRest);
+  return invocationOf(resolved, call.arguments, retainArguments);
 }
 
 interface FactoryTarget {
@@ -109,30 +112,30 @@ function factoryTarget(
 function invocationOf(
   { fn, bindings }: FactoryTarget,
   given: readonly Expression[] | null,
-  retainRest: boolean,
+  retainArguments: RetainArguments,
 ): FactoryInvocation {
-  const [binding] = bindings;
-  if (binding === undefined) return { fn, given };
+  if (bindings.length === 0) return { fn, given };
   const captured: Expression[] = [];
   for (const each of bindings) {
-    const prefix = wrapperArguments(each, fn.parameters, retainRest);
-    if (prefix === null) return { fn, given: null, binding };
+    const prefix = wrapperArguments(each, fn.parameters, retainArguments);
+    if (prefix === null) return { fn, given: null, bindings };
     captured.push(...prefix);
   }
-  return { fn, given: given === null ? null : [...captured, ...given], binding };
+  return { fn, given: given === null ? null : [...captured, ...given], bindings };
 }
 
 /** Drop the wrapper receiver, keeping the full written tail when a consumer can read rest. */
 function wrapperArguments(
   call: CallExpression,
   parameters: readonly ParameterDeclaration[],
-  retainRest: boolean,
+  retainArguments: RetainArguments,
 ): readonly Expression[] | null {
-  if (retainRest && parameters.at(-1)?.dotDotDotToken !== undefined) {
+  if (retainArguments === true && parameters.at(-1)?.dotDotDotToken !== undefined) {
     const tail = writtenWrapperTail(call);
     if (tail !== undefined) return tail;
   }
-  const prefix = framedArgumentPrefix(call, call.arguments, parameters.length + 1);
+  const limit = retainArguments === 'all' ? Infinity : parameters.length + 1;
+  const prefix = framedArgumentPrefix(call, call.arguments, limit);
   return prefix.unknown || prefix.alternatives !== undefined ? null : prefix.values.slice(1);
 }
 
@@ -153,9 +156,9 @@ function methodArguments(
   call: CallExpression,
   method: 'call' | 'apply',
   parameters: readonly ParameterDeclaration[],
-  retainRest: boolean,
+  retainArguments: RetainArguments,
 ): readonly Expression[] | null {
-  if (method === 'call') return wrapperArguments(call, parameters, retainRest);
+  if (method === 'call') return wrapperArguments(call, parameters, retainArguments);
   const prefix = framedArgumentPrefix(call, call.arguments, 2);
   if (prefix.unknown || prefix.alternatives !== undefined) return null;
   const list = prefix.values[1];

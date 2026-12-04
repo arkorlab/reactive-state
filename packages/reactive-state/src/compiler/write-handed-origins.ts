@@ -294,7 +294,7 @@ function parameterStep(
   const inputs =
     collectionFrame === undefined || frameInto(collectionFrame, parameter.parent) === undefined
       ? setterInputSources(parameter, at.text, source)
-      : framedFormalValues(at, collectionFrame).map((each) => collectionSource(each, deep));
+      : framedFormalValues(at, collectionFrame, deep).map((each) => collectionSource(each, deep));
   const reached =
     inputs === undefined ? scopedStep(parameter.parent, field, trace.answer).reached : 'none';
   if (reached === 'formal') return FORMAL;

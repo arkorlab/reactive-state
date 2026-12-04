@@ -124,10 +124,9 @@ function capturedFactory(
   outer: CallFrame | undefined,
 ): CallFrame {
   const frame = factoryCallFrame({ ...source, call: creation }, outer);
+  const firstBind = source.bindings?.[0];
   const receiver =
-    source.binding === undefined
-      ? closureCall(creation)
-      : { call: source.binding, receiverSlot: 0 };
+    firstBind === undefined ? closureCall(creation) : { call: firstBind, receiverSlot: 0 };
   bindReceiver(frame, receiver, outer);
   return frame;
 }
