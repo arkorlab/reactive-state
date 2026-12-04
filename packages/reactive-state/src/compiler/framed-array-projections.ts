@@ -20,7 +20,7 @@ import {
   type VariableDeclaration,
 } from 'typescript/ast';
 
-import { isAnswering, type Answering } from './answers.ts';
+import { isAnswering, parametersOf, type Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
@@ -242,7 +242,8 @@ function mappedReturns(
       declared !== undefined &&
       isParameterDeclaration(declared) &&
       retainsMapperInput(inputValue, declared) &&
-      owner?.parameters[0] === declared;
+      owner !== undefined &&
+      parametersOf(owner)[0] === declared;
     if (input && isIdentifier(inputValue))
       found.push(
         ...mapperDefaultViews(inputValue, declared, mapping),

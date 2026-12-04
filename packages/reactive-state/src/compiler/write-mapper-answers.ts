@@ -30,6 +30,7 @@ import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments } from './framed-keys.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { framedAssignedValues } from './framed-writes.ts';
+import { metadataParameters } from './input-bindings.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { arrayIndex } from './proxy-arrays.ts';
 import { isTypedArray } from './retained.ts';
@@ -158,7 +159,7 @@ function callbackParameter(
     framedAssignedValues(value).length > 0
   )
     return undefined;
-  const { parameters } = parameter.parent;
+  const parameters = metadataParameters(parameter.parent);
   if (parameters[1] === parameter) return [];
   if (parameters[2] !== parameter) return undefined;
   return mapping.factory === true ? [] : [{ node: mapping.receiver, deep }];

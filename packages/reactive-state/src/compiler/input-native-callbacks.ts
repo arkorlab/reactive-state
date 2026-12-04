@@ -80,7 +80,11 @@ export function reviverDefaults(
   const supplied = new Set([context?.initializer, key?.initializer]);
   if (primitiveParsed(input)) {
     supplied.add(value?.initializer);
-    if (context !== undefined && isObjectBindingPattern(context.name)) {
+    if (
+      context !== undefined &&
+      context.dotDotDotToken === undefined &&
+      isObjectBindingPattern(context.name)
+    ) {
       for (const initializer of sourceTextDefaults(context.name)) supplied.add(initializer);
     }
   }

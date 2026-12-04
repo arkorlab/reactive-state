@@ -1982,6 +1982,31 @@ describe('return origins of array reducers', () => {
 
 describe('return origins of native array mappers', () => {
   it.each([
+    [
+      'typed mapper element',
+      'return [original].map(function(this: void, item){return item})[0];',
+      true,
+    ],
+    [
+      'typed mapper numeric index',
+      'return [original].map(function(this: void, item, index){return index})[0];',
+      false,
+    ],
+    [
+      'typed mapper source slot',
+      'return [original].map(function(this: void, item, index, source){return source})[0][0];',
+      true,
+    ],
+    [
+      'typed mapper fresh element',
+      'return [{}, original].map(function(this: void, item){return item})[0];',
+      false,
+    ],
+    [
+      'typed factory mapper element',
+      'return Array.from([original], function(this: void, item){return item})[0];',
+      true,
+    ],
     ['captured value', 'return [0].map(() => original)[0];', true],
     ['fresh value', 'return [0].map(() => ({}))[0];', false],
     ['result length', 'return [0].map(() => original).length;', false],
