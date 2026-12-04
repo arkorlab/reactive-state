@@ -213,6 +213,46 @@ describe('multipart body and options tracking across assignments and mutations',
 
   it.each([
     [
+      'an assignment after removing an aliased setter',
+      "const target={set body(value){}};Object.assign(target,(Reflect.deleteProperty(target,'body'),{body:'incoming'}))",
+      ["'incoming'"],
+    ],
+    [
+      'an assignment after deleting the aliased target property',
+      "const target={get body(){return 'fixed'},set body(value){}};const alias=target;Object.assign(target,(delete alias.body,{body:'incoming'}))",
+      ["'incoming'"],
+    ],
+    [
+      'a source getter that removes the setter before the copy',
+      "const target={set body(value){}};Object.assign(target,{get body(){Reflect.deleteProperty(target,'body');return 'incoming'}})",
+      ["'incoming'"],
+    ],
+    [
+      'a conditional source replacement followed by a setter',
+      "Object.assign({body:'old'},{get body(){return 'fixed'},...(flag?{body:'discarded'}:{}),set body(value){}})",
+      ["'fixed'"],
+    ],
+    [
+      'a definite source replacement followed by a setter',
+      "Object.assign({body:'old'},{get body(){return 'fixed'},...{body:'discarded'},set body(value){}})",
+      [],
+    ],
+    [
+      'a conditional spread before the last getter',
+      "Object.assign({body:'old'},{...(flag?{body:'discarded'}:{}),set body(value){},get body(){return 'fixed'}})",
+      ["'fixed'"],
+    ],
+    [
+      'an unmodified aliased setter whose getter supplies text',
+      "const target={get body(){return 'fixed'},set body(value){}};Object.assign(target,{body:'discarded'})",
+      ["'fixed'"],
+    ],
+    [
+      'a conditional source without a getter or setter',
+      "Object.assign({body:'old'},{...(flag?{body:'incoming'}:{})})",
+      ["'old'", "'incoming'"],
+    ],
+    [
       'a getter before its setter',
       "({get body(){return 'source'},set body(value){}})",
       ["'source'"],
@@ -284,7 +324,7 @@ describe('multipart body and options tracking across assignments and mutations',
     ],
   ] as const)('reads %s', (_name, source, expected) => {
     using parsed = api.createSourceFile('accessors.ts', `${source};`);
-    const statement = parsed.sourceFile.statements[0];
+    const statement = parsed.sourceFile.statements.at(-1);
     assert(statement !== undefined && isExpressionStatement(statement));
     const reading = bodiesOf(statement.expression, statement, startAnalysis());
 

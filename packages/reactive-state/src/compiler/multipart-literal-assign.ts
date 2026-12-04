@@ -9,7 +9,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import {
-  discardsAssignedBody,
+  discardingAssignTarget,
   literalAssignedBody,
   originalOptionsAssign,
 } from './multipart-assigned-options.ts';
@@ -43,7 +43,7 @@ export function literalAssignReading(call: CallExpression): BodyReading | undefi
     target !== undefined &&
     isObjectLiteralExpression(target) &&
     originalOptionsAssign(call) &&
-    (discardsAssignedBody(target) ||
+    (discardingAssignTarget(target, call.arguments.slice(1)) !== undefined ||
       target.properties.every(
         (entry) => isPropertyAssignment(entry) || isShorthandPropertyAssignment(entry),
       ))

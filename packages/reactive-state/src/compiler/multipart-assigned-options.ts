@@ -2,6 +2,7 @@ import {
   type Expression,
   type CallExpression,
   type Identifier,
+  type ObjectLiteralExpression,
   type Node,
   type VariableDeclaration,
   isTypeNode,
@@ -72,9 +73,14 @@ export function literalAssignedBody(options: Expression): Expression | undefined
 }
 
 /** An empty own setter keeps the current getter when a native assignment copies a new body. */
-export function discardsAssignedBody(target: Expression): boolean {
+export function discardingAssignTarget(
+  target: Expression,
+  sources: readonly Expression[],
+): ObjectLiteralExpression | undefined {
   const literal = framedQuietSource(target, true);
-  if (literal === undefined || !isObjectLiteralExpression(literal)) return false;
+  if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
+  if (unwrapped(target) !== literal && sources.some((source) => !framedQuietData(source)))
+    return undefined;
   let drops = false;
   for (const member of literal.properties) {
     const key = isSpreadAssignment(member) ? undefined : writtenArrayKey(member.name);
@@ -92,7 +98,7 @@ export function discardsAssignedBody(target: Expression): boolean {
         });
     }
   }
-  return drops;
+  return drops ? literal : undefined;
 }
 
 /** Only a stable native Object.assign can install the body's data. */

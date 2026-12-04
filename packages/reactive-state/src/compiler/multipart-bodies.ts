@@ -218,19 +218,21 @@ function objectCreateBodies(
 /** Surviving body candidates across the properties and spreads of a written options literal. */
 function literalBodies(value: ObjectLiteralExpression, following: AnalysisState): BodyReading {
   let current = PLAIN_EMPTY_BODIES;
-  let keepsGetter = false;
+  let getter: BodyReading | undefined;
   for (const property of value.properties) {
     if (isSpreadAssignment(property)) {
       const spread = bodiesOf(property.expression, property, following);
       current = mergeSpread(current, spread);
-      if (spread.overwrites) keepsGetter = false;
+      if (spread.overwrites) getter = undefined;
       continue;
     }
-    if (optionPropertyKey(property.name) === BODY_KEY) {
-      if (keepsGetter && isSetAccessorDeclaration(property)) continue;
-      keepsGetter = isGetAccessorDeclaration(property);
+    const body = optionPropertyKey(property.name) === BODY_KEY;
+    if (body && getter !== undefined && isSetAccessorDeclaration(property)) {
+      current = getter;
+      continue;
     }
     current = propertyBodies(property, current, following);
+    if (body) getter = isGetAccessorDeclaration(property) ? current : undefined;
   }
   return current;
 }
