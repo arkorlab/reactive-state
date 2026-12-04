@@ -7,6 +7,13 @@ import { application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 const reviewCases = [
   {
+    id: 'redeclared-array-map-prototype',
+    source:
+      "function frames(error:Error){var proto=Array.prototype;var proto=Map.prototype;proto.get=()=>error;return new Map([['safe',{stack:'fixed'}]]).get('safe')!.stack}",
+    invocation: 'frames(new Error())',
+    refused: true,
+  },
+  {
     id: 'array-alias-preserves-map-lookup',
     source:
       "function frames(){let proto=Array.prototype;const inspect=Object.getOwnPropertyDescriptor(proto,'values');return inspect ? new Map([['safe',{stack:'fixed'}]]).get('safe')!.stack : ''}",

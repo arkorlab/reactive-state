@@ -59,7 +59,7 @@ import { DEFAULT_ITERATOR, iteratorMemberName } from './framed-iterator-guards.t
 import { framedKeyNames, framedMemberNames } from './framed-keys.ts';
 import { framedQuietOperand } from './framed-quiet-operands.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { readsBinding } from './scope.ts';
+import { isBlockScoped, readsBinding } from './scope.ts';
 
 /** A value a write may install as a method, or none where the reader cannot read it. */
 export type InstalledMethod = Expression | MethodDeclaration | undefined;
@@ -433,7 +433,10 @@ function aliasMade(
   const target = prototypeTarget(made.value, aliases);
   if (target === undefined) return undefined;
   const fixed =
-    isVariableDeclaration(node) && framedAssignmentSites(node.getSourceFile(), node).length === 0;
+    isVariableDeclaration(node) &&
+    isVariableDeclarationList(node.parent) &&
+    isBlockScoped(node.parent) &&
+    framedAssignmentSites(node.getSourceFile(), node).length === 0;
   return { binding: made.binding, target: fixed ? target : null };
 }
 

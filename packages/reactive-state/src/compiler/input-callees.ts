@@ -34,6 +34,7 @@ import { unwrapped } from './bounded.ts';
 import { calleeUncertain } from './callee-evaluation.ts';
 import { globalPathOf } from './code-globals.ts';
 import { framedAssignmentSites } from './framed-assignment-index.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import { declarationOf } from './framed.ts';
 import { rootOf, targetsOf } from './kept-code.ts';
 import { writtenBy } from './written.ts';
@@ -45,7 +46,7 @@ export function metadataInitializer(
   name: Identifier,
   includeUnassignedLet = false,
 ): Expression | undefined {
-  const declared = declarationOf(name);
+  const declared = frameDeclarationOf(name);
   if (declared === undefined || !isVariableDeclaration(declared) || !isIdentifier(declared.name)) {
     return undefined;
   }

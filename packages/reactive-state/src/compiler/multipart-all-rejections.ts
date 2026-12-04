@@ -127,9 +127,11 @@ function collectArraySource(
   found: Expression[],
 ): boolean {
   const prefix = nativePrefixArguments(current, ARRAY_FROM, ARRAY_FROM_INPUTS);
-  const source = prefix?.[0];
+  const inputs = prefix ?? nativePrefixArguments(current, ARRAY_FROM, 2);
+  const source = (inputs ?? nativePrefixArguments(current, ARRAY_FROM, 1))?.[0];
   if (source !== undefined) pending.push(source);
-  const mapped = arrayFromAnswers(prefix?.[1], prefix?.[2]);
+  const mapped = arrayFromAnswers(inputs?.[1], prefix);
+  if (mapped === undefined) return true;
   const projected = (arrayProjectedViews(current, undefined, () => false) ?? []).map(
     (view) => view.value,
   );
@@ -143,18 +145,28 @@ function collectArraySource(
 /** A native Array.from mapper receives its explicit thisArg only as an ordinary function. */
 function arrayFromAnswers(
   mapper: Expression | undefined,
-  receiver: Expression | undefined,
-): readonly Expression[] {
+  prefix: readonly Expression[] | undefined,
+): readonly Expression[] | undefined {
   if (mapper === undefined) return [];
-  return functionSources(mapper).functions.flatMap((fn) => {
-    const answers = callableAnswers(fn, true);
-    if (receiver === undefined || isArrowFunction(fn)) return answers;
-    return answers.flatMap((answer) => {
-      const path = selectedThisKeys(answer, fn);
-      if (path === undefined) return [answer];
-      return path.length === 0 ? [receiver] : receiverSources(receiver, path).filter(isExpression);
-    });
-  });
+  const receiver = prefix?.[2];
+  const result: Expression[] = [];
+  for (const fn of functionSources(mapper).functions) {
+    for (const answer of callableAnswers(fn, true)) {
+      const path = isArrowFunction(fn) ? undefined : selectedThisKeys(answer, fn);
+      if (path === undefined) result.push(answer);
+      else if (prefix === undefined) return undefined;
+      else if (receiver !== undefined) result.push(...mapperReceiverValues(receiver, path));
+    }
+  }
+  return result;
+}
+
+/** Select only the receiver member named by the written mapper return. */
+function mapperReceiverValues(
+  receiver: Expression,
+  path: readonly string[],
+): readonly Expression[] {
+  return path.length === 0 ? [receiver] : receiverSources(receiver, path).filter(isExpression);
 }
 
 /** Native enumeration can supply both data values and written getter answers. */
