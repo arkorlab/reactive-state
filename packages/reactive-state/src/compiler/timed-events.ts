@@ -46,7 +46,7 @@ import {
 } from './timed-event-bindings.ts';
 
 /** Platform constructors whose instances expose a creation-time `timeStamp`. */
-const EVENT_CLASSES: ReadonlySet<string> = new Set(['CustomEvent', 'Event']);
+export const EVENT_CLASSES: ReadonlySet<string> = new Set(['CustomEvent', 'Event']);
 
 /** Bounds on member-key depth and worklist steps so cyclic projections cannot fail to terminate. */
 const EVENT_QUERY_LIMITS = {
@@ -93,14 +93,21 @@ export function eventReadsClock(node: Node): boolean {
   return queries.length > 0 && mayReachEvent(queries);
 }
 
+/** The receiver whose timestamp a member access reads, including compound assignments and updates. */
+export function eventTimestampReceiver(node: Node): Expression | undefined {
+  if (
+    (isPropertyAccessExpression(node) && node.name.text === 'timeStamp') ||
+    (isElementAccessExpression(node) && staticMemberKey(node) === 'timeStamp')
+  ) {
+    return isAssignmentTarget(node) ? undefined : node.expression;
+  }
+  return undefined;
+}
+
 /** Extracts initial `EventQuery` roots when `node` reads a `timeStamp` member or destructures it. */
 function timestampQueries(node: Node): readonly EventQuery[] {
-  if (isPropertyAccessExpression(node) && node.name.text === 'timeStamp') {
-    return isAssignmentTarget(node) ? [] : [{ expr: node.expression, keys: [] }];
-  }
-  if (isElementAccessExpression(node) && staticMemberKey(node) === 'timeStamp') {
-    return isAssignmentTarget(node) ? [] : [{ expr: node.expression, keys: [] }];
-  }
+  const receiver = eventTimestampReceiver(node);
+  if (receiver !== undefined) return [{ expr: receiver, keys: [] }];
   if (
     isBindingElement(node) &&
     isObjectBindingPattern(node.parent) &&
