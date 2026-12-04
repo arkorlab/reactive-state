@@ -16,6 +16,48 @@ describe('metadata from nested constructor rest bindings', () => {
 
   const cases = [
     [
+      'reads a literal text field before construction',
+      MEMBER,
+      'const holder={value:[] as string[], label:"draft"}; const label=holder.label; void label;',
+      'holder',
+      false,
+    ],
+    [
+      'reads a numeric field through the same alias',
+      MEMBER,
+      'const holder={value:[] as string[], size:1}; const alias=holder; void alias["size"];',
+      'alias',
+      false,
+    ],
+    [
+      'passes a primitive field to another function',
+      MEMBER,
+      'const holder={value:[] as string[], label:"draft"}; function read(x:string){return x;} read(holder.label);',
+      'holder',
+      false,
+    ],
+    [
+      'a getter can replace the projected member',
+      MEMBER,
+      'const holder={value:[] as string[], get label(){this.value=items; return "draft";}}; void holder.label;',
+      'holder',
+      true,
+    ],
+    [
+      'an object property can be handed to a mutating helper',
+      NESTED,
+      'const holder={inner:{value:[] as string[]}}; function replace(x:{value:string[]}){x.value=items;} replace(holder.inner);',
+      'holder',
+      true,
+    ],
+    [
+      'writing a primitive field can change its value before a subsequent read',
+      NESTED,
+      'const holder={inner:{value:[] as string[]}, label:"draft" as unknown}; holder.label=holder.inner; (holder.label as {value:string[]}).value=items;',
+      'holder',
+      true,
+    ],
+    [
       'member replaced before constructor',
       MEMBER,
       'const holder={value:[] as string[]}; holder.value=items;',
