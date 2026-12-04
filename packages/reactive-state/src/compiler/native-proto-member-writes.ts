@@ -20,6 +20,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { borrowedArgumentAt } from './cross-call-arguments.ts';
 import { fillMayWriteIndex } from './framed-array-fill-ranges.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
@@ -204,9 +205,8 @@ function collectDefinePropertyWrite(
   results: ExpressionSelection[],
 ): void {
   const prefix = argumentPrefixOf(call, ARGUMENTS.defineProperty);
-  const [target, prop, descriptor] = prefix.values;
-  if (target === undefined || isSpreadElement(target)) return;
-  if (!sharesOrigin(target, query.origins)) return;
+  const [, prop, descriptor] = prefix.values;
+  if (!writesCallTarget(call, prefix, query)) return;
   if (!matchesKey(query.head, staticKeyArgument(prop))) return;
   const entries = argumentSelections(call, prefix, descriptor, []);
   results.push(...descriptorSelections(entries, query.tail));
@@ -218,9 +218,8 @@ function collectDefinePropertiesWrite(
   results: ExpressionSelection[],
 ): void {
   const prefix = argumentPrefixOf(call, 2);
-  const [target, descriptors] = prefix.values;
-  if (target === undefined || isSpreadElement(target)) return;
-  if (!sharesOrigin(target, query.origins)) return;
+  const [, descriptors] = prefix.values;
+  if (!writesCallTarget(call, prefix, query)) return;
   const entries = argumentSelections(call, prefix, descriptors, [query.head]);
   results.push(...descriptorSelections(entries, query.tail));
 }
@@ -247,12 +246,26 @@ function collectObjectAssignWrites(
 ): boolean {
   if (path !== 'Object.assign') return false;
   const prefix = argumentPrefixOf(call, Infinity);
-  const [target, ...sources] = prefix.values;
-  if (target === undefined || isSpreadElement(target) || !sharesOrigin(target, query.origins))
-    return false;
+  const [, ...sources] = prefix.values;
+  if (!writesCallTarget(call, prefix, query)) return false;
   for (const source of sources) results.push({ value: source, keys: query.keys });
   results.push(...uncertainArguments(call, prefix, query.keys));
   return true;
+}
+
+/** A property definition or assignment writes its first argument, including a spread element there. */
+function writesCallTarget(
+  call: CallExpression,
+  prefix: ArgumentPrefix,
+  query: MemberQuery,
+): boolean {
+  const [target] = prefix.values;
+  if (target !== undefined && prefix.uncertainFrom !== 0)
+    return sharesOrigin(target, query.origins);
+  if (!prefix.unknown) return false;
+  return borrowedArgumentAt(call, 0).some(({ value, keys }) =>
+    keys.length === 0 ? sharesOrigin(value, query.origins) : containsOrigin(value, query.origins),
+  );
 }
 
 type ArgumentPrefix = ReturnType<typeof framedArgumentPrefix>;

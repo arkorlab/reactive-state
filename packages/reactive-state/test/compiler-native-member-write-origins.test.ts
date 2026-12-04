@@ -107,6 +107,117 @@ describe('source origins written into a member', () => {
   });
 
   it.each([
+    {
+      method: 'Object.defineProperty',
+      setup: 'let args = [holder, "label", { value: next }];',
+      args: '...args',
+      wanted: 'args',
+      expected: true,
+    },
+    {
+      method: 'Reflect.defineProperty',
+      setup: 'let args = [holder, "label", { value: next }];',
+      args: '...args',
+      wanted: 'args',
+      expected: true,
+    },
+    {
+      method: 'Object.defineProperties',
+      setup: 'let args = [holder, { label: { value: next } }];',
+      args: '...args',
+      wanted: 'args',
+      expected: true,
+    },
+    {
+      method: 'Object.assign',
+      setup: 'let args = [holder, { label: next }];',
+      args: '...args',
+      wanted: 'args',
+      expected: true,
+    },
+    {
+      method: 'Object.assign',
+      setup: 'const args = [{}]; args[0] = holder;',
+      args: '...args, info',
+      wanted: 'info',
+      expected: true,
+    },
+    {
+      method: 'Object.assign',
+      setup: '',
+      args: '...maybe, holder, info',
+      wanted: 'info',
+      expected: true,
+    },
+    {
+      method: 'Object.assign',
+      setup: '',
+      args: '...maybe, ...[holder], info',
+      wanted: 'info',
+      expected: true,
+    },
+    {
+      method: 'Object.defineProperty',
+      setup: '',
+      args: '...maybe, holder, "label", descriptor',
+      wanted: 'descriptor',
+      expected: true,
+    },
+    {
+      method: 'Object.defineProperties',
+      setup: '',
+      args: '...maybe, holder, descriptors',
+      wanted: 'descriptors',
+      expected: true,
+    },
+    {
+      method: 'Object.assign',
+      setup: 'let args = [holder];',
+      args: '{}, ...args, info',
+      wanted: 'info',
+      expected: false,
+    },
+    {
+      method: 'Object.assign',
+      setup: 'let args = [{}];',
+      args: '...args, {}, holder, info',
+      wanted: 'info',
+      expected: false,
+    },
+    {
+      method: 'Object.assign',
+      setup: '',
+      args: '...maybe, ...[{}, holder], info',
+      wanted: 'info',
+      expected: false,
+    },
+    {
+      method: 'Object.defineProperty',
+      setup: 'let args = [holder];',
+      args: '{}, ...args, descriptor',
+      wanted: 'descriptor',
+      expected: false,
+    },
+    {
+      method: 'Object.defineProperties',
+      setup: 'let args = [holder];',
+      args: '{}, ...args, descriptors',
+      wanted: 'descriptors',
+      expected: false,
+    },
+  ])(
+    'checks the first argument of $method after $setup in $args',
+    ({ method, setup, args, wanted, expected }) => {
+      using api = openTypeScript();
+      const source = `const holder = {}; ${setup} ${method}(${args}); holder;`;
+      using parsed = parseModule(api, 'member.ts', source);
+      const selections = memberWriteSelections(lastValue(parsed.sourceFile), ['label']);
+
+      expect(selections.some(({ value }) => value.getText() === wanted)).toBe(expected);
+    },
+  );
+
+  it.each([
     { body: '[, ...holder.items] = rows;', keys: ['items', '0'], expected: ['1'] },
     { body: '[, ...holder.items] = rows;', keys: ['items', '2', 'name'], expected: ['3', 'name'] },
     {
@@ -198,6 +309,21 @@ describe('source origins written into a member', () => {
 
 describe('answers of getters installed on a local holder', () => {
   it.each([
+    {
+      code: 'let targets = [holder]; const descriptor = { get() { return sample; } }; Object.defineProperty(...targets, "label", descriptor);',
+      key: 'label',
+      values: ['sample'],
+    },
+    {
+      code: 'let targets = [holder]; const map = { label: { get: () => sample }, other: { get: () => spare } }; Object.defineProperties(...targets, map);',
+      key: 'label',
+      values: ['sample'],
+    },
+    {
+      code: 'let targets = [holder]; const descriptor = { get: () => sample }; Reflect.defineProperty({}, ...targets, descriptor);',
+      key: 'label',
+      values: [],
+    },
     {
       code: 'Object.defineProperty(holder, "label", { get() { return sample; } });',
       key: 'label',
