@@ -396,14 +396,14 @@ function identityMappedViews(
     source.elements.every((each) => isOmittedExpression(each) || identityScalar(each)) &&
     all.every((each) => (each.keys?.length ?? 0) === 0 && identityScalar(each.value));
   if (!scalars && !singleMapInput(source)) {
+    const defaults = [...mapperDefaultViews(name, declaration, { ...mapping, index: undefined })];
+    if (defaults.length === 0 && declaration.initializer !== undefined)
+      defaults.push({ value: declaration.initializer, element: true, index: undefined, capture });
     const fixed = fixedIdentityViews(source, {
       index,
       stable,
       replacements,
-      defaults:
-        declaration.initializer === undefined
-          ? undefined
-          : mapperDefaultViews(name, declaration, { ...mapping, index: undefined }),
+      defaults: declaration.initializer === undefined ? undefined : defaults,
     });
     if (fixed !== undefined) return fixed;
     return [...original, ...all.flatMap((each) => identityOriginViews(each, undefined))];

@@ -66,13 +66,12 @@ export function fixedIdentityViews(
   read: IdentityRead,
 ): readonly ArrayElementView[] | undefined {
   if (read.index === undefined) return undefined;
-  let offset = read.index;
-  for (const input of source.elements) {
+  const fromEnd = read.index < 0;
+  let offset = fromEnd ? -read.index - 1 : read.index;
+  const elements = fromEnd ? source.elements.toReversed() : source.elements;
+  for (const input of elements) {
     if (isOmittedExpression(input)) continue;
-    if (isSpreadElement(input)) return undefined;
-    const candidates = inputOrigins(input, read);
-    if (candidates === undefined) return undefined;
-    const segment = fixedSegment(candidates, offset, read.stable);
+    const segment = inputSegment(input, fromEnd ? -offset - 1 : offset, read);
     if (segment === undefined) return undefined;
     if (offset < segment.width) return segment.matched;
     offset -= segment.width;
@@ -80,12 +79,28 @@ export function fixedIdentityViews(
   return [];
 }
 
+/** The selected output within one source input, when its alternatives have an agreed width. */
+interface FixedSegment {
+  readonly width: number;
+  readonly matched: ArrayElementView[];
+}
+
+function inputSegment(
+  input: Expression,
+  position: number,
+  read: IdentityRead,
+): FixedSegment | undefined {
+  if (isSpreadElement(input)) return undefined;
+  const candidates = inputOrigins(input, read);
+  return candidates === undefined ? undefined : fixedSegment(candidates, position, read.stable);
+}
+
 /** Each candidate must place the next mapper invocation at the same output offset. */
 function fixedSegment(
   candidates: readonly ArrayElementView[],
-  offset: number,
+  position: number,
   stable: (value: Expression) => boolean,
-): { width: number; matched: ArrayElementView[] } | undefined {
+): FixedSegment | undefined {
   let width: number | undefined;
   const matched: ArrayElementView[] = [];
   for (const view of candidates) {
@@ -94,10 +109,10 @@ function fixedSegment(
     const length = array?.length ?? (identityScalar(view.value) ? 1 : undefined);
     if (length === undefined || (width !== undefined && width !== length)) return undefined;
     width = length;
-    if (offset < length)
+    if (position >= -length && position < length)
       matched.push({
         ...view,
-        value: array?.[offset] ?? view.value,
+        value: array?.at(position) ?? view.value,
         index: undefined,
         element: true,
       });

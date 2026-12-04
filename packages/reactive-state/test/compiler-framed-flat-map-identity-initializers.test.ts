@@ -9,6 +9,46 @@ import { compilerApplications } from './support/compiler-applications.ts';
 /** Source-known native array results and writes preserve selected error identities. */
 const CASES = [
   {
+    id: 'fixed-last-error',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [{stack:'fixed'},[error]].flatMap(function(this:void,item:Data|Data[]=error){return item}).at(-1)?.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'fixed-last-data',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [error,[{stack:'fixed'}]].flatMap(function(this:void,item:Data|Data[]=error){return item}).at(-1)?.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'second-from-end-default',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'fixed'}]].flatMap(function(this:void,item:Data|Data[]=error){return item}).at(-2)?.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'negative-before-start',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'fixed'}]].flatMap(function(this:void,item:Data|Data[]=error){return item}).at(-3)?.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'negative-with-hole',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [[],[,{stack:'fixed'},error]].flatMap(function(this:void,item:Data|Data[]=error){return item}).at(-2)?.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
     id: 'fixed-mixed-width-first-default',
     source:
       "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'fixed'}]].flatMap(function(this:void,item:Data|Data[]=error){return item})[1]!.stack;}",
