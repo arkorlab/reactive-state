@@ -17,6 +17,7 @@ import {
   isFunctionExpression,
   isIdentifier,
   isNewExpression,
+  isObjectLiteralExpression,
   isOmittedExpression,
   isPropertyAccessExpression,
   isReturnStatement,
@@ -134,14 +135,12 @@ function arrayFromResult(
   const literal = framedQuietSource(source, false);
   if (literal === undefined || !isArrayLiteralExpression(literal)) return false;
   const values = framedAppliedArguments(call, literal);
-  const slots = values === undefined ? [] : mappedSlots(values, selected.index);
-  if (slots.length === 0) return false;
-  if (original && !originalPrefixQuiet(node, call)) {
-    return (
-      inputReturn(fn, returned) &&
-      slots.some((value) => isSpreadElement(value) && !framedQuietData(value.expression))
-    );
-  }
+  if (values === undefined) return false;
+  const slots = mappedSlots(values, selected.index);
+  const identity = inputReturn(fn, returned);
+  if (identity && original && slots.some((value) => isSpreadElement(value)))
+    return spreadSlotError(values, selected, error);
+  if (original && !originalPrefixQuiet(node, call)) return false;
   const promise = !original && promisedInput(fn, returned, call);
   const read: SlotRead = {
     original,
@@ -152,9 +151,24 @@ function arrayFromResult(
     selected,
     error,
     promise,
-    given: promise || inputReturn(fn, returned),
+    given: promise || identity,
   };
   return slots.some((value) => slotError(value, read));
+}
+
+/** A finite spread supplies the selected element itself; only a still-unknown position may supply anything. */
+function spreadSlotError(
+  values: readonly Expression[],
+  selected: Selection,
+  error: (value: Expression, path: readonly string[]) => boolean,
+): boolean {
+  const prefix = framedArgumentPrefix(selected.call, values, selected.index + 1, false);
+  const slot = prefix.values[selected.index];
+  if (slot === undefined) return prefix.unknown;
+  const value = framedQuietSource(slot);
+  if (value !== undefined && (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)))
+    return error(value, selected.keys);
+  return error(slot, selected.keys) || !framedQuietData(slot);
 }
 
 interface SlotRead {
@@ -170,13 +184,11 @@ interface SlotRead {
 }
 
 /**
- * The mapper's result for one written element the mapped slot may come from. Where the original
- * caller reads a spread that may supply the mapper's input, it is taken for an error (the caller
- * refuses more, never less); a held read keeps the spread as the element it holds.
+ * The mapper's result for one written element the mapped slot may come from. An original identity
+ * mapper handles spread positions separately so it can inspect the selected element and key path.
  */
 function slotError(value: Expression, read: SlotRead): boolean {
   const { original, fn, returned, call, node, selected, error, promise, given } = read;
-  if (original && given && isSpreadElement(value)) return true;
   const result = given ? value : returned;
   projectedInputs({
     original,
@@ -236,11 +248,8 @@ function originalPrefixQuiet(node: Expression, call: CallExpression): boolean {
 }
 
 /**
- * The written elements the mapped slot may come from: its own, up to the first spread; from there
- * on a spread supplies a length the compile does not read, so every element written after it and
- * the spread itself may be the one at the slot. A spread that may supply the input is taken for an
- * error (the caller refuses more, never less), where counting past it would take another element
- * for the slot's.
+ * The written element at a known position or the candidates from the first spread onward.
+ * Original identity mappers can further narrow these candidates by expanding a finite prefix.
  */
 function mappedSlots(values: readonly Expression[], index: number): readonly Expression[] {
   const spread = values.findIndex((each) => isSpreadElement(each));

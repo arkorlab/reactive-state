@@ -4,17 +4,25 @@ import {
   type FunctionExpression,
   type FunctionDeclaration,
   type Expression,
+  type Identifier,
   type ParameterDeclaration,
   isArrowFunction,
+  isDeleteExpression,
   isElementAccessExpression,
   isFunctionExpression,
   isIdentifier,
   isParameterDeclaration,
+  isPostfixUnaryExpression,
+  isPrefixUnaryExpression,
   isPropertyAccessExpression,
   isSpreadElement,
+  isVariableDeclaration,
+  isVariableDeclarationList,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { useOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
 import { selectedError } from './framed-array-selections.ts';
 import { literalArrayElements, literalArraySlots } from './framed-array-slots.ts';
@@ -24,6 +32,7 @@ import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bi
 import { framedDeclaredResult } from './framed-copied-inputs.ts';
 import { framedMemberAdmitted } from './framed-error-admission.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { bindingUses } from './framed-local-uses.ts';
 import { quietMapperFunction } from './framed-mapper-quiet.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
@@ -31,6 +40,7 @@ import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedReductionAlias, framedReductionAliasesQuiet } from './framed-reduction-aliases.ts';
 import { reductionDefaults } from './framed-reduction-defaults.ts';
 import { framedSourceValues } from './framed-sources.ts';
+import { isWrittenMember } from './framed-written-members.ts';
 
 /** Native reductions retain initial accumulators, uncalled sole elements and written callback results. */
 
@@ -92,8 +102,41 @@ export function framedArrayReduction(
 
 /** The receiver's present slots remain exact only if its aliases survive argument evaluation unchanged. */
 function reductionSlots(receiver: Expression, call: CallExpression): readonly number[] | undefined {
-  const source = framedQuietSource(receiver, 'loops', call.end);
+  const source = framedQuietSource(receiver, readsLength, call.end);
   return source === undefined ? undefined : literalArraySlots(source);
+}
+
+/** An immutable alias used only for native length reads also leaves the present slots unchanged. */
+function readsLength(name: Identifier): boolean {
+  const { parent } = useOf(name);
+  if (
+    isVariableDeclaration(parent) &&
+    parent.initializer !== undefined &&
+    unwrapped(parent.initializer) === name &&
+    isIdentifier(parent.name) &&
+    isVariableDeclarationList(parent.parent) &&
+    /^const\b/u.test(parent.parent.getText(parent.getSourceFile()))
+  ) {
+    return bindingUses(name.getSourceFile(), parent).every((use) => lengthMemberRead(use));
+  }
+  return lengthMemberRead(name);
+}
+
+function lengthMemberRead(name: Identifier): boolean {
+  const { at, parent } = useOf(name);
+  if (
+    (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) ||
+    parent.expression !== at ||
+    frameMemberName(parent) !== 'length' ||
+    isWrittenMember(parent)
+  )
+    return false;
+  const { parent: usage } = useOf(parent);
+  if (isDeleteExpression(usage) || isPostfixUnaryExpression(usage)) return false;
+  return (
+    !isPrefixUnaryExpression(usage) ||
+    (usage.operator !== SyntaxKind.PlusPlusToken && usage.operator !== SyntaxKind.MinusMinusToken)
+  );
 }
 
 type Reducer = ArrowFunction | FunctionExpression | FunctionDeclaration;

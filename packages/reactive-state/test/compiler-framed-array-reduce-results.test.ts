@@ -16,6 +16,43 @@ import { compilerApplications } from './support/compiler-applications.ts';
 
 /** Source-known native array results and writes preserve selected error identities. */
 const CASES = [
+  ...(
+    [
+      [
+        'length-guard-first',
+        'const rows=[{stack:"fixed"},error]; if(!rows.length)return "";return rows.reduce(acc=>acc).stack;',
+        false,
+      ],
+      [
+        'length-guard-last',
+        'const rows=[error,{stack:"fixed"},,]; if(rows["length"]===0)return "";return rows.reduceRight(acc=>acc).stack;',
+        false,
+      ],
+      [
+        'length-alias-read',
+        'const rows=[,{stack:"fixed"},error]; const alias=rows;const count=alias.length;return count&&rows.reduce(acc=>acc).stack;',
+        false,
+      ],
+      [
+        'length-write-before-reduce',
+        'const rows=[{stack:"fixed"}];rows.length=0;rows[3]=error;return rows.reduce(acc=>acc).stack;',
+        true,
+      ],
+      [
+        'length-guard-captured',
+        'const rows=[,error,{stack:"fixed"}];if(!rows.length)return "";return rows.reduce(acc=>acc).stack;',
+        true,
+      ],
+    ] as const
+  ).map(([id, body, refused]) => {
+    return {
+      group: 'reduce',
+      id,
+      source: `function frames(error:Error){${body}}`,
+      invocation: 'frames(new Error("ours"))',
+      refused,
+    };
+  }),
   {
     group: 'reduce',
     id: 'named-sparse-first-present',

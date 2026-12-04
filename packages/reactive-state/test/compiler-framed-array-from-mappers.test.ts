@@ -17,6 +17,28 @@ interface Case {
 }
 
 const CASES: readonly Case[] = [
+  ...(
+    [
+      ['spread-record-fixed-message', '[...[{message:"fixed",error}]]', '0', 'message', false],
+      ['spread-record-selected-error', '[...[{message:"fixed",error}]]', '0', 'error.stack', true],
+      ['spread-fixed-position', '[...[{message:"fixed"},error]]', '0', 'message', false],
+      ['spread-error-position', '[...[{message:"fixed"},error]]', '1', 'stack', true],
+      [
+        'nested-spread-fixed-position',
+        '[...[...[{message:"fixed",extra:error}],error]]',
+        '0',
+        'message',
+        false,
+      ],
+    ] as const
+  ).map(([id, source, index, member, refused]) => {
+    return {
+      id,
+      source: `function frames(error:Error){const prefix=" x ".trim();return Array.from(${source},item=>item)[${index}]!.${member}??prefix;}`,
+      invocation: 'frames(new Error("ours"))',
+      refused,
+    };
+  }),
   {
     id: 'preceding-trim-and-spread-original',
     source:
