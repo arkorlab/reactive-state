@@ -196,3 +196,10 @@ export function ownsThis(node: Node): boolean {
     isClassExpression(node)
   );
 }
+
+/** The function whose `this` `at` reads: the one around it, but an arrow, or a class. */
+export function thisOwner(at: Node): Node | undefined {
+  for (let each = at.parent; !isSourceFile(each); each = each.parent)
+    if (ownsThis(each)) return each;
+  return undefined;
+}
