@@ -38,12 +38,7 @@ import { nativeArgumentAt } from './native-call-arguments.ts';
 import { nativeCallableSource, nativeOutWrites } from './native-out-writes.ts';
 import { nativePipeWrites } from './native-pipe-writes.ts';
 import { nativeStreamLockWrites } from './native-stream-lock-writes.ts';
-import {
-  heldByImport,
-  isStickyPattern,
-  keepsPatternIndex,
-  symbolPatternChanges,
-} from './pattern-writes.ts';
+import { isStickyPattern, keepsPatternIndex, symbolPatternChanges } from './pattern-writes.ts';
 import { transferWrites } from './transfer-writes.ts';
 import {
   argumentAt,
@@ -312,13 +307,15 @@ export function writtenBy(node: Node): Node | undefined {
  */
 function loopWrite(node: Node): Node | undefined {
   if (!isForOfStatement(node) && !isForInStatement(node)) return undefined;
-  if (
-    isForOfStatement(node) &&
+  return isVariableDeclarationList(node.initializer) ? consumedStream(node) : node.initializer;
+}
+
+function consumedStream(node: Node): Expression | undefined {
+  return isForOfStatement(node) &&
     node.awaitModifier !== undefined &&
     isStream(node.expression, new Set())
-  )
-    return bodyOwner(node.expression) ?? node.expression;
-  return isVariableDeclarationList(node.initializer) ? undefined : node.initializer;
+    ? (bodyOwner(node.expression) ?? node.expression)
+    : undefined;
 }
 
 /** The argument expressions supplied to `call`, including prebound and applied arguments. */
@@ -339,6 +336,10 @@ export function writtenCallValues(call: CallExpression): readonly Expression[] {
  * cancellation flags a dispatch changes, native transfer entries, or alternative native targets.
  */
 export function writtenArgumentBy(node: Node): readonly Node[] {
+  if (isForOfStatement(node) && !isVariableDeclarationList(node.initializer)) {
+    const stream = consumedStream(node);
+    return stream === undefined ? [] : [stream];
+  }
   const ordinary = withBoundNativeArguments(
     node,
     ordinaryArgumentWrites(node),
@@ -385,9 +386,7 @@ function ordinaryArgumentWrites(node: Node): readonly Node[] {
 function slotWrites(call: CallExpression, invoked: LentMethod | undefined): readonly Node[] {
   const globalCall = globalCallOf(call);
   if (globalCall?.path === 'structuredClone') {
-    // What an imported module holds of the options is read there: its `transfer` member, by the
-    // cross-module reading (`cloneTransferSelections`), not the options whole.
-    return transferredBy(globalCall.given).filter((target) => !heldByImport(target));
+    return transferredBy(globalCall.given);
   }
   if (globalCall?.path === REFLECT_SET) {
     return reflectSetReceivers(globalCall.given);

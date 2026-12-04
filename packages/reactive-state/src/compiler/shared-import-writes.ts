@@ -9,6 +9,7 @@ import {
   isCallExpression,
   isConditionalExpression,
   isElementAccessExpression,
+  isForOfStatement,
   isNonNullExpression,
   isObjectLiteralExpression,
   isParenthesizedExpression,
@@ -147,5 +148,6 @@ function targetsWrittenBy(node: Node): readonly Node[] {
   if (isCallExpression(node)) {
     return written === undefined ? writtenArgumentBy(node) : [written, ...writtenArgumentBy(node)];
   }
-  return written === undefined ? [] : targetsOf(written);
+  const assigned = written === undefined ? [] : targetsOf(written);
+  return isForOfStatement(node) ? [...assigned, ...writtenArgumentBy(node)] : assigned;
 }
