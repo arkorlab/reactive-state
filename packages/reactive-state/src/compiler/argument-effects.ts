@@ -13,6 +13,9 @@ import {
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
@@ -37,6 +40,9 @@ import {
 } from './argument-native-calls.ts';
 import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
+import { writtenArrayKey } from './framed-array-functions.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { writtenBy } from './written.ts';
 
 interface Execution {
@@ -95,12 +101,7 @@ export function argumentChanges(
         definedClass(node, visit);
         return;
       }
-      if (
-        checksReads &&
-        (isPropertyAccessExpression(node) ||
-          isElementAccessExpression(node) ||
-          isSpreadAssignment(node))
-      ) {
+      if (checksReads && opaqueOperandRead(node)) {
         status.changed = true;
         return;
       }
@@ -122,6 +123,24 @@ export function argumentChanges(
     }
   }
   return false;
+}
+
+/** Reading a known own data slot runs no getter between two constructor arguments. */
+export function opaqueOperandRead(node: Node): boolean {
+  if (isSpreadAssignment(node)) return true;
+  if (!isPropertyAccessExpression(node) && !isElementAccessExpression(node)) return false;
+  const literal = framedQuietSource(node.expression, true);
+  const key = frameMemberName(node);
+  if (key === undefined || literal === undefined || !isObjectLiteralExpression(literal))
+    return true;
+  for (const property of literal.properties.toReversed()) {
+    if (isSpreadAssignment(property)) return true;
+    const name = writtenArrayKey(property.name);
+    if (name === undefined) return true;
+    if (name === key)
+      return !isPropertyAssignment(property) && !isShorthandPropertyAssignment(property);
+  }
+  return true;
 }
 
 /** Calls, constructions and tags execute source code; a function merely passed as a value does not. */

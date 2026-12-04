@@ -21,6 +21,46 @@ const INNER = 'class Inner { constructor(value: unknown = []) { return value as 
 
 const CASES = [
   {
+    body: "class Box{constructor(label,items=[]){return items}}return Object.isFrozen(new Box(...[{label:'results'}.label] as const));",
+    expected: undefined,
+    id: 'constructor read review known own literal data in constructor spread',
+  },
+  {
+    body: "class Box{constructor(label,items=[]){return items}}return Object.isFrozen(new Box(...[{label:'results'}['label']]));",
+    expected: undefined,
+    id: 'constructor read review known own computed literal data in constructor spread',
+  },
+  {
+    body: 'class Box{constructor(label,items=[]){return items}}return Object.isFrozen(new Box(...[other.label]));',
+    expected: FROZEN_REASON,
+    id: 'constructor read review opaque selected getter stays conservative',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const enabled=true;const label=enabled?'on':'off';class Prep{constructor(x=(value=input,true),label){}}new Prep(enabled,label);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'constructor read review constant argument previously used by a conditional',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const box={value:1}; const key=box.value;class Prep{constructor(x=(value=input,true),label){}}new Prep(box,key);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'constructor read review earlier primitive property read stays defined',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input}function prepare(){return [...[input]]}prepare();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'constructor read review an element of a fresh array copy can be opaque',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input;return 1}function prepare(){return [...[change()]]}prepare();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'constructor read review a fresh array copy can still call a capturing writer',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input}function prepare(){return [...external]}prepare();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'constructor read review a caller-provided iterator may run a writer',
+  },
+  {
     body: 'class Inner {constructor(_,second=[]){return second}}class Outer{constructor(value){return new Inner(...[{ get ready(){value=input;return true} }.ready,value])}}return Object.isFrozen(new Outer());',
     expected: FROZEN_REASON,
     id: 'constructor invocation arguments getter in a spread element before a later argument',
@@ -502,6 +542,18 @@ describe('metadata parameter and pattern default selections', () => {
   }
 
   it.each([
+    [
+      "function key(){value={label:'chosen'};return 'ready'} class Prep{constructor({[key()]:saved}){}}new Prep({})",
+      false,
+    ],
+    [
+      "function key(){return 'ready'} function change(){value={label:'chosen'}} class Prep{constructor({[key()]:saved}){}}new Prep({})",
+      true,
+    ],
+    [
+      "function key(){value={label:'chosen'};return 'ready'} class Prep{constructor(...[{[key()]:saved}]){}}new Prep({})",
+      false,
+    ],
     [
       'function seed(){return 0};const tail=[2];class Prep{constructor(x=(value=input),y?:number,...z:number[]){}}new Prep(1,seed(),...tail)',
       true,

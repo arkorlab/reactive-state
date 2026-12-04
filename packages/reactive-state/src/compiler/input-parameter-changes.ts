@@ -25,6 +25,8 @@ import {
   isDecorator,
   isConstructorDeclaration,
   isPrefixUnaryExpression,
+  isPropertyAccessExpression,
+  isElementAccessExpression,
   isPropertyDeclaration,
   isTaggedTemplateExpression,
   isTemplateExpression,
@@ -35,6 +37,7 @@ import {
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
+import { opaqueOperandRead } from './argument-effects.ts';
 import { unwrapped } from './bounded.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { originalPackedDefaults, originalParameterDefaults } from './framed-mapper-defaults.ts';
@@ -137,12 +140,18 @@ function constructionDefaultsWrite(
     if (prefix.unknown && index >= (prefix.knownLength ?? prefix.values.length)) return ['unknown'];
     const argument = prefix.values[index];
     if (argument === undefined) return ['absent'];
-    return isIdentifier(unwrapped(argument)) && !stableRestMember(argument, call)
-      ? ['unknown']
-      : mapperSlotValues(argument);
+    const values = mapperSlotValues(argument);
+    const hasMembers = values.some((slot) => {
+      return (
+        typeof slot !== 'string' &&
+        (isObjectLiteralExpression(slot) || isArrayLiteralExpression(slot))
+      );
+    });
+    return hasMembers && !stableRestMember(argument, call) ? ['unknown'] : values;
   };
   const mayWrite = (value: Expression) => executesWriter(value, writes);
   return constructor.parameters.some((parameter, index) => {
+    if (bindingKeyWrites(parameter.name, writes)) return true;
     if (parameter.dotDotDotToken !== undefined) {
       const slotsForKey = (key: string): MapperSlot[] =>
         key === 'length' ? ['defined'] : slotsAt(index + Number(key));
@@ -153,7 +162,13 @@ function constructionDefaultsWrite(
         );
       });
     }
-    const slots = slotsAt(index);
+    const argument = prefix.values[index];
+    const slots =
+      argument !== undefined &&
+      isIdentifier(parameter.name) &&
+      index < (prefix.knownLength ?? prefix.values.length)
+        ? mapperSlotValues(argument)
+        : slotsAt(index);
     if (
       parameter.initializer !== undefined &&
       slots.some((slot) => mapperSlotAbsent(slot)) &&
@@ -173,6 +188,29 @@ function constructionDefaultsWrite(
       originalParameterDefaults(bound, parameter, slots).some(({ value }) => mayWrite(value)),
     );
   });
+}
+
+/** Computed keys run during parameter initialization, even when a supplied value is plain data. */
+function bindingKeyWrites(name: BindingName, writes: (at: Node) => boolean): boolean {
+  const pending = [name];
+  for (let part = pending.pop(); part !== undefined; part = pending.pop()) {
+    if (isIdentifier(part)) continue;
+    for (const element of part.elements) {
+      if (!isBindingElement(element) || element.name === undefined) continue;
+      pending.push(element.name);
+      const { propertyName } = element;
+      if (propertyName === undefined || !isComputedPropertyName(propertyName)) continue;
+      const key = unwrapped(propertyName.expression);
+      if (containsWrite(key, (at) => writes(at) || keyMayInvokeWriter(at, writes), true))
+        return true;
+    }
+  }
+  return false;
+}
+
+function keyMayInvokeWriter(node: Node, writes: (at: Node) => boolean): boolean {
+  if (isCallExpression(node)) return callableMayWrite(metadataCallee(node.expression), writes);
+  return potentialInvocation(node);
 }
 
 /** A nested rest binding destructures the corresponding actual, after the fresh outer array is created. */
@@ -235,12 +273,22 @@ function readsPattern(node: Node): boolean {
   );
 }
 
+/** Copying the slots of a fresh array does not invoke conversions on the values it contains. */
+function spreadMayInvoke(node: Node): boolean {
+  if (!isSpreadAssignment(node) && !isSpreadElement(node)) return false;
+  const source = framedQuietSource(node.expression, true);
+  if (source !== undefined && isArrayLiteralExpression(source)) return false;
+  return !framedQuietData(node.expression);
+}
+
 function potentialInvocation(node: Node): boolean {
+  if (isPropertyAccessExpression(node) || isElementAccessExpression(node))
+    return opaqueOperandRead(node);
   return (
     isDecorator(node) ||
     evaluatesApplication(node) ||
     readsPattern(node) ||
-    ((isSpreadAssignment(node) || isSpreadElement(node)) && !framedQuietData(node.expression)) ||
+    spreadMayInvoke(node) ||
     (isTemplateExpression(node) &&
       node.templateSpans.some((span) => !framedQuietPrimitive(span.expression))) ||
     (isPrefixUnaryExpression(node) &&

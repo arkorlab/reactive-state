@@ -16,6 +16,27 @@ describe('metadata from nested constructor rest bindings', () => {
 
   const cases = [
     [
+      'logical or assignment updates a projected property through its alias',
+      MEMBER,
+      'const holder:{value:string[]|undefined}={value:undefined};const alias=holder;alias.value ||= items;',
+      'holder',
+      true,
+    ],
+    [
+      'logical and assignment updates a projected property through its alias',
+      MEMBER,
+      'const holder:{value:string[]|undefined}={value:[] as string[]};const alias=holder;alias.value &&= items;',
+      'holder',
+      true,
+    ],
+    [
+      'nullish assignment updates a projected property through its alias',
+      MEMBER,
+      'const holder:{value:string[]|undefined}={value:undefined};const alias=holder;alias.value ??= items;',
+      'holder',
+      true,
+    ],
+    [
       'reads a literal text field before construction',
       MEMBER,
       'const holder={value:[] as string[], label:"draft"}; const label=holder.label; void label;',
