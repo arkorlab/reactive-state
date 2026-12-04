@@ -1,15 +1,20 @@
-import { type SourceFile, isCallExpression, isExpressionStatement } from 'typescript/ast';
+import {
+  type SourceFile,
+  isCallExpression,
+  isExpressionStatement,
+  isFunctionDeclaration,
+} from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
 import { functionNodes } from '../src/compiler/cross-functions.ts';
-import { nativePipeWrites } from '../src/compiler/native-pipe-writes.ts';
+import { importedNativePipeWrites, nativePipeWrites } from '../src/compiler/native-pipe-writes.ts';
 import { generatorReaderReceivers } from '../src/compiler/native-reader-generator-receivers.ts';
 import { sourceCallableHolder } from '../src/compiler/native-source-callable.ts';
 import { regexpConstructionCallables } from '../src/compiler/render-regexp-construction-callables.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 /** A fixture's selection is written as its last statement. */
-function lastValue(file: SourceFile) {
+function lastValue(file: Pick<SourceFile, 'statements'>) {
   const statement = file.statements.at(-1);
   assert(statement !== undefined && isExpressionStatement(statement));
   return statement.expression;
@@ -30,6 +35,147 @@ describe('native readable stream declarations', () => {
     expect(
       nativePipeWrites(lastValue(parsed.sourceFile)).map((value) => value.getText()),
     ).toStrictEqual(destinations);
+  });
+});
+
+describe('pipeThrough writable destination alternatives', () => {
+  it.each([
+    {
+      label: 'mixed pair',
+      setup: 'const pair = flag ? { writable: local } : external;',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local', 'external'],
+    },
+    {
+      label: 'reversed alternatives',
+      setup: 'const pair = flag ? external : { writable: local };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['external', 'local'],
+    },
+    {
+      label: 'immutable alias of a mixed pair',
+      setup: 'const first = flag ? external : { writable: local }; const pair = first;',
+      call: 'source.pipeThrough(pair)',
+      expected: ['external', 'local'],
+    },
+    {
+      label: 'nullish pair',
+      setup: 'const pair = external ?? { writable: local };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['external', 'local'],
+    },
+    {
+      label: 'later whole reassignment',
+      setup: 'let pair = { writable: local }; if (flag) pair = external;',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local', 'external'],
+    },
+    {
+      label: 'opaque holder with an observed member write',
+      setup: 'if (flag) external.writable = local;',
+      call: 'source.pipeThrough(external)',
+      expected: ['external', 'local'],
+    },
+    {
+      label: 'deep alternatives',
+      setup: 'const pair = flag ? { writable: local } : ready ? other : external;',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local', 'other', 'external'],
+    },
+    {
+      label: 'opaque call result',
+      setup: 'const pair = flag ? { writable: local } : unknown();',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local', 'unknown()'],
+    },
+    {
+      label: 'selected opaque member',
+      setup: 'const pair = flag ? { writable: local } : external.pair;',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local', 'external.pair'],
+    },
+    {
+      label: 'borrowed invocation',
+      setup: 'const pair = flag ? { writable: local } : external;',
+      call: 'Reflect.apply(ReadableStream.prototype.pipeThrough, source, [pair])',
+      expected: ['local', 'external'],
+    },
+    {
+      label: 'bound invocation',
+      setup:
+        'const pair = flag ? { writable: local } : external; const pipe = ReadableStream.prototype.pipeThrough.bind(source, pair);',
+      call: 'pipe()',
+      expected: ['local', 'external'],
+    },
+    {
+      label: 'two fully known pairs',
+      setup:
+        'const pair = flag ? { writable: local, readable: external } : { writable: second, readable: other };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local', 'second'],
+    },
+    {
+      label: 'known pair plus absent writable',
+      setup: 'const pair = flag ? { writable: local } : { readable: external };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local'],
+    },
+    {
+      label: 'opaque spread after own writable',
+      setup: 'const pair = { writable: local, ...external };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local', 'external'],
+    },
+    {
+      label: 'own writable after opaque spread',
+      setup: 'const pair = { ...external, writable: local };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local'],
+    },
+    {
+      label: 'known comma result',
+      setup: 'const pair = (external, { writable: local });',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local'],
+    },
+  ])('keeps each possible target for $label', ({ setup, call, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'pipe-pairs.ts',
+      `export function run(external, other, flag) { const source = new ReadableStream(); ${setup} ${call}; }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn) && fn.body !== undefined);
+    const targets = nativePipeWrites(lastValue(fn.body)).map((value) => value.getText());
+
+    expect(new Set(targets)).toStrictEqual(new Set(expected));
+  });
+});
+
+describe('imported pipeThrough writable destination alternatives', () => {
+  it.each([
+    'const bound = forward.bind(source); bound(pair);',
+    'Reflect.apply(forward, source, [pair]);',
+  ])('retains the known writable and unread holder through %s', (call) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'imported-pipe-pairs.ts',
+      `import { forward } from "./pipe.ts"; export function run(external, flag) {
+        const pair = flag ? { writable: local, readable } : external;
+        ${call}
+      }`,
+    );
+    const fn = parsed.sourceFile.statements.at(-1);
+    assert(fn !== undefined && isFunctionDeclaration(fn) && fn.body !== undefined);
+    const targets = importedNativePipeWrites(lastValue(fn.body), (value) =>
+      value.getText() === 'forward' ? 'ReadableStream.prototype.pipeThrough' : undefined,
+    );
+
+    expect(new Set(targets.map((value) => value.getText()))).toStrictEqual(
+      new Set(['external', 'local']),
+    );
   });
 });
 

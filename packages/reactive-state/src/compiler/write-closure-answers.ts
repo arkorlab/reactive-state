@@ -24,6 +24,12 @@ import { framedCallSource, framedReturnArguments } from './framed-values.ts';
 import { yieldedAnswers } from './generator-yields.ts';
 import { answersOf } from './kept-code.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
+import {
+  type ClosureCreation,
+  MAX_CLOSURE_TARGETS,
+  memberCreations,
+  projectedCreations,
+} from './write-closure-members.ts';
 import { factoryCallFrame } from './write-factory-field-values.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { handedSources, type Source } from './write-origin-values.ts';
@@ -32,6 +38,7 @@ interface ClosureCall {
   readonly call: CallExpression;
   readonly target: Expression;
   readonly receiverSlot?: number;
+  readonly receiver?: Expression;
 }
 
 interface Target {
@@ -51,7 +58,6 @@ interface OriginResult {
 }
 
 const RECEIVERS = new WeakMap<CallFrame, readonly Source[]>();
-const MAX_CLOSURE_TARGETS = 128;
 const UNREAD = { sources: [], reached: 'formal' } as const;
 
 /** Source closures retain their lexical receiver and the arguments of their creation and invocation. */
@@ -78,7 +84,7 @@ export function returnedClosureOrigins(
 }
 
 interface SavedCreation {
-  readonly value: Expression;
+  readonly value: ClosureCreation;
   readonly chain: readonly ClosureCall[];
 }
 
@@ -94,24 +100,47 @@ function savedClosureOrigins(
   const sources: Source[] = [];
   let visited = 0;
   let branched = values.length > 1;
-  const outer = context.collectionFrame ?? undefined;
+  const tracing = { context, callees };
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     visited += 1;
     if (visited > MAX_CLOSURE_TARGETS) return UNREAD;
-    const selected = savedCreation(current, outer);
-    if (selected === undefined && !branched) return undefined;
-    if (selected !== undefined && 'values' in selected) {
-      branched ||= selected.values.length > 1;
-      for (const value of selected.values) pending.push({ value, chain: selected.chain });
+    const step = inspectCreation(current, branched, tracing);
+    if (step !== undefined && 'values' in step) {
+      branched ||= step.values.length > 1;
+      for (const value of step.values) pending.push({ value, chain: step.chain });
       continue;
     }
-    const entries = selected?.entries ?? [{ value: current.value, capture: outer }];
-    const targets = returnedTargetEntries(entries, callees, isCallExpression(current.value));
-    const result = invokeSaved(current, targets, branched, { context, callees });
+    const result = step;
     if (result === undefined || result.reached === 'formal') return result;
     sources.push(...result.sources);
   }
   return { sources, reached: 'none' };
+}
+
+interface ClosureAlternatives {
+  readonly values: readonly ClosureCreation[];
+  readonly chain: readonly ClosureCall[];
+}
+
+function inspectCreation(
+  current: SavedCreation,
+  branched: boolean,
+  tracing: { readonly context: Source; readonly callees: Callees },
+): ClosureAlternatives | OriginResult | undefined {
+  const { value, chain } = current;
+  const outer = tracing.context.collectionFrame ?? undefined;
+  if ('holder' in value) {
+    if (value.holder === null) return UNREAD;
+    const sources: Source[] = [{ node: value.holder, deep: true, collectionFrame: outer ?? null }];
+    for (const step of chain) sources.push(...handedSources(step.call));
+    return { sources, reached: 'none' };
+  }
+  const selected = savedCreation(value, chain, outer);
+  if (selected === undefined && !branched) return undefined;
+  if (selected !== undefined && 'values' in selected) return selected;
+  const entries = selected?.entries ?? [{ value, capture: outer }];
+  const targets = returnedTargetEntries(entries, tracing.callees, isCallExpression(value));
+  return invokeSaved(current, targets, branched, tracing);
 }
 
 /** A non-callable branch produces no result. An unread callable still needs a conservative origin. */
@@ -127,12 +156,10 @@ function invokeSaved(
 }
 
 function savedCreation(
-  { value, chain }: SavedCreation,
+  value: Expression,
+  chain: readonly ClosureCall[],
   outer: CallFrame | undefined,
-):
-  | { readonly entries: readonly ReturnedValue[] }
-  | { readonly values: readonly Expression[]; readonly chain: readonly ClosureCall[] }
-  | undefined {
+): ClosureAlternatives | { readonly entries: readonly ReturnedValue[] } | undefined {
   const branches = alternativesOf(value);
   if (branches !== undefined) return { values: branches, chain };
   if (!isCallExpression(value)) return { entries: [{ value, capture: outer }] };
@@ -145,19 +172,22 @@ function savedCreation(
 }
 
 /** A variable can receive a closure in an assignment before the invocation reads it. */
-function creationValues({ call, target }: ClosureCall): readonly Expression[] | undefined {
+function creationValues({ call, target }: ClosureCall): readonly ClosureCreation[] | undefined {
   const constant = constantOrigin(target);
-  if (constant !== undefined)
+  if (constant !== undefined) {
+    if (isPropertyAccessExpression(constant) || isElementAccessExpression(constant))
+      return memberCreations(constant);
     return isCallExpression(constant) || alternativesOf(constant) !== undefined
       ? [constant]
       : undefined;
+  }
   const name = unwrapped(target);
   if (!isIdentifier(name)) return undefined;
   const selected = framedHeldValues(name, [], call);
   if (selected === undefined) return undefined;
   const entries =
     selected.initial === undefined ? selected.held : [selected.initial, ...selected.held];
-  if (entries.some((each) => each.keys.length > 0)) return undefined;
+  if (entries.some((each) => each.keys.length > 0)) return projectedCreations(entries, name);
   const values = [...new Set(entries.map(({ value }) => constantOrigin(value) ?? value))];
   const [one] = values;
   return selected.held.length > 0 ||
@@ -173,7 +203,12 @@ function closureCall(call: CallExpression): ClosureCall | undefined {
     isPropertyAccessExpression(expression) || isElementAccessExpression(expression)
       ? borrowedCalleeOf(call)
       : undefined;
-  if (borrowed === undefined) return { call, target: expression };
+  if (borrowed === undefined) {
+    const member = isPropertyAccessExpression(expression) || isElementAccessExpression(expression);
+    return member
+      ? { call, target: expression, receiver: expression.expression }
+      : { call, target: expression };
+  }
   const [source] = borrowed.sources;
   return borrowed.sources.length === 1 && source?.keys.length === 0
     ? { call, target: source.value, receiverSlot: borrowed.receiverSlot }
@@ -196,15 +231,24 @@ function capturedFactory(
 
 function bindReceiver(
   frame: CallFrame,
-  action: Pick<ClosureCall, 'call' | 'receiverSlot'> | undefined,
+  action: Pick<ClosureCall, 'call' | 'receiverSlot' | 'receiver'> | undefined,
   outer: CallFrame | undefined,
 ): void {
+  if (action?.receiver !== undefined) {
+    RECEIVERS.set(frame, [{ node: action.receiver, deep: false, collectionFrame: outer ?? null }]);
+    return;
+  }
   const receivers =
     action?.receiverSlot === undefined ? [] : borrowedArgumentAt(action.call, action.receiverSlot);
-  const collectionFrame = outer ?? null;
   RECEIVERS.set(
     frame,
-    receivers.map(({ value: node, keys }) => ({ node, deep: keys.length > 0, collectionFrame })),
+    receivers.map(({ value: node, keys }) => {
+      return {
+        node,
+        deep: keys.length > 0,
+        collectionFrame: outer ?? null,
+      };
+    }),
   );
 }
 

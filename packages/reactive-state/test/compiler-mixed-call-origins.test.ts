@@ -1138,6 +1138,86 @@ describe('invoking a callable returned by a source factory', () => {
       [false, false],
     ],
     [
+      'the factory closure in an object member',
+      'function make() { return () => original; } const holder = { read: make() }; return holder.read();',
+      [true, true],
+    ],
+    [
+      'the factory closure in a nested object member',
+      'function make(value) { return () => value; } const holder = { inner: { read: make(original) } }; return holder.inner.read();',
+      [true, true],
+    ],
+    [
+      'the factory closure at a constant element key',
+      "function make(value) { return () => value; } const key = 'read'; const holder = { read: make(original) }; return holder[key]();",
+      [true, true],
+    ],
+    [
+      'a member closure reading its invocation receiver',
+      'function make() { return function() { return this; }; } const holder = { read: make(), data: original }; return holder.read();',
+      [false, true],
+    ],
+    [
+      'an explicit receiver supplied to a member closure',
+      'function make() { return function() { return this; }; } const holder = { read: make() }; return holder.read.call(original);',
+      [true, true],
+    ],
+    [
+      'a fresh explicit receiver replacing the member receiver',
+      'function make() { return function() { return this; }; } const holder = { read: make(), data: original }; return holder.read.call({});',
+      [false, false],
+    ],
+    [
+      'a member closure with a boxed capture',
+      'function make(value) { return () => ({ value }); } const holder = { read: make(original) }; return holder.read();',
+      [false, true],
+    ],
+    [
+      'a fresh member closure that ignores a captured input',
+      'function make(unused) { return () => ({}); } const holder = { read: make(original), data: original }; return holder.read();',
+      [false, false],
+    ],
+    [
+      'a conditionally replaced member closure',
+      'function make(value) { return () => value; } const holder = { read: make({}) }; if (flag) holder.read = make(original); return holder.read();',
+      [true, true],
+    ],
+    [
+      'a member closure overwritten with a fresh capture',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; holder.read = make({}); return holder.read();',
+      [false, false],
+    ],
+    [
+      'a member closure saved before its property is overwritten',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; const saved = holder.read; holder.read = make({}); return saved();',
+      [true, true],
+    ],
+    [
+      'a member closure saved before a new property capture',
+      'function make(value) { return () => value; } const holder = { read: make({}) }; const saved = holder.read; holder.read = make(original); return saved();',
+      [false, false],
+    ],
+    [
+      'a known capturing closure beside an opaque holder',
+      'function make(value) { return () => value; } const holder = flag ? { read: make(original) } : external({}); return holder.read();',
+      [true, true],
+    ],
+    [
+      'an opaque holder supplied with an input beside a fresh member closure',
+      'function make(value) { return () => value; } const holder = flag ? { read: make({}) } : external(original); return holder.read();',
+      [true, true],
+    ],
+    [
+      'a fresh member closure beside an opaque holder supplied with a fresh value',
+      'function make(value) { return () => value; } const holder = flag ? { read: make({}) } : external({}); return holder.read();',
+      [false, false],
+    ],
+    [
+      'a detached member closure omits its former invocation receiver',
+      'function make() { return function() { return this; }; } const holder = { read: make(), data: original }; const saved = holder.read; return saved();',
+      [false, false],
+    ],
+    [
       'mutable binding holding the result',
       'function make() { return () => original; } let read = make(); return read();',
       [true, true],

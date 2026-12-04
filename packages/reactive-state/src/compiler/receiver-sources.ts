@@ -22,12 +22,14 @@ import {
 import { unwrapped } from './bounded.ts';
 import { framedOwnObjectSources } from './framed-object-members.ts';
 import { initializerOf } from './framed.ts';
+import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { assignedTo, declaringOf, type Keys, memberName } from './write-declarations.ts';
 import { type MemberGiven, membersGiven } from './write-members.ts';
 
 interface ReceiverWalk {
   readonly active: Map<Node, number[]>;
+  readonly opaqueHolders: boolean;
   readonly seen: Set<string>;
 }
 
@@ -53,7 +55,7 @@ function receiversOf(value: Node, path: Keys, walk: ReceiverWalk): readonly Node
   const at = isExpression(value) ? unwrapped(value) : value;
   const lengths = walk.active.get(at) ?? [];
   const previous = lengths.at(-1);
-  if (previous !== undefined && path.length >= previous) return [];
+  if (previous !== undefined && path.length >= previous) return opaqueHolder(at, walk);
   const asked = `${at.getSourceFile().fileName}:${String(at.pos)}:${String(at.end)}:${JSON.stringify(path)}`;
   if (walk.seen.has(asked)) return [];
   walk.seen.add(asked);
@@ -108,7 +110,12 @@ function selectedReceivers(at: Node, path: Keys, walk: ReceiverWalk): readonly N
         : [];
     });
   }
-  return [];
+  return opaqueHolder(at, walk);
+}
+
+/** An unproven member may belong to this holder even when a sibling branch supplies a member. */
+function opaqueHolder(at: Node, walk: ReceiverWalk): readonly Node[] {
+  return walk.opaqueHolders && isExpression(at) && !isPrimitiveNonObjectLeaf(at) ? [at] : [];
 }
 
 /** The possible receivers of one lexical name, across its binding and subsequent writes. */
@@ -127,7 +134,8 @@ function namedReceivers(at: Identifier, path: Keys, walk: ReceiverWalk): readonl
     return [at, ...branchedReceivers(at, path, walk), ...assigned];
   }
   const initial = initializerOf(at);
-  return initial === undefined ? assigned : [...receiversOf(initial, path, walk), ...assigned];
+  const values = initial === undefined ? opaqueHolder(at, walk) : receiversOf(initial, path, walk);
+  return [...values, ...assigned];
 }
 
 const LOGICAL_RECEIVERS = new Set<SyntaxKind>([
@@ -176,6 +184,10 @@ function bindingReceivers(
 }
 
 /** Source-written receiver values at a selected path, with lexical cycles and calls left opaque. */
-export function receiverSources(value: Node, path: Keys): readonly Node[] {
-  return receiversOf(value, path, { active: new Map(), seen: new Set() });
+export function receiverSources(
+  value: Node,
+  path: Keys,
+  { opaqueHolders = false } = {},
+): readonly Node[] {
+  return receiversOf(value, path, { active: new Map(), opaqueHolders, seen: new Set() });
 }
