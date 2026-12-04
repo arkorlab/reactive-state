@@ -43,7 +43,9 @@ import { declaredName } from './cross-declarations.ts';
 import { exportedValue } from './cross-exports.ts';
 import { followed } from './cross-write-origins.ts';
 import type { WriteReading } from './cross-write-types.ts';
+import { isPrototypeEntry, nullPrototype } from './exported-prototypes.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { answersOf } from './kept-code.ts';
 import { bindingIdentifiers } from './scope.ts';
@@ -55,7 +57,12 @@ import { declaredName as memberDeclaredName, isStatic } from './write-handed-cla
 import { outsideOf, type Sight } from './write-handed-importers.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { memberName } from './write-member-names.ts';
-import { importedMembersGiven, type MemberGiven, membersGiven } from './write-members.ts';
+import {
+  importedMembersGiven,
+  type MemberGiven,
+  membersGiven,
+  staticMembersGiven,
+} from './write-members.ts';
 import { heldByValue } from './write-origins.ts';
 
 /**
@@ -258,7 +265,11 @@ function onTo(value: Expression, keys: Keys): Item {
 /** Notes `item` as a value of its own: idle of a primitive, the callee where it stands for it. */
 function leaf(item: Item, found: Alternatives, read: Reading): void {
   const { value } = item;
-  if (PRIMITIVES.has(value.kind) || isVoidExpression(value)) found.idle += 1;
+  if (
+    (item.keys.length === 0 && (PRIMITIVES.has(value.kind) || globalOf(value) === 'undefined')) ||
+    isVoidExpression(value)
+  )
+    found.idle += 1;
   else if (item.exact) found.values.push({ value: read.callee, keys: read.keys });
   else found.values.push({ value, keys: item.keys });
 }
@@ -302,7 +313,17 @@ function nameItems(
   // Other modules may give it members through their imports, or hand it on (`outsideOf`).
   const outside = outsideOf(name, read.sight);
   if (outside.open) return undefined;
-  const assigned = [...membersGiven(name), ...importedMembersGiven(name), ...outside.given];
+  const declaration = frameDeclarationOf(name);
+  const statics =
+    declaration !== undefined && isClassDeclaration(declaration)
+      ? staticMembersGiven(declaration)
+      : [];
+  const assigned = [
+    ...membersGiven(name),
+    ...statics,
+    ...importedMembersGiven(name),
+    ...outside.given,
+  ];
   const given = givenItems(assigned, item.keys);
   return [...values, ...given].map((each) => ({ ...each, through }));
 }
@@ -500,6 +521,12 @@ function memberItems(
   // What a spread copies is its own members alone.
   const prototype = item.ownAt === keys.length ? undefined : supply.prototype;
   if (prototype === undefined && members.length === 0 && spreads.length === 0) {
+    if (
+      item.ownAt !== keys.length &&
+      Object.hasOwn(Object.prototype, key) &&
+      !nullPrototype(object)
+    )
+      return undefined;
     // None of the application's: a call of it throws, or runs the language's.
     found.idle += 1;
     return [];
@@ -552,8 +579,7 @@ function supplied(property: ObjectLiteralElementLike, key: string, supply: Suppl
     return;
   }
   const name = memberName(property.name);
-  if (name === '__proto__' && isPropertyAssignment(property))
-    supply.prototype = property.initializer;
+  if (isPrototypeEntry(property)) supply.prototype = property.initializer;
   else if (name === key) owned(property, supply);
   else if (name === undefined) supply.members.push(property);
 }
@@ -571,8 +597,8 @@ function owned(member: ObjectLiteralElementLike, supply: Supply): void {
  * anything else, which may hold any.
  */
 function copiedMember(value: Expression, key: string): ObjectLiteralElementLike | null | undefined {
-  const literal = unwrapped(value);
-  if (!isObjectLiteralExpression(literal)) return undefined;
+  const literal = framedQuietSource(value, false);
+  if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
   const named = literal.properties.every((each) => {
     const accessor = isGetAccessorDeclaration(each) || isSetAccessorDeclaration(each);
     if (accessor || isSpreadAssignment(each)) return false;

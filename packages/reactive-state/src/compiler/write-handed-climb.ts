@@ -45,11 +45,12 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { type FrameBinding, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { selected, selectedPropertyKey } from './input-selections.ts';
 import { bindingIdentifiers } from './scope.ts';
 import type { Keys } from './write-declarations.ts';
 import { borrowedCallbackWrites } from './write-handed-borrowed.ts';
 import { declaredMethod } from './write-handed-classes.ts';
-import { answeredPath, copiedInto, setsMembers } from './write-handed-copies.ts';
+import { answeredPath, copiedInto, fromEntriesKey, setsMembers } from './write-handed-copies.ts';
 import {
   type Callable,
   type Callees,
@@ -65,7 +66,7 @@ import {
   writesAt,
 } from './write-handed-formals.ts';
 import { getterPath, ownSelves } from './write-handed-getters.ts';
-import { isWild, spreadPath } from './write-handed-keys.ts';
+import { isWild, SPREAD_KEY, spreadPath } from './write-handed-keys.ts';
 import {
   boundMethodUse,
   callbackWrites,
@@ -95,8 +96,7 @@ import {
   scopeOf,
   writtenAt,
 } from './write-handed-syntax.ts';
-import { diverges, STORING } from './write-handed-wildcards.ts';
-import { memberName } from './write-member-names.ts';
+import { diverges, overwrittenObjectEntry, storageUse } from './write-handed-wildcards.ts';
 
 /**
  * Whether a use of what a formal holds may write it (`writtenThrough`), read along the path at
@@ -189,7 +189,11 @@ function step(climb: Climb, walk: Walk): Node | undefined {
     climb.written = true;
     return undefined;
   }
-  const holder = containerStep(climb, parent);
+  const holder = containerStep(climb, parent, walk.callees);
+  if (holder === null) {
+    climb.written = false;
+    return undefined;
+  }
   if (holder === undefined) return heldStep(climb, walk);
   // An object's own methods and accessors may write what it holds through `this`, however they run.
   if (isObjectLiteralExpression(holder) && thisWrites(ownSelves(holder), climb.path, walk)) {
@@ -216,10 +220,10 @@ function memberStep(
   const [head, ...rest] = climb.path;
   const key = frameMemberName(member);
   const call = calledWith(member);
-  if (call !== undefined && (isWild(head) || diverges(climb.path, key)))
-    return holderCall(climb, call, member, walk);
+  const apart = diverges(climb.path, key) || overwrittenObjectEntry(head, member.expression, key);
+  if (call !== undefined && (apart || isWild(head))) return holderCall(climb, call, member, walk);
   // Another member, but a getter of the object it lies in, which may answer it (`getterPath`).
-  const read = diverges(climb.path, key) ? getterPath(member, climb.path) : rest;
+  const read = apart ? getterPath(member, climb.path) : rest;
   if (read === undefined) {
     climb.written = false;
     return undefined;
@@ -316,12 +320,12 @@ function isClassLike(node: Node): boolean {
 }
 
 /** What holds what the walk reads as a part — an array, an object — at the path it is put at. */
-function containerStep(climb: Climb, parent: Node): Node | undefined {
+function containerStep(climb: Climb, parent: Node, callees: Callees): Node | null | undefined {
   const { at, path } = climb;
   let holder: Node | undefined;
   if (isArrayLiteralExpression(parent)) {
     holder = parent;
-    climb.path = [undefined, ...path];
+    climb.path = [fromEntriesKey(parent, at, callees), ...path];
   } else if (isSpreadElement(parent) && isArrayLiteralExpression(parent.parent)) {
     holder = parent.parent;
     climb.path = [undefined, ...path.slice(1)];
@@ -330,7 +334,13 @@ function containerStep(climb: Climb, parent: Node): Node | undefined {
     (isShorthandPropertyAssignment(parent) && sameNode(parent.name, at))
   ) {
     holder = parent.parent;
-    climb.path = [memberName(parent.name), ...path];
+    const key = selectedPropertyKey(parent.name);
+    const last =
+      key !== undefined && isObjectLiteralExpression(holder)
+        ? selected(holder, key).value
+        : undefined;
+    if (last !== undefined && !sameNode(last, at)) return null;
+    climb.path = [key ?? SPREAD_KEY, ...path];
   } else if (isSpreadAssignment(parent)) {
     holder = parent.parent;
     climb.path = spreadPath(path);
@@ -382,7 +392,10 @@ function handedStep(
   call: CallExpression | NewExpression,
   walk: Walk,
 ): Node | undefined {
-  const use = stored(call, climb.at, climb, walk) ? 'reads' : handedUse(call, climb.at, walk);
+  const use =
+    isCallExpression(call) && stored(call, climb.at, climb, walk)
+      ? 'reads'
+      : handedUse(call, climb.at, walk);
   if (use !== 'answers') {
     climb.written = use === 'writes';
     return undefined;
@@ -504,15 +517,13 @@ function methodOn(
  * language's own method alone (`writtenContainer`), not by one of the application's of that name,
  * which `handedOn` reads.
  */
-function stored(call: Node, argument: Node, climb: Climb, walk: Walk): boolean {
-  if (!isCallExpression(call)) return false;
+function stored(call: CallExpression, argument: Node, climb: Climb, walk: Walk): boolean {
   const callee = unwrapped(call.expression);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
   const name = frameMemberName(callee) ?? '';
-  const from = STORING.get(name);
-  const index = call.arguments.indexOf(argument as Expression);
-  if (from === undefined || index < from) return false;
-  if (!writtenContainer(callee.expression, name, walk.callees)) return false;
+  const use = storageUse(call, name, argument as Expression);
+  if (use === undefined || !writtenContainer(callee.expression, name, walk.callees)) return false;
+  if (use === 'ignored') return true;
   const { root, keys } = rootAndKeys(callee.expression);
   return held(root, [...keys, undefined, ...climb.path], walk);
 }

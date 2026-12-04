@@ -42,7 +42,6 @@ import {
   isTaggedTemplateExpression,
   isTemplateExpression,
   isTemplateSpan,
-  isTypeNode,
   isTypeOfExpression,
   isVariableDeclaration,
   isVariableStatement,
@@ -53,7 +52,6 @@ import {
   type NewExpression,
   type Node,
   type PropertyAccessExpression,
-  type SourceFile,
   SyntaxKind,
   type TemplateExpression,
   type VariableDeclaration,
@@ -69,6 +67,7 @@ import { usesOf } from './write-handed-bound.ts';
 import { sameNode } from './write-handed-formals.ts';
 import type { Sight } from './write-handed-importers.ts';
 import { superReachesBase } from './write-handed-native-super.ts';
+import { someNode, staticMemberWrite } from './write-handed-native-writes.ts';
 import { assignedPattern } from './write-handed-patterns.ts';
 import { referencesOf } from './write-handed-references.ts';
 import { outerOf } from './write-handed-syntax.ts';
@@ -165,25 +164,11 @@ export function nativeOpen(name: string, sight: Sight): boolean {
   const { files } = sight;
   if (files === undefined) return true;
   const sources = files.map((file) => sight.reading.parse(file));
+  if (name.includes('.'))
+    return sources.some((source) => someNode(source, (node) => staticMemberWrite(node, name)));
   const symbols = sources.every((source) => !someNode(source, symbolChanges));
   const watch = { name, symbols };
   return sources.some((source) => someNode(source, (node) => opens(node, watch)));
-}
-
-/**
- * Whether `found` holds of a node of the code of `source` that runs: a class's `extends` expression
- * too, though it sits among types; no type, its type arguments included.
- */
-function someNode(source: SourceFile, found: (node: Node) => boolean): boolean {
-  const pending: Node[] = [source];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node) && !isExpressionWithTypeArguments(node)) continue;
-    if (found(node)) return true;
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
-  }
-  return false;
 }
 
 /**
@@ -526,7 +511,8 @@ const COLLECTION_NAMES: ReadonlySet<string> = new Set(['Map', 'Set', 'WeakMap', 
  */
 function keyedOpens(member: ElementAccessExpression, watch: Watch): boolean {
   if (!receiverReaches(member.expression, watch.name)) return false;
-  return valueEscapes(outerOf(member), new Set());
+  const at = outerOf(member);
+  return sameNode(writtenBy(at.parent), at) || valueEscapes(at, new Set());
 }
 
 /**

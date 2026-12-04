@@ -1,27 +1,29 @@
 import {
   type Expression,
-  isArrowFunction,
-  isCallExpression,
-  isElementAccessExpression,
-  isFunctionExpression,
-  isIdentifier,
-  isMethodDeclaration,
+  isArrayLiteralExpression,
   isObjectLiteralExpression,
+  isCallExpression,
+  isStringLiteral,
+  isNoSubstitutionTemplateLiteral,
+  isNumericLiteral,
+  isPrefixUnaryExpression,
+  SyntaxKind,
+  isElementAccessExpression,
+  isIdentifier,
   isPropertyAccessExpression,
-  isPropertyAssignment,
-  isSpreadAssignment,
-  type Node,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import type { WriteReading } from './cross-write-types.ts';
+import { nullPrototype } from './exported-prototypes.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
+import { selected } from './input-selections.ts';
 import { nativeDescriptorValueSource } from './native-descriptor-value-sources.ts';
 import { callableAnswers } from './write-call-returns.ts';
 import { heldConstant } from './write-handed-alternatives.ts';
-import { memberRead, readsThis, usesOf } from './write-handed-bound.ts';
+import { memberRead, usesOf } from './write-handed-bound.ts';
 import type { Callees, Resolved } from './write-handed-formals.ts';
-import { memberName } from './write-member-names.ts';
 
 /**
  * What a callee runs where it is what a call of the application's answers, or a native descriptor's
@@ -73,16 +75,65 @@ function answeredFunctions(callee: Expression, callees: Reading): Resolved {
   if (answering.unread) return NOTHING;
   const each = answering.functions
     .flatMap((fn) => callableAnswers(fn, false))
-    .map((answer) => {
-      return key === undefined
-        ? callees.functionsOf(answer, [])
-        : { functions: literalMember(answer, key), unread: false };
-    });
-  if (each.some((one) => one.functions.length === 0 && !one.unread)) return NOTHING;
+    .map((answer) => returnedMember(answer, key, callees));
   return {
     functions: each.flatMap((one) => one.functions),
     unread: each.some((one) => one.unread),
   };
+}
+
+/** Keep the unresolved member of one returned object beside the callables read on other branches. */
+function returnedMember(answer: Expression, key: string | undefined, callees: Reading): Resolved {
+  if (key === undefined) return callees.functionsOf(answer, []);
+  const returned = unwrapped(answer);
+  if (isObjectLiteralExpression(returned) && nullPrototype(returned)) {
+    const member = selected(returned, key);
+    if (!member.unknown && member.value === undefined) return NOTHING;
+  }
+  const resolved = callees.functionsOf(answer, [key]);
+  if (resolved.functions.length === 0 && openReturnPrototype(answer, key, callees))
+    return { ...resolved, unread: true };
+  if (
+    resolved.idle === true ||
+    resolved.unread ||
+    resolved.functions.length > 0 ||
+    framedQuietPrimitive(answer)
+  )
+    return resolved;
+  const value = selected(answer, key);
+  return {
+    functions: [],
+    unread: value.unknown || (value.value !== undefined && !framedQuietPrimitive(value.value)),
+  };
+}
+
+/** An absent member can be inherited from an open native prototype, including after primitive boxing. */
+function openReturnPrototype(answer: Expression, key: string, callees: Reading): boolean {
+  const source = framedQuietSource(answer);
+  if (source === undefined) return false;
+  if (isArrayLiteralExpression(source)) {
+    return (
+      key !== 'length' &&
+      selected(source, key).value === undefined &&
+      (callees.nativeOpen('Array') || callees.nativeOpen('Object', source.getSourceFile().fileName))
+    );
+  }
+  if (isObjectLiteralExpression(source)) {
+    return (
+      !nullPrototype(source) &&
+      selected(source, key).value === undefined &&
+      callees.nativeOpen('Object', source.getSourceFile().fileName)
+    );
+  }
+  if (!framedQuietPrimitive(source)) return false;
+  if (isNumericLiteral(source) || isPrefixUnaryExpression(source))
+    return callees.nativeOpen('Number');
+  if (isStringLiteral(source) || isNoSubstitutionTemplateLiteral(source))
+    return callees.nativeOpen('String');
+  return (
+    (source.kind === SyntaxKind.TrueKeyword || source.kind === SyntaxKind.FalseKeyword) &&
+    callees.nativeOpen('Boolean')
+  );
 }
 
 /**
@@ -100,19 +151,4 @@ function describedFunctions(callee: Expression, callees: Reading): Resolved {
   if (field === undefined || !isCallExpression(described)) return NOTHING;
   const source = nativeDescriptorValueSource(described, [field]);
   return source === undefined ? NOTHING : callees.functionsOf(source.value, source.keys);
-}
-
-/** The function `answer`, an object it writes, holds at `key`: a method, or a function a member is written as. */
-function literalMember(answer: Expression, key: string): readonly Node[] {
-  const object = unwrapped(answer);
-  if (!isObjectLiteralExpression(object) || readsThis(object)) return [];
-  if (object.properties.some((each) => isSpreadAssignment(each))) return [];
-  const member = object.properties.findLast(
-    (each) => !isSpreadAssignment(each) && memberName(each.name) === key,
-  );
-  if (member !== undefined && isMethodDeclaration(member) && member.body !== undefined)
-    return [member];
-  if (member === undefined || !isPropertyAssignment(member)) return [];
-  const value = unwrapped(member.initializer);
-  return isArrowFunction(value) || isFunctionExpression(value) ? [value] : [];
 }

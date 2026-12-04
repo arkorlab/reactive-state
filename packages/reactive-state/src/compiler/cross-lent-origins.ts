@@ -2,7 +2,7 @@ import { isExpression, type Node } from 'typescript/ast';
 
 import { ownCallerBefore } from './cross-calls.ts';
 import { functionSources } from './cross-functions.ts';
-import { callableReturnOrigins } from './cross-write-returns.ts';
+import { callableReturnOrigins, dependencyOrigins } from './cross-write-returns.ts';
 import type { Held, WriteReading } from './cross-write-types.ts';
 import { lentValues, withinLending } from './native-prototype-lending.ts';
 import { elementContext, returnedContext } from './write-call-returns.ts';
@@ -46,12 +46,13 @@ function lentCallOrigins(
   resolving: Resolving,
   follow: Follow,
 ): readonly Held[] {
-  const { functions, imports } = functionSources(at.value, at.rest);
+  const { functions, imports, opaque } = functionSources(at.value, at.rest);
   const allowed = functions.filter(
     (fn) => held.caller === undefined || !ownCallerBefore(fn, held.caller),
   );
   return [
     ...callableReturnOrigins(allowed, held, resolving, follow),
+    ...(opaque ? dependencyOrigins([at.file], resolving.reading) : []),
     ...imports.flatMap((edge) => {
       return follow(
         { ...held, imported: edge.imported, path: edge.path, importer: at.file },

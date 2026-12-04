@@ -9,6 +9,7 @@ import { importedCallableSources } from './cross-write-returns.ts';
 import type { WriteReading } from './cross-write-types.ts';
 import { factoryAnswerSources, factorySelections } from './factory-answer-sources.ts';
 import { receiverSources } from './receiver-sources.ts';
+import { isScript } from './typescript.ts';
 import { callableAnswers } from './write-call-returns.ts';
 import { heldByValue } from './write-origins.ts';
 
@@ -46,6 +47,7 @@ export function importedClasses(
     });
   });
   for (const each of held) {
+    if (!isScript(each.holder)) continue;
     const sourceFile = reading.parse(each.holder);
     const names =
       each.name === '*'
