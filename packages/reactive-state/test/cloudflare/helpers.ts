@@ -3,7 +3,7 @@ import { env } from 'cloudflare:workers';
 import { onTestFinished } from 'vitest';
 
 import type { AuthorityEngine } from '../../src/authority/engine.ts';
-import type { AuthorityClient } from '../../src/client/contract.ts';
+import type { AuthorityRpc } from '../../src/client/contract.ts';
 import type { AuthorityObject, AuthorityStats } from '../../src/cloudflare/index.ts';
 import type {
   FieldReceipt,
@@ -24,7 +24,7 @@ import { BUILD, INCREMENT, SET_TITLE } from '../support/program.ts';
  * types for them: those type each answer again as what an RPC can carry, and a rendered tree — a
  * type made of itself — is deeper than the checker follows.
  */
-export type AuthorityStub = AuthorityClient & {
+export type AuthorityStub = AuthorityRpc & {
   readonly stats: () => Promise<AuthorityStats>;
 } & DurableObjectStub;
 
@@ -54,7 +54,7 @@ export const EDITOR = 'components/todo-editor';
  * finishes, so that none fires on its own while another test runs.
  */
 export function authority(): AuthorityStub {
-  // Every RPC method of the object is one of the contract's (`AuthorityClient`), or `stats`.
+  // Every RPC method of the object is one of the contract's (`AuthorityRpc`), or `stats`.
   const stub = env.AUTHORITY.getByName(
     `authority-${crypto.randomUUID()}`,
   ) as unknown as AuthorityStub;

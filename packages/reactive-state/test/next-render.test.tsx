@@ -8,10 +8,22 @@ import {
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
+import { AUTHORITY_UNAVAILABLE } from '../src/client/index.ts';
+import { DeferredPart, type DeferredPartProps } from '../src/next/deferred-part.ts';
+import { renderSharedChild } from '../src/next/index.ts';
 import { type Elements, renderTree } from '../src/next/render.ts';
-import type { ClientPart, Json, Rendered, RenderedElement } from '../src/program.ts';
+import { sharedChildCounts } from '../src/next/shared-children.ts';
+import type {
+  ClientPart,
+  Json,
+  PartsAnswer,
+  Rendered,
+  RenderedElement,
+  Result,
+} from '../src/program.ts';
+import { PartFrame, PartResync } from '../src/react/part-frame.tsx';
 import { type ClientPartProps, slotOf } from '../src/react/state.ts';
-import { BUILD, rowOf } from './support/page.ts';
+import { BUILD, frameAt, rowOf } from './support/page.ts';
 
 /**
  * The generic renderer `renderRoot` turns the authority's tree into React elements with: the
@@ -75,6 +87,33 @@ function element(
   children: readonly Rendered[] = [],
 ): RenderedElement {
   return { children, key: null, kind: 'element', props, type };
+}
+
+/** The server's rendering of a deferred part, called as React calls a component. */
+const partOf: (props: DeferredPartProps) => Promise<ReactNode> = DeferredPart;
+
+/** The props of the deferred part a `<Suspense>` holds, as React was handed them. */
+function partPropsOf(node: ReactNode): DeferredPartProps {
+  const placed = propsOf(node)['children'];
+  if (!isValidElement<DeferredPartProps>(placed) || placed.type !== DeferredPart) {
+    throw new Error('The boundary holds no deferred part.');
+  }
+  return placed.props;
+}
+
+/** The name of the part the render deferred in `suspended`. */
+const PART = 'part1';
+
+/** A `<Suspense>` whose child is a part the render deferred (`PART`). */
+function suspended(): Rendered {
+  return {
+    children: [{ key: null, kind: 'deferred', part: PART }],
+    key: null,
+    kind: 'module',
+    module: 'react',
+    name: 'Suspense',
+    props: { fallback: element('p', {}, ['Loading']) },
+  };
 }
 
 /** The props React was handed for `node`. */
@@ -488,6 +527,211 @@ describe('the generic renderer', () => {
     expect(() => renderTree({ kind: 'instance' } as unknown as Rendered, ELEMENTS)).toThrow(
       /kind instance/u,
     );
+  });
+
+  it('renders a shared child through the compile’s cached component, its tree kept for the component’s one run', () => {
+    const board = element('section', { 'data-testid': 'board' }, [element('h1', {}, ['開発'])]);
+    const shared: Rendered = {
+      child: 'c_board',
+      component: 'components/board',
+      digest: 'd_board',
+      generation: 3,
+      key: 'board',
+      kind: 'shared',
+      tree: board,
+    };
+    const handed: unknown[] = [];
+    function SharedChild(props: { readonly child: string; readonly digest: string }): ReactNode {
+      handed.push(props);
+      return renderSharedChild(props.child, props.digest, ELEMENTS);
+    }
+
+    const node = renderTree(shared, { ...ELEMENTS, sharedChild: SharedChild });
+
+    // The child's place, under the key the authority kept, which renders the cached component.
+    expect(isValidElement(node) && node.key).toBe('board');
+
+    const before = sharedChildCounts().renders;
+
+    expect(renderToStaticMarkup(node)).toBe('<section data-testid="board"><h1>開発</h1></section>');
+    // The child and the rendering's digest alone: what Next.js's cache keeps the rendering by.
+    expect(handed).toStrictEqual([{ child: 'c_board', digest: 'd_board' }]);
+    expect(sharedChildCounts().renders).toBe(before + 1);
+  });
+
+  it('renders a shared child’s tree where it stands where the compile handed no cached component in', () => {
+    const shared: Rendered = {
+      child: 'c_note',
+      component: 'components/note',
+      digest: 'd_note',
+      generation: 1,
+      key: null,
+      kind: 'shared',
+      tree: element('p', {}, ['note']),
+    };
+
+    expect(renderToStaticMarkup(renderTree(shared, ELEMENTS))).toBe('<p>note</p>');
+  });
+
+  it('refuses to render a shared child’s rendering whose tree no root’s render kept', () => {
+    expect(() => renderSharedChild('c_gone', 'd_gone', ELEMENTS)).toThrow(
+      /No tree of the shared child/u,
+    );
+  });
+
+  it('keeps every tree a render kept moments ago, however many, for the cached components it runs', () => {
+    const trees = Array.from({ length: 300 }, (_, index): Rendered => {
+      return {
+        child: `c_many_${String(index)}`,
+        component: 'components/board',
+        digest: 'd_many',
+        generation: 1,
+        key: null,
+        kind: 'shared',
+        tree: element('p', {}, [String(index)]),
+      };
+    });
+    function SharedChild({
+      child,
+      digest,
+    }: {
+      readonly child: string;
+      readonly digest: string;
+    }): ReactNode {
+      return renderSharedChild(child, digest, ELEMENTS);
+    }
+
+    const nodes = renderTree(trees, { ...ELEMENTS, sharedChild: SharedChild });
+
+    expect(renderToStaticMarkup(nodes)).toContain('<p>0</p>');
+  });
+
+  it('reads no wall clock keeping a tree, which a prerender of the page takes for I/O of the request', () => {
+    const now = vi.spyOn(Date, 'now');
+    const tree: Rendered = {
+      child: 'c_clock',
+      component: 'components/board',
+      digest: 'd_clock',
+      generation: 1,
+      key: null,
+      kind: 'shared',
+      tree: element('p', {}, ['board']),
+    };
+    const { references } = sharedChildCounts();
+    const node = renderTree(tree, { ...ELEMENTS, sharedChild: () => null });
+
+    // The tree is kept as the render reaches the child's place.
+    expect(renderToStaticMarkup(node)).toBe('');
+    expect(sharedChildCounts().references).toBe(references + 1);
+    expect(now).not.toHaveBeenCalled();
+
+    now.mockRestore();
+  });
+
+  it('renders a part the render deferred inside its `<Suspense>`, inside the frame it came with once the authority answers it', async () => {
+    const frame = frameAt(4, { 'todos:t1:title': 'Plan' });
+    const answer = Promise.resolve<Result<PartsAnswer>>({
+      ok: true,
+      value: { frame, parts: { [PART]: element('p', {}, ['mine']) } },
+    });
+    const node = renderTree(suspended(), ELEMENTS, { answer });
+
+    expect(isValidElement(node) && node.type).toBe(Suspense);
+
+    const placed = propsOf(node)['children'];
+
+    expect(isValidElement(placed) && placed.type).toBe(DeferredPart);
+    // Under its component's key, which Flight gives the frame it renders: none here.
+    expect(isValidElement(placed) && placed.key).toBeNull();
+
+    const shown = await partOf(partPropsOf(node));
+
+    expect(isValidElement(shown) && shown.type).toBe(PartFrame);
+    expect(propsOf(shown)['frame']).toBe(frame);
+    expect(renderToStaticMarkup(propsOf(shown)['children'] as ReactNode)).toBe('<p>mine</p>');
+  });
+
+  it('frames what a `<Suspense>` holds alike whether the render deferred it or not, under its component’s key', async () => {
+    const part: Rendered = {
+      children: [element('p', {}, ['mine'])],
+      key: 'workspace',
+      kind: 'fragment',
+    };
+    const whole = renderTree(
+      {
+        children: [part, 'text'],
+        key: null,
+        kind: 'module',
+        module: 'react',
+        name: 'Suspense',
+        props: { fallback: 'Loading' },
+      },
+      ELEMENTS,
+    );
+    const [framed, text] = propsOf(whole)['children'] as readonly ReactNode[];
+
+    expect(isValidElement(framed) && framed.type).toBe(PartFrame);
+    expect(isValidElement(framed) && framed.key).toBe('workspace');
+    expect(propsOf(framed)['frame']).toBeUndefined();
+    expect(text).toBe('text');
+
+    const answer = Promise.resolve<Result<PartsAnswer>>({
+      ok: true,
+      value: { frame: frameAt(4, {}), parts: { [PART]: part } },
+    });
+    const later = renderTree(
+      {
+        children: [{ key: 'workspace', kind: 'deferred', part: PART }, 'text'],
+        key: null,
+        kind: 'module',
+        module: 'react',
+        name: 'Suspense',
+        props: { fallback: 'Loading' },
+      },
+      ELEMENTS,
+      { answer },
+    );
+    const [placed] = propsOf(later)['children'] as readonly ReactNode[];
+
+    expect(isValidElement(placed) && placed.key).toBe('workspace');
+
+    const shown = await partOf(propsOf(placed) as unknown as DeferredPartProps);
+
+    expect(isValidElement(shown) && shown.type).toBe(PartFrame);
+    expect(renderToStaticMarkup(propsOf(shown)['children'] as ReactNode)).toBe(
+      renderToStaticMarkup(propsOf(framed)['children'] as ReactNode),
+    );
+  });
+
+  it.each([
+    ['answered without the part', { ok: true, value: { frame: frameAt(4, {}), parts: {} } }],
+    ['not answering', { code: AUTHORITY_UNAVAILABLE, message: 'gone', ok: false, status: 503 }],
+  ] as const)(
+    'shows the boundary’s fallback on, while the root is rendered again, the authority %s',
+    async (_what, answered) => {
+      const answer = Promise.resolve(answered as Result<PartsAnswer>);
+      const node = renderTree(suspended(), ELEMENTS, { answer });
+      const shown = await partOf(partPropsOf(node));
+
+      expect(isValidElement(shown) && shown.type).toBe(PartResync);
+      expect(renderToStaticMarkup(shown)).toBe('<p>Loading</p>');
+    },
+  );
+
+  it('fails the boundary where the authority faulted rendering the parts', async () => {
+    const answer = Promise.resolve<Result<PartsAnswer>>({
+      code: 'INTERNAL',
+      message: 'boom',
+      ok: false,
+      status: 500,
+    });
+    const props = partPropsOf(renderTree(suspended(), ELEMENTS, { answer }));
+
+    await expect(partOf(props)).rejects.toThrow(/500 INTERNAL/u);
+  });
+
+  it('refuses a deferred part of a render nothing asked to defer', () => {
+    expect(() => renderTree(suspended(), ELEMENTS)).toThrow(/defer none/u);
   });
 
   it('takes the components a compile’s import map names', () => {

@@ -315,6 +315,7 @@ describe('a value of objects that hold each other many times over', () => {
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith('session-a', {
         build: BUILD,
         component: 'components/project',
+        defer: true,
         props: { owner: { id: 'u1' }, reviewers: [{ id: 'u1' }, { id: 'u1' }] },
       });
     });

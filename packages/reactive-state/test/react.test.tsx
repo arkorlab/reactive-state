@@ -1553,17 +1553,28 @@ describe('the browser’s half', () => {
       ]);
     });
 
-    it('sends nothing more, and renders again, once the stream says the session ended', async () => {
+    it('follows nothing of a root whose frame names no subscription: a visitor’s, of props too long for one', async () => {
+      render(page({ frame: frameAt(1, FIELDS, { subscription: '' }), session: '' }, unanswered()));
+      await settle();
+
+      expect(titleInput().value).toBe('Plan');
+      expect(opened).toStrictEqual([]);
+    });
+
+    it('hides the root at once, sends nothing more, and renders again, once the stream says the session ended', async () => {
       const update = unanswered();
       render(page({ frame: FIRST }, update));
+      const input = titleInput();
 
       act(() => {
         opened[0]?.emit('revoked', { code: 'UNAUTHENTICATED', error: 'The session ended.' });
       });
       await settle();
-      fireEvent.change(titleInput(), { target: { value: 'Plan B' } });
+      // What the ended session's page held is shown no more, an input it had among it.
+      fireEvent.change(input, { target: { value: 'Plan B' } });
 
       expect(screen.getByRole('alert').textContent).toBe('The session ended.');
+      expect(input.isConnected).toBe(false);
       expect(update).not.toHaveBeenCalled();
       expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
       expect(opened[0]?.closed).toBe(true);

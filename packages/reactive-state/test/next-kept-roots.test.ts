@@ -340,9 +340,12 @@ describe('a root the deployment’s cache keeps', () => {
       });
 
       expect(hoisted.cookiesRead).toBe(0);
+      // A session's render asks to defer what it is not ready with (the entry of a cache, which
+      // keeps its answer whole, passes `prefetchable` and asks for none).
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith(ALICE, {
         build: BUILD,
         component: 'components/roster',
+        defer: true,
         props: { teamId: 't1' },
       });
       expect(liveProps(root)).toMatchObject({ frame: FRAME, status: 'rendered' });
