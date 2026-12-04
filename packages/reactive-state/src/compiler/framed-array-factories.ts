@@ -2,6 +2,7 @@ import {
   type ArrayLiteralExpression,
   type CallExpression,
   type Expression,
+  type Identifier,
   type Node,
   type Statement,
   isArrayLiteralExpression,
@@ -22,7 +23,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
-import { argumentArrayReached } from './framed-array-exposure.ts';
+import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
@@ -167,11 +168,11 @@ function ownIterator(
 
 /**
  * Whole constant aliases, past quiet commas (`framedQuietOperand`), retain a fresh native array
- * identity. A native method lookup also requires that no alias could have exposed the array.
+ * identity. A reader requiring an unexposed array may prove individual uses preserve what it reads.
  */
 export function framedWrittenArray(
   node: Expression,
-  unexposed = false,
+  unexposed: boolean | ((use: Identifier) => boolean) = false,
 ): ArrayLiteralExpression | undefined {
   let value = framedQuietOperand(node);
   const seen = new Set<FrameBinding>();
@@ -190,7 +191,11 @@ export function framedWrittenArray(
     seen.add(binding);
     value = framedQuietOperand(binding.initializer);
   }
-  if (!isArrayLiteralExpression(value) || (unexposed && argumentArrayReached(node, seen)))
+  const unchanged = typeof unexposed === 'function' ? unexposed : undefined;
+  if (
+    !isArrayLiteralExpression(value) ||
+    (unexposed !== false && argumentArrayExposed(node, seen, unchanged, true))
+  )
     return undefined;
   return value;
 }

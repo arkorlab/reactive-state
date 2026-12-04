@@ -104,7 +104,7 @@ function followsFirstYield(scope: Node, at: Node): boolean {
   return at.pos >= firstYield(scope);
 }
 
-function firstYield(scope: Node): number {
+export function firstYield(scope: Node): number {
   const known = FIRST_YIELD.get(scope);
   if (known !== undefined) return known;
   const end = firstYieldEnd(scope);
@@ -225,7 +225,7 @@ function knownGenerator(
   return { acquired, fn };
 }
 
-function nextReceiver(target: Node): Expression | undefined {
+export function nextReceiver(target: Node): Expression | undefined {
   return (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
     frameMemberName(target) === 'next'
     ? target.expression
@@ -249,7 +249,7 @@ function iteratorBinding(source: Expression): IteratorBinding | undefined {
     : undefined;
 }
 
-function firstResume(acquired: CallExpression): CallExpression | undefined {
+export function firstResume(acquired: CallExpression): CallExpression | undefined {
   const known = FIRST_NEXT.get(acquired);
   if (known !== undefined) return known ?? undefined;
   const binding = iteratorBinding(acquired);

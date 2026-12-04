@@ -53,7 +53,9 @@ import {
   flatMapWrittenArray,
   quietFlatMapReturn,
 } from './framed-flat-map-guards.ts';
+import { flatMapSourceViews } from './framed-flat-map-source-views.ts';
 import { framedGroupByOwnedInput } from './framed-groupby-inputs.ts';
+import type { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedMapKey } from './framed-map-keys.ts';
 import { mapperDefaultViews } from './framed-mapper-defaults.ts';
@@ -62,7 +64,7 @@ import { mapperReplacementViews } from './framed-mapper-replacements.ts';
 import { mapperRestFlatViews, mapperRestReturnedViews } from './framed-mapper-rest.ts';
 import { mapperSlotValues } from './framed-mapper-slots.ts';
 import { mapperSpreadViews } from './framed-mapper-spreads.ts';
-import { constantOrigin, framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
+import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 import { constantValue } from './numbers.ts';
@@ -76,15 +78,15 @@ export function arrayProjectedViews(
   call: CallExpression,
   index: number | undefined,
   stable: (receiver: Expression) => boolean,
-  fromMapper = false,
+  origins?: { readonly heldValues: typeof framedHeldValues },
 ): readonly ArrayElementView[] | undefined {
   const values = enumeratedArrayViews(call, index);
   if (values !== undefined) return values;
-  const selected = (fromMapper ? arrayFromMapping(call) : undefined) ?? mappedCall(call);
+  const selected = (origins === undefined ? undefined : arrayFromMapping(call)) ?? mappedCall(call);
   if (selected === undefined) return undefined;
   if (!selected.borrowed && sourceArrayFunction(call.expression)) return undefined;
   const memberViews: ArrayElementView[] = [];
-  const mapping = { ...selected, memberViews };
+  const mapping = { ...selected, memberViews, heldValues: origins?.heldValues };
   const at = stable(selected.receiver) ? index : undefined;
   if (selected.method === 'flatMap') {
     // A source of holes alone calls no callback: the result is empty wherever it is read.
@@ -115,6 +117,7 @@ interface Mapping {
   readonly callback: Expression | undefined;
   readonly borrowed: boolean;
   readonly expanded: boolean;
+  readonly heldValues?: typeof framedHeldValues | undefined;
   readonly memberViews?: ArrayElementView[];
   readonly factory?: boolean;
 }
@@ -450,12 +453,12 @@ function flatReturnViews(
     readonly stable: (value: Expression) => boolean;
   },
 ): readonly ArrayElementView[] {
-  const source = flatMapReturnSource(value, context.owner, context.receiver) ?? value;
-  const plain = flattenedReturnValues(source);
-  if (source !== value && (plain === undefined || !context.fixedReceiver)) {
-    const element = isObjectLiteralExpression(constantOrigin(source) ?? unwrapped(source));
-    return [{ value: source, index: undefined, element, capture: context.capture }];
-  }
+  const source = flatMapReturnSource(value, context.owner, context.receiver);
+  if (source !== undefined)
+    return flatMapSourceViews(source, context, (entry, index) =>
+      mappedReturns(entry, { ...context, index }, context.owner),
+    );
+  const plain = flattenedReturnValues(value);
   if (plain === undefined && quietFlatMapReturn(value, context.capture, context.receiver)) {
     const added = expandedFlatReturn(value, context);
     if (added !== undefined) return added;

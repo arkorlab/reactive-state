@@ -586,6 +586,60 @@ describe('native JSON reviver results and reflected receiver descriptors', () =>
   });
 });
 
+describe('writes from static generator iteration', () => {
+  const box = `class Box { static item = {}; static *values(v) { this.item = v; yield 0; } }`;
+  const afterYield = `class Box { static item = {}; static *values(v) { yield 0; this.item = v; } }`;
+
+  it.each([
+    [box, 'for (const value of Box.values(original)) {} return Box.item;', true],
+    [
+      box,
+      'const it = Box.values(original); const alias = it; alias.next(); return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const it = Box.values(original); const value = Box.item; it.next(); return value;',
+      false,
+    ],
+    [box, 'const it = Box.values(original); return Box.item;', false],
+    [box, 'const [first] = Box.values(original); return Box.item;', true],
+    [box, 'const [] = Box.values(original); return Box.item;', false],
+    [box, 'const list = Array.from(Box.values(original)); return Box.item;', true],
+    [box, 'const set = new Set(Box.values(original)); return Box.item;', true],
+    [box, 'class Child extends Box {} Child.values(original).next(); return Child.item;', true],
+    [box, 'class Child extends Box {} Child.values(original).next(); return Box.item;', false],
+    [box, 'for (const value of Box.values({})) {} return Box.item;', false],
+    [box, 'function unused() { Box.values(original).next(); } return Box.item;', false],
+    [afterYield, 'Box.values(original).next(); return Box.item;', false],
+    [afterYield, 'const it = Box.values(original); it.next(); it.next(); return Box.item;', true],
+    [afterYield, 'const all = [...Box.values(original)]; return Box.item;', true],
+    [
+      'class Box { static item = {}; static *values(v = (this.item = original)) {} }',
+      'Box.values(); return Box.item;',
+      true,
+    ],
+    [
+      'class Box { static item = {}; static *values(v) { this.item = v; } static run(v) { for (const x of this.values(v)) {} } }',
+      'Box.run(original); return Box.item;',
+      true,
+    ],
+  ] as const)('%s %s', (definition, observation, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'static-generator-writes.ts',
+      `export function outer(original) { ${definition} ${observation} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('static receiver lookup, observation and supplied inputs', () => {
   const setter = 'class Base { static set slot(v) {} }';
   const stored =

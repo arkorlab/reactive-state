@@ -41,6 +41,7 @@ import {
 import { answersOf } from './kept-code.ts';
 import { boundAnswerInputs } from './write-bound-answers.ts';
 import { frameInto } from './write-call-frames.ts';
+import { returnedClosureOrigins } from './write-closure-answers.ts';
 import { framedFormalValues } from './write-collection-helpers.ts';
 import {
   applicableParameterDefaults,
@@ -64,6 +65,7 @@ import { loopAssigned } from './write-handed-patterns.ts';
 import { getterReceiverSources, instanceGetterOrigins } from './write-instance-accessor-sources.ts';
 import { type GetterRead, instanceGetterRead } from './write-instance-getter-reads.ts';
 import { mapperAnswerSources } from './write-mapper-answers.ts';
+import { nativeCallbackAnswers } from './write-native-callback-answers.ts';
 import {
   addFieldSources,
   assignedOrigins,
@@ -85,7 +87,6 @@ import {
   type Reached,
   readAnswer,
 } from './write-recursive-answers.ts';
-import { reviverKeepsFormal } from './write-reviver-answers.ts';
 import { constructorBindingSources, staticReadSources } from './write-static-reads.ts';
 import { bindingGetterRead, variableSources, withMemberSources } from './write-variable-origins.ts';
 
@@ -205,7 +206,15 @@ function stepOf(at: Expression, source: Source, field: Node | undefined, trace: 
   if (isIdentifier(at)) return namedStep(at, source, field, trace);
   const lookup = instanceGetterRead(at, trace.proof.callees, receiver, trace.answer);
   const result =
-    getterOrigins(lookup, deep, trace) ?? mapperAnswerSources(at, deep, trace.proof.callees);
+    getterOrigins(lookup, deep, trace) ??
+    mapperAnswerSources(at, deep, trace.proof.callees) ??
+    returnedClosureOrigins(at, source, trace.proof.callees) ??
+    nativeCallbackAnswers(
+      at,
+      source,
+      trace.proof.callees,
+      (fn, context) => answered(fn, deep, trace, context) === 'formal',
+    );
   if (result !== undefined) return result;
   const instance = getterReceiverSources(at, deep, receiver, trace.answer);
   if (instance !== undefined) return onTo(instance);
@@ -374,8 +383,6 @@ function callStep(
   if (call.expression.kind === SyntaxKind.ImportKeyword) return NONE;
   const { callees } = trace.proof;
   const path = callees.nativePathOf(call.expression);
-  if (path === 'JSON.parse' && isCallExpression(call))
-    return reviverStep(call, deep, trace, receiver);
   const reflected = path === 'Reflect.construct' && isCallExpression(call);
   if (path !== undefined && (!deep || !reflected))
     return nativeHands(call, path, deep) ? onTo(handedSources(call)) : NONE;
@@ -431,22 +438,6 @@ function callAnswerStep(
   return hands ? onTo(handed) : NONE;
 }
 
-/** Parsed data is newly allocated, but the reviver may return a value from its enclosing scope. */
-function reviverStep(
-  call: CallExpression | TaggedTemplateExpression,
-  deep: boolean,
-  trace: Trace,
-  receiver: Source['receiver'],
-): Step {
-  const keeps = reviverKeepsFormal(
-    call,
-    deep,
-    receiver,
-    (fn, context) => answered(fn, deep, trace, context) === 'formal',
-  );
-  return keeps ? FORMAL : NONE;
-}
-
 /** A tag receives the template strings, its substitutions and a member tag's receiver. */
 function tagStep(
   tag: TaggedTemplateExpression,
@@ -456,7 +447,6 @@ function tagStep(
 ): Step {
   const { callees } = trace.proof;
   const path = callees.nativePathOf(tag.tag);
-  if (path === 'JSON.parse') return reviverStep(tag, deep, trace, receiver);
   if (path !== undefined && (path === 'String.raw' || freshNative(path))) return NONE;
   const invocation = taggedInvocation(tag, callees);
   const handed = handedSources(tag, invocation);

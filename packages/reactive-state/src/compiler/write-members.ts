@@ -3,12 +3,19 @@ import {
   type CallExpression,
   type ClassLikeDeclaration,
   type Expression,
+  type ForOfStatement,
   type Identifier,
+  type NewExpression,
+  type SpreadElement,
+  type VariableDeclaration,
+  isArrayBindingPattern,
   isArrowFunction,
   isBinaryExpression,
   isCallExpression,
   isElementAccessExpression,
+  isForOfStatement,
   isIdentifier,
+  isNewExpression,
   isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
@@ -71,11 +78,17 @@ interface Giving extends MemberGiven {
 type StaticReceiver = ClassLikeDeclaration | StaticExecution;
 
 export type StaticSite = BinaryExpression | CallExpression;
+export type StaticExecutionSite =
+  | StaticSite
+  | ForOfStatement
+  | SpreadElement
+  | VariableDeclaration
+  | NewExpression;
 
 interface MemberIndex {
   readonly named: ReadonlyMap<string, readonly Giving[]>;
   readonly statics: ReadonlyMap<StaticReceiver, readonly MemberGiven[]>;
-  readonly calls: readonly StaticSite[];
+  readonly calls: readonly StaticExecutionSite[];
   /** What a global's function sets as the prototype of a root: `Object.setPrototypeOf(local, base)`. */
   readonly prototypes: ReadonlyMap<string, readonly Giving[]>;
 }
@@ -210,12 +223,16 @@ function membersIn(sourceFile: SourceFile): MemberIndex {
     const found = new Map<string, Giving[]>();
     const statics = new Map<StaticReceiver, MemberGiven[]>();
     const prototypes = new Map<string, Giving[]>();
-    const calls: StaticSite[] = [];
+    const calls: StaticExecutionSite[] = [];
     const skips = browserOnlyIn(sourceFile);
     const visit = (node: Node): void => {
       if (skips(node)) return;
       if (
         isCallExpression(node) ||
+        isForOfStatement(node) ||
+        isSpreadElement(node) ||
+        isNewExpression(node) ||
+        (isVariableDeclaration(node) && isArrayBindingPattern(node.name)) ||
         (isBinaryExpression(node) &&
           givesValue(node.operatorToken.kind) &&
           !assignmentPatternDefault(node))
@@ -499,7 +516,7 @@ export function staticMembersGiven(
 
 /** Source calls and the receiver-relative method writes available to those calls. */
 export function staticMethodWrites(file: SourceFile): {
-  readonly calls: readonly StaticSite[];
+  readonly calls: readonly StaticExecutionSite[];
   readonly methods: ReadonlyMap<StaticExecution, readonly MemberGiven[]>;
 } {
   const { calls, statics } = membersIn(file);

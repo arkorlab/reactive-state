@@ -282,6 +282,73 @@ describe('return origins of an invoked bound function', () => {
   });
 });
 
+describe('keys and members retained by native Map.groupBy', () => {
+  it.each([
+    ['captured key', 'return Map.groupBy([0], () => original);', true],
+    ['fresh key', 'return Map.groupBy([0], () => ({}));', false],
+    ['empty constant iterable', 'const xs = []; return Map.groupBy(xs, () => original);', false],
+    [
+      'formerly empty iterable',
+      'const xs = []; xs.push(0); return Map.groupBy(xs, () => original);',
+      true,
+    ],
+    ['empty string', "return Map.groupBy('', () => original);", false],
+    ['sparse array default', 'return Map.groupBy([,], (value = original) => value);', true],
+    [
+      'map constructor alias',
+      'const Groups = Map; return Groups.groupBy([0], () => original);',
+      true,
+    ],
+    ['invalid selector', 'return Map.groupBy([0], 0);', false],
+    ['captured member', 'return Map.groupBy([original], () => 0);', true],
+    ['fresh input as key', 'return Map.groupBy([{}], (item) => item);', false],
+    ['nested capture in a key', 'return Map.groupBy([0], () => ({ key: original }));', true],
+    ['uncalled key selector', 'return Map.groupBy([], () => original);', false],
+    ['unknown callback', 'return Map.groupBy([0], opaque);', true],
+    [
+      'spread argument tuple',
+      'const args = [[0], () => original]; return Map.groupBy(...args);',
+      true,
+    ],
+    ['aliased native', 'const group = Map.groupBy; return group([0], () => original);', true],
+    ['borrowed native', 'return Reflect.apply(Map.groupBy, null, [[0], () => original]);', true],
+    ['ignored extra argument', 'return Map.groupBy([0], () => 0, original);', false],
+    ['present callback value', 'return Map.groupBy([0], (value = original) => value);', false],
+    [
+      'missing callback value',
+      'return Map.groupBy([undefined], (value = original) => value);',
+      true,
+    ],
+    [
+      'present callback index',
+      'return Map.groupBy([0], (_value, index = original) => index);',
+      false,
+    ],
+    [
+      'omitted callback argument',
+      'return Map.groupBy([0], (_value, _index, extra = original) => extra);',
+      true,
+    ],
+    [
+      'shadowed global',
+      'const Map = { groupBy() { return {}; } }; return Map.groupBy([0], () => original);',
+      false,
+    ],
+  ] as const)('traces %s', (_label, body, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'grouped-origins.ts', `function outer(original) { ${body} }`);
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect([
+      formalBehind(answer, false, CALLEES),
+      formalBehind(answer, true, CALLEES),
+    ]).toStrictEqual([false, expected]);
+  });
+});
+
 describe('return origins of native array mappers', () => {
   it.each([
     ['captured value', 'return [0].map(() => original)[0];', true],
@@ -314,6 +381,81 @@ describe('return origins of native array mappers', () => {
       true,
     ],
     ['flat-mapped value', 'return [0].flatMap(() => [original])[0];', true],
+    [
+      'overwritten entry of a replacement array',
+      'const xs = [original]; xs[0] = {}; return [0].flatMap((_v, _i, source) => { source = xs; return source; })[0];',
+      false,
+    ],
+    [
+      'caller data written into a replacement array',
+      'const xs = [{}]; xs[0] = original; return [0].flatMap((_v, _i, source) => { source = xs; return source; })[0];',
+      true,
+    ],
+    [
+      'conditional replacement entry',
+      'const xs = [original]; if (flag) xs[0] = {}; return [0].flatMap((_v, _i, source) => { source = xs; return source; })[0];',
+      true,
+    ],
+    [
+      'separate slot of a replacement array',
+      'const xs = [original, {}]; xs[1] = {}; return [0].flatMap((_v, _i, source) => { source = xs; return source; })[1];',
+      false,
+    ],
+    [
+      'caller data written inside an unread mapper',
+      'return [0].flatMap((_v, _i, source) => { const xs = [{}]; xs[0] = original; source = xs; return source; })[0];',
+      true,
+    ],
+    [
+      'replacement changed after its values were copied',
+      'const xs = [original]; const result = [0].flatMap((_v, _i, source) => { source = xs; return source; })[0]; xs[0] = {}; return result;',
+      true,
+    ],
+    [
+      'appended replacement entry',
+      'const xs = [{}]; xs.push(original); return [0].flatMap((_v, _i, source) => { source = xs; return source; })[1];',
+      true,
+    ],
+    [
+      'unmodified replacement array',
+      'const xs = [original, {}]; return [0].flatMap((_v, _i, source) => { source = xs; return source; })[1];',
+      false,
+    ],
+    [
+      'out-of-bounds slot after empty receiver spread',
+      'return [...[], original].flatMap((_v, _i, source) => source)[1];',
+      false,
+    ],
+    [
+      'repeated finite receiver spread',
+      'const tail = [{}, original]; return [...tail].flatMap((_v, _i, source) => source)[3];',
+      true,
+    ],
+    [
+      'unrelated repeated receiver slot',
+      'const tail = [{}, original]; return [...tail].flatMap((_v, _i, source) => source)[2];',
+      false,
+    ],
+    [
+      'materialized hole in the returned spread',
+      'return [...[, original]].flatMap((_v, _i, source) => source)[2];',
+      false,
+    ],
+    [
+      'present entry after a materialized hole',
+      'return [...[, original]].flatMap((_v, _i, source) => source)[3];',
+      true,
+    ],
+    [
+      'finite spread in a returned replacement',
+      'const xs = [...[{}, original]]; return [0].flatMap((_v, _i, source) => { source = xs; return source; })[2];',
+      false,
+    ],
+    [
+      'changed entries spread into a returned replacement',
+      'const entries = [{}]; entries[0] = original; const xs = [...entries]; return [0].flatMap((_v, _i, source) => { source = xs; return source; })[0];',
+      true,
+    ],
     [
       'erased receiver annotation',
       'return [original].flatMap(function (this: void, _value, _index, source) { return source; })[0];',
@@ -417,5 +559,216 @@ describe('return origins of native array mappers', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('invoking a callable returned by a source factory', () => {
+  it.each([
+    [
+      'enclosing input',
+      'function make() { return () => original; } const read = make(); return read();',
+      [true, true],
+    ],
+    [
+      'unused factory result',
+      'function make() { return () => original; } return make();',
+      [false, false],
+    ],
+    [
+      'fresh answer',
+      'function make() { return () => ({}); } return make()(original);',
+      [false, false],
+    ],
+    [
+      'deep captured value',
+      'function make() { return () => ({ data: original }); } return make()();',
+      [false, true],
+    ],
+    [
+      'factory input',
+      'function make(value) { return () => value; } return make(original)();',
+      [true, true],
+    ],
+    [
+      'fresh factory input',
+      'function make(value) { return () => value; } return make({})();',
+      [false, false],
+    ],
+    [
+      'only the selected creation',
+      'function make(value) { return () => value; } const a = make(original); const b = make({}); return b();',
+      [false, false],
+    ],
+    [
+      'named closure',
+      'function make() { function read() { return original; } return read; } return make()();',
+      [true, true],
+    ],
+    [
+      'invocation input',
+      'function make() { return (value) => value; } return make()(original);',
+      [true, true],
+    ],
+    [
+      'independent invocation input',
+      'function make() { return (value) => value; } return make()({});',
+      [false, false],
+    ],
+    [
+      'second invocation input',
+      'function make() { return (_first, value) => value; } return make()(original, {});',
+      [false, false],
+    ],
+    [
+      'closure default',
+      'function make(value) { return (arg = value) => arg; } return make(original)();',
+      [true, true],
+    ],
+    [
+      'supplied closure default',
+      'function make(value) { return (arg = value) => arg; } return make(original)({});',
+      [false, false],
+    ],
+    [
+      'destructured factory input',
+      'function make({ v }) { return () => v; } return make({ v: original })();',
+      [true, true],
+    ],
+    [
+      'fresh destructured factory input',
+      'function make({ v }) { return () => v; } return make({ v: {}, other: original })();',
+      [false, false],
+    ],
+    [
+      'two returned functions',
+      'function make(flag) { if (flag) return () => original; return () => ({}); } return make(flag)();',
+      [true, true],
+    ],
+    [
+      'uncalled inner closure',
+      'function make() { return () => () => original; } return make()();',
+      [false, false],
+    ],
+    [
+      'borrowed creation',
+      'function make(value) { return () => value; } return make.call(null, original)();',
+      [true, true],
+    ],
+    [
+      'alias of a returned function',
+      'function make() { return () => original; } const a = make(); const b = a; return b();',
+      [true, true],
+    ],
+    [
+      'explicit invocation receiver',
+      'function make() { return function() { return this; }; } const read = make(); return read.call(original);',
+      [true, true],
+    ],
+    [
+      'fresh invocation receiver',
+      'function make() { return function() { return this; }; } const read = make(); return Reflect.apply(read, {}, [original]);',
+      [false, false],
+    ],
+    [
+      'direct invocation receiver',
+      'function make() { return function() { return this; }; } return make()();',
+      [false, false],
+    ],
+    [
+      'captured receiver',
+      'function make() { return () => this; } return make.call(original)();',
+      [true, true],
+    ],
+    [
+      'fresh captured receiver',
+      'function make() { return () => this; } return make.call({}).call(original);',
+      [false, false],
+    ],
+    [
+      'applied returned closure',
+      'function make() { return (first, second) => second; } const read = make(); return read.apply(null, [{}, original]);',
+      [true, true],
+    ],
+    [
+      'applied captured closure',
+      'function make() { return () => original; } const read = make(); return Reflect.apply(read, null, []);',
+      [true, true],
+    ],
+    [
+      'a replacement call method',
+      'function make() { return () => original; } const read = make(); read.call = () => ({}); return read.call(null);',
+      [false, false],
+    ],
+    [
+      'closure returned by another closure',
+      'function make(value) { return () => () => value; } return make(original)()();',
+      [true, true],
+    ],
+    [
+      'fresh closure returned by another closure',
+      'function make(value) { return () => () => value; } return make({})()();',
+      [false, false],
+    ],
+    [
+      'object receiver containing an input',
+      'function make() { return function() { return this; }; } return make().call({ data: original });',
+      [false, true],
+    ],
+    [
+      'generator result',
+      'function make() { return function*() { yield original; }; } return make()();',
+      [false, true],
+    ],
+    [
+      'promise result',
+      'function make() { return async () => original; } return make()();',
+      [false, true],
+    ],
+    [
+      'statically unreachable return',
+      'function make() { return () => { if (false) return original; return {}; }; } return make()();',
+      [false, false],
+    ],
+    [
+      'unknown applied arguments',
+      'function make() { return value => value; } return Reflect.apply(make(), null, original);',
+      [true, true],
+    ],
+    [
+      'unused unknown applied arguments',
+      'function make() { return () => ({}); } return Reflect.apply(make(), null, original);',
+      [false, false],
+    ],
+    [
+      'mutable binding holding the result',
+      'function make() { return () => original; } let read = make(); return read();',
+      [true, true],
+    ],
+    [
+      'assigned closure',
+      'function make() { return () => original; } let read; read = make(); return read();',
+      [true, true],
+    ],
+    [
+      'replacement of the saved closure',
+      'function make() { return () => original; } let read = make(); read = () => ({}); return read();',
+      [false, false],
+    ],
+  ] as const)('traces %s', (_name, body, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'returned-closure.ts',
+      `export function read(original) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect([
+      formalBehind(answer, false, CALLEES),
+      formalBehind(answer, true, CALLEES),
+    ]).toStrictEqual(expected);
   });
 });

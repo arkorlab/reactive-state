@@ -31,8 +31,10 @@ export interface FactoryFieldPath {
   readonly inner: FactoryFieldPath | undefined;
 }
 
+type FactoryCall = Pick<FactoryResult, 'fn' | 'call' | 'given'>;
+
 const FRAMES = new WeakMap<FactoryFieldPath, CallFrame>();
-const FACTORIES = new WeakMap<CallFrame, FactoryResult>();
+const FACTORIES = new WeakMap<CallFrame, FactoryCall>();
 const BINDINGS = new WeakMap<CallFrame, MetadataSource['bindings']>();
 const DEFAULTS = new WeakMap<CallFrame, ReadonlySet<Expression>>();
 
@@ -52,17 +54,22 @@ export function factoryFieldFrame(path: FactoryFieldPath | undefined): CallFrame
   if (known !== undefined) return known;
   let frame: CallFrame | undefined;
   for (let each: FactoryFieldPath | undefined = path; each !== undefined; each = each.inner) {
-    const { fn, call, given } = each.factory;
-    if (given === null) continue;
-    frame = {
-      fn,
-      call: { call, borrowed: false, given },
-      held: () => [],
-      ...(frame !== undefined && { outer: frame }),
-    };
-    FACTORIES.set(frame, each.factory);
+    if (each.factory.given !== null) frame = factoryCallFrame(each.factory, frame);
   }
   if (frame !== undefined) FRAMES.set(path, frame);
+  return frame;
+}
+
+/** A returned value can be observed later, in the lexical inputs of its particular creation. */
+export function factoryCallFrame(factory: FactoryCall, outer: CallFrame | undefined): CallFrame {
+  const { fn, call, given } = factory;
+  const frame = {
+    fn,
+    call: { call, borrowed: false, ...(given !== null && { given }) },
+    held: () => [],
+    ...(outer !== undefined && { outer }),
+  };
+  FACTORIES.set(frame, factory);
   return frame;
 }
 
@@ -74,6 +81,12 @@ export function factoryFieldInputs(
 ): readonly UntracedValue[] | undefined {
   const factory = FACTORIES.get(frame);
   if (factory === undefined) return undefined;
+  if (factory.given === null) {
+    const possible = [...factory.call.arguments];
+    if (formal.initializer !== undefined) possible.push(formal.initializer);
+    for (const each of takenApart(formal.name, name.text).defaults) possible.push(each.value);
+    return possible.map((value) => factoryValue(value, factory, frame));
+  }
   if (!isIdentifier(formal.name)) return patternInputs(frame, factory, formal, name);
   const values = framedParameterInputs(factory.call, factory.fn, formal, factory.given);
   return values?.map((value) => {
@@ -108,7 +121,7 @@ function bindingsAt(frame: CallFrame): MetadataSource['bindings'] {
 /** A pattern can read a caller member or a binding default evaluated in the returning invocation. */
 function patternInputs(
   frame: CallFrame,
-  factory: FactoryResult,
+  factory: FactoryCall,
   formal: ParameterDeclaration,
   name: Identifier,
 ): readonly UntracedValue[] | undefined {
@@ -142,7 +155,7 @@ function patternInputs(
 }
 
 /** A literal can contain a saved holder whose members change before this invocation. */
-function factoryMembers({ call }: FactoryResult): typeof selected {
+function factoryMembers({ call }: FactoryCall): typeof selected {
   let owners: { name: Identifier; path: string[] }[] = [];
   let previous: Expression | undefined;
   return (value, key): LiteralSelection => {
@@ -174,7 +187,7 @@ function factoryMembers({ call }: FactoryResult): typeof selected {
 function selectedInputs(
   value: Expression,
   keys: readonly (string | undefined)[],
-  factory: FactoryResult,
+  factory: FactoryCall,
   frame: CallFrame,
 ): UntracedValue[] {
   const path = keys.map((key) => key ?? ANY_FIELD);
@@ -193,6 +206,6 @@ function selectedInputs(
   return sources.map((entry) => factoryValue(entry.value, factory, frame));
 }
 
-function factoryValue(value: Expression, { fn }: FactoryResult, frame: CallFrame): UntracedValue {
+function factoryValue(value: Expression, { fn }: FactoryCall, frame: CallFrame): UntracedValue {
   return { value, frames: fn.pos <= value.pos && value.end <= fn.end ? frame : frame.outer };
 }

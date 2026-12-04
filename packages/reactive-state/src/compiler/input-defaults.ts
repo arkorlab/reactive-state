@@ -44,6 +44,8 @@ interface Selection {
   readonly unknownMembers?: boolean;
 }
 interface DefaultOptions {
+  /** A native callback supplies this parameter with a defined value. */
+  readonly presentParameter?: ParameterDeclaration | undefined;
   readonly unknownFrom?: number | undefined;
   readonly provesMembers?: ((read: Expression, literal: Expression) => boolean) | undefined;
 }
@@ -130,6 +132,7 @@ function parameterSelection(
   reading: Reading,
 ): Selection {
   const { bindings, unknownFrom } = reading;
+  if (reading.presentParameter === parameter) return PRESENT;
   const array = presentParameterArray(bindings, parameter);
   if (array !== undefined) {
     const { entries: items, raw } = array;

@@ -26,6 +26,7 @@ import {
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { framedAtMethod } from './framed-at-methods.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments } from './framed-keys.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { framedAssignedValues } from './framed-writes.ts';
@@ -76,12 +77,9 @@ export function mapperAnswerSources(
   if (key === 'length' || (!member && !deep)) return FRESH;
   const index = key === undefined ? undefined : arrayIndex(key);
   const views =
-    arrayProjectedViews(
-      call,
-      index,
-      (value) => framedWrittenArray(value, true) !== undefined,
-      true,
-    ) ?? receiverAnswers(mapping);
+    arrayProjectedViews(call, index, (value) => framedWrittenArray(value, true) !== undefined, {
+      heldValues: framedHeldValues,
+    }) ?? receiverAnswers(mapping);
   if (
     views === undefined ||
     views.some((view) => view.unread === true || view.copied?.follow === false)
