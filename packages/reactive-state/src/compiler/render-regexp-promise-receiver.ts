@@ -1,4 +1,5 @@
 import {
+  type CallExpression,
   type Expression,
   isArrowFunction,
   isBinaryExpression,
@@ -13,8 +14,7 @@ import {
 
 import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
-import { functionSources } from './cross-functions.ts';
-import { eventHelperAnswers } from './event-helper-returns.ts';
+import { eventHelperAnswers, invokedHelperFunctions } from './event-helper-returns.ts';
 import { nativePromiseReceiver } from './event-promise-then-answers.ts';
 import { framedSourceValues } from './framed-sources.ts';
 import { initializerOf } from './framed.ts';
@@ -63,9 +63,8 @@ function receiverInputs(value: Expression): readonly Expression[] {
 }
 
 /** An invoked source-known async non-generator returns a native Promise, never its payload directly. */
-function asyncCall(call: Expression): boolean {
-  if (!isCallExpression(call)) return false;
-  return functionSources(call.expression).functions.some((fn) => {
+function asyncCall(call: CallExpression): boolean {
+  return invokedHelperFunctions(call).some((fn) => {
     if (!isAnswering(fn) || fn.body === undefined) return false;
     if (!isArrowFunction(fn) && fn.asteriskToken !== undefined) return false;
     return fn.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword) === true;

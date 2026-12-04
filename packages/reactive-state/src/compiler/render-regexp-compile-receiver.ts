@@ -10,7 +10,7 @@ import { unwrapped } from './bounded.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
-import { framedOwnRegExpMethod } from './framed-regexp-methods.ts';
+import { framedOwnRegExpMethod, framedRegExpReceiver } from './framed-regexp-methods.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { regexpCompileBorrowedSpread } from './render-regexp-compile-borrow.ts';
 
@@ -28,6 +28,7 @@ export function regexpCompileReceiver(call: CallExpression): Expression | null |
   if (
     (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
     frameMemberName(member) !== 'compile' ||
+    !framedRegExpReceiver(member.expression) ||
     framedOwnRegExpMethod(call, true)
   )
     return undefined;

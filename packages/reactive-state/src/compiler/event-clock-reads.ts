@@ -68,7 +68,7 @@ import { nativePairArguments, nativePrefixArguments } from './write-prototype-ar
  */
 
 /** Native Event constructors keep their identity through whole constant value aliases. */
-const EVENTS: ReadonlySet<string> = new Set(['Event']);
+const EVENTS: ReadonlySet<string> = new Set(['CustomEvent', 'Event']);
 
 /** Native construction APIs retain their fixed target through the existing finite wrappers. */
 const CONSTRUCTS: ReadonlySet<string> = new Set(['Reflect.construct']);
@@ -149,6 +149,13 @@ function memberRead(
   node: Node,
 ): { readonly names: readonly string[] | undefined; readonly of: Expression } | undefined {
   if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+    const { at, parent } = useOf(node);
+    if (
+      isBinaryExpression(parent) &&
+      parent.operatorToken.kind === SyntaxKind.EqualsToken &&
+      parent.left === at
+    )
+      return undefined;
     return { names: eventObservedNames(node), of: node.expression };
   }
   const assigned = assignmentRead(node);

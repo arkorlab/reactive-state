@@ -3,7 +3,6 @@ import {
   type BinaryExpression,
   type Expression,
   type Identifier,
-  type Node,
   type ObjectLiteralElementLike,
   isAwaitExpression,
   isBinaryExpression,
@@ -21,7 +20,6 @@ import {
   isSpreadElement,
   isStringLiteral,
   isPropertyAccessExpression,
-  isTypeNode,
   isVariableDeclaration,
   isVoidExpression,
   SyntaxKind,
@@ -29,7 +27,7 @@ import {
 
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
-import { readsCodeGlobal, useOf } from './code-globals.ts';
+import { useOf } from './code-globals.ts';
 import { eventPromiseExecutorInputs, eventThenableInputs } from './event-promise-executors.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedPossibleSubclassChain } from './framed-constructors.ts';
@@ -44,7 +42,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { framedAssignedSources } from './framed-writes.ts';
 import { allRejectionInputs } from './multipart-all-rejections.ts';
 import { anyRejectionInputs } from './multipart-any-rejections.ts';
-import { quietObjectKeysRead } from './multipart-assigned-options.ts';
+import { exposedGlobalHolder, quietObjectKeysRead } from './multipart-assigned-options.ts';
 import {
   multipartPromiseCandidates,
   tryProjectionOverflow,
@@ -550,22 +548,4 @@ function quietResolveRead(name: Identifier): boolean {
     framedQuietPrimitive(argument) &&
     unchangedNativeBind(parent, call, PROMISES)
   );
-}
-
-/** Global holder escapes can replace native constructors and then members. */
-function exposedGlobalHolder(node: Node): boolean {
-  const pending: Node[] = [node.getSourceFile()];
-  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
-    if (isTypeNode(value)) continue;
-    if (
-      isIdentifier(value) &&
-      ['global', 'globalThis', 'self', 'window'].includes(value.text) &&
-      readsCodeGlobal(value)
-    )
-      return true;
-    value.forEachChild((child) => {
-      pending.push(child);
-    });
-  }
-  return false;
 }

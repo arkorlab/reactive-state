@@ -10,7 +10,9 @@ import {
   isVariableDeclaration,
 } from 'typescript/ast';
 
+import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
+import { borrowedCalleeOf } from './cross-calls.ts';
 import { functionSources } from './cross-functions.ts';
 import { arrayProjectedViews } from './framed-array-projections.ts';
 import { frameBindingOf } from './framed-bindings.ts';
@@ -28,11 +30,38 @@ const ALL: ReadonlySet<string> = new Set(['Promise.all']);
 const SETS: ReadonlySet<string> = new Set(['Set']);
 const ARRAY_FROM: ReadonlySet<string> = new Set(['Array.from']);
 const OBJECT_VALUES: ReadonlySet<string> = new Set(['Object.values']);
+/** These native producers have dedicated source readers and ignore arguments past their own slots. */
+const NATIVE_PRODUCERS: ReadonlySet<string> = new Set([
+  ...ARRAY_FROM,
+  ...OBJECT_VALUES,
+  ...ALL,
+  'Promise.allSettled',
+  'Promise.any',
+  'Promise.race',
+  'Promise.reject',
+  'Promise.resolve',
+  'Promise.try',
+]);
 const INPUT_LIMIT = 2048;
+
+/** A native promise or iterable producer remains recognizable when its argument list is opaque. */
+export function callsNativeProducer(call: CallExpression, names: ReadonlySet<string>): boolean {
+  if (framedNativeConstructor(call.expression, names)) return true;
+  const bound = boundCallOf(call);
+  if (bound !== undefined && framedNativeConstructor(bound.source, names)) return true;
+  const borrowed = borrowedCalleeOf(call);
+  return (
+    borrowed?.sources.some(
+      (source) => source.keys.length === 0 && framedNativeConstructor(source.value, names),
+    ) === true
+  );
+}
 
 /** Every source-visible native Promise.all input may supply its rejection reason. */
 export function allRejectionInputs(value: CallExpression): readonly Expression[] | undefined {
-  const input = nativePrefixArguments(value, ALL, 1)?.[0];
+  const prefix = nativePrefixArguments(value, ALL, 1);
+  if (prefix === undefined && callsNativeProducer(value, ALL)) return undefined;
+  const input = prefix?.[0];
   return input === undefined ? [] : iterableRejectionInputs(input, value);
 }
 
@@ -83,7 +112,8 @@ function collectIterableSources(
   found.push(...yielded);
   if (collectArraySource(current, pending, found)) return true;
   collectObjectValues(current, pending, found);
-  found.push(...current.arguments.filter(isExpression));
+  if (!callsNativeProducer(current, NATIVE_PRODUCERS))
+    found.push(...current.arguments.filter(isExpression));
   return false;
 }
 

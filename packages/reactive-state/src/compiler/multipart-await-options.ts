@@ -27,9 +27,8 @@ export function possibleAwaitedOptions(
     return true;
   return framedSelectedValues(given, ['body'], given).some((selected) => {
     return (
-      selected.keys.length > 0 &&
-      (possibleAwaitedMemberFormData(selected.value, possible) ||
-        awaitedOptionsValue(selected.value, possible))
+      possibleAwaitedMemberFormData(selected.value, possible) ||
+      awaitedOptionsValue(selected.value, possible)
     );
   });
 }
