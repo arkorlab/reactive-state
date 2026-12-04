@@ -21,6 +21,66 @@ const INNER = 'class Inner { constructor(value: unknown = []) { return value as 
 
 const CASES = [
   {
+    body: 'class Inner {constructor(_,second=[]){return second}}class Outer{constructor(value){return new Inner(...[{ get ready(){value=input;return true} }.ready,value])}}return Object.isFrozen(new Outer());',
+    expected: FROZEN_REASON,
+    id: 'constructor invocation arguments getter in a spread element before a later argument',
+  },
+  {
+    body: 'class Inner {constructor(_,second=[]){return second}}class Outer{constructor(value){return new Inner(...[true,value])}}return Object.isFrozen(new Outer());',
+    expected: undefined,
+    id: 'constructor invocation arguments quiet spread elements before a later argument',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({ ready }={get ready(){value=input;return true}}){}}new Prep(undefined);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'constructor binding effect explicit undefined chooses a getter default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({ ready }={get ready(){value=input;return true}}){}}new Prep();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'constructor binding effect omission chooses the same getter default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({ ready }={get ready(){value=input;return true}}){}}new Prep({ready:1});return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'constructor binding effect supplied object skips a default getter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({ ready }={ready:1,get other(){value=input;return true}}){}}new Prep(undefined);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'constructor binding effect unused getter on a chosen default stays quiet',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const box={ready:1};delete box.ready;class Prep{constructor(...[{ready=(value=input,1)}]:object[]){}}new Prep(box);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'constructor binding effect deleted nested rest member selects its default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const box={ready:1};const same=box;delete same.ready;class Prep{constructor(...[{ready=(value=input,1)}]:object[]){}}new Prep(box);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'constructor binding effect an aliased deletion selects the nested rest default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const box={ready:1};class Prep{constructor(...[{ready=(value=input,1)}]:object[]){}}new Prep(box);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'constructor binding effect an unmodified rest member skips its default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function prepare(){return {...{get ready(){value=input;return 1}}}}prepare();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'constructor binding effect a helper copies a getter while assigning a fresh object',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input}function prepare(){return {...{ready:1}}}prepare();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'constructor binding effect a helper copies a quiet literal',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const items={*[Symbol.iterator](){value=input;yield 1}};function prepare(){return [...items]}prepare();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'constructor binding effect an array spread implicitly iterates an input',
+  },
+  {
     body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[{ ready }]:object[]){}}new Prep({get ready(){value=input;return 1}});return new Inner(value);}} return Object.isFrozen(new Outer());`,
     expected: FROZEN_REASON,
     id: 'a packed nested object runs its selected getter',

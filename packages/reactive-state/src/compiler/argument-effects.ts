@@ -19,6 +19,9 @@ import {
   isPropertyDeclaration,
   isSetAccessorDeclaration,
   isSpreadElement,
+  isSpreadAssignment,
+  isPropertyAccessExpression,
+  isElementAccessExpression,
   isTaggedTemplateExpression,
   type Node,
   SyntaxKind,
@@ -66,7 +69,11 @@ const DEFINED: ReadonlySet<SyntaxKind> = new Set([
  * body is walked once however many calls reach it: a second visit finds what the first did, and a
  * recursion is still found, by the trail, before a body is taken for walked.
  */
-export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): boolean {
+export function argumentChanges(
+  argument: Expression,
+  calleeOf: CalleeLookup,
+  checksReads = false,
+): boolean {
   const pending: Execution[] = [{ root: argument, fn: undefined, trail: new Set(), calleeOf }];
   const walked = new Set<Node>();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
@@ -86,6 +93,15 @@ export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): b
       }
       if (isClassDeclaration(node) || isClassExpression(node)) {
         definedClass(node, visit);
+        return;
+      }
+      if (
+        checksReads &&
+        (isPropertyAccessExpression(node) ||
+          isElementAccessExpression(node) ||
+          isSpreadAssignment(node))
+      ) {
+        status.changed = true;
         return;
       }
       status.changed = allWrittenTargets(node).some(

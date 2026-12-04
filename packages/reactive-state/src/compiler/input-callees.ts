@@ -263,7 +263,7 @@ function elementName(node: Expression, seen: ReadonlySet<Expression>): string | 
 function constructionArguments(call: NewExpression): readonly Expression[] | undefined {
   const given = call.arguments ?? [];
   if (given.every((argument) => !isSpreadElement(argument))) return given;
-  if (given.some((argument) => argumentChanges(argument, metadataCallee))) return undefined;
+  if (given.some((argument) => argumentChanges(argument, metadataCallee, true))) return undefined;
   return unchangedArgumentList(call, given);
 }
 

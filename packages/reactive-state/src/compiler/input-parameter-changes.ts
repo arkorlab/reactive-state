@@ -4,6 +4,8 @@ import {
   type Expression,
   type NewExpression,
   isArrayLiteralExpression,
+  isSpreadAssignment,
+  isSpreadElement,
   isObjectLiteralExpression,
   isObjectBindingPattern,
   isArrayBindingPattern,
@@ -43,7 +45,7 @@ import {
   framedQuietSource,
 } from './framed-native-evaluation.ts';
 import { metadataCallee } from './input-callees.ts';
-import { literalPropertyName, selected } from './input-selections.ts';
+import { literalPropertyName, selected, stableRestMember } from './input-selections.ts';
 import { targetsOf } from './kept-code.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
@@ -134,7 +136,10 @@ function constructionDefaultsWrite(
   const slotsAt = (index: number): MapperSlot[] => {
     if (prefix.unknown && index >= (prefix.knownLength ?? prefix.values.length)) return ['unknown'];
     const argument = prefix.values[index];
-    return argument === undefined ? ['absent'] : mapperSlotValues(argument);
+    if (argument === undefined) return ['absent'];
+    return isIdentifier(unwrapped(argument)) && !stableRestMember(argument, call)
+      ? ['unknown']
+      : mapperSlotValues(argument);
   };
   const mayWrite = (value: Expression) => executesWriter(value, writes);
   return constructor.parameters.some((parameter, index) => {
@@ -156,8 +161,14 @@ function constructionDefaultsWrite(
     )
       return true;
     if (isIdentifier(parameter.name)) return false;
-    const holder = prefix.values[index] ?? parameter.initializer;
-    if (holder !== undefined && patternMayInvoke(parameter.name, holder)) return true;
+    const actual = prefix.values[index];
+    if (actual !== undefined && patternMayInvoke(parameter.name, actual)) return true;
+    if (
+      parameter.initializer !== undefined &&
+      slots.some((slot) => mapperSlotAbsent(slot)) &&
+      patternMayInvoke(parameter.name, parameter.initializer)
+    )
+      return true;
     return bindingIdentifiers(parameter.name).some((bound) =>
       originalParameterDefaults(bound, parameter, slots).some(({ value }) => mayWrite(value)),
     );
@@ -229,6 +240,7 @@ function potentialInvocation(node: Node): boolean {
     isDecorator(node) ||
     evaluatesApplication(node) ||
     readsPattern(node) ||
+    ((isSpreadAssignment(node) || isSpreadElement(node)) && !framedQuietData(node.expression)) ||
     (isTemplateExpression(node) &&
       node.templateSpans.some((span) => !framedQuietPrimitive(span.expression))) ||
     (isPrefixUnaryExpression(node) &&
