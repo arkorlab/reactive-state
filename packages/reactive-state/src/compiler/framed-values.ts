@@ -175,25 +175,38 @@ export function framedCallReplaced(call: CallExpression, resolve: Resolve): bool
   );
 }
 
+const FACTORY_STABILITY = new WeakMap<FunctionDeclaration, WeakMap<Resolve, boolean>>();
+
 /** Named declarations retain their body only while no source write can replace that lexical binding. */
 function unchangedFactory(
   declared: FunctionDeclaration,
   resolve: Resolve,
 ): FunctionDeclaration | undefined {
+  const byResolver = FACTORY_STABILITY.get(declared) ?? new WeakMap<Resolve, boolean>();
+  const prior = byResolver.get(resolve);
+  if (prior !== undefined) return prior ? declared : undefined;
+  const unchanged = stableBinding(declared, resolve);
+  byResolver.set(resolve, unchanged);
+  FACTORY_STABILITY.set(declared, byResolver);
+  return unchanged ? declared : undefined;
+}
+
+/** The candidate redeclarations and assignments are fixed for this source tree and lexical resolver. */
+function stableBinding(declared: FunctionDeclaration, resolve: Resolve): boolean {
   const name = declared.name?.text;
-  if (name === undefined || redeclaredFactory(declared, name)) return undefined;
+  if (name === undefined || redeclaredFactory(declared, name)) return false;
   const pending: Node[] = [declared.getSourceFile()];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isIdentifier(node) && node.text === name && reassignedName(node)) {
       const target = resolve(node);
       if (target === declared || (target !== undefined && sameVarBinding(target, declared)))
-        return undefined;
+        return false;
     }
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
-  return declared;
+  return true;
 }
 
 /** Whether a hoisted `var` write or second function implementation replaces `declared`. */

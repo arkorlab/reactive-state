@@ -2,8 +2,10 @@ import {
   type CallExpression,
   type Expression,
   type Identifier,
+  isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
+  isConditionalExpression,
   isElementAccessExpression,
   isExportSpecifier,
   isExpression,
@@ -12,7 +14,6 @@ import {
   isIdentifier,
   isNewExpression,
   isNoSubstitutionTemplateLiteral,
-  isNumericLiteral,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
@@ -26,17 +27,19 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { literalBody, nullish, replacementBody } from './body-init.ts';
 import { bodyOwner } from './body-owners.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
-import { globalPathOf, useOf } from './code-globals.ts';
+import { useOf } from './code-globals.ts';
 import { keyOf } from './decode-reads.ts';
-import { isPrototypeEntry } from './exported-prototypes.ts';
+import { initializerOf } from './framed-declarations.ts';
+import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
-import { framedNativeConstructor } from './framed-sources.ts';
-import { initializerOf } from './framed.ts';
+import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
+import { framedAssignedValues } from './framed-writes.ts';
 import { importedFetchArguments } from './imported-fetch-inputs.ts';
 import { runsPerCall } from './kept-code.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
@@ -112,32 +115,73 @@ function directStreamBodies(
 function wrappedFetchStreams(call: CallExpression): readonly Expression[] | undefined {
   const forwarded = framedNativeArguments(call, FETCH);
   if (forwarded !== undefined && !forwarded.constructed) {
-    if (forwarded.args === undefined)
-      return forwarded.applied === undefined ? [] : [forwarded.applied];
-    return streamOwners(nativeArgumentAt(call, forwarded.args, 1).map((value) => givenBody(value)));
+    if (forwarded.args === undefined) {
+      const list = forwarded.applied;
+      if (list === undefined) return [];
+      const written = nativeCallableSource(list).source;
+      const possible = isArrayLiteralExpression(written)
+        ? nativeArgumentAt(call, written.elements, 1)
+        : [];
+      return [list, ...initStreamOwners(call, [...possible, ...selectedValues(list, '1', call)])];
+    }
+    return initStreamOwners(call, nativeArgumentAt(call, forwarded.args, 1));
   }
   if (nativeCallableSource(call.expression).path?.join('.') === 'fetch.call')
-    return nativeArgumentAt(call, call.arguments, 2);
+    return initStreamOwners(call, nativeArgumentAt(call, call.arguments, 2));
   const bound = boundCallOf(call);
   if (bound === undefined || nativeCallableSource(bound.source).path?.join('.') !== 'fetch')
     return undefined;
   const prefix = framedArgumentPrefix(bound.binding, bound.binding.arguments, BOUND_INPUT.prefix);
   if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0)
-    return [
+    return initStreamOwners(call, [
       ...nativeArgumentAt(bound.binding, bound.binding.arguments, 2),
       ...nativeArgumentAt(call, call.arguments, 0),
       ...nativeArgumentAt(call, call.arguments, 1),
-    ];
+    ]);
   const supplied = nativeArgumentAt(call, [...prefix.values.slice(1), ...call.arguments], 1);
-  return streamOwners(supplied.map((value) => givenBody(value)));
+  return initStreamOwners(call, supplied);
+}
+
+/** Selected init dictionaries keep the owners of the streams supplied in their body field. */
+function initStreamOwners(
+  call: CallExpression,
+  options: readonly Expression[],
+): readonly Expression[] {
+  return streamOwners(
+    options.flatMap((value) => [givenBody(value), ...selectedValues(value, 'body', call)]),
+  );
+}
+
+function selectedValues(
+  value: Expression,
+  key: string,
+  call: CallExpression,
+): readonly Expression[] {
+  return framedSelectedValues(value, [key], call)
+    .filter((entry) => entry.keys.length === 0)
+    .map((entry) => entry.value);
 }
 
 /** Source-known body stream expressions retain the native body that owns their state. */
 function streamOwners(streams: readonly (Expression | undefined)[]): readonly Expression[] {
-  return streams.flatMap((stream) => {
-    const owner = stream === undefined || isSpreadElement(stream) ? undefined : bodyOwner(stream);
-    return owner === undefined ? [] : [owner];
-  });
+  const owners = new Set<Expression>();
+  const seen = new Set<Expression>();
+  const pending = streams.filter((value): value is Expression => value !== undefined);
+  for (let stream = pending.pop(); stream !== undefined; stream = pending.pop()) {
+    const value = unwrapped(stream);
+    if (isSpreadElement(value) || seen.has(value)) continue;
+    seen.add(value);
+    const owner = bodyOwner(value);
+    if (owner !== undefined) owners.add(owner);
+    if (isIdentifier(value)) {
+      const initial = initializerOf(value);
+      if (initial !== undefined) pending.push(initial);
+      pending.push(...framedAssignedValues(value));
+    } else if (isConditionalExpression(value) || isBinaryExpression(value)) {
+      pending.push(...(framedSourceValues(value) ?? []));
+    }
+  }
+  return [...owners];
 }
 
 /** Existing stream handoffs and a Request input whose native body may be transferred immediately. */
@@ -198,7 +242,7 @@ function requestInputs(
   const prefix = framedArgumentPrefix(node, selected.given);
   if (selected.direct && !prefix.unknown && (prefix.alternatives?.length ?? 0) === 0) {
     const body = literalBody(prefix.values[1]);
-    if (body.known && body.value !== undefined && literalReplacement(body.value)) return [];
+    if (body.known && body.value !== undefined && replacementBody(body.value)) return [];
   }
   return nativeArgumentAt(node, selected.given, 0);
 }
@@ -307,45 +351,9 @@ function boundFetchArguments(call: CallExpression): BodyInputArguments | undefin
   return { given: [...prefix.values.slice(1), ...call.arguments], direct: false };
 }
 
-/** Direct written text or numeric body values cannot select the input Request's stream. */
-function literalReplacement(value: Expression): boolean {
-  const at = unwrapped(value);
-  return literalText(at) || isNumericLiteral(at);
-}
-
 /** Written text only; evaluating native helpers would not prove their runtime replacement result. */
 function literalText(value: Node): boolean {
   return isStringLiteral(value) || isNoSubstitutionTemplateLiteral(value);
-}
-
-interface LiteralBody {
-  readonly known: boolean;
-  readonly value: Expression | undefined;
-}
-
-/** Only plain literal dictionaries show a definite body; opaque fields and copies prove none. */
-function literalBody(options: Expression | undefined): LiteralBody {
-  if (options === undefined || nullish(options)) return { known: true, value: undefined };
-  const value = unwrapped(options);
-  if (!isObjectLiteralExpression(value)) return { known: false, value: undefined };
-  let body: Expression | undefined;
-  for (const member of value.properties) {
-    let written: Expression;
-    if (isPropertyAssignment(member)) written = member.initializer;
-    else if (isShorthandPropertyAssignment(member) && isIdentifier(member.name))
-      written = member.name;
-    else return { known: false, value: undefined };
-    const name = memberName(member.name);
-    if (name === undefined || isPrototypeEntry(member)) return { known: false, value: undefined };
-    if (name === 'body') body = written;
-  }
-  return { known: true, value: body };
-}
-
-/** The native nullish spellings, with a lexical undefined shadow left unproven. */
-function nullish(value: Expression): boolean {
-  const at = unwrapped(value);
-  return at.kind === SyntaxKind.NullKeyword || globalPathOf(at)?.join('.') === 'undefined';
 }
 
 /** A selected native Request construction; ordinary call answers and constructor results stay opaque. */

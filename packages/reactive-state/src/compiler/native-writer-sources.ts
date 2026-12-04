@@ -1,19 +1,23 @@
 import {
   type CallExpression,
+  type ConstructorDeclaration,
+  isConstructorDeclaration,
+  isBinaryExpression,
+  isExpressionStatement,
+  isReturnStatement,
   type Expression,
   isArrayLiteralExpression,
   isCallExpression,
   isClassStaticBlockDeclaration,
-  isConstructorDeclaration,
   isGetAccessorDeclaration,
   isMethodDeclaration,
+  isPrivateIdentifier,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
   type Identifier,
   type Node,
   SyntaxKind,
   isExpression,
-  isExpressionWithTypeArguments,
   isIdentifier,
   isElementAccessExpression,
   isNewExpression,
@@ -22,14 +26,23 @@ import {
 
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
-import { useOf } from './code-globals.ts';
+import { typeOnlyField } from './class-member-entries.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedPossibleSubclassChain, framedSubclassChain } from './framed-constructors.ts';
+import {
+  framedPossibleSubclassChain,
+  framedSubclassChain,
+  type SubclassChain,
+} from './framed-constructors.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietInputs, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { nativeMemberValue } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { quietWriterClasses, quietWriterOwner } from './native-writer-subclass-history.ts';
+import {
+  quietWriterClasses,
+  quietWriterOwner,
+  writerMemberReplaced,
+} from './native-writer-subclass-history.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { memberName } from './write-member-names.ts';
 import { nativePairArguments, nativePrefixArguments } from './write-prototype-arguments.ts';
@@ -146,17 +159,74 @@ function nativeWritableTarget(
 ): boolean {
   if (names.has(nativeCallableSource(target).path?.join('.') ?? '')) return true;
   if (boundWritableTarget(target, context, names)) return true;
-  const chain = framedSubclassChain(target, names);
-  const proven =
+  const chain = framedSubclassChain(target, names) ?? initializedWriterChain(target, names, member);
+  return (
     chain !== undefined &&
-    quietStreamCreation(context.created) &&
-    quietWriterClasses(target, chain) &&
-    quietWriterOwner(context.owner, context.created) &&
+    ((quietWriterClasses(target, chain) && quietWriterOwner(context.owner, context.created)) ||
+      !writerMemberReplaced(context.owner, member)) &&
     chain.classes.every((declared) =>
       declared.members.every((value) => ordinaryMember(value, member)),
-    ) &&
-    unchangedNativeBind(target, context.at, new Set([chain.base, 'WritableStream']), quietHeritage);
-  return proven || framedPossibleSubclassChain(target, names) !== undefined;
+    )
+  );
+}
+
+/** A constructor may initialize ordinary fields while retaining the stream made by super. */
+function initializedWriterChain(
+  target: Expression,
+  names: ReadonlySet<string>,
+  member: string,
+): SubclassChain | undefined {
+  const chain = framedPossibleSubclassChain(target, names);
+  if (chain === undefined) return undefined;
+  const initialized = chain.classes.every((declared) => {
+    return declared.members.every(
+      (element) => !isConstructorDeclaration(element) || initializesWriter(element, member),
+    );
+  });
+  return initialized ? chain : undefined;
+}
+
+/** Straight-line initialization leaves the selected inherited method or writable accessor in place. */
+function initializesWriter(ctor: ConstructorDeclaration, member: string): boolean {
+  const statements = ctor.body?.statements;
+  const first = statements?.[0];
+  if (
+    first === undefined ||
+    !isExpressionStatement(first) ||
+    !isCallExpression(first.expression) ||
+    first.expression.expression.kind !== SyntaxKind.SuperKeyword
+  )
+    return false;
+  return (
+    statements?.slice(1).every((stmt) => {
+      if (isReturnStatement(stmt))
+        return (
+          stmt.expression === undefined ||
+          unwrapped(stmt.expression).kind === SyntaxKind.ThisKeyword
+        );
+      if (!isExpressionStatement(stmt)) return false;
+      const set = unwrapped(stmt.expression);
+      if (!isBinaryExpression(set) || set.operatorToken.kind !== SyntaxKind.EqualsToken)
+        return false;
+      const field = unwrapped(set.left);
+      if (!isPropertyAccessExpression(field) && !isElementAccessExpression(field)) return false;
+      const name = frameMemberName(field);
+      if (
+        name === undefined ||
+        name === member ||
+        unwrapped(field.expression).kind !== SyntaxKind.ThisKeyword
+      )
+        return false;
+      const input = unwrapped(set.right);
+      return (
+        (isIdentifier(input) &&
+          ctor.parameters.some(
+            (param) => isIdentifier(param.name) && param.name.text === input.text,
+          )) ||
+        framedQuietInputs([input], NO_NATIVE_CALLS)
+      );
+    }) === true
+  );
 }
 
 /** Quiet native bind chains preserve the selected native stream constructor. */
@@ -212,15 +282,10 @@ function quietStreamCreation(created: Expression): boolean {
   );
 }
 
-/** A class heritage read does not expose the native constructor. */
-function quietHeritage(value: Identifier): boolean {
-  const { at, parent } = useOf(value);
-  return isExpressionWithTypeArguments(parent) && parent.expression === at && isIdentifier(at);
-}
-
 /** An instance override or explicit constructor may replace native stream semantics. */
 function ordinaryMember(value: Node, selected: string): boolean {
-  if (isConstructorDeclaration(value) || isClassStaticBlockDeclaration(value)) return false;
+  if (isClassStaticBlockDeclaration(value)) return false;
+  if (typeOnlyField(value)) return true;
   if (
     !isPropertyDeclaration(value) &&
     !isMethodDeclaration(value) &&
@@ -228,18 +293,30 @@ function ordinaryMember(value: Node, selected: string): boolean {
     !isSetAccessorDeclaration(value)
   )
     return true;
-  const name = memberName(value.name);
-  if (name === undefined) return false;
+  if (
+    selected === 'getWriter' &&
+    memberName(value.name) === selected &&
+    nativeMemberValue(value, isWriterFactory)
+  )
+    return true;
   if (
     isPropertyDeclaration(value) &&
     value.initializer !== undefined &&
     !framedQuietInputs([value.initializer], NO_NATIVE_CALLS)
   )
     return false;
+  if (isPrivateIdentifier(value.name)) return true;
+  const name = memberName(value.name);
   return (
-    value.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true ||
-    name !== selected
+    name !== undefined &&
+    (value.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true ||
+      name !== selected)
   );
+}
+
+/** Resolve a written alias to the native writer factory that owns its invocation receiver. */
+function isWriterFactory(value: Expression): boolean {
+  return WRITER_FACTORIES.has(nativeCallableSource(value).path?.join('.') ?? '');
 }
 
 /** A native construction keeps its original target through a fixed reflected frame. */

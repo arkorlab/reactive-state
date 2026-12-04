@@ -1,6 +1,6 @@
 import type { Expression } from 'typescript/ast';
 
-import { nativeBodyPath } from './native-body-writes.ts';
+import { nativeBodyPath } from './native-body-consumers.ts';
 import { nativeReceiverChanges } from './written.ts';
 
 /** The existing native borrowed-method catalogue retains the same receiver candidates and order. */

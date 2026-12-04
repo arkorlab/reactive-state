@@ -123,7 +123,7 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
 }
 
 /** A declared or abstract field contributes no runtime instance or static entry. */
-function typeOnlyField(member: Node): boolean {
+export function typeOnlyField(member: Node): boolean {
   return (
     isPropertyDeclaration(member) &&
     member.modifiers?.some(
