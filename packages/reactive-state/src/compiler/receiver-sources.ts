@@ -20,7 +20,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { initializerOf } from './framed.ts';
+import { initializerOf } from './framed-declarations.ts';
 import { takenApart } from './write-binding-paths.ts';
 import { assignedTo, declaringOf, type Keys, memberName } from './write-declarations.ts';
 import { type MemberGiven, membersGiven } from './write-members.ts';

@@ -192,6 +192,27 @@ export function framedHeldValues(
   return { initial: undefined, held: [cut.held, ...later.map((each) => each.held), ...headed] };
 }
 
+/** An own path's reaching values, while no prior deletion or handoff could remove a selected member. */
+export function framedOwnMemberValues(
+  name: Identifier,
+  path: readonly string[],
+  point: Node,
+): HeldValues | undefined {
+  const selected = frameBindingOf(name);
+  if (selected === undefined || !isVariableDeclaration(selected.binding)) return undefined;
+  const holder = framedHeldVariable(selected.binding);
+  const removed = framedMemberDeletes(name.getSourceFile()).some((each) => {
+    return (
+      each.holder === holder &&
+      each.node !== point.parent &&
+      each.node !== point &&
+      path.some((_, depth) => removesAt(each, path, depth)) &&
+      reaches(each.node, name, point)
+    );
+  });
+  return removed ? undefined : framedHeldValues(name, path, point);
+}
+
 /**
  * The names a variable's members are written by, and what writes under a key the compile cannot
  * read put there beneath `prefix`, reaching a read that evaluates `point`; the names of the

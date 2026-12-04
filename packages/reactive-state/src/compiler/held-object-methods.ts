@@ -164,7 +164,7 @@ function ownEntries(property: ObjectLiteralElementLike, key: string, entries: En
 }
 
 /** Source own entries in runtime order; spreading one copies none of its prototype. */
-function ownObjectMethods(value: ObjectLiteralExpression, seen: Set<Node>): Methods {
+export function ownObjectMethods(value: ObjectLiteralExpression, seen = new Set<Node>()): Methods {
   const cached = OWN_OBJECTS.get(value);
   if (cached !== undefined) return cached;
   const methods = new Map<string, Node | readonly Node[]>();

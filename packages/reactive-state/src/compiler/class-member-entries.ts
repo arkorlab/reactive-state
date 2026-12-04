@@ -13,6 +13,7 @@ import {
   isIdentifier,
   isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
+  isNumericLiteral,
   isPrivateIdentifier,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
@@ -56,7 +57,7 @@ interface ClassEntries {
 export function memberEntries(
   declared: ClassLikeDeclaration,
   methods: Map<string, Node | readonly Node[]>,
-  phase: { readonly statics: boolean; readonly fields: boolean },
+  phase: { readonly statics: boolean; readonly fields: boolean; readonly privateOnly?: boolean },
 ): void {
   const entries: ClassEntries = {
     methods,
@@ -66,6 +67,7 @@ export function memberEntries(
   };
   for (const member of declared.members) {
     if (!inPhase(member, phase)) continue;
+    if (phase.privateOnly === true && !isPrivateIdentifier(member.name)) continue;
     const key = keyOf(member.name);
     if (key === undefined) {
       entries.opaque = true;
@@ -104,6 +106,10 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
     (isSetAccessorDeclaration(member) && entries.getters.has(key))
   ) {
     entries.getters.add(key);
+    if (isPrivateIdentifier(member.name)) {
+      if (isGetAccessorDeclaration(member)) entries.methods.set(key, member);
+      return;
+    }
     entries.methods.set(key, []);
     entries.known.delete(key);
     entries.opaque = true;
@@ -165,13 +171,10 @@ export function keyOf(name: PropertyName | undefined): string | undefined {
   if (isPrivateIdentifier(name)) {
     return privateName(name);
   }
-  if (isComputedPropertyName(name)) {
-    const value = unwrapped(name.expression);
-    return isStringLiteral(value) || isNoSubstitutionTemplateLiteral(value)
-      ? value.text
-      : undefined;
-  }
-  return isIdentifier(name) || isStringLiteral(name) ? name.text : undefined;
+  const value = isComputedPropertyName(name) ? unwrapped(name.expression) : name;
+  if (isNumericLiteral(value)) return String(Number(value.text));
+  if (isStringLiteral(value) || isNoSubstitutionTemplateLiteral(value)) return value.text;
+  return isIdentifier(name) ? name.text : undefined;
 }
 
 /** Private names belong to their declaring class rather than shadowing a base's same spelling. */

@@ -44,7 +44,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf, KEY_READERS, useOf } from './code-globals.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
-import { declarationOf, initializerOf } from './framed.ts';
+import { declarationOf, initializerOf } from './framed-declarations.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 import { memberName } from './write-member-names.ts';
