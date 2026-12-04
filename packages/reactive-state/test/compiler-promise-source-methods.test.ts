@@ -5,6 +5,72 @@ import { continuationOrigins } from './support/source-origin-callees.ts';
 describe('awaited continuations with native and source methods', () => {
   it.each([
     [
+      'async owner adopting a callback result before next reaction',
+      'const task=flag?Promise.reject(1):{async then(cb){return cb()}};return await task.then(()=>({})).then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'ordinary owner returning a plain callback result has no next reaction',
+      'const task=flag?Promise.reject(1):{then(cb){return cb()}};return await task.then(()=>({})).then(()=>original);',
+      false,
+      false,
+    ],
+    [
+      'async owner adopts a callback returning a fresh value',
+      'const task=flag?Promise.reject(1):{async then(cb){return cb()}};return await task.then(()=>({})).then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'a throwing argument is evaluated before the callback',
+      'function fail(){throw 1}const task=flag?Promise.resolve(1):{async then(cb){return cb(fail())}};return await task.then(async()=>({})).catch(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'quiet callback argument leaves the catch unread',
+      'const task=flag?Promise.resolve(1):{async then(cb){return cb(1)}};return await task.then(async()=>({})).catch(()=>original);',
+      false,
+      false,
+    ],
+    [
+      'reaching writes to a prior formal before assignment',
+      'const task=flag?Promise.resolve(1):{then(value,spare){spare=original;value=spare;return value}};return await task.then(()=>({}),()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'snapshot ignores a later write to the referenced formal',
+      'const task=flag?Promise.resolve(1):{then(value,spare){value=spare;spare=original;return value}};return await task.then(()=>({}),()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'a known fulfillment and opaque receiver can select rejection',
+      'const task=flag?Promise.resolve(1):load();return await task.then(()=>({}),()=>original);',
+      true,
+      true,
+    ],
+    [
+      'a known rejection and opaque receiver can select fulfillment',
+      'const task=flag?Promise.reject(1):load();return await task.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'two fresh handlers on native or opaque receiver',
+      'const task=flag?Promise.reject(1):load();return await task.then(()=>({}),()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'known rejected native beside a plain local method',
+      'const task=flag?Promise.reject(1):{then(){return {}}};return await task.then(()=>original);',
+      false,
+      false,
+    ],
+    [
       'callable adoption of an unresolved constructor',
       'const task=flag?Promise.resolve(1):{async then(){return new External()}};return await task.then(()=>({}));',
       true,

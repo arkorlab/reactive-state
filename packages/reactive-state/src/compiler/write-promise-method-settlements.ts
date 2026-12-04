@@ -141,14 +141,22 @@ function invocationOrigin(
         return receiver === undefined ? FRESH : read.input(receiver, awaited);
       return boundOrigin(owner, value, read, awaited);
     };
-    const reference = constantOrigin(answer) ?? unwrapped(answer);
-    const formal = methodReference(owner, reference);
-    if (formal === undefined) return bound(answer);
-    const writes = returnedParameterValues(owner, formal.parameter, formal.name);
-    if (writes.unknown) return UNKNOWN;
-    let origin: Origin | undefined = writes.initial ? bound(answer) : undefined;
-    for (const written of writes.values) origin = alternative(origin, bound(written));
-    return origin ?? FRESH;
+    const pending = [answer];
+    const seen = new Set<Expression>();
+    let origin: Origin | undefined;
+    for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+      if (seen.has(value)) continue;
+      seen.add(value);
+      const formal = methodReference(owner, constantOrigin(value) ?? unwrapped(value));
+      if (formal === undefined) origin = alternative(origin, bound(value));
+      else {
+        const writes = returnedParameterValues(owner, formal.parameter, formal.name);
+        if (writes.unknown) return UNKNOWN;
+        if (writes.initial) origin = alternative(origin, bound(value));
+        pending.push(...writes.values);
+      }
+    }
+    return origin ?? UNKNOWN;
   };
 }
 
@@ -294,15 +302,11 @@ function returnedCallback(
   const formal = methodReference(owner, value.expression);
   if (formal === undefined) return undefined;
   const selection = read.origin(owner, formal.name, false);
-  const nested: MethodRead = {
-    ...read,
-    call: value,
-    catchesSync: asyncNonGenerator(owner) || read.catchesSync === true,
-    input: (argument, awaited) => read.origin(owner, argument, awaited),
-  };
+  const nested = callbackRead(owner, value, read);
   let raw: Origin | undefined;
   let fulfilled: Origin | undefined;
-  let rejected: Origin | undefined;
+  let rejected: Origin | undefined =
+    nested.catchesSync === true && promiseReturnMayThrow(value.arguments) ? UNKNOWN : undefined;
   const alternatives = selection.alternatives ?? [selection];
   for (const source of alternatives) {
     const targets = callbackTargets(source, read);
@@ -318,7 +322,20 @@ function returnedCallback(
       rejected = alternative(rejected, result.rejected);
     }
   }
-  return { raw, fulfilled, rejected };
+  return { raw: asyncNonGenerator(owner) ? undefined : raw, fulfilled, rejected };
+}
+
+/** A synchronous return inside an async owner is adopted before the following continuation. */
+function callbackRead(owner: Answering, call: CallExpression, read: MethodRead): MethodRead {
+  const asyncOwner = asyncNonGenerator(owner);
+  return {
+    ...read,
+    call,
+    next: asyncOwner ? undefined : read.next,
+    direct: !asyncOwner && read.direct,
+    catchesSync: asyncOwner || read.catchesSync === true,
+    input: (argument, awaited) => read.origin(owner, argument, awaited),
+  };
 }
 
 function callbackTargets(origin: Origin, read: MethodRead): readonly Answering[] | undefined {

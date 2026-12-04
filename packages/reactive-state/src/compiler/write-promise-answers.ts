@@ -213,16 +213,14 @@ function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
   if (branches === undefined) return {};
   let state: Settlement | undefined;
   const ordinary: Expression[] = [];
+  let opaque = false;
   for (const receiver of branches) {
     let native = promiseRoot(receiver.value, read) ?? unknownReceiver(receiver);
     if (native === undefined) {
       ordinary.push(receiver.value);
-      if (
-        receiver.type === 'mixed' &&
-        !isObjectLiteralExpression(receiver.value) &&
-        !framedQuietData(receiver.value)
-      )
-        native = UNKNOWN_SETTLEMENT;
+      const possible = otherReceiver(receiver, read);
+      if (possible === 'mixed') native = UNKNOWN_SETTLEMENT;
+      else opaque ||= possible === 'opaque';
     }
     if (native !== undefined)
       state = {
@@ -230,7 +228,17 @@ function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
         rejected: alternative(state?.rejected, native.rejected),
       };
   }
-  return { ordinary, state };
+  return { ordinary, state: opaque && state !== undefined ? UNKNOWN_SETTLEMENT : state };
+}
+
+/** An unresolved call beside a known Promise can itself return a native Promise. */
+function otherReceiver(receiver: ReceiverBranch, read: Read): 'mixed' | 'opaque' | undefined {
+  if (isObjectLiteralExpression(receiver.value) || framedQuietData(receiver.value))
+    return undefined;
+  if (receiver.type === 'mixed') return 'mixed';
+  if (!isCallExpression(receiver.value)) return undefined;
+  const resolved = read.callees.functionsOf(receiver.value.expression, []);
+  return resolved.unread || resolved.functions.length === 0 ? 'opaque' : undefined;
 }
 
 function unknownReceiver(branch: ReceiverBranch): Settlement | undefined {
