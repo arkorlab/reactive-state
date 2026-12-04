@@ -1,16 +1,10 @@
 import { type CallExpression, type Expression, type Node } from 'typescript/ast';
 
-import { isAnswering } from './answers.ts';
-import { functionSources } from './cross-functions.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
-import { tryProjectionOverflow } from './multipart-promise-candidates.ts';
-import { trySpreadCallbacks, trySpreadFrames } from './promise-try-spread-callbacks.ts';
+import { promiseTryProjections, tryProjectionOverflow } from './multipart-promise-candidates.ts';
 import type { RegexpSelection } from './render-regexp-member-selection.ts';
-import { callableAnswers } from './write-call-returns.ts';
-import { nativePrefixArguments } from './write-prototype-arguments.ts';
 import { returnedArguments } from './write-return-arguments.ts';
 
-const TRY: ReadonlySet<string> = new Set(['Promise.try']);
 const LIMIT = 2048;
 type Resolver = (value: Expression) => readonly Expression[] | undefined;
 interface Projection {
@@ -34,12 +28,13 @@ export function regexpTrySelections(
   awaitSelected = false,
 ): readonly RegexpSelection[] | undefined {
   if (tryProjectionOverflow(call)) return undefined;
-  const callback = nativePrefixArguments(call, TRY, 1)?.[0];
-  const callbacks = callback === undefined ? trySpreadCallbacks(call) : [callback];
-  if (callbacks.length === 0) return [];
+  const projections = promiseTryProjections(call);
+  if (projections.length === 0) return [];
   const known = keys.filter((key): key is string => key !== undefined);
   if (known.length !== keys.length) return undefined;
-  const work = projectionWork(call, callbacks);
+  const work = projections.flatMap(({ fn, answer, frames }) =>
+    frames.map((given) => ({ fn, answer, given })),
+  );
   if (work.length > LIMIT) return undefined;
   const found: RegexpSelection[] = [];
   const query = { call, keys: known, resolve, awaitSelected, budget: { visits: 0 } };
@@ -50,25 +45,6 @@ export function regexpTrySelections(
     if (found.length > LIMIT) return undefined;
   }
   return found;
-}
-
-/** Existing native try frames bind the callback's actuals without synthetic nodes. */
-function projectionWork(call: CallExpression, callbacks: readonly Expression[]): readonly Work[] {
-  const inputs = nativePrefixArguments(call, TRY, Infinity);
-  const frames =
-    inputs === undefined ? trySpreadFrames(call).map((frame) => frame.slice(1)) : [inputs.slice(1)];
-  const alternatives = inputs === undefined ? trySpreadCallbacks(call) : [];
-  return callbacks
-    .flatMap((candidate) => functionSources(candidate).functions)
-    .flatMap((fn) => {
-      const possible = isAnswering(fn)
-        ? alternatives.map((value) => Array.from({ length: fn.parameters.length }, () => value))
-        : [];
-      const candidates = [...frames, ...possible];
-      return callableAnswers(fn, true).flatMap((answer) =>
-        candidates.map((given) => ({ fn, answer, given })),
-      );
-    });
 }
 
 /** Fulfill the callback answer before selecting a result field. */

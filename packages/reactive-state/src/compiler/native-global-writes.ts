@@ -165,7 +165,9 @@ function addNativeWrite(
     prototypeWrites: receiver === undefined ? found : undefined,
     inheritedWrites: receiver === undefined,
   });
+  const exclusive = prototypeOwner(receiver);
   for (const name of written) {
+    if (exclusive === name) continue;
     if (receiver === undefined || !PROTOTYPES.has(name)) found.add(name);
   }
   if (receiver !== undefined) {
@@ -183,10 +185,28 @@ function addNativeWrite(
       prototypeWrites: found,
       inheritedWrites: true,
     });
-    for (const holder of holders) found.add(holder);
+    for (const holder of holders) if (holder !== exclusive) found.add(holder);
     return false;
   });
   if (overflow) allNativeHolders(found);
+}
+
+/** The exact shared prototype's members occupy a different holder from its constructor. */
+function prototypeOwner(receiver: Expression | undefined): string | undefined {
+  if (receiver === undefined) return undefined;
+  const path = nativeCallableSource(receiver).path;
+  if (
+    path?.length === 2 &&
+    path[1] === 'prototype' &&
+    (path[0] === 'Object' || path[0] === 'Error')
+  )
+    return path[0];
+  if (
+    isCallExpression(receiver) &&
+    nativeSelectedPrototypeGet(receiver, []).includes(TYPED_ARRAY_PROTOTYPE)
+  )
+    return TYPED_ARRAY_CONSTRUCTOR;
+  return undefined;
 }
 
 /** A direct assignment writes the last member's receiver, not the member value itself. */
