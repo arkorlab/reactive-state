@@ -19,6 +19,15 @@ interface Case {
 const CASES: readonly Case[] = [
   ...(
     [
+      ['spread-character', 'return Array.from([..."abc"],x=>x)[1]!.toString();', false],
+      ['spread-code-point-after', 'return Array.from([..."😀",error],x=>x)[1]!.stack;', true],
+      ['spread-code-point-at', 'return Array.from([..."😀",error],x=>x)[0]!.toString();', false],
+      ['mapped-trimmed', 'return Array.from([...[ " x ".trim() ]],x=>x)[0]!.toString();', false],
+      [
+        'mapped-captured-after-text',
+        'return Array.from([...[ " x ".trim(),error ]],x=>x)[1]!.stack;',
+        true,
+      ],
       [
         'copied-row-update',
         'const row={detail:{stack:"fixed"}};const copy=Array.from([...[row,{detail:error}]],x=>x);row.detail=error;return copy[0]!.detail.stack;',
@@ -322,6 +331,27 @@ const CASES: readonly Case[] = [
     source:
       'function frames(error:Error){const Array={from(_values:Error[],_mapper:(value:Error)=>Error){return[{stack:"fixed"}];}};return Array.from([error],value=>value)[0]!.stack;}',
     refused: false,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'spread-prepared-error',
+    source:
+      'function frames(error:Error){function collect(value:Error,prepare:()=>void){prepare();return Array.from([...[value]],item=>item)[0]!.stack;}return collect(error,()=>{Object.assign(error,{stack:"fixed"});});}',
+    refused: false,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'spread-prepared-after-copy',
+    source:
+      'function frames(error:Error){function collect(value:Error,prepare:()=>void){const copy=Array.from([...[value]],item=>item);prepare();return copy[0]!.stack;}return collect(error,()=>{Object.assign(error,{stack:"fixed"});});}',
+    refused: false,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'spread-quiet-before-copy',
+    source:
+      'function frames(error:Error){const n=3;return Array.from([...[error]],item=>item)[0]!.stack;}',
+    refused: true,
     invocation: 'frames(new Error("ours"))',
   },
   {

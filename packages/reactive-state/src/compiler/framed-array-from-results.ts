@@ -33,6 +33,7 @@ import {
 
 import { answersLater, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
+import { literalMapperText, spreadMapperPrefix } from './framed-array-from-prefix.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
@@ -48,7 +49,7 @@ import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedNativeErrorCreation } from './framed-receivers.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { framedQuietTextPrefix } from './framed-text-prefix.ts';
-import { expandsList, startExpansion } from './framed-tuple-entries.ts';
+import { type Expansion, expandsList, startExpansion } from './framed-tuple-entries.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 import { isTypeOnly } from './scope.ts';
@@ -169,22 +170,50 @@ function spreadSlotError(
   error: (value: Expression, path: readonly string[]) => boolean,
   point: Node,
 ): boolean {
+  if (!spreadMapperPrefix(selected.call, point, NATIVES)) return false;
   const state = startExpansion();
   const pending = values.toReversed();
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
-    if (isSpreadElement(item)) {
-      const source = framedQuietSource(item.expression, false);
-      if (
-        source === undefined ||
-        !isArrayLiteralExpression(source) ||
-        !expandsList(state, selected.index + 1, source) ||
-        state.open
-      )
-        return true;
-      pending.push(...source.elements.toReversed());
-    } else if (state.placed.length === selected.index) {
-      return selectedSlotError(item, selected, error, point);
-    } else state.placed.push(item);
+    if (!isSpreadElement(item)) {
+      if (state.placed.length === selected.index)
+        return selectedSlotError(item, selected, error, point);
+      state.placed.push(item);
+      continue;
+    }
+    const text = literalMapperText(item.expression);
+    if (text !== undefined) {
+      if (copiedCharacter(text, selected.index, state.placed, item.expression)) return false;
+      continue;
+    }
+    const nested = copiedList(item.expression, selected.index, state);
+    if (nested === undefined) return true;
+    pending.push(...nested.toReversed());
+  }
+  return false;
+}
+
+/** Entries of a known list while the expansion can still identify the requested slot. */
+function copiedList(
+  input: Expression,
+  index: number,
+  state: Expansion,
+): readonly Expression[] | undefined {
+  const source = framedQuietSource(input, false);
+  if (source === undefined || !isArrayLiteralExpression(source)) return undefined;
+  return expandsList(state, index + 1, source) && !state.open ? source.elements : undefined;
+}
+
+/** Literal string iteration contributes one non-Error slot per Unicode code point. */
+function copiedCharacter(
+  text: string,
+  index: number,
+  placed: Expression[],
+  source: Expression,
+): boolean {
+  const characters = text[Symbol.iterator]();
+  for (let next = characters.next(); next.done !== true; next = characters.next()) {
+    if (placed.length === index) return true;
+    placed.push(source);
   }
   return false;
 }
@@ -196,6 +225,7 @@ function selectedSlotError(
   error: (value: Expression, path: readonly string[]) => boolean,
   point: Node,
 ): boolean {
+  if (literalMapperText(item) !== undefined) return false;
   if (
     framedSelectedValues(item, selected.keys, point).some((entry) => error(entry.value, entry.keys))
   )
