@@ -1,5 +1,6 @@
 import {
   type Expression,
+  isArrayLiteralExpression,
   isCallExpression,
   isStringLiteral,
   isNoSubstitutionTemplateLiteral,
@@ -83,7 +84,7 @@ function answeredFunctions(callee: Expression, callees: Reading): Resolved {
 function returnedMember(answer: Expression, key: string | undefined, callees: Reading): Resolved {
   if (key === undefined) return callees.functionsOf(answer, []);
   const resolved = callees.functionsOf(answer, [key]);
-  if (openBoxedPrimitive(answer, callees)) return { ...resolved, unread: true };
+  if (openReturnPrototype(answer, key, callees)) return { ...resolved, unread: true };
   if (
     resolved.idle === true ||
     resolved.unread ||
@@ -98,10 +99,16 @@ function returnedMember(answer: Expression, key: string | undefined, callees: Re
   };
 }
 
-/** A primitive's method lookup boxes its value and can reach an open native prototype. */
-function openBoxedPrimitive(answer: Expression, callees: Reading): boolean {
+/** An absent member can be inherited from an open native prototype, including after primitive boxing. */
+function openReturnPrototype(answer: Expression, key: string, callees: Reading): boolean {
   const source = framedQuietSource(answer);
-  if (source === undefined || !framedQuietPrimitive(source)) return false;
+  if (source === undefined) return false;
+  if (isArrayLiteralExpression(source)) {
+    return (
+      key !== 'length' && selected(source, key).value === undefined && callees.nativeOpen('Array')
+    );
+  }
+  if (!framedQuietPrimitive(source)) return false;
   if (isNumericLiteral(source) || isPrefixUnaryExpression(source))
     return callees.nativeOpen('Number');
   if (isStringLiteral(source) || isNoSubstitutionTemplateLiteral(source))

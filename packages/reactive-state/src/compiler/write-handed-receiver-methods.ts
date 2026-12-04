@@ -60,22 +60,29 @@ export function callbackMethodMayWrite(member: Node, name: string, callees: Call
   if (!isExpression(member)) return true;
   const at = unwrapped(member);
   if (!isElementAccessExpression(at) && !isPropertyAccessExpression(at)) return true;
-  if (unboundNativeReceiver(at.expression, callees)) return openCallbackPrototype(name, callees);
   const seen = new Set<Expression>();
   const pending = [at.expression];
-  while (pending.length > 0) {
-    const next = pending.pop();
-    if (next === undefined) break;
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const receiver = unwrapped(next);
     if (seen.has(receiver)) continue;
     seen.add(receiver);
-    if (receiverReference(receiver)) {
-      const inputs = projectedReceiverInputs(receiver, name, callees);
-      if (inputs === undefined) return true;
-      pending.push(...inputs);
-    } else if (literalMethodMayWrite(receiver, name, callees)) return true;
+    const inputs = callbackReceiverInputs(receiver, name, callees);
+    if (inputs === undefined) return true;
+    pending.push(...inputs);
   }
   return false;
+}
+
+/** The receiver's alternatives, empty for a settled reader and unknown when its method may write. */
+function callbackReceiverInputs(
+  receiver: Expression,
+  name: string,
+  callees: Callees,
+): readonly Expression[] | undefined {
+  if (unboundNativeReceiver(receiver, callees))
+    return openCallbackPrototype(name, callees) ? undefined : [];
+  if (receiverReference(receiver)) return projectedReceiverInputs(receiver, name, callees);
+  return literalMethodMayWrite(receiver, name, callees) ? undefined : [];
 }
 
 /** Whether a native prototype that implements this callback method may have been changed. */
@@ -120,17 +127,28 @@ function receiverReference(
 
 /** Any replacement along this path can change the selected implementation. */
 function changedReceiverPath(root: Expression, target: readonly (string | undefined)[]): boolean {
-  return (
-    isIdentifier(root) &&
-    membersGiven(root).some(({ path }) => {
-      return (
-        path.length <= target.length &&
-        path.every(
-          (key, index) => key === undefined || target[index] === undefined || key === target[index],
-        )
-      );
-    })
-  );
+  const seen = new Set<Expression>();
+  let value = unwrapped(root);
+  while (isIdentifier(value)) {
+    if (seen.has(value) || prototypesGiven(value).length > 0) return true;
+    seen.add(value);
+    if (
+      membersGiven(value).some(({ path }) => {
+        return (
+          path.length <= target.length &&
+          path.every(
+            (key, index) =>
+              key === undefined || target[index] === undefined || key === target[index],
+          )
+        );
+      })
+    )
+      return true;
+    const next = constantInitializer(value);
+    if (next === undefined) return false;
+    value = unwrapped(next);
+  }
+  return false;
 }
 
 /** Follow a closed member path on each actual bound to a formal receiver. */
@@ -148,8 +166,8 @@ function projectedReceiverInputs(
   if (inputs === undefined) return undefined;
   const values: Expression[] = [];
   for (let value of inputs) {
-    if (changedReceiverPath(value, target)) return undefined;
-    for (const key of keys) {
+    for (const [index, key] of keys.entries()) {
+      if (changedReceiverPath(value, target.slice(index))) return undefined;
       const member = selected(value, key);
       if (member.unknown || member.value === undefined) return undefined;
       value = member.value;

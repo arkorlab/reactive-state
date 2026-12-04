@@ -11,6 +11,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { discardedRead } from './discarded-binding-read.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { objectMethods } from './held-object-methods.ts';
@@ -22,6 +23,7 @@ import {
   type Callees,
   type Invocation,
   type Resolved,
+  answersAt,
   invocationsOf,
   sameNode,
   writesAt,
@@ -60,7 +62,12 @@ export function exposedHeld({ object, key, through }: HeldObject, callees: Calle
 }
 
 /** Track the exporting module's constant aliases and the effects of its local helper calls. */
-export function exposedImportedReceiver(name: Identifier, key: string, callees: Callees): boolean {
+export function exposedImportedReceiver(
+  name: Identifier,
+  key: string,
+  callees: Callees,
+  exposedOutside: (name: Identifier) => boolean,
+): boolean {
   const pending = [name];
   const seen = new Set<Node>();
   const linked = new Set<Node>();
@@ -83,6 +90,7 @@ export function exposedImportedReceiver(name: Identifier, key: string, callees: 
     if (declared === undefined || seen.has(declared)) continue;
     seen.add(declared);
     if (
+      exposedOutside(current) ||
       prototypesGiven(current).length > 0 ||
       membersGiven(current).some(
         ({ path }) => path[0] === undefined || path[0] === key || path[0] === '__proto__',
@@ -171,5 +179,9 @@ function exposedBy(
     return changesReceiver(held.method);
   }
   if (resolved.unread || resolved.functions.length === 0) return true;
-  return resolved.functions.some((fn) => writesAt(formalsWritten(fn, callees), actual));
+  const used = !discardedRead(at.parent);
+  return resolved.functions.some((fn) => {
+    const written = formalsWritten(fn, callees);
+    return writesAt(written, actual, used) || (used && answersAt(written, actual));
+  });
 }

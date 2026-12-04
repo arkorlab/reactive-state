@@ -160,20 +160,22 @@ function importedReceiver(
   callees: Callees,
 ): Expression | undefined {
   if (declaringOf(name)?.imported === undefined || sight.files === undefined) return undefined;
-  const outside = outsideOf(name, sight, name);
-  if (
-    outside.open ||
-    outside.given.some(({ path }) => {
-      const [key] = path;
-      return key === undefined || key === method || key === 'constructor' || key === '__proto__';
-    })
-  )
-    return undefined;
+  const exposedOutside = (binding: Identifier): boolean => {
+    const outside = outsideOf(binding, sight, name);
+    return (
+      outside.open ||
+      outside.given.some(({ path }) => {
+        const [key] = path;
+        return key === undefined || key === method || key === 'constructor' || key === '__proto__';
+      })
+    );
+  };
+  if (exposedOutside(name)) return undefined;
   const actual = importedValue(name, sight.reading);
   if (
     actual !== undefined &&
     isIdentifier(actual) &&
-    exposedImportedReceiver(actual, method, callees)
+    exposedImportedReceiver(actual, method, callees, exposedOutside)
   )
     return undefined;
   return actual !== undefined && isExpression(actual) ? actual : undefined;

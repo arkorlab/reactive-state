@@ -260,6 +260,23 @@ describe('callable writes and discarded return values', () => {
       true,
     ],
     ['function run(target) { target.map(() => 0); } run(new Array(2));', false],
+    [
+      'export function project(rows){read(rows);}function read(items){items.map(row=>row.id);}',
+      false,
+    ],
+    [
+      'export function project(rows){forward(rows);}function forward(value){read(value);}function read(items){items.map(row=>row.id);}',
+      false,
+    ],
+    [
+      'export function project(rows){read(rows);}function read(items){items.map(row=>row.id++);}',
+      true,
+    ],
+    [
+      'export function project(rows){rows.map=function(){this.pop();};read(rows);}function read(items){items.map(row=>row.id);}',
+      true,
+    ],
+
     ['function run(target) { target.map(() => 0); } run(Array.from([1]));', false],
     ['function read(options){options.rows.slice().map(row=>row.id);}read({rows:[]});', false],
     [
@@ -275,6 +292,22 @@ describe('callable writes and discarded return values', () => {
       false,
     ],
     ['function read(options){options.rows.forEach(row=>row.id);}read({rows:[]});', false],
+    [
+      'function read(opts){opts.group.rows.forEach(row=>row.id);}const group={rows:[]};group.rows.forEach=function(){this.pop();};read({group});',
+      true,
+    ],
+    [
+      'function read(opts){opts.group.rows.forEach(row=>row.id);}const group={rows:[]};const alias=group;group.rows.forEach=function(){this.pop();};read({group:alias});',
+      true,
+    ],
+    [
+      'function read(opts){opts.rows.forEach(row=>row.id);}const group={rows:[]};group.rows.forEach=function(){this.pop();};read(group as Shape);',
+      true,
+    ],
+    [
+      'function read(opts){opts.group.rows.forEach(row=>row.id);}const group={rows:[]};group.label=2;read({group});',
+      false,
+    ],
     [
       'function read(options){options.nested.rows.map(row=>row.id);}read({nested:{rows:[]}});',
       false,
@@ -326,6 +359,9 @@ describe('callable writes and discarded return values', () => {
   });
 
   it.each([
+    ['[]', 'Array', true],
+    ['[]', 'Number', false],
+    ['[1]', 'Array', true],
     ['0', 'Number', true],
     ['0', 'String', false],
     ['"plain"', 'String', true],
@@ -423,6 +459,13 @@ describe('receiver writes across ordinary module imports', () => {
     ['', 'entries.filter=()=>custom;', true],
     ['', 'expose(entries);', true],
     ['function count(rows){return rows.length;}count(entries);', '', false],
+    ['function select(rows){return rows;}select(entries).filter=function(){this.pop()};', '', true],
+    [
+      'function select(rows){return rows;}const alias=select(entries);alias.filter=function(){this.pop()};',
+      '',
+      true,
+    ],
+    ['function select(rows){return rows;}select(entries);', '', false],
     ['const list=entries;function count(rows){return rows.length;}count(list);', '', false],
   ] as const)('tracks an imported array method after %s %s', (atSource, inApp, expected) => {
     const modules = {
@@ -433,6 +476,29 @@ describe('receiver writes across ordinary module imports', () => {
     const written = inspect(modules, (reading) => {
       const file = reading.parse('app.ts');
       const fn = file.statements.find((one) => isFunctionDeclaration(one));
+      assert.ok(fn);
+      return formalsWritten(fn, handedCallees(reading, reading.files)).positions.has(0);
+    });
+
+    expect(written).toBe(expected);
+  });
+
+  it.each([
+    ['list.filter=function(){this.pop()};', true],
+    ['list.label=1;', false],
+    ['forward(list);', true],
+    ['void list.length;', false],
+  ] as const)('checks other importers of a second exported alias with %s', (use, expected) => {
+    const modules = {
+      'values.ts': 'export const entries=[{id:1}];export const list=entries;',
+      'other.ts': ["import {list} from './values.ts';import {forward} from 'external';", use].join(
+        '',
+      ),
+      'app.ts':
+        "import {entries} from './values.ts';function read(rows){rows.filter(x=>true).map(x=>x.id);}read(entries);",
+    };
+    const written = inspect(modules, (reading) => {
+      const fn = reading.parse('app.ts').statements.find((one) => isFunctionDeclaration(one));
       assert.ok(fn);
       return formalsWritten(fn, handedCallees(reading, reading.files)).positions.has(0);
     });
