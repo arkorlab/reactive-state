@@ -9,6 +9,30 @@ const labels = "const first={label:'one'}, second={label:'two'};";
 describe('written values of captured object properties', () => {
   it.each([
     [
+      'let box={nested:{value:first}}; const alias=box; box=choose(box); const {nested}=alias; box.nested.value=second; alias.nested={value:first}; nested.value',
+      ["'one'", "'two'"],
+    ],
+    [
+      'let box={nested:{value:first}}; const alias=box; box={...box}; const {nested}=alias; box.nested.value=second; alias.nested={value:first}; nested.value',
+      ["'two'"],
+    ],
+    [
+      'const inner={value:first}; let box={nested:inner}; const alias=box; box={nested:inner}; const {nested}=alias; box.nested.value=second; alias.nested={value:first}; nested.value',
+      ["'two'"],
+    ],
+    [
+      'const box={nested:{value:first}}; const {nested}=box; Object.defineProperty(box.nested,"value",{[flag ? "value" : "enumerable"]:second}); box.nested={value:first}; nested.value',
+      ["'one'", "'two'"],
+    ],
+    [
+      'const box={nested:{value:{label:3}}}; const {nested}=box; Object.defineProperty(box.nested,"value",{value:first,[flag ? "value" : "enumerable"]:second}); box.nested={value:first}; nested.value',
+      ["'one'", "'two'"],
+    ],
+    [
+      'const box={nested:{value:first}}; const {nested}=box; Object.defineProperty(box.nested,"value",{enumerable:true,value:second}); box.nested={value:first}; nested.value',
+      ["'two'"],
+    ],
+    [
       'let box={nested:{value:first}}; const alias=box; box={nested:{value:second}}; const {nested}=alias; box.nested.value=second; alias.nested={value:second}; nested.value',
       ["'one'"],
     ],

@@ -27,7 +27,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
-import { framedDescriptorEntries } from './framed-descriptor-entries.ts';
+import { framedDescriptorChoices, framedDescriptorEntries } from './framed-descriptor-entries.ts';
 import {
   framedArgumentPrefix,
   framedKeyNames,
@@ -337,13 +337,15 @@ function definedEntry(node: CallExpression): readonly MemberWrite[] {
   const descriptors = descriptor === undefined ? framedPossibleArguments(prefix) : [descriptor];
   const names = key === undefined ? undefined : framedKeyNames(key);
   return descriptors.flatMap((each) => {
-    return (framedDescriptorEntries(each, ['value']) ?? []).map((value) => {
+    const choices = framedDescriptorChoices(each, 'value');
+    const values = choices?.values ?? framedDescriptorEntries(each, ['value']) ?? [];
+    return values.map((value, index) => {
       return {
         node,
         holder: written.holder,
         path: [...written.path, names],
         value,
-        reopened: descriptor === undefined,
+        reopened: descriptor === undefined || choices?.absent !== false || index > 0,
       };
     });
   });
