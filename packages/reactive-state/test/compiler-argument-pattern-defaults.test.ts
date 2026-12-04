@@ -144,6 +144,24 @@ function testedArgument(file: SourceFile): Expression | undefined {
 }
 
 describe('argument effects of parameter binding pattern defaults', () => {
+  it.each([
+    ['const item={valueOf(){return 1}}', 'item+1', true],
+    ['const item={toString(){return "label"}}', 'item in {}', true],
+    ['const item={valueOf(){return 2}}', 'item * 2', true],
+    ['const item={[Symbol.hasInstance](){return true}}', '({}) instanceof item', true],
+    ['const item={valueOf(){return 2}}', 'item === 2', false],
+    ['const item=2', 'item+2', false],
+    ['const item="label"', 'item in {}', false],
+  ] as const)('tracks conversion in the argument %s %s', (setup, expression, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'conversions.ts', `${setup};take(${expression});`);
+    const argument = testedArgument(parsed.sourceFile);
+
+    expect(argument === undefined ? undefined : argumentChanges(argument, calleeOf, true)).toBe(
+      expected,
+    );
+  });
+
   it.each(CASES)('$id', ({ expression, changed }) => {
     const source = [
       'const selected = { value: 1 };',

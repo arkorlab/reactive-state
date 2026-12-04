@@ -24,12 +24,10 @@ import {
   isComputedPropertyName,
   isDecorator,
   isConstructorDeclaration,
-  isPrefixUnaryExpression,
   isPropertyAccessExpression,
   isElementAccessExpression,
   isPropertyDeclaration,
   isTaggedTemplateExpression,
-  isTemplateExpression,
   type PropertyDeclaration,
   isIdentifier,
   isNewExpression,
@@ -38,16 +36,12 @@ import {
 
 import { isAnswering } from './answers.ts';
 import { opaqueOperandRead } from './argument-effects.ts';
-import { binaryMayInvokeConversion } from './binary-coercions.ts';
+import { implicitOperandMayInvoke } from './binary-coercions.ts';
 import { unwrapped } from './bounded.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { originalPackedDefaults, originalParameterDefaults } from './framed-mapper-defaults.ts';
 import { mapperSlotAbsent, mapperSlotValues, type MapperSlot } from './framed-mapper-slots.ts';
-import {
-  framedQuietData,
-  framedQuietPrimitive,
-  framedQuietSource,
-} from './framed-native-evaluation.ts';
+import { framedQuietData, framedQuietSource } from './framed-native-evaluation.ts';
 import { metadataCallee } from './input-callees.ts';
 import { literalPropertyName, selected, stableRestMember } from './input-selections.ts';
 import { targetsOf } from './kept-code.ts';
@@ -287,15 +281,10 @@ function potentialInvocation(node: Node): boolean {
     return opaqueOperandRead(node);
   return (
     isDecorator(node) ||
-    (isBinaryExpression(node) && binaryMayInvokeConversion(node)) ||
     evaluatesApplication(node) ||
     readsPattern(node) ||
     spreadMayInvoke(node) ||
-    (isTemplateExpression(node) &&
-      node.templateSpans.some((span) => !framedQuietPrimitive(span.expression))) ||
-    (isPrefixUnaryExpression(node) &&
-      node.operator !== SyntaxKind.ExclamationToken &&
-      !framedQuietPrimitive(node.operand))
+    implicitOperandMayInvoke(node)
   );
 }
 

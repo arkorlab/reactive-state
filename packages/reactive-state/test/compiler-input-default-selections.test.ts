@@ -542,6 +542,28 @@ describe('metadata parameter and pattern default selections', () => {
   }
 
   it.each([
+    ["function unused(){value={label:'chosen'}};void((1+2)*3)", true],
+    ["const n=1+2;function unused(){value={label:'chosen'}};void(n*3)", true],
+    ["const item={valueOf(){value={label:'chosen'};return 1}};void((item+2)*3)", false],
+    ["function unused(){value={label:'chosen'}};void((1<2)+3)", true],
+    ["let count={valueOf(){value={label:'chosen'};return 1}};count++", false],
+    ["let count=2;function change(){value={label:'chosen'}};count--", true],
+    [
+      "const labels={*[Symbol.iterator](){value={label:'chosen'};yield 1}};for(const label of labels){}",
+      false,
+    ],
+    ["function change(){value={label:'chosen'}};for(const label of [1,2]){}", true],
+    ["function change(){value={label:'chosen'}};for(const label of 'ab'){}", true],
+    ["const labels={*[Symbol.iterator](){value={label:'chosen'};yield 1}};void labels", true],
+    ["const type={[Symbol.hasInstance](){value={label:'chosen'};return true}};void type", true],
+    ["const key={toString(){value={label:'chosen'};return 'x'}};void(key in {})", false],
+    ["function change(){value={label:'chosen'}};void('x' in {})", true],
+    [
+      "const type={[Symbol.hasInstance](){value={label:'chosen'};return true}};void({} instanceof type)",
+      false,
+    ],
+    ["const key={toString(){value={label:'chosen'};return 'x'}};const box={[key]:1}", false],
+    ["function change(){value={label:'chosen'}};const box={['x']:1}", true],
     ["const item={valueOf(){value={label:'chosen'};return 1}};void (item+1)", false],
     ["const item={valueOf(){value={label:'chosen'};return 1}};void (2-item)", false],
     ["const item={valueOf(){value={label:'chosen'};return 1}};void (item<2)", false],

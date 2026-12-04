@@ -38,6 +38,7 @@ import {
   type NativeInvocation,
   tagArguments,
 } from './argument-native-calls.ts';
+import { implicitOperandMayInvoke, wellKnownCoercionKey } from './binary-coercions.ts';
 import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
@@ -106,7 +107,7 @@ export function argumentChanges(
         forEachHeaderNode(node, visit);
         return;
       }
-      if (checksReads && opaqueOperandRead(node)) {
+      if (checksReads && (opaqueOperandRead(node) || implicitOperandMayInvoke(node))) {
         status.changed = true;
         return;
       }
@@ -134,6 +135,7 @@ export function argumentChanges(
 export function opaqueOperandRead(node: Node): boolean {
   if (isSpreadAssignment(node)) return true;
   if (!isPropertyAccessExpression(node) && !isElementAccessExpression(node)) return false;
+  if (wellKnownCoercionKey(node)) return false;
   const literal = framedQuietSource(node.expression, true);
   const key = frameMemberName(node);
   if (key === undefined || literal === undefined || !isObjectLiteralExpression(literal))
