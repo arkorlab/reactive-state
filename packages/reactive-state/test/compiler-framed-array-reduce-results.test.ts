@@ -18,6 +18,54 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const CASES = [
   {
     group: 'reduce',
+    id: 'named-sparse-first-present',
+    source:
+      'function frames(error:Error){const rows=[,error,{stack:"fixed"}];return rows.reduce(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'reduce',
+    id: 'named-sparse-reverse-first-present',
+    source:
+      'function frames(error:Error){const rows=[{stack:"fixed"},error,,];return rows.reduceRight(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'reduce',
+    id: 'named-array-populated-past-zero',
+    source:
+      'function frames(error:Error){const rows=[];rows[3]=error;return rows.reduce(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'reduce',
+    id: 'aliased-sparse-endpoint',
+    source:
+      'function frames(error:Error){const rows=[,error];const entries=rows;return entries.reduce(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'reduce',
+    id: 'named-quiet-sparse-first-present',
+    source:
+      'function frames(error:Error){const rows=[,{stack:"fixed"},error];return rows.reduce(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'reduce',
+    id: 'named-quiet-sparse-reverse-first-present',
+    source:
+      'function frames(error:Error){const rows=[error,{stack:"fixed"},,];return rows.reduceRight(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'reduce',
     id: 'reduce-sole-error',
     source: 'function frames(error:Error){return [error].reduce(value=>value).stack;}',
     invocation: 'frames(new Error("ours"))',

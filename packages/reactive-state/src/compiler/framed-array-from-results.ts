@@ -135,7 +135,13 @@ function arrayFromResult(
   if (literal === undefined || !isArrayLiteralExpression(literal)) return false;
   const values = framedAppliedArguments(call, literal);
   const slots = values === undefined ? [] : mappedSlots(values, selected.index);
-  if (slots.length === 0 || (original && !originalPrefixQuiet(node, call))) return false;
+  if (slots.length === 0) return false;
+  if (original && !originalPrefixQuiet(node, call)) {
+    return (
+      inputReturn(fn, returned) &&
+      slots.some((value) => isSpreadElement(value) && !framedQuietData(value.expression))
+    );
+  }
   const promise = !original && promisedInput(fn, returned, call);
   const read: SlotRead = {
     original,

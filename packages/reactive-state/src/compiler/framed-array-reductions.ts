@@ -26,6 +26,7 @@ import { framedMemberAdmitted } from './framed-error-admission.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { quietMapperFunction } from './framed-mapper-quiet.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedReductionAlias, framedReductionAliasesQuiet } from './framed-reduction-aliases.ts';
 import { reductionDefaults } from './framed-reduction-defaults.ts';
@@ -61,10 +62,9 @@ export function framedArrayReduction(
   const carried = reductionProof(selected, call, proof);
   if (carried === undefined) return undefined;
   const initial = selected.given[1];
-  const slots = literalArraySlots(selected.receiver);
+  const slots = reductionSlots(selected.receiver, call);
   const reverse = selected.method === 'reduceRight';
-  const widen = proof.writerOrigins === true;
-  const first = endpoint(slots, reverse, widen);
+  const first = reverse ? slots?.at(-1) : slots?.[0];
   const accumulator = () => {
     return initial === undefined
       ? selectedError(selected.receiver, first, carried, call)
@@ -84,21 +84,16 @@ export function framedArrayReduction(
     carried,
     initial,
     first,
-    last: endpoint(slots, !reverse, widen),
+    last: reverse ? slots?.[0] : slots?.at(-1),
     projectMembers: options.projectMembers ?? false,
     awaited: options.awaited ?? false,
   });
 }
 
-/** The original reader keeps the directional endpoint even when the array is named. */
-function endpoint(
-  slots: readonly number[] | undefined,
-  last: boolean,
-  widen: boolean,
-): number | undefined {
-  const position = last ? slots?.at(-1) : slots?.[0];
-  if (position !== undefined || widen) return position;
-  return last ? -1 : 0;
+/** The receiver's present slots remain exact only if its aliases survive argument evaluation unchanged. */
+function reductionSlots(receiver: Expression, call: CallExpression): readonly number[] | undefined {
+  const source = framedQuietSource(receiver, 'loops', call.end);
+  return source === undefined ? undefined : literalArraySlots(source);
 }
 
 type Reducer = ArrowFunction | FunctionExpression | FunctionDeclaration;

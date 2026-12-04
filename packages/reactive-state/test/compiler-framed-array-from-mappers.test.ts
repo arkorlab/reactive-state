@@ -18,6 +18,27 @@ interface Case {
 
 const CASES: readonly Case[] = [
   {
+    id: 'preceding-trim-and-spread-original',
+    source:
+      'function frames(error:Error){const prefix=" x ".trim();return Array.from([...[error]],item=>item)[0]!.stack??prefix;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    id: 'preceding-trim-and-spread-fresh',
+    source:
+      'function frames(error:Error){const prefix=" x ".trim();return Array.from([...[{stack:"fixed"}]],item=>item)[0]!.stack??prefix;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    id: 'preceding-trim-and-fresh-mapper',
+    source:
+      'function frames(error:Error){const prefix=" x ".trim();return Array.from([...[error]],()=>({stack:"fixed"}))[0]!.stack??prefix;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
     id: 'identity-review-frames',
     source: 'function frames(error:Error){return Array.from([error],value=>value)[0]!.stack;}',
     refused: true,

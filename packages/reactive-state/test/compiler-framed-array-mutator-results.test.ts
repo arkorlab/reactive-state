@@ -11,6 +11,38 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const CASES = [
   {
     group: 'mutator',
+    id: 'object-method-returns-captured-error',
+    source:
+      'function frames(error:Error){const formatter={reverse:()=>[error]};return formatter.reverse().at(0)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'mutator',
+    id: 'object-method-returns-fresh-value',
+    source:
+      'function frames(error:Error){const formatter={reverse:()=>[{stack:"fixed"}]};return formatter.reverse().at(0)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'mutator',
+    id: 'own-method-selects-fresh-result-slot',
+    source:
+      'function frames(error:Error){const helper={sort(){return [error,{stack:"fixed"}];}};return helper.sort().at(-1)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'mutator',
+    id: 'array-override-returns-captured-error',
+    source:
+      'function frames(error:Error){const values:unknown[]=[];values.reverse=()=>[error];return values.reverse().at(0)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'mutator',
     id: 'push-borrowed-call',
     source:
       'function frames(error:Error){const values:unknown[]=[];Array.prototype.push.call(values,error);return values.join();}',

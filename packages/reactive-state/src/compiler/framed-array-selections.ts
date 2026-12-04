@@ -446,12 +446,12 @@ interface ReadingContext {
 }
 
 /** Whether a call is a copy, a mapper or a mutator of an array that the file may give a method of its own. */
-function mayBeOverriddenCall(value: Expression, mutatorResults: boolean): boolean {
+function mayBeOverriddenCall(value: Expression, index: number | undefined): boolean {
   return (
     isCallExpression(value) &&
     (arrayCopyMayBeOverridden(value) ||
       arrayProjectionMayBeOverridden(value) ||
-      (mutatorResults && arrayMutatorMayBeOverridden(value)))
+      arrayMutatorMayBeOverridden(value, index))
   );
 }
 
@@ -473,8 +473,7 @@ function arrayReadingError(reading: ElementReading, context: ReadingContext): bo
   // A copy, a mapper or a mutator the file may give an array of its own answers what no view of the
   // slots says: a reader of Error identity refuses, and a reader of origins goes on reading the
   // native views, which hold at least what a native one would.
-  if (proof.writerOrigins !== true && mayBeOverriddenCall(value, proof.mutatorResults === true))
-    return true;
+  if (proof.writerOrigins !== true && mayBeOverriddenCall(value, reading.index)) return true;
   if (expandCopiedArray({ ...reading, value }, pending, proof)) return false;
   if (framedCopiedUnread({ ...reading, value })) return true;
   pending.push(...nestedArrayReadings({ ...reading, value }));
