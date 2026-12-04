@@ -543,6 +543,30 @@ describe('metadata parameter and pattern default selections', () => {
 
   it.each([
     [
+      "async function lookup(){await {get then(){value={label:'chosen'};return undefined}}}lookup()",
+      false,
+    ],
+    [
+      "async function lookup(){return {get then(){value={label:'chosen'};return undefined}}}lookup()",
+      false,
+    ],
+    [
+      "const lookup=async()=>({get then(){value={label:'chosen'};return undefined}});lookup()",
+      false,
+    ],
+    [
+      "const lookup={async find(){const item={get then(){value={label:'chosen'};return undefined}};return item}};lookup.find()",
+      false,
+    ],
+    ["async function lookup(){await {then(){value={label:'chosen'}}}}lookup()", true],
+    [
+      "function lookup(){return {get then(){value={label:'chosen'};return undefined}}}lookup()",
+      true,
+    ],
+    ["async function lookup(){await {get label(){value={label:'chosen'};return 0}}}lookup()", true],
+    ["function unused(){value={label:'chosen'}}async function lookup(){await 1}lookup()", true],
+    ["async function lookup(){await {get then(){value={label:'chosen'};return undefined}}}", true],
+    [
       "const props={get tone(){value={label:'chosen'};return 'blue'}};const view=<Panel {...props}/>;",
       false,
     ],

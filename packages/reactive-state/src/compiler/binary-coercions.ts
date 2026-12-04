@@ -3,6 +3,13 @@ import {
   type Expression,
   type Node,
   isBinaryExpression,
+  isArrowFunction,
+  isAwaitExpression,
+  isExpression,
+  isReturnStatement,
+  isGetAccessorDeclaration,
+  isSpreadAssignment,
+  isSetAccessorDeclaration,
   isPrefixUnaryExpression,
   isPostfixUnaryExpression,
   isComputedPropertyName,
@@ -21,13 +28,18 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
+import { writtenArrayKey } from './framed-array-functions.ts';
+import { executionOwner } from './framed-array-mutations.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import {
   framedQuietData,
+  framedQuietGetter,
   framedQuietPrimitive,
   framedQuietSource,
 } from './framed-native-evaluation.ts';
 import { isNullishExpression } from './framed-template-argument-receivers.ts';
+import { asyncNonGenerator } from './write-traced-native-calls.ts';
 
 /** The operators that make a number of each value beside them, or text where one is text: `+`, `<`. */
 export const COERCING_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
@@ -88,6 +100,8 @@ const SYMBOL_KEYS = new Set([
 /** Both statement evaluation and argument expansion check these implicit calls at their execution site. */
 export function implicitOperandMayInvoke(node: Node): boolean {
   if (isBinaryExpression(node)) return binaryMayInvokeConversion(node);
+  const adoption = adoptedValue(node);
+  if (adoption !== undefined) return adoptionReadsGetter(adoption);
   if (isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node))
     return node.operator !== SyntaxKind.ExclamationToken && !quietConversion(node.operand);
   if (isTemplateExpression(node))
@@ -104,6 +118,35 @@ export function implicitOperandMayInvoke(node: Node): boolean {
     );
   }
   return false;
+}
+
+/** An await or an async function return reads the supplied value’s then property immediately. */
+function adoptedValue(node: Node): Expression | undefined {
+  if (isAwaitExpression(node)) return node.expression;
+  if (isReturnStatement(node))
+    return asyncNonGenerator(executionOwner(node)) ? node.expression : undefined;
+  return isExpression(node) &&
+    isArrowFunction(node.parent) &&
+    node.parent.body === node &&
+    asyncNonGenerator(node.parent)
+    ? node
+    : undefined;
+}
+
+function adoptionReadsGetter(value: Expression): boolean {
+  if (framedQuietData(value)) return false;
+  const source = framedQuietSource(value, true);
+  if (source === undefined || !isObjectLiteralExpression(source)) return true;
+  for (const property of source.properties.toReversed()) {
+    if (isSpreadAssignment(property) || isSetAccessorDeclaration(property)) continue;
+    const key = writtenArrayKey(property.name);
+    if (isGetAccessorDeclaration(property) && (key === 'then' || key === undefined)) {
+      const answer = framedQuietGetter(property);
+      if (answer === undefined || !framedQuietData(answer)) return true;
+    }
+    if (key === 'then') return false;
+  }
+  return source.properties.some((property) => isPrototypeEntry(property));
 }
 
 /** Child evaluations are walked separately even when their completed results are always primitive. */
