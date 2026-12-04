@@ -77,6 +77,8 @@ interface ArgumentWork {
 
 interface ArgumentPrefix {
   readonly values: readonly Expression[];
+  /** Where an exposed tuple first supplies a possible value in place of a fixed prefix entry. */
+  readonly uncertainFrom?: number;
   readonly unknown: boolean;
   readonly alternatives?: readonly Expression[];
   /**
@@ -367,6 +369,7 @@ function exposedArgumentPrefix(
   context: ExposedContext,
 ): ArgumentPrefix {
   const { call, pending } = context;
+  const uncertainFrom = values.length;
   const alternatives =
     values.length === 0 ? tupleTargetWrites(selected.seen, call, context.spread) : [];
   const [first, ...others] = selected.array.elements;
@@ -380,7 +383,7 @@ function exposedArgumentPrefix(
   const named = new Set(alternatives);
   const later = written.filter((node) => !named.has(node));
   const past = [...later, ...writtenPast(call, pending, context.reached)];
-  return endedPrefix({ values, unknown: true, alternatives }, past);
+  return endedPrefix({ values, unknown: true, alternatives, uncertainFrom }, past);
 }
 
 /**
