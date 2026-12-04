@@ -1,5 +1,6 @@
 import {
   type CallExpression,
+  type Node,
   type Expression,
   type Identifier,
   isArrowFunction,
@@ -237,6 +238,8 @@ function ignoredHandler(expression: Expression): boolean {
 export function eventPromiseThenAnswers(
   call: CallExpression,
   receiverProof: (value: Expression) => boolean = nativePromiseReceiver,
+  fulfillmentAnswers: (fn: Node, receiver: Expression) => readonly Expression[] = (fn) =>
+    callableAnswers(fn, true),
 ): readonly Expression[] {
   const method = unwrapped(call.expression);
   if (
@@ -261,5 +264,7 @@ export function eventPromiseThenAnswers(
   if (rejected !== undefined) return rejected;
   const callback = prefix.values[0];
   if (callback === undefined || ignoredHandler(callback)) return [method.expression];
-  return functionSources(callback).functions.flatMap((fn) => callableAnswers(fn, true));
+  return functionSources(callback).functions.flatMap((fn) =>
+    fulfillmentAnswers(fn, method.expression),
+  );
 }

@@ -60,16 +60,23 @@ function helperSpread(call: CallExpression): Expression | null | undefined {
   for (const answer of eventHelperAnswers(source)) {
     checked += 1;
     if (checked > SLOTS.answers) return null;
-    const args = framedAppliedArguments(call, answer);
-    if (args === undefined) continue;
-    const selected = framedArgumentPrefix(call, args, SLOTS.reflected);
-    const method = selected.values[0];
-    if (method === undefined || !nativeCompileMethod(method)) continue;
-    if (selected.unknown || (selected.alternatives?.length ?? 0) > 0) return null;
-    if (selected.values[1] !== undefined) receivers.push(selected.values[1]);
+    const receiver = tupleReceiver(call, answer);
+    if (receiver === null) return null;
+    if (receiver !== undefined) receivers.push(receiver);
     if (receivers.length > 1) return null;
   }
   return receivers[0];
+}
+
+/** A readable first slot can rule out native compile even when a later spread is unknown. */
+function tupleReceiver(call: CallExpression, answer: Expression): Expression | null | undefined {
+  const args = framedAppliedArguments(call, answer);
+  if (args === undefined) return undefined;
+  const selected = framedArgumentPrefix(call, args, SLOTS.reflected);
+  const method = selected.values[0];
+  if (method !== undefined && !nativeCompileMethod(method)) return undefined;
+  if (selected.unknown || (selected.alternatives?.length ?? 0) > 0) return null;
+  return method === undefined ? undefined : selected.values[1];
 }
 
 /** A closed immutable alias retains a helper call; exposed tuples remain conservative. */

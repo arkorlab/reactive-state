@@ -1,5 +1,5 @@
 /**
- * What may replace a native Map's, Set's, WeakMap's or WeakSet's methods where they live: on the
+ * What may replace a native Array's, Map's, Set's, WeakMap's or WeakSet's methods where they live: on the
  * collection's prototype, written by any route the file shows, or on an instance's, by giving it
  * another prototype. A method read counts as native only where nothing here may replace it.
  */
@@ -52,13 +52,14 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
+import { framedAssignmentSites } from './framed-assignment-index.ts';
 import { frameBindingOf, frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { framedHeritageKept } from './framed-collection-heritage.ts';
 import { DEFAULT_ITERATOR, iteratorMemberName } from './framed-iterator-guards.ts';
 import { framedKeyNames, framedMemberNames } from './framed-keys.ts';
 import { framedQuietOperand } from './framed-quiet-operands.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { readsBinding } from './scope.ts';
+import { isBlockScoped, readsBinding } from './scope.ts';
 
 /** A value a write may install as a method, or none where the reader cannot read it. */
 export type InstalledMethod = Expression | MethodDeclaration | undefined;
@@ -73,7 +74,7 @@ interface Installation {
 }
 
 /** The native collections whose methods the readers trust. */
-const COLLECTIONS: ReadonlySet<string> = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
+const COLLECTIONS: ReadonlySet<string> = new Set(['Array', 'Map', 'Set', 'WeakMap', 'WeakSet']);
 /** The global object's names. */
 const GLOBAL_OBJECTS = new Set(['global', 'globalThis', 'self', 'window']);
 /** The members whose replacement changes what a collection's iteration yields. */
@@ -394,8 +395,8 @@ type PrototypeAliases = ReadonlyMap<FrameBinding, string | null>;
 
 /**
  * The names the file gives a collection's prototype, in turn, and the prototype each holds: a
- * `const`'s one initializer's; any (`null`) of a name declared otherwise or assigned, which may
- * hold another in turn, or of one that may hold more than one.
+ * binding's sole initializer when the file never reassigns it, or any (`null`) when a write can
+ * replace its prototype.
  */
 function prototypeAliases(file: SourceFile): PrototypeAliases {
   const aliases = new Map<FrameBinding, string | null>();
@@ -431,8 +432,12 @@ function aliasMade(
   if (made === undefined) return undefined;
   const target = prototypeTarget(made.value, aliases);
   if (target === undefined) return undefined;
-  // A whole `const` holds its one initializer; any other name may be given another in turn.
-  return { binding: made.binding, target: constantInitializer(node) === undefined ? null : target };
+  const fixed =
+    isVariableDeclaration(node) &&
+    isVariableDeclarationList(node.parent) &&
+    isBlockScoped(node.parent) &&
+    framedAssignmentSites(node.getSourceFile(), node).length === 0;
+  return { binding: made.binding, target: fixed ? target : null };
 }
 
 /** The name a declaration or a plain assignment gives a value, and the value. */

@@ -3,6 +3,7 @@ import {
   type Expression,
   isCallExpression,
   isExpression,
+  isArrowFunction,
   isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
@@ -10,7 +11,9 @@ import {
   isVariableDeclaration,
 } from 'typescript/ast';
 
+import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
+import { borrowedCalleeOf } from './cross-calls.ts';
 import { functionSources } from './cross-functions.ts';
 import { arrayProjectedViews } from './framed-array-projections.ts';
 import { frameBindingOf } from './framed-bindings.ts';
@@ -19,6 +22,7 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { yieldedAnswers } from './generator-yields.ts';
 import { multipartMapperInputs } from './multipart-mapper-inputs.ts';
+import { mapperReceiverAnswers } from './multipart-mapper-receivers.ts';
 import { sourceHelperAnswers } from './multipart-promise-candidates.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { callableAnswers } from './write-call-returns.ts';
@@ -26,13 +30,41 @@ import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 const ALL: ReadonlySet<string> = new Set(['Promise.all']);
 const SETS: ReadonlySet<string> = new Set(['Set']);
+const ARRAY_FROM_INPUTS = 3;
 const ARRAY_FROM: ReadonlySet<string> = new Set(['Array.from']);
 const OBJECT_VALUES: ReadonlySet<string> = new Set(['Object.values']);
+/** These native producers have dedicated source readers and ignore arguments past their own slots. */
+const NATIVE_PRODUCERS: ReadonlySet<string> = new Set([
+  ...ARRAY_FROM,
+  ...OBJECT_VALUES,
+  ...ALL,
+  'Promise.allSettled',
+  'Promise.any',
+  'Promise.race',
+  'Promise.reject',
+  'Promise.resolve',
+  'Promise.try',
+]);
 const INPUT_LIMIT = 2048;
+
+/** A native promise or iterable producer remains recognizable when its argument list is opaque. */
+export function callsNativeProducer(call: CallExpression, names: ReadonlySet<string>): boolean {
+  if (framedNativeConstructor(call.expression, names)) return true;
+  const bound = boundCallOf(call);
+  if (bound !== undefined && framedNativeConstructor(bound.source, names)) return true;
+  const borrowed = borrowedCalleeOf(call);
+  return (
+    borrowed?.sources.some(
+      (source) => source.keys.length === 0 && framedNativeConstructor(source.value, names),
+    ) === true
+  );
+}
 
 /** Every source-visible native Promise.all input may supply its rejection reason. */
 export function allRejectionInputs(value: CallExpression): readonly Expression[] | undefined {
-  const input = nativePrefixArguments(value, ALL, 1)?.[0];
+  const prefix = nativePrefixArguments(value, ALL, 1);
+  if (prefix === undefined && callsNativeProducer(value, ALL)) return undefined;
+  const input = prefix?.[0];
   return input === undefined ? [] : iterableRejectionInputs(input, value);
 }
 
@@ -83,7 +115,8 @@ function collectIterableSources(
   found.push(...yielded);
   if (collectArraySource(current, pending, found)) return true;
   collectObjectValues(current, pending, found);
-  found.push(...current.arguments.filter(isExpression));
+  if (!callsNativeProducer(current, NATIVE_PRODUCERS))
+    found.push(...current.arguments.filter(isExpression));
   return false;
 }
 
@@ -93,14 +126,12 @@ function collectArraySource(
   pending: Expression[],
   found: Expression[],
 ): boolean {
-  const prefix = nativePrefixArguments(current, ARRAY_FROM, 2);
-  const source = prefix?.[0];
+  const prefix = nativePrefixArguments(current, ARRAY_FROM, ARRAY_FROM_INPUTS);
+  const inputs = prefix ?? nativePrefixArguments(current, ARRAY_FROM, 2);
+  const source = (inputs ?? nativePrefixArguments(current, ARRAY_FROM, 1))?.[0];
   if (source !== undefined) pending.push(source);
-  const mapper = prefix?.[1];
-  const mapped =
-    mapper === undefined
-      ? []
-      : functionSources(mapper).functions.flatMap((fn) => callableAnswers(fn, true));
+  const mapped = arrayFromAnswers(inputs?.[1], prefix);
+  if (mapped === undefined) return true;
   const projected = (arrayProjectedViews(current, undefined, () => false) ?? []).map(
     (view) => view.value,
   );
@@ -109,6 +140,27 @@ function collectArraySource(
   pending.push(...mapped, ...projected, ...original);
   found.push(...mapped, ...projected, ...original);
   return false;
+}
+
+/** A native Array.from mapper receives its explicit thisArg only as an ordinary function. */
+function arrayFromAnswers(
+  mapper: Expression | undefined,
+  prefix: readonly Expression[] | undefined,
+): readonly Expression[] | undefined {
+  if (mapper === undefined) return [];
+  const result: Expression[] = [];
+  for (const fn of functionSources(mapper).functions) {
+    const answers = callableAnswers(fn, true);
+    if (isArrowFunction(fn)) result.push(...answers);
+    else {
+      for (const answer of answers) {
+        const values = mapperReceiverAnswers(answer, fn, prefix);
+        if (values === undefined) return undefined;
+        result.push(...values);
+      }
+    }
+  }
+  return result;
 }
 
 /** Native enumeration can supply both data values and written getter answers. */

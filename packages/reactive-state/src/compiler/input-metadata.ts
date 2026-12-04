@@ -83,7 +83,7 @@ function identifierSources(
   if (parameter !== undefined) {
     return parameter.sources;
   }
-  const initializer = metadataInitializer(value);
+  const initializer = metadataInitializer(value, true);
   return initializer === undefined ? undefined : [{ ...source, value: initializer }];
 }
 
