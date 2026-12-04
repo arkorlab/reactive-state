@@ -417,9 +417,9 @@ function overwrites({ holder, path, point, assigned }: DefiniteSearch): readonly
  * or `Object.assign` does only where no accessor of the fresh object or its prototype may take the
  * name (a setter leaves its getter), along written literal members that no other write may replace.
  */
-function replacesMember(
+export function replacesMember(
   initializer: Expression,
-  write: MemberWrite,
+  write: Pick<MemberWrite, 'path' | 'node'>,
   writes: readonly MemberWrite[],
 ): boolean {
   const keys = write.path.map((names) => names?.[0]);

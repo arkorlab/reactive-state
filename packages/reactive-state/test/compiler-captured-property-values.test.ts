@@ -9,6 +9,22 @@ const labels = "const first={label:'one'}, second={label:'two'};";
 describe('written values of captured object properties', () => {
   it.each([
     [
+      'let box={nested:{value:first}}; const alias=box; box={nested:{value:second}}; const {nested}=alias; box.nested.value=second; alias.nested={value:second}; nested.value',
+      ["'one'"],
+    ],
+    [
+      'const box={nested:{value:first}}; const {nested}=box; const replacement={value:first}; box.nested=replacement; box.nested.value=second; nested.value',
+      ["'one'"],
+    ],
+    [
+      'const box={nested:{value:first}}; const {nested}=box; box.nested.value=second; Object.assign(box.nested,{value:first}); box.nested={value:second}; nested.value',
+      ["'one'"],
+    ],
+    [
+      'const box={nested:{value:second}}; const {nested}=box; Object.assign(box.nested,{value:first},{value:second}); box.nested={value:first}; nested.value',
+      ["'two'"],
+    ],
+    [
       'const box={nested:{value:first}}; const {nested}=box; if(flag){box.nested={value:first}; box.nested.value=second} nested.value',
       ["'one'"],
     ],
@@ -85,6 +101,27 @@ describe('written values of captured object properties', () => {
     ],
   ] as const)('reads the written labels in %s', (source, expected) => {
     expect(writtenLabels(source)).toStrictEqual(new Set(expected));
+  });
+
+  it('retains a getter result when a setter may intercept the assignment', () => {
+    const code =
+      'const box={nested:{get value(){return first},set value(v){log(v)}}}; const {nested}=box; box.nested.value=second; box.nested={value:second}; nested.value';
+
+    expect(writtenLabels(code)).toContain("'one'");
+  });
+
+  it('keeps writes through a holder getter whose setter can preserve its original object', () => {
+    const code =
+      'const held={value:first}; const box={get nested(){return held},set nested(v){log(v)}}; const {nested}=box; box.nested={value:first}; box.nested.value=second; nested.value';
+
+    expect(writtenLabels(code)).toContain("'two'");
+  });
+
+  it('keeps a helper write whose invocation can follow a direct write', () => {
+    const code =
+      'const box={nested:{value:first}}; const {nested}=box; const install=()=>{box.nested.value=second}; box.nested.value=first; install(); box.nested={value:first}; nested.value';
+
+    expect(writtenLabels(code)).toContain("'two'");
   });
 
   it('keeps a later write when the saved object is put back in its holder', () => {
