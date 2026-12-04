@@ -20,6 +20,12 @@ import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedLiteralAccessor } from './framed-member-accessors.ts';
 import { framedHeldVariable, framedMemberWrites } from './framed-member-writes.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
+import {
+  copiedSetterEffect,
+  discardingAssignTarget,
+  originalOptionsAssign,
+} from './multipart-assigned-options.ts';
 import { variableMayHideBody } from './multipart-descriptors.ts';
 import { isUnrepeatedSelfWrite } from './multipart-held-bindings.ts';
 import { selectedValues, uniqueExpressions } from './multipart-held-paths.ts';
@@ -81,10 +87,25 @@ function objectAssignArgumentsBodies(
   if (first === undefined) {
     return EMPTY_BODIES;
   }
+  const setterTarget = isSpreadElement(first) ? undefined : discardingAssignTarget(first, rest);
+  if (setterTarget !== undefined && originalOptionsAssign(call))
+    return context.readOptions(setterTarget, context.point, context.state);
   const targetReading = isSpreadElement(first)
     ? spreadArgumentBodies(call, first.expression, context)
     : context.readOptions(first, context.point, context.state);
-  return mergeSpread(targetReading, objectAssignSourcesBodies(call, rest, context));
+  const sources = objectAssignSourcesBodies(call, rest, context);
+  const target = isSpreadElement(first) ? undefined : framedQuietSource(first, true);
+  const effect =
+    target !== undefined && isObjectLiteralExpression(target)
+      ? copiedSetterEffect(target, rest)
+      : 'none';
+  if (effect === 'deleted') return PLAIN_EMPTY_BODIES;
+  if (effect === 'unknown') {
+    const either = mergeSpread(targetReading, { ...sources, overwrites: false });
+    return { ...either, overwrites: false };
+  }
+  const merged = mergeSpread(targetReading, sources);
+  return effect === 'maybeDeleted' ? { ...merged, overwrites: false } : merged;
 }
 
 /** Peels leading tuple and closed array-literal spread arguments until a positional or opaque head is reached. */

@@ -8,7 +8,8 @@ import {
 } from 'typescript/ast';
 
 import type { Fail } from './errors.ts';
-import { FRAMEWORK, type ModuleClass } from './modules.ts';
+import { FRAMEWORK_REACT as FRAMEWORK } from './module-specifiers.ts';
+import type { ModuleClass } from './modules.ts';
 
 /**
  * What a component, or a module of custom hooks, imports, and what each output imports of it.
