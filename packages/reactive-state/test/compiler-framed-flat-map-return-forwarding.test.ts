@@ -10,6 +10,38 @@ import { application, type Application, compiledApp, removed } from './fixtures/
 
 const CASES = [
   {
+    id: 'spread-input-written-by-helper',
+    source:
+      'function frames(error:Error){const input=["a"]; function add(items:unknown[]){items.push(error);} add(input); const copied=[...input]; return String(copied.flatMap((_v,_i,arr)=>arr)[1]);}',
+    reader: true,
+    refused: true,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'spread-input-written-after-copy',
+    source:
+      'function frames(error:Error){const input=["a"]; const copied=[...input]; function add(items:unknown[]){items.push(error);} add(input); return String(copied.flatMap((_v,_i,arr)=>arr)[0]);}',
+    reader: false,
+    refused: false,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'spread-input-known-text-append',
+    source:
+      'function frames(error:Error){const input=["a"]; input.push("b"); const copied=[...input]; return String(copied.flatMap((_v,_i,arr)=>arr)[1]);}',
+    reader: false,
+    refused: false,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'nested-spread-input-written-by-helper',
+    source:
+      'function frames(error:Error){const input=["a"]; function add(items:unknown[]){items.push(error);} add(input); const inner=[...input]; const copied=[...inner]; return String(copied.flatMap((_v,_i,arr)=>arr)[1]);}',
+    reader: true,
+    refused: true,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
     id: 'third-formal-returns-scalar',
     source:
       'function frames(error:Error){return [1].flatMap((_value,_index,items:unknown)=>{items=error;return items;})[0]!.stack;}',

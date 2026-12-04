@@ -48,17 +48,18 @@ export function flatMapSourceViews(
   const { receiver, capture, index, unique, fixedReceiver, stable } = mapping;
   const proven = (value: Expression) =>
     stable(value) && framedWrittenArray(value, true) !== undefined;
-  let changed = false;
+  let unread = false;
   const run = expandedReturnRun(source, (value) => {
     if (proven(value)) return true;
-    changed = true;
+    const point = value === source ? capture : value;
+    unread = literalArrayBinding(value) === undefined || arrayWritesUnfollowed(value, point);
     return false;
   });
   const slots =
     run === undefined
       ? editedSlots(source, mapping)
       : { length: run.length, entries: (at: number | undefined) => selectedRunItems(run, at) };
-  if (slots === undefined) return unresolvedSourceViews(source, mapping, changed);
+  if (slots === undefined) return unresolvedSourceViews(source, mapping, unread);
   const size = slots.length;
   const visits = source === receiver ? size : expandedReturnRun(receiver, proven)?.length;
   if (size === 0 || visits === 0) return [];
@@ -75,17 +76,12 @@ export function flatMapSourceViews(
 function unresolvedSourceViews(
   source: Expression,
   { receiver, capture }: SourceMapping,
-  changed: boolean,
+  unread: boolean,
 ): readonly ArrayElementView[] {
   const view = { value: source, index: undefined, capture };
   if (isObjectLiteralExpression(constantOrigin(source) ?? unwrapped(source)))
     return [{ ...view, element: true }];
-  const array = {
-    ...view,
-    unread:
-      changed &&
-      (literalArrayBinding(source) === undefined || arrayWritesUnfollowed(source, capture)),
-  };
+  const array = { ...view, unread };
   return source === receiver ||
     framedWrittenArray(source) !== undefined ||
     flatMapWrittenArray(source)
