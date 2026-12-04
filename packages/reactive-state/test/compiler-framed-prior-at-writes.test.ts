@@ -9,6 +9,38 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const CASES = [
   {
     group: 'at',
+    id: 'read-only-row-in-loop',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];let result='';for(let i=0;i<2;i++){const row=rows[0]!;row[0] ??= error;result=row.at(0)!.stack;}return result;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
+    id: 'read-only-aliased-row-in-loop',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];let result='';for(let i=0;i<2;i++){const row=rows[0]!;row[0] ??= error;result=row.at(0)!.stack;const alias=row;void alias['at'](0);}return result;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
+    id: 'loop-reading-row-after-call',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];let result='';for(let i=0;i<2;i++){const row=rows[0]!;row[0] ??= error;result=row.at(0)!.stack;function clear(r){r[0]=undefined}clear(row);}return result;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'loop-reading-row-with-override',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];let result='';for(let i=0;i<2;i++){const row=rows[0]!;row[0] ??= error;result=row.at(0)!.stack;row.at=function(){const value=this[0];this[0]=undefined;return value;};}return result;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
     id: 'saved-row-next-loop',
     source:
       "function frames(error:Error){const rows=[[{stack:'fixed'}]];let result='';for(let i=0;i<2;i++){const row=rows[0]!;row[0] ??= error;result=row.at(0)!.stack;row[0]=undefined;}return result;}",

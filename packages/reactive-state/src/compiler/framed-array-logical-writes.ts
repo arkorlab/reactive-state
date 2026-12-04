@@ -5,12 +5,14 @@ import {
   isArrayLiteralExpression,
   isArrowFunction,
   isBinaryExpression,
+  isCallExpression,
   isElementAccessExpression,
   isFunctionExpression,
   isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
   isOmittedExpression,
+  isPropertyAccessExpression,
   isSpreadElement,
   isVariableDeclaration,
   isVoidExpression,
@@ -24,9 +26,12 @@ import { globalPathOf, useOf } from './code-globals.ts';
 import { destructuredFirst } from './destructuring-order.ts';
 import { constantInitializer } from './framed-array-functions.ts';
 import { savedArrayRow } from './framed-array-identity.ts';
+import { selectedArrayIndex } from './framed-array-index.ts';
 import { executionOwner, exportedDeclaration, repeatsAround } from './framed-array-mutations.ts';
-import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
+import { frameBindingOf, frameMemberName, type FrameBinding } from './framed-bindings.ts';
 import { unreferencedLocalFunction } from './framed-function-references.ts';
+import { mutatorInvocation } from './framed-mutator-calls.ts';
+import { methodMayBeOverridden } from './framed-overridden-methods.ts';
 import { framedCondition } from './framed-sources.ts';
 import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
 import { constantValue } from './numbers.ts';
@@ -124,7 +129,8 @@ function unchangedBefore(
       readsBinding(node) &&
       sameArray(node) &&
       canPrecede(node, read, root) &&
-      !wholeAlias(node)
+      !wholeAlias(node) &&
+      !readOnlyAt(node)
     )
       return false;
     node.forEachChild((child) => {
@@ -132,6 +138,20 @@ function unchangedBefore(
     });
   }
   return true;
+}
+
+/** A native at call with a primitive index reads its receiver without changing its slots. */
+function readOnlyAt(name: Expression): boolean {
+  const { parent: member } = useOf(name);
+  if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
+  if (unwrapped(member.expression) !== name || frameMemberName(member) !== 'at') return false;
+  const { parent: call } = useOf(member);
+  return (
+    isCallExpression(call) &&
+    unwrapped(call.expression) === member &&
+    selectedArrayIndex(call.arguments[0]) !== undefined &&
+    !methodMayBeOverridden(call.getSourceFile(), 'at', mutatorInvocation)
+  );
 }
 
 /**
