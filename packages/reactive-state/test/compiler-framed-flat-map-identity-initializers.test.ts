@@ -9,6 +9,30 @@ import { compilerApplications } from './support/compiler-applications.ts';
 /** Source-known native array results and writes preserve selected error identities. */
 const CASES = [
   {
+    id: 'typed-flat-spreads-data',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [ [{stack:'first'},{stack:'second'}],error ].flatMap(function(this:void, item:Data|Data[]){return item})[1]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'typed-flat-spreads-error',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [ [{stack:'first'},error] ].flatMap(function(this:void, item:Data|Data[]){return item})[1]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'typed-flat-scalar-error',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [{stack:'first'},error].flatMap(function(this:void, item:Data|Data[]){return item})[1]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
     id: 'flat-default-scalar-reported',
     source:
       'function frames(error:Error){return[undefined].flatMap((value:Error|undefined=error)=>value)[0]!.stack;}',
