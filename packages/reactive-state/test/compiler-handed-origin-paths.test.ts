@@ -11,6 +11,7 @@ import {
   isMethodDeclaration,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
+  isPropertyAssignment,
   isVariableStatement,
 } from 'typescript/ast';
 import { assert, describe, expect, it, vi } from 'vitest';
@@ -22,6 +23,7 @@ import { instanceFields } from '../src/compiler/instance-fields.ts';
 import { answersOf } from '../src/compiler/kept-code.ts';
 import { unknownMethod } from '../src/compiler/method-uncertainty.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { framedFormalValues } from '../src/compiler/write-collection-helpers.ts';
 import { declaringOf } from '../src/compiler/write-declarations.ts';
 import type { Callees } from '../src/compiler/write-handed-formals.ts';
 import { formalBehind } from '../src/compiler/write-handed-origins.ts';
@@ -486,6 +488,22 @@ describe('native JSON reviver results and reflected receiver descriptors', () =>
   const accessor = 'static get slot() { return {}; } static set slot(v) { this.saved = v; }';
 
   it.each([
+    ['return JSON.parse("0", (_k, _v, context = original) => context);', false, false],
+    ['return JSON.parse("{}", (_k, _v, context = original) => context);', false, false],
+    ['return JSON.parse("0", (_k, _v, { source = original }) => source);', false, false],
+    ['return JSON.parse("{}", (_k, _v, { source = original }) => source);', false, true],
+    ['return JSON.parse("0", (_k, _v, { absent = original }) => absent);', false, true],
+    ['return JSON.parse("0", (_k, _v, _c, missing = original) => missing);', false, true],
+    ['return JSON.parse(...["0", (_k, value = original) => value]);', false, false],
+    ['return JSON.parse(...["invalid", () => original]);', false, false],
+    [
+      'const args = ["false", (_k, value = original) => value]; return JSON.parse(...args);',
+      false,
+      false,
+    ],
+    ['return JSON.parse(...[...["null"]], (_k, value = original) => value);', false, false],
+    ['return JSON.parse(...["invalid"], ...original);', false, false],
+    ['return JSON.parse(...original, "invalid", () => ({}));', false, true],
     ['return JSON.parse(original);', false, false],
     ['return JSON.parse(original, null);', false, false],
     ['return JSON.parse(original, undefined);', false, false],
@@ -7106,6 +7124,35 @@ describe('field writes on the instance returned by a factory', () => {
   const branches = `${writer} function build(flag) { const box = new Box();`;
 
   it.each([
+    { given: '{}', expected: ['original'] },
+    { given: '{ v: {}, extra: original }', expected: ['{}'] },
+    { given: '{ v: [original] }', expected: ['[original]'] },
+    { given: '{ v: undefined }', expected: ['original'] },
+  ])('selects the compound field binding from $given', ({ given, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'factory-field-binding.ts',
+      `export function outer(original) {
+      ${writer} function build({ v = original }) {
+        const box = new Box(); box.store({ data: v }); return box;
+      } const result = build(${given}); return result.item;
+    }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined && isPropertyAccessExpression(answer));
+    const [field] = observedMethodFields(answer.expression, answer, true, answer.name.text);
+    assert(field?.collectionFrame && isObjectLiteralExpression(field.node));
+    const [entry] = field.node.properties;
+    assert(entry !== undefined && isPropertyAssignment(entry) && isIdentifier(entry.initializer));
+    const values = framedFormalValues(entry.initializer, field.collectionFrame);
+
+    expect(values.map(({ value }) => value.getText())).toStrictEqual(expected);
+  });
+
+  it.each([
     {
       what: 'a write on an early exit that returns another instance',
       source: `${branches}
@@ -7159,6 +7206,50 @@ describe('field writes on the instance returned by a factory', () => {
       source: `${writer} function make(v) {
       const box = new Box(); box.store([v]); return box; } function build() {
       return flag ? make(original) : make({}); } const result = build(); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'a missing object member with a captured binding default',
+      source: `${writer} function build({ v = original }) { const box = new Box(); box.store({ data: v }); return box; }
+        const result = build({}); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'a supplied object member skips its binding default',
+      source: `${writer} function build({ v = original }) { const box = new Box(); box.store({ data: v }); return box; }
+        const result = build({ v: {} }); return result.item;`,
+      expected: false,
+    },
+    {
+      what: 'a destructured value supplied in the caller frame',
+      source: `${writer} function build({ v = {} }) { const box = new Box(); box.store({ data: v }); return box; }
+        const result = build({ v: original }); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'a nested array-element fallback within the factory frame',
+      source: `${writer} function build(fallback, { list: [v = fallback] }) {
+        const box = new Box(); box.store({ data: v }); return box; }
+        const result = build(original, { list: [] }); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'a fresh nested array-element fallback within the factory frame',
+      source: `${writer} function build(fallback, { list: [v = fallback] }) {
+        const box = new Box(); box.store({ data: v }); return box; }
+        const result = build({}, { list: [] }); return result.item;`,
+      expected: false,
+    },
+    {
+      what: 'data retained by an object rest binding',
+      source: `${writer} function build({ ...v }) { const box = new Box(); box.store({ data: v }); return box; }
+        const result = build({ entry: original }); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'a possibly missing member of an opaque input',
+      source: `${writer} function build({ v = original }) { const box = new Box(); box.store({ data: v }); return box; }
+        const result = build(external()); return result.item;`,
       expected: true,
     },
     {

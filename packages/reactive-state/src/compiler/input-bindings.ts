@@ -317,7 +317,7 @@ export function parameterSources(
 }
 
 /** A parameter's own fresh container or projected argument sources before any reassignment. */
-function boundParameterSources(
+export function boundParameterSources(
   name: Identifier,
   parameter: ParameterDeclaration,
   source: MetadataSource,

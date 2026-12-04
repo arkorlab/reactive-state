@@ -80,6 +80,56 @@ describe('origins of values reached through a source generator', () => {
       expected: true,
     },
     {
+      what: 'a yield inside a statically untaken branch',
+      body: 'function* values() { if (false) yield original; yield {}; } for (const item of values()) return item;',
+      expected: false,
+    },
+    {
+      what: 'a yield after both alternatives exit',
+      body: 'function* values() { yield {}; if (flag) return; else throw 1; yield original; } for (const item of values()) return item;',
+      expected: false,
+    },
+    {
+      what: 'a yield after an unconditional return',
+      body: 'function* values() { yield {}; return; yield original; } for (const item of values()) return item;',
+      expected: false,
+    },
+    {
+      what: 'a yield in a short-circuited operand',
+      body: 'function* values() { false && (yield original); yield {}; } for (const item of values()) return item;',
+      expected: false,
+    },
+    {
+      what: 'a yield in a loop with a false condition',
+      body: 'function* values() { for (; false;) yield original; yield {}; } for (const item of values()) return item;',
+      expected: false,
+    },
+    {
+      what: 'a yield protected by an unknown runtime condition',
+      body: 'function* values() { if (flag) yield original; yield {}; } for (const item of values()) return item;',
+      expected: true,
+    },
+    {
+      what: 'a yield after an earlier suspension in an async generator',
+      body: 'async function* values() { await ready; yield original; } for await (const item of values()) return item;',
+      expected: true,
+    },
+    {
+      what: 'a yield in a finally block before an early return takes effect',
+      body: 'function* values() { try { return; } finally { yield original; } } for (const item of values()) return item;',
+      expected: true,
+    },
+    {
+      what: 'a yield in the evaluated key of a nested method',
+      body: 'function* values() { ({ [yield original]() {} }); } for (const item of values()) return item;',
+      expected: true,
+    },
+    {
+      what: 'a yield in the condition even if the loop body never executes',
+      body: 'function* values() { for (; (yield original, false);) {} } for (const item of values()) return item;',
+      expected: true,
+    },
+    {
       what: 'a generator expression with a captured value',
       body: 'const values = function* () { yield original; }; const iterator = values(); for (const item of iterator) return item;',
       expected: true,
@@ -153,6 +203,31 @@ describe('return origins of an invoked bound function', () => {
       modes: [true, true],
     },
     {
+      what: 'a receiver supplied by a spread at bind time',
+      body: 'function read() { return this; } const run = read.bind(...original); return run();',
+      modes: [true, true],
+    },
+    {
+      what: 'a receiver after a possibly empty spread at bind time',
+      body: 'function read() { return this; } const run = read.bind(...maybe, original); return run();',
+      modes: [true, true],
+    },
+    {
+      what: 'a source after the first fixed bind slot',
+      body: 'function read() { return this; } const run = read.bind(...maybe, {}, original); return run();',
+      modes: [false, false],
+    },
+    {
+      what: 'a spread supplied only to the later invocation',
+      body: 'function read() { return this; } const run = read.bind(); return run(...original);',
+      modes: [false, false],
+    },
+    {
+      what: 'an unread bound spread passed to a function returning fresh data',
+      body: 'function read() { return {}; } const run = read.bind(...original); return run();',
+      modes: [false, false],
+    },
+    {
       what: 'a captured receiver unused by an identity function',
       body: 'function take(v) { return v; } const read = take.bind(original, {}); return read();',
       modes: [false, false],
@@ -204,5 +279,67 @@ describe('return origins of an invoked bound function', () => {
       formalBehind(answer, false, CALLEES),
       formalBehind(answer, true, CALLEES),
     ]).toStrictEqual(modes);
+  });
+});
+
+describe('return origins of native array mappers', () => {
+  it.each([
+    ['captured value', 'return [0].map(() => original)[0];', true],
+    ['fresh value', 'return [0].map(() => ({}))[0];', false],
+    ['result length', 'return [0].map(() => original).length;', false],
+    [
+      'captured array length',
+      'const mapped = [0].map(() => original); return mapped.length;',
+      false,
+    ],
+    [
+      'mixed native and own map',
+      'const xs = flag ? [0] : { map(cb) { return [{}]; } }; return xs.map(() => original)[0];',
+      true,
+    ],
+    ['missing result slot', 'return [0].map(() => original)[2];', false],
+    ['selected source slot', 'return [0, original].map((value) => value)[0];', false],
+    ['selected fresh shell', 'return [0].map(() => ({ value: original }))[0];', false],
+    ['held shell member', 'return [0].map(() => ({ value: original }))[0].value;', true],
+    ['callback index', 'return [original].map((_value, index) => index)[0];', false],
+    ['callback receiver', 'return [0].map(function () { return this; }, original)[0];', true],
+    ['fresh callback receiver', 'return [0].map(function () { return this; }, {})[0];', false],
+    ['forwarded input', 'return [original].map((entry) => entry)[0];', true],
+    ['discarded input', 'return [original].map(() => ({}))[0];', false],
+    ['new array identity', 'return [0].map(() => original);', false],
+    ['empty source', 'return [].map(() => original)[0];', false],
+    [
+      'nonempty source alias',
+      'const xs = [0]; const project = () => original; return xs.map(project)[0];',
+      true,
+    ],
+    ['flat-mapped value', 'return [0].flatMap(() => [original])[0];', true],
+    ['factory mapper', 'return Array.from([0], () => original)[0];', true],
+    ['borrowed mapper', 'return Array.prototype.map.call([0], () => original)[0];', true],
+    [
+      'reflected mapper',
+      'return Reflect.apply(Array.prototype.map, [0], [() => original])[0];',
+      true,
+    ],
+    ['opaque callback', 'return [0].map(external)[0];', true],
+    ['conditional callback', 'return [0].map(flag ? () => original : () => ({}))[0];', true],
+    [
+      'own map',
+      'const box = { map(fn) { return [{}]; } }; return box.map(() => original)[0];',
+      false,
+    ],
+  ] as const)('traces %s', (_what, body, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'mapper-origins.ts',
+      `function outer(original, flag) { ${body} }`,
+    );
+    const [outer] = parsed.sourceFile.statements;
+    assert(outer !== undefined && isFunctionDeclaration(outer));
+    const [answer] = answersOf(outer);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
   });
 });

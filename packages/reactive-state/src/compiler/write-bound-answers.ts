@@ -1,5 +1,6 @@
 import {
   type CallExpression,
+  type Expression,
   isArrowFunction,
   isGetAccessorDeclaration,
   isIdentifier,
@@ -12,6 +13,7 @@ import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { answersOf } from './kept-code.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type ConstructorInputs, fixedInputs } from './write-constructor-inputs.ts';
 import { assignedTo } from './write-declarations.ts';
 import {
@@ -34,8 +36,12 @@ export function boundAnswerInputs(
     })
   | undefined {
   const bound = boundInvocation(call, callees);
-  if (bound === undefined || bound.callee === call.expression) return undefined;
-  const handed = boundSources(call, bound);
+  if (bound?.binding === undefined) return undefined;
+  const receivers =
+    bound.receiver === undefined
+      ? nativeArgumentAt(bound.binding, bound.binding.arguments, 0)
+      : [bound.receiver];
+  const handed = boundSources(call, bound, receivers);
   return { ...bound.resolved, handed, inputs: () => fixedInputs(call, bound.actuals) };
 }
 
@@ -81,17 +87,17 @@ function selectedInputs(fn: Node): readonly Input[] | undefined {
   return [...selected];
 }
 
-function boundSources(call: CallExpression, bound: Invocation): readonly Source[] {
+function boundSources(
+  call: CallExpression,
+  bound: Invocation,
+  receivers: readonly Expression[],
+): readonly Source[] {
   const selections = bound.resolved.functions.map((fn) => returnedInputs(fn));
   if (bound.resolved.unread || selections.includes(undefined)) {
-    const handed = [...handedSources(call, bound)];
-    if (bound.receiver !== undefined) handed.push(elementSource(bound.receiver));
-    return handed;
+    return [...handedSources(call, bound), ...receivers.map((value) => elementSource(value))];
   }
   const values = new Set(selections.flat());
-  const sources: Source[] = [];
-  if (values.has('receiver') && bound.receiver !== undefined)
-    sources.push(elementSource(bound.receiver));
+  const sources = values.has('receiver') ? receivers.map((value) => elementSource(value)) : [];
   let latest = -1;
   for (const slot of values) if (typeof slot === 'number') latest = Math.max(latest, slot);
   for (const { value, index, spread } of bound.actuals)

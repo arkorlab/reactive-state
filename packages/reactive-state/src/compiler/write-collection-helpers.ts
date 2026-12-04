@@ -518,7 +518,7 @@ export function framedFormalValues(name: Identifier, frames: CallFrame): readonl
   if (variable === undefined || !isParameterDeclaration(variable)) return [];
   const frame = frameInto(frames, variable.parent);
   if (frame === undefined) return [];
-  const helper = factoryFieldInputs(frame, variable) ?? helperFormalValues(frame, variable);
+  const helper = factoryFieldInputs(frame, variable, name) ?? helperFormalValues(frame, variable);
   if (helper !== undefined) return helper;
   const actuals = formalArguments(variable.parent, { name, path: [], elements: false }, frame.call);
   return actuals.map((actual) => ({ value: actual.value, frames: frame.outer }));

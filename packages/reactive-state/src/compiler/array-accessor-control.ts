@@ -379,7 +379,10 @@ function forChildren(node: ForStatement, visit: AccessorVisit): void {
     (isVariableDeclarationList(initializer)
       ? initializer.declarations.some((declaration) => declarationMayThrow(declaration))
       : !isExpression(initializer) || initializerMayThrow(initializer));
-  if (condition !== undefined) visit(condition, true, initializerThrows);
+  if (condition !== undefined) {
+    visit(condition, true, initializerThrows);
+    if (framedCondition(condition) === false) return;
+  }
   visit(statement, false);
   if (incrementor !== undefined) visit(incrementor, false);
 }

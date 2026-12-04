@@ -130,7 +130,7 @@ function mapperResultViews(
 }
 
 /** A borrowed native map ignores the receiver's own map method and keeps its first callback argument. */
-function mappedCall(call: CallExpression): Mapping | undefined {
+export function mappedCall(call: CallExpression): Mapping | undefined {
   const borrowed = borrowedTextCall(call);
   const method = borrowed?.path.at(-1);
   if (

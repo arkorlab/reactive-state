@@ -48,7 +48,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { borrowedArgumentAt } from './cross-call-arguments.ts';
+import { borrowedArgumentAt, boundReceiver } from './cross-call-arguments.ts';
 import { type BorrowedCall, borrowedCallsOf } from './cross-calls.ts';
 import type { FrameBinding } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
@@ -438,15 +438,6 @@ function unreadInvocation(call: CallExpression): Invocation {
   return { callee: call.expression, resolved: { functions: [], unread: true }, actuals };
 }
 
-/** The receiver of a bind, when the first value is known even through a fixed spread. */
-function boundReceiver(call: CallExpression): Expression | undefined {
-  const { arguments: given } = call;
-  const first = given[0];
-  if (first === undefined || !isSpreadElement(first)) return first;
-  const prefix = framedArgumentPrefix(call, given, 1);
-  return prefix.unknown || prefix.alternatives !== undefined ? undefined : prefix.values[0];
-}
-
 /**
  * Each way `node` — a call, a construction, a tagged template — runs a function with what it is
  * given: the callee itself, a `super` call's constructor, or, where the callee names no function
@@ -550,7 +541,10 @@ function boundActuals(made: CallExpression, own: readonly Expression[]): readonl
  * holds it: the function bound, handed the bound arguments first, then the call's; past a bound
  * spread, at any position.
  */
-export function boundInvocation(call: CallExpression, callees: Callees): Invocation | undefined {
+export function boundInvocation(
+  call: CallExpression,
+  callees: Callees,
+): (Invocation & { readonly binding?: CallExpression }) | undefined {
   const made = madeByBind(call.expression);
   if (!isCallExpression(made) || methodOf(made) !== 'bind') return undefined;
   const method = unwrapped(made.expression);
@@ -559,7 +553,13 @@ export function boundInvocation(call: CallExpression, callees: Callees): Invocat
   if (callees.replacedOn(method.expression, 'bind')) return unreadInvocation(call);
   const resolved = callees.functionsOf(method.expression, []);
   const actuals = boundActuals(made, call.arguments);
-  return { callee: method.expression, resolved, actuals, receiver: boundReceiver(made) };
+  return {
+    callee: method.expression,
+    resolved,
+    actuals,
+    receiver: boundReceiver(made),
+    binding: made,
+  };
 }
 
 /**

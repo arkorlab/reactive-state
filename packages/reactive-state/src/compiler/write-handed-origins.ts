@@ -63,6 +63,7 @@ import { freshNative } from './write-handed-natives.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { getterReceiverSources, instanceGetterOrigins } from './write-instance-accessor-sources.ts';
 import { type GetterRead, instanceGetterRead } from './write-instance-getter-reads.ts';
+import { mapperAnswerSources } from './write-mapper-answers.ts';
 import {
   addFieldSources,
   assignedOrigins,
@@ -203,8 +204,9 @@ function stepOf(at: Expression, source: Source, field: Node | undefined, trace: 
   const { deep, receiver } = source;
   if (isIdentifier(at)) return namedStep(at, source, field, trace);
   const lookup = instanceGetterRead(at, trace.proof.callees, receiver, trace.answer);
-  const getter = getterOrigins(lookup, deep, trace);
-  if (getter !== undefined) return getter;
+  const result =
+    getterOrigins(lookup, deep, trace) ?? mapperAnswerSources(at, deep, trace.proof.callees);
+  if (result !== undefined) return result;
   const instance = getterReceiverSources(at, deep, receiver, trace.answer);
   if (instance !== undefined) return onTo(instance);
   const statics = staticReadSources(at, deep, receiver);

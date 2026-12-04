@@ -1,12 +1,11 @@
 import {
   type CallExpression,
   isArrowFunction,
-  isCallExpression,
   type TaggedTemplateExpression,
 } from 'typescript/ast';
 
 import { answersLater, type Answering } from './answers.ts';
-import { classifyNativeInvocation } from './argument-native-calls.ts';
+import { jsonReviverCall } from './argument-native-calls.ts';
 import { thisOwner } from './class-member-entries.ts';
 import { metadataCallee } from './input-callees.ts';
 import { reviverDefaults, skipsReviver } from './input-native-callbacks.ts';
@@ -20,12 +19,10 @@ export function reviverKeepsFormal(
   receiver: Source['receiver'],
   captured: (fn: Answering, context: AnswerContext) => boolean,
 ): boolean {
-  const input = isCallExpression(call) ? call.arguments[0] : undefined;
-  if (skipsReviver(input)) return false;
-  const reviver = classifyNativeInvocation(call, ['JSON', 'parse'], (value) =>
+  const { input, decision: reviver } = jsonReviverCall(call, (value) =>
     metadataCallee(value, 'captures'),
   );
-  if (reviver.kind === 'accepted') return false;
+  if (skipsReviver(input) || reviver.kind === 'accepted') return false;
   if (reviver.kind === 'rejected') return true;
   const { fn } = reviver;
   if (!deep && answersLater(fn)) return false;

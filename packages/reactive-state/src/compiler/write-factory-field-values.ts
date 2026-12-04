@@ -1,7 +1,24 @@
-import { isIdentifier, type ParameterDeclaration } from 'typescript/ast';
+import {
+  type Expression,
+  type Identifier,
+  isIdentifier,
+  type ParameterDeclaration,
+} from 'typescript/ast';
 
+import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { framedParameterInputs } from './framed-factory-arguments.ts';
+import { ANY_FIELD } from './framed-pattern-members.ts';
+import { selectedValues } from './framed-selected-sources.ts';
+import {
+  boundParameterSources,
+  metadataArguments,
+  metadataParameters,
+  type MetadataSource,
+} from './input-bindings.ts';
+import { metadataDefaults } from './input-defaults.ts';
+import { takenApart } from './write-binding-paths.ts';
 import type { CallFrame } from './write-call-frames.ts';
+import { writtenInputs } from './write-constructor-inputs.ts';
 import type { FactoryResult } from './write-instance-receivers.ts';
 import type { UntracedValue } from './write-untraced-arguments.ts';
 
@@ -13,6 +30,8 @@ export interface FactoryFieldPath {
 
 const FRAMES = new WeakMap<FactoryFieldPath, CallFrame>();
 const FACTORIES = new WeakMap<CallFrame, FactoryResult>();
+const BINDINGS = new WeakMap<CallFrame, MetadataSource['bindings']>();
+const DEFAULTS = new WeakMap<CallFrame, ReadonlySet<Expression>>();
 
 export function alreadyProjected(
   path: FactoryFieldPath | undefined,
@@ -48,12 +67,91 @@ export function factoryFieldFrame(path: FactoryFieldPath | undefined): CallFrame
 export function factoryFieldInputs(
   frame: CallFrame,
   formal: ParameterDeclaration,
+  name: Identifier,
 ): readonly UntracedValue[] | undefined {
   const factory = FACTORIES.get(frame);
-  if (factory === undefined || !isIdentifier(formal.name)) return undefined;
+  if (factory === undefined) return undefined;
+  if (!isIdentifier(formal.name)) return patternInputs(frame, factory, formal, name);
   const values = framedParameterInputs(factory.call, factory.fn, formal, factory.given);
   return values?.map((value) => {
     const frames = value === formal.initializer ? frame : frame.outer;
     return { value, frames };
   });
+}
+
+/** Build argument bindings only when a destructuring pattern needs its enclosing invocations. */
+function bindingsAt(frame: CallFrame): MetadataSource['bindings'] {
+  const pending: CallFrame[] = [];
+  let outer: CallFrame | undefined = frame;
+  while (outer !== undefined && !BINDINGS.has(outer)) {
+    pending.push(outer);
+    outer = outer.outer;
+  }
+  let bindings: MetadataSource['bindings'] =
+    (outer === undefined ? undefined : BINDINGS.get(outer)) ?? new Map();
+  for (const each of pending.toReversed()) {
+    const factory = FACTORIES.get(each);
+    if (factory === undefined || factory.given === null) continue;
+    bindings = metadataArguments(
+      factory.fn,
+      writtenInputs(factory.call, factory.given).given,
+      bindings,
+    );
+    BINDINGS.set(each, bindings);
+  }
+  return bindings;
+}
+
+/** A pattern can read a caller member or a binding default evaluated in the returning invocation. */
+function patternInputs(
+  frame: CallFrame,
+  factory: FactoryResult,
+  formal: ParameterDeclaration,
+  name: Identifier,
+): readonly UntracedValue[] | undefined {
+  if (factory.given === null) return undefined;
+  const bindings = bindingsAt(frame);
+  const inputs = writtenInputs(factory.call, factory.given);
+  const slot = metadataParameters(factory.fn).indexOf(formal);
+  const exactSlot = inputs.unknownFrom === undefined || slot < inputs.unknownFrom;
+  const exact = exactSlot
+    ? boundParameterSources(name, formal, { value: name, bindings })
+    : undefined;
+  if (exact?.present !== true && exact?.sources !== undefined)
+    return exact.sources.map(({ value }) => factoryValue(value, factory, frame));
+  const defaults =
+    DEFAULTS.get(frame) ??
+    new Set(
+      metadataDefaults(factory.fn, bindings, {
+        unknownFrom: inputs.unknownFrom,
+        provesMembers: (read, literal) => read === literal || accessorLiteralArgument(read),
+      }),
+    );
+  DEFAULTS.set(frame, defaults);
+  const path = takenApart(formal.name, name.text, 'unknown');
+  const values =
+    framedParameterInputs(factory.call, factory.fn, formal, factory.given) ?? factory.given;
+  const result = values.flatMap((value) => selectedInputs(value, path.keys, factory, frame));
+  for (const fallback of path.defaults)
+    if (defaults.has(fallback.value))
+      result.push(...selectedInputs(fallback.value, fallback.keys, factory, frame));
+  return result;
+}
+
+function selectedInputs(
+  value: Expression,
+  keys: readonly (string | undefined)[],
+  factory: FactoryResult,
+  frame: CallFrame,
+): UntracedValue[] {
+  const selected = selectedValues(
+    value,
+    keys.map((key) => key ?? ANY_FIELD),
+    factory.call,
+  );
+  return selected.map((entry) => factoryValue(entry.value, factory, frame));
+}
+
+function factoryValue(value: Expression, { fn }: FactoryResult, frame: CallFrame): UntracedValue {
+  return { value, frames: fn.pos <= value.pos && value.end <= fn.end ? frame : frame.outer };
 }
