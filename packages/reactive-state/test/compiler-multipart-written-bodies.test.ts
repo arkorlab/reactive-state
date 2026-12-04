@@ -233,6 +233,41 @@ describe('multipart body and options tracking across assignments and mutations',
 
   it.each([
     [
+      'conditionally shadowed deletion before a data write',
+      "const defaults=flag?{drop:false}:{};Object.assign({body:'old',set drop(v){delete this.body},...defaults},{drop:true,body:'text'})",
+      ["'text'"],
+    ],
+    [
+      'conditionally shadowed deletion after a data write',
+      "const defaults=flag?{drop:false}:{};Object.assign({body:'old',set drop(v){delete this.body},...defaults},{body:'text',drop:true})",
+      ["'text'"],
+    ],
+    [
+      'conditionally shadowed deletion leaves an outer fallback',
+      "const defaults=flag?{drop:false}:{};({body:'fallback',...Object.assign({body:'old',set drop(v){delete this.body},...defaults},{body:'text',drop:true})})",
+      ["'fallback'", "'text'"],
+    ],
+    [
+      'conditionally shadowed deletion allows a later replacement over an outer fallback',
+      "const defaults=flag?{drop:false}:{};({body:'fallback',...Object.assign({body:'old',set drop(v){delete this.body},...defaults},{drop:true},{body:'text'} )})",
+      ["'text'"],
+    ],
+    [
+      'conditionally shadowed deletion may leave an existing getter',
+      "const defaults=flag?{drop:false}:{};Object.assign({get body(){return 'old'},set body(v){},set drop(v){delete this.body},...defaults},{drop:true,body:'text'})",
+      ["'old'", "'text'"],
+    ],
+    [
+      'conditionally shadowed deletion of a body with no later replacement',
+      "const defaults=flag?{drop:false}:{};({body:'fallback',...Object.assign({body:'old',set drop(v){delete this.body},...defaults},{drop:true})})",
+      ["'fallback'", "'old'"],
+    ],
+    [
+      'conditionally shadowed deletion disjoint from the data assignment',
+      "const defaults=flag?{drop:false}:{};Object.assign({body:'old',set drop(v){delete this.body},...defaults},{label:true,body:'text'})",
+      ["'text'"],
+    ],
+    [
       'an unrelated target setter and quiet input getter',
       'Object.assign({set mode(x){this.tag=x}},{get headers(){return {}},body:"incoming"})',
       ['"incoming"'],

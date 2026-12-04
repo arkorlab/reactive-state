@@ -29,8 +29,10 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { readsCodeGlobal, useOf } from './code-globals.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedLiteralAccessor } from './framed-member-accessors.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import {
   framedQuietData,
@@ -112,23 +114,41 @@ function emptySetter(member: SetAccessorDeclaration): boolean {
   );
 }
 
+type Setter = 'deleted' | 'maybeDeleted' | 'unknown';
+type SetterEffect = Setter | 'accepted' | 'none';
+
 /** A sibling setter may change the body descriptor before or after a source copies its body. */
 export function copiedSetterEffect(
   target: ObjectLiteralExpression,
   sources: readonly Expression[],
-): 'none' | 'unknown' | 'accepted' | 'deleted' {
+): SetterEffect {
   const setters = siblingSetters(target);
   if (setters === undefined) return 'unknown';
   if (setters.size === 0) return 'none';
   const keys = copiedKeys(sources);
   if (keys === undefined) return 'unknown';
-  let effect: 'none' | 'unknown' | 'accepted' | 'deleted' = 'none';
-  for (const key of keys) {
-    if (setters.has(key)) {
-      effect = setters.get(key) === true ? 'deleted' : 'unknown';
-    } else if (key === 'body' && effect === 'deleted') effect = 'accepted';
-  }
+  const ordinaryBody =
+    !framedLiteralAccessor(target, 'body') &&
+    !target.properties.some((property) => isPrototypeEntry(property));
+  let effect: SetterEffect = 'none';
+  for (const key of keys) effect = copiedKeyEffect(effect, key, setters.get(key), ordinaryBody);
   return effect;
+}
+
+function copiedKeyEffect(
+  effect: SetterEffect,
+  key: string,
+  setter: Setter | undefined,
+  ordinaryBody: boolean,
+): SetterEffect {
+  if (setter === 'maybeDeleted') {
+    if (effect === 'deleted' || effect === 'unknown') return effect;
+    return ordinaryBody || effect === 'accepted' ? 'maybeDeleted' : 'unknown';
+  }
+  if (setter !== undefined) return setter;
+  return key === 'body' && (effect === 'deleted' || effect === 'maybeDeleted')
+    ? 'accepted'
+    : effect;
 }
 
 /** A sequence of simple source literals supplies these keys in native copy order. */
@@ -160,13 +180,13 @@ function quietCopiedKey(property: ObjectLiteralElementLike): string | undefined 
   return key === '__proto__' ? undefined : key;
 }
 
-function siblingSetters(target: ObjectLiteralExpression): ReadonlyMap<string, boolean> | undefined {
-  const setters = new Map<string, boolean>();
+function siblingSetters(target: ObjectLiteralExpression): ReadonlyMap<string, Setter> | undefined {
+  const setters = new Map<string, Setter>();
   return target.properties.every((member) => updateSetter(setters, member)) ? setters : undefined;
 }
 
 /** Object literal spreads install data properties; a getter can share a descriptor with its setter. */
-function updateSetter(setters: Map<string, boolean>, member: ObjectLiteralElementLike): boolean {
+function updateSetter(setters: Map<string, Setter>, member: ObjectLiteralElementLike): boolean {
   if (isSpreadAssignment(member)) {
     displaceSetters(setters, copiedKeys([member.expression]));
     return true;
@@ -177,16 +197,18 @@ function updateSetter(setters: Map<string, boolean>, member: ObjectLiteralElemen
     if (!isGetAccessorDeclaration(member)) displaceSetters(setters);
   } else if (key !== 'body' && !isGetAccessorDeclaration(member)) {
     if (isSetAccessorDeclaration(member) && !emptySetter(member))
-      setters.set(key, deletesReceiverBody(member));
+      setters.set(key, deletesReceiverBody(member) ? 'deleted' : 'unknown');
     else setters.delete(key);
   }
   return true;
 }
 
 /** Known data fields displace their setters; unknown data leaves an earlier setter conditional. */
-function displaceSetters(setters: Map<string, boolean>, keys?: readonly string[]): void {
+function displaceSetters(setters: Map<string, Setter>, keys?: readonly string[]): void {
   if (keys === undefined) {
-    for (const key of setters.keys()) setters.set(key, false);
+    for (const [key, setter] of setters) {
+      if (setter === 'deleted') setters.set(key, 'maybeDeleted');
+    }
   } else {
     for (const key of keys) setters.delete(key);
   }

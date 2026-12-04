@@ -104,7 +104,8 @@ function objectAssignArgumentsBodies(
     const either = mergeSpread(targetReading, { ...sources, overwrites: false });
     return { ...either, overwrites: false };
   }
-  return mergeSpread(targetReading, sources);
+  const merged = mergeSpread(targetReading, sources);
+  return effect === 'maybeDeleted' ? { ...merged, overwrites: false } : merged;
 }
 
 /** Peels leading tuple and closed array-literal spread arguments until a positional or opaque head is reached. */
