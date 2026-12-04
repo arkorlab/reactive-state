@@ -57,6 +57,66 @@ describe('native promise batch inputs', () => {
 
   it.each([
     [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this).then(value=>value.body)},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this).then(value=>value.other)},{body:new FormData(),other:0}))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this).then()},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this).then(value=>value)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this).then(()=>0)},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(0).then(undefined,()=>this)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this.body)},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.reject(0).catch(()=>this)},new FormData()))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(function(){return this})},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve(0).finally(()=>this)},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>[this])},new FormData()))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>this).body},{body:new FormData()}))',
+      false,
+    ],
+    [
+      'await Promise.race(Array.from([0],async function(){return (await Promise.resolve().then(()=>this)).body},{body:new FormData()}))',
+      true,
+    ],
+    [
+      'await Promise.race(Array.from([0],function(){return Promise.resolve().then(()=>Promise.resolve().then(()=>this))},new FormData()))',
+      true,
+    ],
+    [
       'await Promise.race(Array.from([0],function(){return new Promise(resolve=>{const settled=Promise.resolve(this);resolve(settled);})},new FormData()))',
       true,
     ],

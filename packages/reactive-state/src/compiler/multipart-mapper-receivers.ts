@@ -1,4 +1,5 @@
 import {
+  type CallExpression,
   type Expression,
   isAwaitExpression,
   isCallExpression,
@@ -11,11 +12,14 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { eventPromiseExecutorInputs, eventThenableInputs } from './event-promise-executors.ts';
+import { eventPromiseThenAnswers, nativePromiseReceiver } from './event-promise-then-answers.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { selectedThisKeys } from './write-array-mapper-this-origins.ts';
+import { callableAnswers } from './write-call-returns.ts';
 import { mapperBranchValues } from './write-mapper-branch-values.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
+import { returnedArguments } from './write-return-arguments.ts';
 
 const RESOLVE = new Set(['Promise.resolve']);
 const LIMIT = 2048;
@@ -57,7 +61,7 @@ function appendBranch(
 ): boolean {
   const path = selectedThisKeys(item.value, fn);
   if (path !== undefined && prefix === undefined) return false;
-  const settlements = executorSelections(item);
+  const settlements = settlementSelections(item);
   if (settlements !== undefined) {
     if (item.steps.length === 0) walk.result.push(item.value);
     walk.pending.push(...settlements);
@@ -77,15 +81,38 @@ function appendBranch(
   return true;
 }
 
-/** The enclosing receiver is still in scope while an executor fulfills a returned or awaited promise. */
-function executorSelections(item: Selection): readonly Selection[] | undefined {
+/** A returned or awaited promise adopts its executor or continuation answer in the mapper’s lexical scope. */
+function settlementSelections(item: Selection): readonly Selection[] | undefined {
   const value = unwrapped(item.value);
-  if (!isNewExpression(value) || (item.steps.length > 0 && item.steps[0] !== null))
-    return undefined;
-  const settled = eventPromiseExecutorInputs(value);
-  if (settled.length === 0) return undefined;
+  if (item.steps.length > 0 && item.steps[0] !== null) return undefined;
   const steps = item.steps.slice(1);
-  return settled.map((input) => ({ value: input, steps }));
+  if (isCallExpression(value)) return continuationSelections(value, steps);
+  if (!isNewExpression(value)) return undefined;
+  const settled = eventPromiseExecutorInputs(value);
+  return settled.length === 0 ? undefined : settled.map((input) => ({ value: input, steps }));
+}
+
+/** A then handler receives the settled value. Its returned formal may select members of that value. */
+function continuationSelections(
+  call: CallExpression,
+  steps: readonly Step[],
+): readonly Selection[] | undefined {
+  const selected: Selection[] = [];
+  const settled = eventPromiseThenAnswers(call, nativePromiseReceiver, (fn, receiver) => {
+    const answers = callableAnswers(fn, true);
+    for (const answer of answers) {
+      const argumentsOf = returnedArguments(fn, answer, {
+        call,
+        given: [receiver],
+        borrowed: false,
+      });
+      for (const projection of argumentsOf)
+        selected.push({ value: projection.value, steps: [null, ...projection.path, ...steps] });
+    }
+    return answers;
+  });
+  for (const value of settled) selected.push({ value, steps });
+  return selected.length === 0 ? undefined : selected;
 }
 
 /** Fulfillment and member selection are recorded in JavaScript evaluation order. */
