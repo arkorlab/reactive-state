@@ -327,14 +327,16 @@ function invokeTarget(
       : framedFactoryCall(action.call, () => fn, frameDeclarationOf, true);
   if (normalized === undefined) return undefined;
   const outer = context.collectionFrame ?? undefined;
-  if (answersLater(fn) && (!final || !context.deep)) return NO_TARGETS;
+  const awaited = context.awaited === true && fn.asteriskToken === undefined;
+  if ((!final || (!awaited && !context.deep)) && answersLater(fn)) return NO_TARGETS;
   const invocation = { fn, call: action.call, given: normalized.given };
   const frame = factoryCallFrame(invocation, capture);
   bindReceiver(frame, action, outer);
   const returned = closureReturns(fn);
   if (final) {
     const values = context.deep ? [...returned, ...yieldedAnswers(fn, true)] : returned;
-    for (const node of values) sources.push({ node, deep: context.deep, collectionFrame: frame });
+    for (const node of values)
+      sources.push({ node, deep: context.deep, awaited, collectionFrame: frame });
     return NO_TARGETS;
   }
   const values = framedReturnArguments(
