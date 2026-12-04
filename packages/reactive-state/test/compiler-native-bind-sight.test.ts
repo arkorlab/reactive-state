@@ -1,6 +1,8 @@
+import { isExpressionStatement } from 'typescript/ast';
 import { describe, expect, it } from 'vitest';
 
 import { nativeBindInSight, prepareNativeBind } from '../src/compiler/native-bind-sight.ts';
+import { loadsRuntimeModule } from '../src/compiler/native-prototype-globals.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 describe('native bind in the modules in sight', () => {
@@ -30,6 +32,59 @@ describe('native bind in the modules in sight', () => {
   });
 
   it.each([
+    {
+      source:
+        "import host from 'node:process'; export const inspect = host.getBuiltinModule('vm').isContext;",
+      closed: false,
+    },
+    {
+      source:
+        "import * as host from 'node:process'; const processAlias = host; export const vm = processAlias['getBuiltinModule']('node:vm');",
+      closed: false,
+    },
+    {
+      source:
+        "import { getBuiltinModule as builtin } from 'process'; export const inspect = builtin('node:vm').isContext;",
+      closed: false,
+    },
+    {
+      source:
+        "import host from 'node:process'; const { getBuiltinModule: builtin } = host; export const inspect = builtin('vm').isContext;",
+      closed: false,
+    },
+    {
+      source: "import host from 'node:process'; export const held = host.getBuiltinModule;",
+      closed: false,
+    },
+    {
+      source:
+        "import { getBuiltinModule as builtin } from 'node:process'; export const name = 'sample';",
+      closed: true,
+    },
+    {
+      source:
+        "import host from 'node:process'; export const cwd = host.cwd(); export const env = host.env;",
+      closed: true,
+    },
+    {
+      source:
+        "import host from 'node:process'; export const available = typeof host.getBuiltinModule;",
+      closed: true,
+    },
+    {
+      source:
+        "import host from 'node:process'; export function sample(host) { return host.getBuiltinModule('vm'); }",
+      closed: true,
+    },
+    {
+      source: "import host from './process'; export const value = host.getBuiltinModule('vm');",
+      closed: true,
+    },
+    {
+      source:
+        "import type { getBuiltinModule } from 'node:process'; export type Loader = typeof getBuiltinModule;",
+      closed: true,
+    },
     {
       source:
         "import {createRequire} from 'node:module'; const vm = createRequire(import.meta.url)('node:vm'); export const inspect = vm.isContext;",
@@ -114,11 +169,86 @@ describe('native bind in the modules in sight', () => {
         'const held = "sample"; export { held }; for (const held = globalThis; false;) { void typeof held.Math; }',
       closed: true,
     },
+    {
+      source:
+        "import {createRequire} from 'node:module'; let load=createRequire(import.meta.url); load(specifier);",
+      closed: false,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; let load; load=createRequire(import.meta.url); const saved=load; saved(specifier);",
+      closed: false,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; let load=local; if (useNode) load=createRequire(import.meta.url); load(specifier);",
+      closed: false,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; let load=createRequire(import.meta.url); load=local; load(specifier);",
+      closed: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; let load=createRequire(import.meta.url); load('node:path');",
+      closed: true,
+    },
+    {
+      source:
+        "import {createRequire} from './local'; let load=createRequire(import.meta.url); load(specifier);",
+      closed: true,
+    },
+    {
+      source:
+        "import {createRequire as native} from 'node:module'; let load=native(import.meta.url); function f(load){return load(specifier)}; load('node:path');",
+      closed: true,
+    },
   ])('determines native bind availability for $source', ({ closed, source }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'module.ts', source);
     prepareNativeBind(['module.ts'], () => parsed.sourceFile);
 
     expect(nativeBindInSight(parsed.sourceFile)).toBe(closed);
+  });
+
+  it.each([
+    {
+      source:
+        "import {createRequire} from 'node:module'; const factory=createRequire; const read=factory(import.meta.url); read(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire as create} from 'module'; let factory=create; const alias=factory; let read=alias(import.meta.url); read(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import * as modules from 'node:module'; const {createRequire:factory}=modules; const read=factory(import.meta.url); read(name);",
+      runtime: true,
+    },
+    {
+      source:
+        "import {createRequire} from 'node:module'; const factory=createRequire; const read=factory(import.meta.url); read('node:path');",
+      runtime: false,
+    },
+    {
+      source:
+        "import {createRequire} from './local';const factory=createRequire;const read=factory(import.meta.url);read(name);",
+      runtime: false,
+    },
+    {
+      source: "let left=right; let right=left; const read=left('sample');read(name);",
+      runtime: false,
+    },
+  ])('reads the factory and specifier at the loader call in $source', ({ source, runtime }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'module.ts', source);
+    const last = parsed.sourceFile.statements.at(-1);
+
+    expect(
+      last !== undefined && isExpressionStatement(last) && loadsRuntimeModule(last.expression),
+    ).toBe(runtime);
   });
 });

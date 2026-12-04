@@ -27,7 +27,10 @@ import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { possibleKey } from './framed-mutator-keys.ts';
 import { framedWrittenTargets } from './framed-written-targets.ts';
-import { descriptorGetterSelections } from './native-descriptor-getter-writes.ts';
+import {
+  descriptorGetterSelections,
+  type MemberWriteSelection,
+} from './native-descriptor-getter-writes.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { containsOrigin, originsOf, sharesOrigin } from './native-proto-aliases.ts';
 import { type ExpressionSelection, assignedTargetSelections } from './native-proto-selections.ts';
@@ -55,13 +58,13 @@ const WRITE_SITES = new WeakMap<SourceFile, readonly Node[]>();
 export function memberWriteSelections(
   holder: Expression,
   keys: readonly (string | undefined)[],
-): readonly ExpressionSelection[] {
+): readonly MemberWriteSelection[] {
   if (keys.length === 0) return [];
   const origins = originsOf(holder);
   if (origins.size === 0) return [];
   const [head, ...tail] = keys;
   const query: MemberQuery = { origins, head, tail, keys };
-  const results: ExpressionSelection[] = [];
+  const results: MemberWriteSelection[] = [];
   const sites = writeSitesOf(holder.getSourceFile());
   for (const node of sites) {
     collectNodeMemberWrites(node, query, results);

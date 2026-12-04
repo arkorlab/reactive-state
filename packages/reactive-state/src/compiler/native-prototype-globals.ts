@@ -2,7 +2,11 @@ import {
   type BindingElement,
   type Expression,
   type Identifier,
+  isBinaryExpression,
   isBindingElement,
+  isConditionalExpression,
+  isImportDeclaration,
+  isStringLiteral,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -33,7 +37,8 @@ import {
 import { unwrapped } from './bounded.ts';
 import { GLOBAL_OBJECTS, KEY_READERS, patternKey } from './code-globals.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
-import { constantOrigin } from './framed-sources.ts';
+import { framedHeldValues } from './framed-held-members.ts';
+import { constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { isBlockScoped, readsBinding } from './scope.ts';
 import { assignedTo, declaringOf, type Imported, readsGlobal } from './write-declarations.ts';
 
@@ -72,9 +77,10 @@ const HOLDERS: ReadonlySet<string> = new Set([...GLOBAL_OBJECTS, 'module', 'proc
 const CODE: ReadonlySet<string> = new Set(['eval', 'Function']);
 
 /** Node globals, process bindings and module loaders that load or evaluate runtime modules. */
+const CREATE_REQUIRE = 'module.createRequire';
 const LOADERS: ReadonlySet<string> = new Set([
+  CREATE_REQUIRE,
   'module._load',
-  'module.createRequire',
   'module.prototype',
   'module.require',
   'process._linkedBinding',
@@ -132,12 +138,81 @@ export function loadsRuntimeModule(node: Node): boolean {
   return CODE_IMPORTS.has(bare) || bare === 'module' || bare === 'process';
 }
 
-/** A loader created by Node's imported createRequire, directly or through a saved binding. */
+const REQUIRE_HANDLES = new WeakMap<Expression, boolean>();
+const MODULE_IMPORTS = new WeakMap<SourceFile, boolean>();
+const REQUIRE_PATHS = { module: 'module', factory: CREATE_REQUIRE } as const;
+type LoaderRole = 'factory' | 'handle' | 'module';
+interface LoaderRead {
+  readonly value: Expression;
+  readonly role: LoaderRole;
+}
+
+/** A loader created by Node's createRequire, including a factory alias or a reaching handle assignment. */
 function createdRequire(callee: Expression): boolean {
+  const known = REQUIRE_HANDLES.get(callee);
+  if (known !== undefined) return known;
   const made = constantOrigin(callee);
-  if (made === undefined || !isCallExpression(made)) return false;
-  const factory = constantOrigin(made.expression) ?? unwrapped(made.expression);
-  return globalPath(factory)?.join('.') === 'module.createRequire';
+  const factory = made !== undefined && isCallExpression(made) ? made.expression : undefined;
+  const direct =
+    factory !== undefined &&
+    globalPath(constantOrigin(factory) ?? factory)?.join('.') === CREATE_REQUIRE;
+  const result = direct || (importsModule(callee.getSourceFile()) && reachesFactory(callee));
+  REQUIRE_HANDLES.set(callee, result);
+  return result;
+}
+
+/** Other modules need only the direct global-loader proof. */
+function importsModule(file: SourceFile): boolean {
+  const cached = MODULE_IMPORTS.get(file);
+  if (cached !== undefined) return cached;
+  const found = file.statements.some((each) => {
+    return (
+      isImportDeclaration(each) &&
+      isStringLiteral(each.moduleSpecifier) &&
+      bareModuleName(each.moduleSpecifier.text) === 'module'
+    );
+  });
+  MODULE_IMPORTS.set(file, found);
+  return found;
+}
+
+function reachesFactory(callee: Expression): boolean {
+  const pending: LoaderRead[] = [{ value: callee, role: 'handle' }];
+  const seen = {
+    handle: new Set<Expression>(),
+    factory: new Set<Expression>(),
+    module: new Set<Expression>(),
+  };
+  for (let read = pending.pop(); read !== undefined; read = pending.pop()) {
+    const { role } = read;
+    const value = unwrapped(read.value);
+    if (seen[role].has(value)) continue;
+    seen[role].add(value);
+    if (role !== 'handle' && globalPath(value)?.join('.') === REQUIRE_PATHS[role]) return true;
+    if (role === 'handle' && isCallExpression(value))
+      pending.push({ value: value.expression, role: 'factory' });
+    else if (isIdentifier(value)) addLoaderBindings(value, role, pending);
+    else if (isBinaryExpression(value) || isConditionalExpression(value)) {
+      const values = framedSourceValues(value) ?? [];
+      for (const branch of values) pending.push({ role, value: branch });
+    }
+  }
+  return false;
+}
+
+function addLoaderBindings(value: Identifier, role: LoaderRole, pending: LoaderRead[]): void {
+  const held = framedHeldValues(value, [], value);
+  if (held === undefined) return;
+  const possible = held.initial === undefined ? held.held : [...held.held, held.initial];
+  for (const candidate of possible) {
+    if (candidate.keys.length === 0) pending.push({ role, value: candidate.value });
+    else if (
+      role === 'factory' &&
+      candidate.keys.length === 1 &&
+      candidate.keys[0] === 'createRequire'
+    )
+      pending.push({ value: candidate.value, role: 'module' });
+  }
 }
 
 /** Strips Node's `node:` scheme from a builtin module specifier. */

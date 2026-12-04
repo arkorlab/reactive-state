@@ -32,6 +32,8 @@ import { frameMemberName } from './framed-bindings.ts';
 import { framedKeyNames } from './framed-keys.ts';
 import { chainWritten, written } from './member-writes.ts';
 import {
+  globalPath,
+  globalReference,
   hasSeparateRuntimeExport,
   loadsRuntimeModule,
   readsCodeImport,
@@ -153,7 +155,11 @@ function opens(source: SourceFile): boolean {
 
 /** Whether `node` may write `Function.prototype` or its `bind`, or reach what may. */
 function opensAt(node: Node): boolean {
-  if (readsCodeImport(node)) {
+  const native = globalPath(node);
+  if (
+    readsCodeImport(node) ||
+    (native?.[0] === 'process' && globalReference(native) === 'loader')
+  ) {
     const { at, parent } = useOf(node);
     return !tested(at, parent);
   }

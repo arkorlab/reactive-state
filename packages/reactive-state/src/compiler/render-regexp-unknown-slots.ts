@@ -273,7 +273,9 @@ function holdsFrame(value: Expression, owner: Node): boolean {
     if (isMetaProperty(node) && node.keywordToken === SyntaxKind.NewKeyword) return true;
     const held = isIdentifier(node) && readsBinding(node) ? heldOfName(node, owner) : [];
     if (held === undefined) return true;
-    pending.push(...held, ...writtenValues(node));
+    const writes = writtenValues(node);
+    if (writes === undefined) return true;
+    pending.push(...held, ...writes);
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -282,7 +284,7 @@ function holdsFrame(value: Expression, owner: Node): boolean {
 }
 
 /** A returned object can acquire call-specific data through an alias after allocation. */
-function writtenValues(node: Node): readonly Expression[] {
+function writtenValues(node: Node): readonly Expression[] | undefined {
   if (
     !isObjectLiteralExpression(node) &&
     !isArrayLiteralExpression(node) &&
@@ -290,7 +292,10 @@ function writtenValues(node: Node): readonly Expression[] {
     !isNewExpression(node)
   )
     return [];
-  return memberWriteSelections(node, [undefined]).map((write) => write.value);
+  const writes = memberWriteSelections(node, [undefined]);
+  return writes.some((write) => write.unreadGetter === true)
+    ? undefined
+    : writes.map((write) => write.value);
 }
 
 /**

@@ -381,6 +381,27 @@ describe('answers of getters installed on a local holder', () => {
   });
 });
 
+describe('unresolved descriptor getters', () => {
+  it.each([
+    ['Object.defineProperty(holder, "label", descriptor);', true],
+    ['Object.defineProperties(holder, descriptors);', true],
+    ['Object.defineProperties(holder, { label: { get: read } });', true],
+    ['Reflect.defineProperty(holder, "label", { get: flag ? () => sample : read });', true],
+    ['Object.defineProperties(holder, { other: { get: read } });', false],
+    ['Object.defineProperty(holder, "label", { set(value) {} });', false],
+    ['Object.defineProperty(holder, "label", { get: undefined });', false],
+  ] as const)('retains the unread result of %s', (code, uncertain) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'getter.ts', `const holder = {}; ${code} holder;`);
+    const writes = memberWriteSelections(lastValue(parsed.sourceFile), ['label', 'title']);
+
+    expect(writes.some((write) => write.unreadGetter === true)).toBe(uncertain);
+    expect(
+      writes.some(({ value, keys }) => value.getText() === 'sample' && keys[0] === 'title'),
+    ).toBe(code.includes('sample'));
+  });
+});
+
 describe('a source-known own-property reader', () => {
   it.each([
     { source: `const bag = JSON.parse('{"name":"sample"}');`, overrides: false },

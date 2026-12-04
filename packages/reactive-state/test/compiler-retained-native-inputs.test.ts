@@ -276,6 +276,32 @@ describe('a fresh array with an unread numeric slot', () => {
   });
 
   it.each([
+    ['Object.defineProperty(item, "field", descriptor);', false],
+    ['Reflect.defineProperty(item, "field", { get: read });', false],
+    ['Object.defineProperties(item, descriptors);', false],
+    ['Object.defineProperties(item, { field: descriptor });', false],
+    ['Object.defineProperty(item, "field", { get: flag ? read : () => 1 });', false],
+    ['Object.defineProperty(item, "field", { get: undefined });', true],
+    ['Object.defineProperty(item, "field", { get() { return 1; } });', true],
+    ['Object.defineProperty(item, "field", { value: "fixed" });', true],
+    ['Object.defineProperty({}, "field", descriptor);', true],
+  ] as const)('retains an uncertain getter input for %s', (definition, fixed) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'slot.ts',
+      `import { read, descriptor, descriptors, flag } from "./provider"; function make() { const item = {}; ${definition} return [item]; } make()[id.length % 2];`,
+    );
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(statement !== undefined && isExpressionStatement(statement));
+    rememberPrototypeSlots(['slot.ts'], () => parsed.sourceFile);
+
+    expect(
+      unknownSlotInputs(statement.expression, statement)?.map((value) => value.getText()),
+    ).toStrictEqual(fixed ? ['item'] : undefined);
+  });
+
+  it.each([
     {
       what: 'an item read within a for-of loop',
       body: 'for (const item of input) return [item]; return [];',
