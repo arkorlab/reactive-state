@@ -25,7 +25,7 @@ catalog:
   eslint: 10.13.0
   eslint-config-prettier: 10.1.8
   eslint-import-resolver-typescript: 4.4.5
-  eslint-plugin-import-x: 4.17.1
+  eslint-plugin-import-x: 4.18.1
   eslint-plugin-n: 18.5.0
   eslint-plugin-no-secrets: 2.3.3
   eslint-plugin-perfectionist: 5.13.0
@@ -72,8 +72,7 @@ allowBuilds:
 strictPeerDependencies: true
 
 overrides:
-  # GHSA-g3hv-75wg-m249: these lint dependencies use the maintained matcher API. import-x alone needs
-  # its removed `makeRe` calls adapted, which the exact-version patch below does.
+  # GHSA-g3hv-75wg-m249: these lint dependencies use the maintained matcher API rather than removed `makeRe`.
   'eslint>minimatch': 11.0.8
   '@eslint/config-array>minimatch': 11.0.8
   '@typescript-eslint/typescript-estree>minimatch': 11.0.8
@@ -84,9 +83,6 @@ overrides:
   # Drizzle Kit's archived TypeScript loader pins a copy of esbuild affected by GHSA-67mh-4wv8-2f99;
   # it reuses Drizzle Kit's own patched release. Migrations run at development time only.
   '@esbuild-kit/core-utils@3.3.2>esbuild': 0.25.12
-
-patchedDependencies:
-  eslint-plugin-import-x@4.17.1: patches/eslint-plugin-import-x@4.17.1.patch
 
 # A `pnpm run` installs nothing behind the caller's back.
 verifyDepsBeforeRun: false
