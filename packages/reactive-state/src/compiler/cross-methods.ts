@@ -133,6 +133,7 @@ function installedPrototypeCandidates(
 function inheritedMethods(methods: HeldMethods, hidden: ReadonlySet<string>): HeldMethods {
   if (hidden.size === 0) return methods;
   const inherited = new Map(methods);
+  combinedSuperMethods(inherited, [methods]);
   for (const key of hidden) inherited.delete(key);
   if (hasUnknownMethods(methods))
     uncertainMethods(inherited, new Set([...knownMethodNames(methods), ...hidden]));

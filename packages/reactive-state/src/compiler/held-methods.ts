@@ -200,12 +200,16 @@ export function returnedInstanceMethods(
     for (const child of descendants) {
       const methods = new Map(effective);
       combinedUncertainty(methods, [effective]);
+      memberEntries(child, methods, { statics: false, fields: false, privateOnly: true });
       memberEntries(child, methods, { statics: false, fields: true });
       constructorCallables(child, methods);
       const alternatives = constructorAlternatives(child);
       effective = alternatives.length === 0 ? methods : unionMethods([methods, ...alternatives]);
     }
-    combinedSuperMethods(effective, [methodsForClasses(classes, false)]);
+    const unresolved = classes[0]?.heritageClauses?.some(
+      (clause) => clause.token === SyntaxKind.ExtendsKeyword,
+    );
+    combinedSuperMethods(effective, [methodsForClasses(classes, false, unresolved)]);
     return effective;
   }
   return undefined;
@@ -495,8 +499,10 @@ export function receiverMethods(
 function methodsForClasses(
   classes: readonly ClassLikeDeclaration[],
   statics: boolean,
+  unresolvedBase = false,
 ): HeldMethods {
   const methods = new Map<string, Node | readonly Node[]>();
+  if (unresolvedBase) uncertainMethods(methods, new Set());
   for (const each of classes) {
     rememberSuperMethods(methods, each);
     memberEntries(each, methods, { statics, fields: false });

@@ -200,6 +200,18 @@ describe('retained method selection and explicit receivers', () => {
       changes: false,
     },
     {
+      name: 'a private descendant method writes the replacement',
+      base: 'constructor() { return {}; }',
+      child: 'n = 0; #bump() { return ++this.n; } read = () => this.#bump();',
+      changes: true,
+    },
+    {
+      name: 'a pure private descendant method reads the replacement',
+      base: 'constructor() { return {}; }',
+      child: 'n = 0; #bump() { return this.n; } read = () => this.#bump();',
+      changes: false,
+    },
+    {
       name: 'base construction returns a writer',
       base: 'constructor() { return { n: 0, read() { return ++this.n; } }; }',
       child: 'read() { return 1; }',
@@ -279,6 +291,44 @@ describe('retained method selection and explicit receivers', () => {
       });
 
       expect(writesThis(methods, 'read', writtenBy, { call, seen: new Set() })).toBe(expected);
+    },
+  );
+
+  it('keeps unknown superclass dispatch on a replacement instance', async () => {
+    const app = await fixture(
+      'class Root { update() { return ++this.n; } } function getRoot() { return Root; } class Base extends getRoot() { constructor() { super(); return {n: 0}; } } class Child extends Base { read = () => super.update(); } const counter = new Child(); export function label(value:string) { return value + counter.read(); }',
+    );
+    apps.push(app);
+
+    expect(compile(app).refusals.map(({ reason }) => reason.includes(retained))).toStrictEqual([
+      true,
+    ]);
+  });
+
+  it.each([
+    { method: 'return 1;', changed: false },
+    { method: 'return ++this.n;', changed: true },
+  ])(
+    'retains lexical super lookups on an installed prototype with $method',
+    ({ method, changed }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'installed-super.ts',
+        `class A { read() { ${method} } } class B extends A { read() { return super.read(); } } const counter = { own() {} }; Object.setPrototypeOf(counter,new B()); counter.read();`,
+      );
+      const statement = parsed.sourceFile.statements.at(-1);
+      assert(
+        statement && isExpressionStatement(statement) && isCallExpression(statement.expression),
+      );
+      const call = statement.expression;
+      assert(isPropertyAccessExpression(call.expression));
+      const methods = methodsAt(call.expression.expression, [], {
+        bases: () => [],
+        classes: () => [],
+      });
+
+      expect(writesThis(methods, 'read', writtenBy, { call, seen: new Set() })).toBe(changed);
     },
   );
 

@@ -57,7 +57,7 @@ interface ClassEntries {
 export function memberEntries(
   declared: ClassLikeDeclaration,
   methods: Map<string, Node | readonly Node[]>,
-  phase: { readonly statics: boolean; readonly fields: boolean },
+  phase: { readonly statics: boolean; readonly fields: boolean; readonly privateOnly?: boolean },
 ): void {
   const entries: ClassEntries = {
     methods,
@@ -67,6 +67,7 @@ export function memberEntries(
   };
   for (const member of declared.members) {
     if (!inPhase(member, phase)) continue;
+    if (phase.privateOnly === true && !isPrivateIdentifier(member.name)) continue;
     const key = keyOf(member.name);
     if (key === undefined) {
       entries.opaque = true;

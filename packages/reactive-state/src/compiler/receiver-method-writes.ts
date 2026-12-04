@@ -9,6 +9,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
 import { ownCallerBefore } from './cross-calls.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { framedLiteralObject } from './framed-literal-data.ts';
@@ -141,6 +142,13 @@ function borrowedMethodWrites(
 ): boolean {
   const { context } = reading;
   const projection = projectReceiver(borrowed, context.projection);
+  if (
+    context.call === borrowed.call &&
+    context.projection?.receiver === projection.receiver &&
+    projection.keys.length === 0 &&
+    scratchReceiver(projection.receiver, borrowed.call)
+  )
+    return false;
   if (borrowed.method === undefined) {
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, context.projection);
   }
@@ -176,7 +184,7 @@ function borrowedCandidateWrites(
     ? context.projection
     : projectReceiver(borrowed, context.projection);
   const scratch = selected?.keys.length === 0 && scratchReceiver(selected.receiver, borrowed.call);
-  if (context.seen.has(walking.methodKey(candidate))) {
+  if (!scratch && context.seen.has(walking.methodKey(candidate))) {
     if (selected?.foreign !== true) return false;
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, selected);
     return true;
@@ -196,14 +204,28 @@ function borrowedCandidateWrites(
         const localSlot =
           projection?.receiver === selected.receiver &&
           projection?.keys.length === 0 &&
-          !isInvocation(operation) &&
-          (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
-          receiverOf(target.expression, true);
+          localScratchWrite(target, operation);
         if (!localSlot) retained = true;
       },
     }),
   });
   return scratch ? retained : changed || unknownReceiver;
+}
+
+/** An immediate slot write or a native plain-data copy changes only the scratch object itself. */
+function localScratchWrite(target: Node, operation: Node): boolean {
+  if (!isInvocation(operation))
+    return (
+      (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
+      receiverOf(target.expression, true)
+    );
+  return (
+    isCallExpression(operation) &&
+    globalPathOf(unwrapped(operation.expression))?.join('.') === 'Object.assign' &&
+    operation.arguments[0]?.pos === target.pos &&
+    receiverOf(target, true) &&
+    operation.arguments.slice(1).every((source) => framedLiteralObject(source))
+  );
 }
 
 /** Only an unexposed plain scratch object created afresh in this invocation owns these writes. */
