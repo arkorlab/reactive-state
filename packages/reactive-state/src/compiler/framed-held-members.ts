@@ -545,7 +545,7 @@ function ordinaryObject(node: Expression): boolean {
  * Whether a change certainly runs before the read, in the same function: as an earlier statement of
  * a block around it, or as an argument of the call that reads.
  */
-function definitelyBefore(change: Node, point: Node): boolean {
+export function definitelyBefore(change: Node, point: Node): boolean {
   if (executionOwner(change) !== executionOwner(point)) return false;
   if (change.parent === point && (isCallExpression(point) || isNewExpression(point))) return true;
   const statement = change.parent;

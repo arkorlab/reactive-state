@@ -8,6 +8,51 @@ const labels = "const first={label:'one'}, second={label:'two'};";
 
 describe('written values of captured object properties', () => {
   it.each([
+    [
+      'const box={nested:{value:first}}; const {nested}=box; if(flag){box.nested={value:first}; box.nested.value=second} nested.value',
+      ["'one'"],
+    ],
+    ['const bag={value:first}; const copy={...(bag)}; bag.value=second; copy.value', ["'one'"]],
+    [
+      'const bag={value:second}; const copy={...(bag as typeof bag)}; bag.value=first; copy.value',
+      ["'two'"],
+    ],
+    [
+      'const box={nested:{value:first}}; const {nested}=box; box.nested.value=second; if(flag) box.nested={value:first}; nested.value',
+      ["'two'"],
+    ],
+    [
+      'const box={nested:{value:first}}; const {nested}=box; box.nested.value=second; box.nested={value:first}; nested.value',
+      ["'two'"],
+    ],
+    [
+      'const box={nested:{value:first}}; const {nested}=box; box.nested={value:first}; box.nested.value=second; nested.value',
+      ["'one'"],
+    ],
+    [
+      'const box={nested:{value:first}}; const {nested}=box; if(flag) box.nested={value:first}; box.nested.value=second; nested.value',
+      ["'one'", "'two'"],
+    ],
+    [
+      'let current={value:first}; const box={nested:current}; const saved=box.nested; current={value:second}; saved.value',
+      ["'one'"],
+    ],
+    [
+      'let current={value:second}; const box={nested:current}; current={value:first}; box.nested.value',
+      ["'two'"],
+    ],
+    [
+      'let current={value:first}; const box={nested:current}; current.value=second; current={value:first}; box.nested.value',
+      ["'two'"],
+    ],
+    [
+      'let current={value:first}; const box={nested:current}; current={value:first}; current.value=second; box.nested.value',
+      ["'one'"],
+    ],
+    [
+      'let current={value:first}; const box={nested:current}; current.value=second; box.nested.value',
+      ["'two'"],
+    ],
     ['const item={value:first}; const {value}=item; item.value=second; value', ["'one'"]],
     ['const item={value:second}; const {value}=item; item.value=first; value', ["'two'"]],
     ['const item={value:first}; const copy={...item}; item.value=second; copy.value', ["'one'"]],
@@ -40,6 +85,13 @@ describe('written values of captured object properties', () => {
     ],
   ] as const)('reads the written labels in %s', (source, expected) => {
     expect(writtenLabels(source)).toStrictEqual(new Set(expected));
+  });
+
+  it('keeps a later write when the saved object is put back in its holder', () => {
+    const source =
+      'const box={nested:{value:first}}; const {nested}=box; box.nested={value:first}; box.nested=nested; box.nested.value=second; nested.value';
+
+    expect(writtenLabels(source)).toContain("'two'");
   });
 });
 

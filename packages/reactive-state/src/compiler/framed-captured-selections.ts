@@ -18,6 +18,7 @@ import { frameMemberName } from './framed-bindings.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedHeldValues, type HeldValues } from './framed-held-members.ts';
 import { framedCapturedObjectSources } from './framed-object-members.ts';
+import { writesToCapturedPath } from './framed-postcapture-writes.ts';
 import { framedRecordOrigin } from './framed-record-origins.ts';
 import { framedSourceValues } from './framed-sources.ts';
 
@@ -105,6 +106,12 @@ function bindingSelections(
   path: readonly PropertyRead[],
   point: Node,
 ): readonly Selection[] | undefined {
+  if (value.end <= point.pos) {
+    const captured = framedHeldValues(value, [], value);
+    const reached = framedHeldValues(value, [], point);
+    if (captured !== undefined && reached !== undefined && !sameSources(captured, reached))
+      return capturedSelections(value, [], path, { held: captured, point: value });
+  }
   const later = path.findIndex((item) => item.point !== point);
   const prefix = later === -1 ? path : path.slice(0, later);
   const rest = path.slice(prefix.length);
@@ -126,6 +133,36 @@ function bindingSelections(
         { value, path: [...prefix.map((item) => ({ ...item, point: laterRead.point })), ...rest] },
       ];
   }
+  return capturedSelections(value, prefix, rest, { held, point });
+}
+
+/** Apply writes to the original object between capture and the next key read through the saved object. */
+function capturedSelections(
+  name: Identifier,
+  prefix: readonly PropertyRead[],
+  rest: readonly PropertyRead[],
+  { held, point }: { readonly held: HeldValues; readonly point: Node },
+): readonly Selection[] {
+  const sources = heldFromSelection(held, prefix, rest);
+  const [read] = rest;
+  if (read === undefined) return sources;
+  const path = [...prefix, ...rest];
+  const changed = writesToCapturedPath(
+    name,
+    path.map((item) => item.name),
+    { capture: point, read: read.point, prefix: prefix.length },
+  );
+  const writes = changed.values.map(({ value, length }) => ({ value, path: path.slice(length) }));
+  return changed.replaces ? writes : [...sources, ...writes];
+}
+
+/** Carry a binding pattern's captured prefix ahead of its caller's remaining selection. */
+function heldFromSelection(
+  held: HeldValues,
+  prefix: readonly PropertyRead[],
+  rest: readonly PropertyRead[],
+): readonly Selection[] {
+  const path = [...prefix, ...rest];
   const sources = held.initial === undefined ? held.held : [...held.held, held.initial];
   return sources.flatMap((entry) => {
     let copied = 0;

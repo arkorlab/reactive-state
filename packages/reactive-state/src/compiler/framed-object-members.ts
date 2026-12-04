@@ -465,7 +465,9 @@ function addSpread(
     return;
   }
   pending.push(
-    record === spread ? entryReading(record) : { ...entryReading(record), source: spread },
+    record === spread
+      ? entryReading(record)
+      : { ...entryReading(record), source: property.expression },
   );
 }
 
