@@ -1,7 +1,14 @@
-import { type CallExpression, type Expression, isSpreadElement } from 'typescript/ast';
+import {
+  type CallExpression,
+  type Expression,
+  isObjectLiteralExpression,
+  isSpreadElement,
+} from 'typescript/ast';
 
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { storedRange } from './framed-tuple-entries.ts';
+import { selected } from './input-selections.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import type { Keys } from './write-declarations.ts';
 import { SPREAD_KEY } from './write-handed-keys.ts';
@@ -61,4 +68,19 @@ export function diverges(path: Keys, key: string | undefined): boolean {
   if (head === SPREAD_KEY) return false;
   if (head !== undefined) return head !== key;
   return isContainerMember(key);
+}
+
+/** A final named data property masks an earlier computed entry or spread under the same key. */
+export function overwrittenObjectEntry(
+  head: string | undefined,
+  receiver: Expression,
+  key: string | undefined,
+): boolean {
+  if (head !== SPREAD_KEY || key === undefined) return false;
+  const object = framedQuietSource(receiver);
+  return (
+    object !== undefined &&
+    isObjectLiteralExpression(object) &&
+    selected(object, key).value !== undefined
+  );
 }

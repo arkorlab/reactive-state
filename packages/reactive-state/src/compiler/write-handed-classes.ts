@@ -19,6 +19,10 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { frameTypeOf } from './framed-bindings.ts';
+import { constrainedOperands } from './local-type-constrained-operands.ts';
+import { initialTypeReading } from './local-type-environment.ts';
+import { operandReadings } from './local-type-reading.ts';
+import { memberReadings } from './local-type-selections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -30,6 +34,8 @@ import { memberName } from './write-member-names.ts';
 
 /** How far a class's bases are read. */
 const BASES = 8;
+const NO_BUILTINS = new Set<string>();
+const receiverOperands = constrainedOperands((at) => operandReadings(at, NO_BUILTINS));
 
 /** Whether a class member is static: one marked so, or a `static { … }` block, whose `this` is the class. */
 export function isStatic(member: Node): boolean {
@@ -86,8 +92,15 @@ export function declaredMethod(at: Node, name: string, callees: Callees): boolea
   const member = unwrapped(at as Expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   const typed = frameTypeOf(member.expression);
-  if (typed === undefined || typed.keys.length > 0) return false;
-  const { type } = typed;
-  if (!isTypeReferenceNode(type) || !isIdentifier(type.typeName)) return false;
-  return callees.classesOf(type.typeName).some((made) => declaresMember(made, name, callees));
+  if (typed === undefined) return false;
+  const selected = memberReadings(initialTypeReading(typed.type), typed.keys, receiverOperands);
+  return selected
+    .flatMap((reading) => receiverOperands(reading))
+    .some(({ type }) => {
+      return (
+        isTypeReferenceNode(type) &&
+        isIdentifier(type.typeName) &&
+        callees.classesOf(type.typeName).some((made) => declaresMember(made, name, callees))
+      );
+    });
 }

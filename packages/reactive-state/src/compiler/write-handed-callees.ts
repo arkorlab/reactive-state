@@ -51,7 +51,7 @@ import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { isScript } from './typescript.ts';
 import { takenApart } from './write-binding-paths.ts';
-import { assignedTo, type Keys } from './write-declarations.ts';
+import { assignedTo, declaringOf, type Keys } from './write-declarations.ts';
 import {
   type Alternatives,
   alternativesOf,
@@ -63,7 +63,7 @@ import {
 import { boundActuals, exposedReceiver } from './write-handed-bound.ts';
 import { exposedHeld } from './write-handed-exposure.ts';
 import { type Callees, type Resolved, sameNode } from './write-handed-formals.ts';
-import { type Sight } from './write-handed-importers.ts';
+import { outsideOf, type Sight } from './write-handed-importers.ts';
 import { isLanguageMethod } from './write-handed-methods.ts';
 import { isNativeMethod } from './write-handed-native-instances.ts';
 import { nativeOpen } from './write-handed-native-open.ts';
@@ -121,6 +121,7 @@ export function handedCallees(reading: WriteReading, files?: readonly string[]):
   const opened = new Map<string, boolean>();
   const callees: HandedCallees = {
     reading,
+    importedReceiver: (name, method) => importedReceiver(name, method, sight),
     classesOf: (callee) => [...localClasses(callee), ...importedClasses(callee, reading)],
     classesAlone: (callee) => classesAlone(callee, callees, sight),
     replacedOn: (fn, name) => memberReplaced(fn, name, sight),
@@ -151,6 +152,22 @@ export function handedCallees(reading: WriteReading, files?: readonly string[]):
   return callees;
 }
 
+/** Ignore the very handoff being analyzed while retaining other escapes and member replacements. */
+function importedReceiver(name: Identifier, method: string, sight: Sight): Expression | undefined {
+  if (declaringOf(name)?.imported === undefined || sight.files === undefined) return undefined;
+  const outside = outsideOf(name, sight, name);
+  if (
+    outside.open ||
+    outside.given.some(({ path }) => {
+      const [key] = path;
+      return key === undefined || key === method || key === 'constructor' || key === '__proto__';
+    })
+  )
+    return undefined;
+  const actual = importedValue(name, sight.reading);
+  return actual !== undefined && isExpression(actual) ? actual : undefined;
+}
+
 /**
  * How `callee`, with `keys` taken off it, resolves through every value it may be
  * (`alternativesOf`): unread where code may have replaced it through a name it was read through
@@ -169,7 +186,7 @@ function resolvedAlternatives(
   // Code a name it was read through is handed to may have replaced it, as of several.
   const exposed = alternatives.held.some((each) => exposedHeld(each, callees));
   // None a call runs — a primitive, `void`, a member nothing supplies — runs no code.
-  if (running === 0) return { functions: [], unread: exposed };
+  if (running === 0) return { functions: [], unread: exposed, idle: idle > 0 && !exposed };
   // Methods alone, of objects the code writes, as written: those.
   if (values.length === 0 && formals.length === 0) return { functions, unread: exposed };
   // One value: as it resolves itself, through what holds it.

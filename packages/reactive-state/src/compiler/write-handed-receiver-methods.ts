@@ -1,4 +1,5 @@
 import {
+  type CallExpression,
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
@@ -113,7 +114,7 @@ function receiverInputs(
     const actuals = boundActuals(binding, callees);
     if (actuals !== undefined && actuals.length > 0) return actuals;
   }
-  const constant = constantInitializer(receiver);
+  const constant = constantInitializer(receiver) ?? callees.importedReceiver?.(receiver, name);
   return constant === undefined ? undefined : [constant];
 }
 
@@ -128,6 +129,8 @@ function literalMethodMayWrite(receiver: Expression, name: string, callees: Call
     return callees.nativeOpen('String') || !isListingMethod('String', name);
   if (isCallExpression(receiver) || isNewExpression(receiver)) {
     const path = callees.nativePathOf(receiver.expression);
+    if (path === undefined && isCallExpression(receiver))
+      return !closedArrayCopy(receiver, name, callees);
     return !nativeCallbackReceiver(path, name, isNewExpression(receiver), callees);
   }
   if (!isObjectLiteralExpression(receiver)) return true;
@@ -137,6 +140,66 @@ function literalMethodMayWrite(receiver: Expression, name: string, callees: Call
     unknownMethod(methods, name) ||
     (member !== undefined && changesReceiver({ functions: methodBodies(member), unread: false }))
   );
+}
+
+interface MethodReceiver {
+  readonly value: Expression;
+  readonly name: string;
+}
+
+/** A copy retains native methods when all its possible inputs are closed native arrays. */
+function closedArrayCopy(call: CallExpression, name: string, callees: Callees): boolean {
+  const pending: MethodReceiver[] = [{ value: call, name }];
+  const seen = new Map<Expression, Set<string>>();
+  const roots = new Set<Expression>();
+  const methods = new Set<string>();
+  for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
+    const value = unwrapped(source.value);
+    const checked = seen.get(value) ?? new Set<string>();
+    if (checked.has(source.name)) continue;
+    seen.set(value, checked.add(source.name));
+    methods.add(source.name);
+    if (isIdentifier(value)) {
+      const inputs = receiverInputs(value, source.name, callees);
+      if (
+        inputs === undefined ||
+        inputs.length === 0 ||
+        membersGiven(value).some(({ path }) => path[0] === 'constructor')
+      )
+        return false;
+      pending.push(...inputs.map((input) => ({ value: input, name: source.name })));
+    } else {
+      const input = copyInput(value);
+      if (input === undefined) roots.add(value);
+      else pending.push(input);
+    }
+  }
+  return (
+    roots.size > 0 &&
+    [...roots].every((value) => {
+      if (isArrayLiteralExpression(value))
+        return (
+          !callees.nativeOpen('Array') &&
+          [...methods].every((method) => isListingMethod('Array', method))
+        );
+      if (!isCallExpression(value) && !isNewExpression(value)) return false;
+      const path = callees.nativePathOf(value.expression);
+      return [...methods].every((method) =>
+        nativeCallbackReceiver(path, method, isNewExpression(value), callees),
+      );
+    })
+  );
+}
+
+/** Which receiver must supply the particular native copying method that produced this value. */
+function copyInput(value: Expression): MethodReceiver | undefined {
+  if (!isCallExpression(value)) return undefined;
+  const member = unwrapped(value.expression);
+  if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return undefined;
+  const name = frameMemberName(member);
+  return name !== undefined && ARRAY_COPIES.has(name)
+    ? { value: member.expression, name }
+    : undefined;
 }
 
 /** A closed native constructor or its own factory gives an instance with that method. */

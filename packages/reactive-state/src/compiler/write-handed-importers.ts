@@ -55,6 +55,8 @@ export interface Outside {
   readonly given: readonly MemberGiven[];
   /** Whether one may hand it on: code the compile does not read may then replace a member of it. */
   readonly open: boolean;
+  /** The only whole-value handoff, when there is exactly one and its source is known. */
+  readonly soleOpen?: Identifier | undefined;
 }
 
 /** A name a module declares at its top, and the members a value is read by off it. */
@@ -75,7 +77,7 @@ const INDEXES = new WeakMap<readonly string[], Map<string, Outside>>();
  * module declares at its top and exports, or an import of one; nothing of another. Nothing where
  * the sight names no modules (`files`): a module's own code is read alone, as of what it keeps.
  */
-export function outsideOf(name: Identifier, sight: Sight): Outside {
+export function outsideOf(name: Identifier, sight: Sight, except?: Identifier): Outside {
   const { reading, files } = sight;
   if (files === undefined) return NONE;
   const holdings = holdingsOf(name, reading);
@@ -86,7 +88,7 @@ export function outsideOf(name: Identifier, sight: Sight): Outside {
   for (const { holder, name: held, path } of holdings) {
     open ||= index.get(`${holder}#*`)?.open === true;
     const outside = index.get(`${holder}#${held}`) ?? NONE;
-    open ||= outside.open;
+    open ||= outside.open && (except === undefined || outside.soleOpen !== except);
     for (const each of outside.given) {
       if (prefixed(each.path, path)) given.push({ ...each, path: each.path.slice(path.length) });
     }
@@ -224,7 +226,8 @@ function importIndexed(uses: readonly Identifier[], indexing: Indexing): void {
   const holdings = holdingsOfImport(first, indexing.file, indexing.reading);
   const given = importedMembersGiven(first);
   // Read but to read, write or call a member off it, or to call it, it is handed on.
-  const open = uses.some((use) => handedOn(use, indexing.reading));
+  const handed = uses.filter((use) => handedOn(use, indexing.reading));
+  const open = handed.length === 1 ? (handed[0] ?? false) : handed.length > 0;
   for (const holding of holdings) noted(holding, given, open, indexing.index);
 }
 
@@ -264,13 +267,22 @@ function namespaceIndexed(
 function noted(
   holding: Holding,
   given: readonly MemberGiven[],
-  open: boolean,
+  open: boolean | Identifier,
   index: Map<string, Outside>,
 ): void {
   const key = `${holding.holder}#${holding.name}`;
   const known = index.get(key) ?? NONE;
   const moved = given.map((each) => ({ ...each, path: [...holding.path, ...each.path] }));
-  index.set(key, { given: [...known.given, ...moved], open: known.open || open });
+  const soleOpen = open === false ? known.soleOpen : onlyHandoff(known, open);
+  index.set(key, {
+    given: [...known.given, ...moved],
+    open: known.open || open !== false,
+    soleOpen,
+  });
+}
+
+function onlyHandoff(known: Outside, open: true | Identifier): Identifier | undefined {
+  return open !== true && (!known.open || known.soleOpen === open) ? open : undefined;
 }
 
 /** The member read off `use`, a read of a name or a member — `sink.run` of `sink` — whatever is done with it; none of another use. */

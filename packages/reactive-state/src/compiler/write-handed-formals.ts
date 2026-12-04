@@ -72,10 +72,14 @@ export type Callable = Node & {
 export interface Resolved {
   readonly functions: readonly Node[];
   readonly unread: boolean;
+  /** Each alternative was a known non-callable value or an absent member. */
+  readonly idle?: boolean;
 }
 
 /** How a call's callee is read: the functions it may run, the classes it may construct. */
 export interface Callees {
+  /** A closed imported receiver at its current use, checked against other modules' writes. */
+  readonly importedReceiver?: (name: Identifier, method: string) => Expression | undefined;
   readonly functionsOf: (callee: Expression, keys: Keys) => Resolved;
   readonly classesOf: (callee: Expression) => readonly ClassLikeDeclaration[];
   /** Whether every value `callee` may be is a class the compile reads (`classesOf`), which a construction of it runs alone. */

@@ -95,7 +95,7 @@ import {
   scopeOf,
   writtenAt,
 } from './write-handed-syntax.ts';
-import { diverges, storageUse } from './write-handed-wildcards.ts';
+import { diverges, overwrittenObjectEntry, storageUse } from './write-handed-wildcards.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
@@ -216,10 +216,10 @@ function memberStep(
   const [head, ...rest] = climb.path;
   const key = frameMemberName(member);
   const call = calledWith(member);
-  if (call !== undefined && (isWild(head) || diverges(climb.path, key)))
-    return holderCall(climb, call, member, walk);
+  const apart = diverges(climb.path, key) || overwrittenObjectEntry(head, member.expression, key);
+  if (call !== undefined && (apart || isWild(head))) return holderCall(climb, call, member, walk);
   // Another member, but a getter of the object it lies in, which may answer it (`getterPath`).
-  const read = diverges(climb.path, key) ? getterPath(member, climb.path) : rest;
+  const read = apart ? getterPath(member, climb.path) : rest;
   if (read === undefined) {
     climb.written = false;
     return undefined;

@@ -6,6 +6,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isExpressionStatement,
+  isFunctionDeclaration,
   isIdentifier,
   type Node,
 } from 'typescript/ast';
@@ -129,6 +130,25 @@ describe('callable writes and discarded return values', () => {
       'const run=x=>{x.count++;}; function choose(flag){if(flag)return {run:x=>{}}; return {run};} const selected=choose(flag); selected.run(box);',
       true,
     ],
+    [
+      'function choose(flag, undefined){if(flag)return {run(_box){}};return {...{run:undefined}};} choose(flag,externalHandler).run?.(box);',
+      true,
+    ],
+    ...(
+      [
+        ['{ ...{ enabled: false } }', false],
+        ['{ ...options }', false],
+        ['{ ...{ ...options } }', false],
+        ['{ ...{ run: undefined } }', false],
+        ['{ ...settings }', true],
+        ['{ ...{ run(x) { x.count++; } } }', true],
+      ] as const
+    ).map(([other, expected]) => {
+      return [
+        `const options={enabled:false}; function choose(flag){ if(flag)return {run(_box){}}; return ${other}; } choose(flag).run?.(box);`,
+        expected,
+      ] as const;
+    }),
   ] as const)('reads the implementation called by %s', (source, expected) => {
     const values = inspect({ 'app.ts': `const box = {}; ${source}` }, (reading) => {
       return handedValues(lastCall(reading.parse('app.ts')), handedCallees(reading)).map(
@@ -194,6 +214,24 @@ describe('callable writes and discarded return values', () => {
     ['export function run(rows) { return rows.filter(Boolean).map(row => row.id); }', false],
     ['export function run(rows) { rows.forEach(row => row.id++); }', true],
     [
+      'export function run(params:{rows:Selection}){params.rows.forEach(()=>{});} class Selection { visits=0; forEach(cb){this.visits++;cb();} }',
+      true,
+    ],
+    [
+      'export function run(params:{group:{rows:Selection}}){params.group.rows.forEach(()=>{});} class Selection { forEach(){this.saved=true;} }',
+      true,
+    ],
+    [
+      'export function run(params:Input){params.rows.forEach(()=>{});} type Input={rows:Selection}; class Selection { forEach(){this.saved=true;} }',
+      true,
+    ],
+    ['export function run(params:{rows:readonly number[]}){params.rows.forEach(()=>{});}', false],
+    ['export function run(params:{rows:Map<string,number>}){params.rows.forEach(()=>{});}', false],
+    [
+      'export function run(params:Input){params.rows.forEach(()=>{});} interface Input {rows: Selection | number[]} class Selection { forEach(){this.saved=true;} }',
+      true,
+    ],
+    [
       'export function run(rows) { rows.map = function() { this.x = 1; }; rows.map(() => 0); }',
       true,
     ],
@@ -205,6 +243,21 @@ describe('callable writes and discarded return values', () => {
     ['function run(target) { target.filter(() => true); } run(custom);', true],
     ['function run(target) { target.reduce(() => 0, 0); } run(custom);', true],
     ['function run(target) { target.map(() => 0); } run([]);', false],
+    ['function run(rows) { rows.filter(x=>true).map(x=>x.id); } run([]);', false],
+    [
+      'function run(rows) { rows.slice().filter(x=>true).map(x=>x.id); } run(Array.of({id:0}));',
+      false,
+    ],
+    [
+      'function run(rows) { const selected=rows.filter(x=>true); selected.map(x=>x.id); } run([]);',
+      false,
+    ],
+    ['function run(rows) { rows.filter(x=>true).map(x=>x.id++); } run([{id:0}]);', true],
+    ['function run(rows) { rows.filter(x=>true).map(x=>x.id); } run(custom);', true],
+    [
+      'function run(rows) { rows.filter(x=>true).map(x=>x.id); } run({filter(){return custom;}});',
+      true,
+    ],
     ['function run(target) { target.map(() => 0); } run(new Array(2));', false],
     ['function run(target) { target.map(() => 0); } run(Array.from([1]));', false],
     ['function run(target) { target.map(() => 0); } run(new Uint8Array(2));', false],
@@ -240,6 +293,42 @@ describe('callable writes and discarded return values', () => {
 });
 
 describe('receiver writes across ordinary module imports', () => {
+  it.each([
+    ['rows.filter(x=>true).map(x=>x.id);', false],
+    ['rows.filter(x=>true).map(x=>x.id++);', true],
+  ] as const)('tracks an imported array through copies in %s', (body, expected) => {
+    const modules = {
+      'values.ts': 'export const entries=[{id:1}];',
+      'app.ts': `import { entries } from './values.ts'; function read(rows){${body}} read(entries);`,
+    };
+
+    expect(
+      inspect(modules, (reading) =>
+        writtenAcross(reading.files ?? [], reading).has(path.resolve('values.ts')),
+      ),
+    ).toBe(expected);
+  });
+
+  it.each([
+    ['entries.filter=()=>custom;', ''],
+    ['', 'entries.filter=()=>custom;'],
+    ['', 'expose(entries);'],
+  ] as const)('retains an open imported array method after %s %s', (atSource, inApp) => {
+    const modules = {
+      'values.ts': `export const entries=[{id:1}];${atSource}`,
+      'app.ts': `import {entries} from './values.ts'; import { expose } from 'external'; ${inApp} function read(rows){rows.filter(x=>true).map(x=>x.id);} read(entries);`,
+    };
+
+    const written = inspect(modules, (reading) => {
+      const file = reading.parse('app.ts');
+      const fn = file.statements.find((one) => isFunctionDeclaration(one));
+      assert.ok(fn);
+      return formalsWritten(fn, handedCallees(reading, reading.files)).positions.has(0);
+    });
+
+    expect(written).toBe(true);
+  });
+
   it.each([
     ['import * as store from "./state.ts"; export function run() { store.box.mutate(); }', true],
     ['import * as store from "./state.ts"; export function run() { store.box.inspect(); }', false],

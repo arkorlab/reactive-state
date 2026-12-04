@@ -263,7 +263,10 @@ function onTo(value: Expression, keys: Keys): Item {
 /** Notes `item` as a value of its own: idle of a primitive, the callee where it stands for it. */
 function leaf(item: Item, found: Alternatives, read: Reading): void {
   const { value } = item;
-  if ((item.keys.length === 0 && PRIMITIVES.has(value.kind)) || isVoidExpression(value))
+  if (
+    (item.keys.length === 0 && (PRIMITIVES.has(value.kind) || globalOf(value) === 'undefined')) ||
+    isVoidExpression(value)
+  )
     found.idle += 1;
   else if (item.exact) found.values.push({ value: read.callee, keys: read.keys });
   else found.values.push({ value, keys: item.keys });

@@ -78,7 +78,12 @@ function answeredFunctions(callee: Expression, callees: Reading): Resolved {
 function returnedMember(answer: Expression, key: string | undefined, callees: Reading): Resolved {
   if (key === undefined) return callees.functionsOf(answer, []);
   const resolved = callees.functionsOf(answer, [key]);
-  if (resolved.unread || resolved.functions.length > 0 || framedQuietPrimitive(answer))
+  if (
+    resolved.idle === true ||
+    resolved.unread ||
+    resolved.functions.length > 0 ||
+    framedQuietPrimitive(answer)
+  )
     return resolved;
   const value = selected(answer, key);
   return {
