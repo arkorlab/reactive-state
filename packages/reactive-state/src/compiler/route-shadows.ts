@@ -40,15 +40,22 @@ function matchedOf(route: string): readonly Matched[] {
     .map((segment) => ({ kind: dynamicSegmentOf(segment)?.kind ?? 'static', segment }));
 }
 
-/** Whether two segments may match one segment of a path: not two static ones of other names. */
+/** Literal static names, matched with Next.js's default non-Unicode rewrite case semantics. */
+const STATIC_SEGMENTS = new Map<string, RegExp>();
+
+/** Whether two segments can match the same complete path segment under a delivery rewrite. */
 function compatible(a: Matched, b: Matched, insensitive: boolean): boolean {
   if (a.kind !== 'static' || b.kind !== 'static' || a.segment === b.segment) return true;
   if (!insensitive) return false;
-  const escaped = a.segment.replaceAll(/[$()*+./?[\\\]^{|}]/gu, String.raw`\$&`);
-  // oxlint-disable require-unicode-regexp -- Next.js rewrites use legacy /i semantics.
-  // eslint-disable-next-line require-unicode-regexp, security/detect-non-literal-regexp -- Escaped literals use Next.js legacy /i matching.
-  return new RegExp(`^${escaped}$`, 'i').test(b.segment);
-  // oxlint-enable require-unicode-regexp
+  let pattern = STATIC_SEGMENTS.get(a.segment);
+  if (pattern === undefined) {
+    const escaped = a.segment.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
+    // Next.js's rewrite matcher has no Unicode flag: Kelvin sign must not match a static k.
+    // eslint-disable-next-line require-unicode-regexp, security/detect-non-literal-regexp -- The static segment is escaped above.
+    pattern = new RegExp(`^(?:${escaped})$`, 'i');
+    STATIC_SEGMENTS.set(a.segment, pattern);
+  }
+  return pattern.exec(b.segment)?.[0] === b.segment;
 }
 
 /** Whether a route of `fixed` segments and then a catch-all of `last`'s kind, if any, takes `length`. */
