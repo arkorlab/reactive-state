@@ -9,6 +9,54 @@ import { compilerApplications } from './support/compiler-applications.ts';
 /** Native mapper rest bindings pack callback arguments before selected members are read. */
 const CASES = [
   {
+    id: 'factory-default-past-end',
+    source:
+      'function frames(error:Error){return (Array.from([0],(...[,,extra=error]:unknown[])=>extra)[1] as {stack?:string}|undefined)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'factory-default-skips-empty',
+    source:
+      'function frames(error:Error){return (Array.from([],(...[,,extra=error]:unknown[])=>extra)[0] as {stack?:string}|undefined)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'factory-hole-applies-default',
+    source:
+      'function frames(error:Error){return (Array.from([,],(...[first=error]:unknown[])=>first)[0] as {stack?:string}|undefined)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'factory-third-rest-default',
+    source:
+      'function frames(error:Error){return (Array.from([0],(...[,,extra=error]:unknown[])=>extra)[0] as {stack?:string}).stack;}',
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'method-third-rest-default',
+    source:
+      'function frames(error:Error){return ([0].map((...[,,extra=error]:unknown[])=>extra)[0] as {stack?:string}).stack;}',
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'factory-third-rest-absent',
+    source:
+      'function frames(error:Error){return ((Array.from([error],(...args:unknown[])=>args[2])[0] as {stack?:string}[]|undefined)?.[0])?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
     id: 'reported-map-rest-array',
     source:
       'function frames(error:Error){return ([error].map((...values:unknown[])=>values)[0] as {stack?:string}).stack;}',

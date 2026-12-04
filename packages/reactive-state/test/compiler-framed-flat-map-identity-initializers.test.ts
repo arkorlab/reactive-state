@@ -9,6 +9,30 @@ import { compilerApplications } from './support/compiler-applications.ts';
 /** Source-known native array results and writes preserve selected error identities. */
 const CASES = [
   {
+    id: 'default-array-grown-before-return',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [undefined,[error],[{stack:'fixed'}]].flatMap((item:Data[]=[])=>{const count=item.length===0?item.push({stack:'added'}):item.length;return item;})[1]?.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'relative-selection-after-reassignment',
+    source:
+      "type Data={stack?:string};function frames(prefix:Data[],error:Error,tail:Error){return [prefix,[error,{stack:'fixed'}],tail].flatMap((item:Data|Data[])=>{const assigned=(item=Array.isArray(item)?item:[]);return item;}).at(-2)?.stack;}",
+    invocation: 'frames([],new Error("ours"),new Error("tail"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'relative-selection-unchanged-tail',
+    source:
+      "type Data={stack?:string};function frames(prefix:Data[],error:Error,tail:Error){return [prefix,[error,{stack:'fixed'}],tail].flatMap((item:Data|Data[])=>item).at(-2)?.stack;}",
+    invocation: 'frames([],new Error("ours"),new Error("tail"))',
+    reader: false,
+    refused: false,
+  },
+  {
     id: 'fixed-last-error',
     source:
       "type Data={stack?:string};function frames(error:Error){return [{stack:'fixed'},[error]].flatMap(function(this:void,item:Data|Data[]=error){return item}).at(-1)?.stack;}",

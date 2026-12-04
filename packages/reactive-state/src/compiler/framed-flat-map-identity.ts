@@ -21,7 +21,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 
 /** Literal data and native Error identities occupy one flatMap slot rather than an array layer. */
-export function identityScalar(source: Expression): boolean {
+function identityScalar(source: Expression): boolean {
   return mapperSlotValues(source).every((value) => {
     if (value === 'absent') return true;
     if (typeof value === 'string') return false;
@@ -37,6 +37,17 @@ export function identityScalar(source: Expression): boolean {
       framedNativeConstructor(selected.type.typeName, STANDARD_ERRORS)
     );
   });
+}
+
+/** Scalar inputs and scalar alternatives each contribute exactly one output slot. */
+export function scalarIdentityInputs(
+  elements: readonly Expression[],
+  alternatives: readonly ArrayElementView[],
+): boolean {
+  return (
+    elements.every((each) => isOmittedExpression(each) || identityScalar(each)) &&
+    alternatives.every((each) => (each.keys?.length ?? 0) === 0 && identityScalar(each.value))
+  );
 }
 
 /** An added array result loses one native layer; a scalar occupies only the first output position. */

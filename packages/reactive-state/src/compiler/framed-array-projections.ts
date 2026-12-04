@@ -10,7 +10,6 @@ import {
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSpreadElement,
-  isSourceFile,
   isVariableDeclaration,
   isVariableStatement,
   type Node,
@@ -18,7 +17,7 @@ import {
   type VariableDeclaration,
 } from 'typescript/ast';
 
-import { isAnswering, parametersOf, type Answering } from './answers.ts';
+import { answeringOwner, parametersOf, type Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
@@ -48,7 +47,7 @@ import {
 } from './framed-flat-map-guards.ts';
 import {
   fixedIdentityViews,
-  identityScalar,
+  scalarIdentityInputs,
   identityOriginViews,
 } from './framed-flat-map-identity.ts';
 import { flatMapSourceViews } from './framed-flat-map-source-views.ts';
@@ -58,7 +57,11 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { mapperDefaultViews } from './framed-mapper-defaults.ts';
 import { mapperReturnedMemberViews } from './framed-mapper-member-returns.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
-import { mapperRestFlatViews, mapperRestReturnedViews } from './framed-mapper-rest.ts';
+import {
+  factoryRestViews,
+  mapperRestFlatViews,
+  mapperRestReturnedViews,
+} from './framed-mapper-rest.ts';
 import { mapperSpreadViews } from './framed-mapper-spreads.ts';
 import { framedSourceValues } from './framed-sources.ts';
 import { framedAssignedValues } from './framed-writes.ts';
@@ -77,8 +80,10 @@ export function arrayProjectedViews(
 ): readonly ArrayElementView[] | undefined {
   const values = enumeratedArrayViews(call, index);
   if (values !== undefined) return values;
-  const selected = (origins === undefined ? undefined : arrayFromMapping(call)) ?? mappedCall(call);
+  const selected = mappedCall(call) ?? arrayFromMapping(call);
   if (selected === undefined) return undefined;
+  if (origins === undefined && selected.factory === true)
+    return factoryRestViews(selected.callback, { ...selected, index, capture: call, stable });
   if (!selected.borrowed && sourceArrayFunction(call.expression)) return undefined;
   const memberViews: ArrayElementView[] = [];
   const mapping = { ...selected, memberViews, heldValues: origins?.heldValues };
@@ -222,7 +227,11 @@ function mappedReturns(
       pending.push(...sources);
       continue;
     }
-    const packed = mapperRestReturnedViews(value, mapping, owner);
+    const packed = mapperRestReturnedViews(
+      value,
+      { ...mapping, direct: mapping.heldValues !== undefined },
+      owner,
+    );
     if (packed !== undefined) {
       found.push(...packed);
       continue;
@@ -275,12 +284,6 @@ function retainsMapperInput(value: Expression, parameter: ParameterDeclaration):
     parameter.dotDotDotToken === undefined ||
     (isIdentifier(value) && framedAssignedValues(value).length === 0)
   );
-}
-
-/** Callable syntax boundaries preserve outer captures instead of treating them as mapper parameters. */
-function answeringOwner(value: Node): Answering | undefined {
-  for (let at = value; !isSourceFile(at); at = at.parent) if (isAnswering(at)) return at;
-  return undefined;
 }
 
 /** A mapper's named binding keeps its written callable only before possible reassignment. */
@@ -391,22 +394,22 @@ function identityMappedViews(
     const read = { ...mapping, index: at };
     return [...mapperDefaultViews(name, declaration, read), ...replacements];
   };
-  const all = origins(undefined);
-  const scalars =
-    source.elements.every((each) => isOmittedExpression(each) || identityScalar(each)) &&
-    all.every((each) => (each.keys?.length ?? 0) === 0 && identityScalar(each.value));
-  if (!scalars && !singleMapInput(source)) {
-    const defaults = [...mapperDefaultViews(name, declaration, { ...mapping, index: undefined })];
-    if (defaults.length === 0 && declaration.initializer !== undefined)
-      defaults.push({ value: declaration.initializer, element: true, index: undefined, capture });
-    const fixed = fixedIdentityViews(source, {
-      index,
-      stable,
-      replacements,
-      defaults: declaration.initializer === undefined ? undefined : defaults,
-    });
+  const defaults = mapperDefaultViews(name, declaration, { ...mapping, index: undefined });
+  const all = [...defaults, ...replacements];
+  const unprovedAssignment = replacements.length === 0 && framedAssignedValues(name).length > 0;
+  const scalars = scalarIdentityInputs(source.elements, all);
+  if (unprovedAssignment || (!scalars && !singleMapInput(source))) {
+    const fixed = unprovedAssignment
+      ? undefined
+      : fixedIdentityViews(source, {
+          index,
+          stable,
+          replacements,
+          defaults: declaration.initializer === undefined ? undefined : defaults,
+        });
     if (fixed !== undefined) return fixed;
-    return [...original, ...all.flatMap((each) => identityOriginViews(each, undefined))];
+    const candidates = flattenedArrayViews(receiver, undefined, 1, { stable, capture });
+    return [...candidates, ...all.flatMap((each) => identityOriginViews(each, undefined))];
   }
   const at = flatMappedSourceIndex(source, index);
   if (at === Infinity && scalars) return original;

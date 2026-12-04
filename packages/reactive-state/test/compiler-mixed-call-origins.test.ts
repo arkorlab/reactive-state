@@ -2007,6 +2007,17 @@ describe('return origins of native array mappers', () => {
   });
 
   it.each([
+    ['factory third rest default', 'Array.from([0], (...[,,extra = original]) => extra)[0]', true],
+    [
+      'factory has no third rest argument',
+      'Array.from([original], (...args) => args[2])[0]',
+      false,
+    ],
+    [
+      'method supplies its receiver in third rest argument',
+      '[original].map((...args) => args[2])[0]',
+      true,
+    ],
     [
       'method rest after the item',
       '[original].map(function(this: void, item, ...tail){return tail})[0]',

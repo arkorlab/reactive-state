@@ -32,6 +32,7 @@ const INFINITY = new Set(['Infinity']);
 const REFLECT = new Set(['Reflect.apply']);
 const TAIL = { reflect: 3 } as const;
 const AT_INDEX = /^number:(?:0|[1-9]\d*)$/u;
+const SIGNED_AT_INDEX = /^number:(?:0|-?[1-9]\d*)$/u;
 const END_INDEX = /^number:-[1-9]\d*$/u;
 
 /** A direct or known borrowed native array method call, with its explicit receiver. */
@@ -126,7 +127,7 @@ export function immediateMember(value: Expression): boolean {
 }
 
 /** A direct indexed member is consumed before a saved result array or value can be rewritten. */
-export function immediateSelection(value: Expression): boolean {
+export function immediateSelection(value: Expression, fromEnd = false): boolean {
   const { at, parent } = useOf(value);
   if (isElementAccessExpression(parent))
     return (
@@ -134,7 +135,7 @@ export function immediateSelection(value: Expression): boolean {
       framedMapKey(parent.argumentExpression) !== undefined &&
       immediateMember(parent)
     );
-  return immediateAt(value, AT_INDEX);
+  return immediateAt(value, fromEnd ? SIGNED_AT_INDEX : AT_INDEX);
 }
 
 /** A native `at` by an index `written` matches, read by a member at once. */
