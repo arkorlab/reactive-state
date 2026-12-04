@@ -9,6 +9,62 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const CASES = [
   {
     group: 'at',
+    id: 'saved-row-skipped-nullish',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];const row=rows[0]!;row[0] ??= error;return row.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-applied-nullish',
+    source:
+      'function frames(error:Error){const rows=[[undefined]];const row=rows[0]!;row[0] ??= error;return row.at(0)!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-skipped-or',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];const row=rows[0]!;row[0] ||= error;return row.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-after-outer-edit',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];const row=rows[0]!;rows[0]![0]=undefined;row[0] ??= error;return row.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-after-inner-edit',
+    source:
+      "function frames(error:Error){const rows=[[{stack:'fixed'}]];const row=rows[0]!;row[0]=undefined;row[0] ??= error;return row.at(0)!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-join-data',
+    source:
+      "function frames(error:Error){const rows=[['active','done']];const row=rows[0]!;return row.join(',');}",
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'at',
+    id: 'saved-row-join-error',
+    source:
+      "function frames(error:Error){const rows=[[error]];const row=rows[0]!;return row.join(',');}",
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'at',
     id: 'row-saved-before-reverse',
     source:
       "function frames(error:Error){const rows=[[{stack:'fixed'}],[error]];const first=rows[0]!; rows.reverse();return first.at(0)!.stack;}",

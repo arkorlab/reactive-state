@@ -1,8 +1,11 @@
 import {
+  type ArrayLiteralExpression,
   type BinaryExpression,
   type Expression,
   isArrayLiteralExpression,
   isBinaryExpression,
+  isBlock,
+  isElementAccessExpression,
   isForInStatement,
   isForOfStatement,
   type Identifier,
@@ -11,6 +14,7 @@ import {
   isSpreadElement,
   isVariableDeclaration,
   isVariableDeclarationList,
+  isVariableStatement,
   type Node,
   type SourceFile,
   SyntaxKind,
@@ -19,10 +23,16 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { arrayRestBinding } from './framed-array-rest.ts';
-import { frameBindingOf, frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
+import {
+  frameBindingOf,
+  frameDeclarationOf,
+  frameMemberName,
+  type FrameBinding,
+} from './framed-bindings.ts';
 import { soleTarget } from './framed-mutator-calls.ts';
 import { framedWrittenTargets } from './framed-written-targets.ts';
 import { bindingIdentifiers, isBlockScoped } from './scope.ts';
+import { referencesOf } from './write-handed-references.ts';
 
 /**
  * The declaration whose array value a name or a chain of lexical aliases denotes; none where a name
@@ -31,6 +41,49 @@ import { bindingIdentifiers, isBlockScoped } from './scope.ts';
 export function arrayIdentity(value: Expression): FrameBinding | undefined {
   const followed = followedIdentity(value);
   return followed.written ? undefined : followed.root;
+}
+
+/**
+ * A local literal used only to select one row cannot change the row's identity or its initial slots.
+ * Subsequent mutations through the saved variable are tracked by that variable's own binding.
+ */
+export function savedArrayRow(initializer: Expression): ArrayLiteralExpression | undefined {
+  const access = unwrapped(initializer);
+  if (!isElementAccessExpression(access)) return undefined;
+  const owner = unwrapped(access.expression);
+  let outer = owner;
+  if (isIdentifier(owner)) {
+    const declaration = frameDeclarationOf(owner);
+    if (
+      declaration === undefined ||
+      !isVariableDeclaration(declaration) ||
+      !isIdentifier(declaration.name) ||
+      declaration.initializer === undefined ||
+      !isVariableDeclarationList(declaration.parent)
+    )
+      return undefined;
+    const statement = declaration.parent.parent;
+    if (
+      !isVariableStatement(statement) ||
+      !isBlock(statement.parent) ||
+      !/^const\s/u.test(declaration.parent.getText())
+    )
+      return undefined;
+    const uses = referencesOf({ name: declaration.name, declaration, scope: statement.parent });
+    if (uses.length !== 1 || uses[0] !== owner) return undefined;
+    outer = unwrapped(declaration.initializer);
+  }
+  const key = frameMemberName(access);
+  if (
+    key === undefined ||
+    !/^(?:0|[1-9]\d*)$/u.test(key) ||
+    !isArrayLiteralExpression(outer) ||
+    outer.elements.some((entry) => isSpreadElement(entry))
+  )
+    return undefined;
+  const entry = outer.elements[Number(key)];
+  const row = entry === undefined ? undefined : unwrapped(entry);
+  return row !== undefined && isArrayLiteralExpression(row) ? row : undefined;
 }
 
 /** Whether a file writes the binding as a whole, so that it may hold another array than it was given. */
@@ -104,7 +157,10 @@ function followedIdentity(value: Expression): FollowedIdentity {
     if (root.initializer === undefined) return { root, written };
     each = soleTarget(unwrapped(root.initializer));
   }
-  return { root: isArrayLiteralExpression(each) ? root : undefined, written };
+  return {
+    root: isArrayLiteralExpression(each) || savedArrayRow(each) !== undefined ? root : undefined,
+    written,
+  };
 }
 
 /** The value a whole write gives, none known where a pattern, a loop head or an operator that is no assignment of it does. */

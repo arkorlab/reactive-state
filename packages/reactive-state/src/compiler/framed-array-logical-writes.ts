@@ -23,6 +23,7 @@ import { ownerKeyFirst } from './class-key-order.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
 import { destructuredFirst } from './destructuring-order.ts';
 import { constantInitializer } from './framed-array-functions.ts';
+import { savedArrayRow } from './framed-array-identity.ts';
 import { executionOwner, exportedDeclaration, repeatsAround } from './framed-array-mutations.ts';
 import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
 import { unreferencedLocalFunction } from './framed-function-references.ts';
@@ -85,7 +86,7 @@ function initialSlot(
   const key = constantValue(unwrapped(target.argumentExpression));
   const index = typeof key === 'string' && /^(?:0|[1-9]\d*)$/u.test(key) ? Number(key) : key;
   if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return undefined;
-  const array = unwrapped(initializer);
+  const array = savedArrayRow(initializer) ?? unwrapped(initializer);
   if (!isArrayLiteralExpression(array) || array.elements.some((each) => isSpreadElement(each)))
     return undefined;
   const value = array.elements[index];
