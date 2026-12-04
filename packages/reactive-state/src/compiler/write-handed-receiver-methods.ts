@@ -5,6 +5,7 @@ import {
   type Identifier,
   isArrayLiteralExpression,
   isCallExpression,
+  isConditionalExpression,
   isNewExpression,
   isElementAccessExpression,
   isExpression,
@@ -21,7 +22,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
-import { constantInitializer } from './framed-sources.ts';
+import { constantInitializer, framedSourceValues } from './framed-sources.ts';
 import { objectMethods } from './held-object-methods.ts';
 import { selected } from './input-selections.ts';
 import { methodBodies } from './method-bodies.ts';
@@ -79,6 +80,7 @@ function callbackReceiverInputs(
   name: string,
   callees: Callees,
 ): readonly Expression[] | undefined {
+  if (isConditionalExpression(receiver)) return framedSourceValues(receiver);
   if (unboundNativeReceiver(receiver, callees))
     return openCallbackPrototype(name, callees) ? undefined : [];
   if (receiverReference(receiver)) return projectedReceiverInputs(receiver, name, callees);

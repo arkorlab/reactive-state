@@ -1,6 +1,7 @@
 import {
   type Expression,
   isArrayLiteralExpression,
+  isObjectLiteralExpression,
   isCallExpression,
   isStringLiteral,
   isNoSubstitutionTemplateLiteral,
@@ -14,6 +15,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import type { WriteReading } from './cross-write-types.ts';
+import { nullPrototype } from './exported-prototypes.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
 import { selected } from './input-selections.ts';
@@ -83,8 +85,14 @@ function answeredFunctions(callee: Expression, callees: Reading): Resolved {
 /** Keep the unresolved member of one returned object beside the callables read on other branches. */
 function returnedMember(answer: Expression, key: string | undefined, callees: Reading): Resolved {
   if (key === undefined) return callees.functionsOf(answer, []);
+  const returned = unwrapped(answer);
+  if (isObjectLiteralExpression(returned) && nullPrototype(returned)) {
+    const member = selected(returned, key);
+    if (!member.unknown && member.value === undefined) return NOTHING;
+  }
   const resolved = callees.functionsOf(answer, [key]);
-  if (openReturnPrototype(answer, key, callees)) return { ...resolved, unread: true };
+  if (resolved.functions.length === 0 && openReturnPrototype(answer, key, callees))
+    return { ...resolved, unread: true };
   if (
     resolved.idle === true ||
     resolved.unread ||
@@ -105,7 +113,16 @@ function openReturnPrototype(answer: Expression, key: string, callees: Reading):
   if (source === undefined) return false;
   if (isArrayLiteralExpression(source)) {
     return (
-      key !== 'length' && selected(source, key).value === undefined && callees.nativeOpen('Array')
+      key !== 'length' &&
+      selected(source, key).value === undefined &&
+      (callees.nativeOpen('Array') || callees.nativeOpen('Object', source.getSourceFile().fileName))
+    );
+  }
+  if (isObjectLiteralExpression(source)) {
+    return (
+      !nullPrototype(source) &&
+      selected(source, key).value === undefined &&
+      callees.nativeOpen('Object', source.getSourceFile().fileName)
     );
   }
   if (!framedQuietPrimitive(source)) return false;

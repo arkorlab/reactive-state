@@ -97,7 +97,7 @@ export interface Callees {
   /** The global path of the language's function `callee` is, by itself or an immutable alias, imported too. */
   readonly nativePathOf: (callee: Expression) => string | undefined;
   /** Whether code in sight may change what the language's constructor `name` gives its instances (`nativeOpen`). */
-  readonly nativeOpen: (name: string) => boolean;
+  readonly nativeOpen: (name: string, localFile?: string) => boolean;
   /**
    * Whether `call` writes nothing it is handed, and answers nothing of it to be written: a call of
    * a builder's function of Drizzle's, or one through the application's Drizzle of the database

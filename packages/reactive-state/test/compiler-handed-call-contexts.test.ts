@@ -359,6 +359,12 @@ describe('callable writes and discarded return values', () => {
   });
 
   it.each([
+    ['{}', 'Object', true],
+    ['{}', 'Array', false],
+    ['{run:0}', 'Object', false],
+    ['{__proto__:null}', 'Object', false],
+    ['[]', 'Object', true],
+    ['{__proto__:{}}', 'Object', true],
     ['[]', 'Array', true],
     ['[]', 'Number', false],
     ['[1]', 'Array', true],
@@ -431,6 +437,27 @@ describe('receiver writes across ordinary module imports', () => {
       expect(result.checks).toBeLessThanOrEqual(4);
     },
   );
+
+  it.each([
+    ['flag ? entries : []', false],
+    ['flag ? [] : entries', false],
+    ['flag ? entries : other ? [] : [{}]', false],
+    ['flag ? entries : unknownRows', true],
+    ['flag ? entries : {forEach(){this.changed=true;}}', true],
+    ['true ? entries : {forEach(){this.changed=true;}}', false],
+  ] as const)('follows an imported callback receiver through %s', (actual, expected) => {
+    const modules = {
+      'values.ts': 'export const entries=[{id:1}];',
+      'app.ts': `import { entries } from './values.ts';function read(rows){rows.forEach(row=>row.id);}read(${actual});`,
+    };
+    const written = inspect(modules, (reading) => {
+      const fn = reading.parse('app.ts').statements.find((one) => isFunctionDeclaration(one));
+      assert.ok(fn);
+      return formalsWritten(fn, handedCallees(reading, reading.files)).positions.has(0);
+    });
+
+    expect(written).toBe(expected);
+  });
 
   it.each([
     ['rows.filter(x=>true).map(x=>x.id);', false],

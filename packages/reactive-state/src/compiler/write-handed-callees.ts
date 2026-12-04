@@ -126,11 +126,13 @@ export function handedCallees(reading: WriteReading, files?: readonly string[]):
     classesAlone: (callee) => classesAlone(callee, callees, sight),
     replacedOn: (fn, name) => memberReplaced(fn, name, sight),
     nativeShadowed: (fn, name, at) => nativeShadowed(fn, name, at, sight),
-    nativeOpen: (name) => {
-      const known = opened.get(name);
+    nativeOpen: (name, localFile) => {
+      const local = sight.files === undefined && localFile !== undefined;
+      const key = local ? `${localFile}\0${name}` : name;
+      const known = opened.get(key);
       if (known !== undefined) return known;
-      const open = nativeOpen(name, sight);
-      opened.set(name, open);
+      const open = nativeOpen(name, local ? { reading, files: [localFile] } : sight);
+      opened.set(key, open);
       return open;
     },
     givenOn: (made, name, statics) => givenOn(made, name, statics, sight),
