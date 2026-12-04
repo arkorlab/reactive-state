@@ -37,6 +37,32 @@ describe('consuming a retained native body', () => {
   });
 
   it.each([
+    { made: "new (class extends Response { #private = 1; })('payload')", consumes: true },
+    {
+      made: "new (class extends Response { #text() { return 'quiet'; } })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { clone() { return new Response('copy'); } })('payload').clone()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { clone() { return new Response(null); } })('payload').clone()",
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response { text() { return Promise.resolve(this.statusText); } })('payload')",
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response { text() { return this.arrayBuffer(); } })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new Response().clone.bind(new (class extends Response { clone() { return {}; } })('payload'))()",
+      consumes: true,
+    },
+    { made: 'new Response().clone.bind(new Response(null))()', consumes: false },
     {
       made: "new (class extends Response { constructor() { super('ok'); } get bodyUsed() { return false; } })()",
       consumes: true,
@@ -193,6 +219,26 @@ describe('readers and writers on source-defined native instances', () => {
   });
 
   it.each([
+    {
+      source:
+        "class Local extends WritableStream { constructor() { super(); this.label='audit'; } } new Local().getWriter();",
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream { constructor() { super(); this.getWriter=custom; } } new Local().getWriter();',
+      native: false,
+    },
+    {
+      source:
+        "class Local extends TransformStream { constructor() { super(); this.label='audit'; } } new Local().writable.getWriter();",
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream { constructor() { super(); return {getWriter:custom}; } } new Local().getWriter();',
+      native: false,
+    },
     {
       source:
         'class Local extends WritableStream { getWriter() { return {}; } } new Local().getWriter();',
