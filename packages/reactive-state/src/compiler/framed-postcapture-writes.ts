@@ -17,9 +17,11 @@ import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import {
   capturedObjects,
+  capturedSourceObjects,
   replacesCapturedSlot,
   writtenObjectName,
 } from './framed-captured-objects.ts';
+import { framedDescriptorChoices } from './framed-descriptor-entries.ts';
 import { definitelyBefore } from './framed-held-members.ts';
 import {
   framedHeldVariable,
@@ -45,6 +47,12 @@ interface CapturedWrites {
 }
 type Write = Pick<MemberWrite, 'node' | 'path' | 'value' | 'reopened' | 'definedValues'>;
 
+interface DescendantChange {
+  readonly write: Write;
+  readonly data: boolean;
+  readonly atDepth: Map<number, readonly Expression[]>;
+}
+
 /** Writes below a saved object's path can reach it until an earlier assignment replaces that object. */
 export function writesToCapturedPath(
   name: Identifier,
@@ -54,31 +62,38 @@ export function writesToCapturedPath(
   const selected = frameBindingOf(name);
   if (selected === undefined || !isVariableDeclaration(selected.binding))
     return { values: [], replaces: false };
-  const binding = selected.binding;
-  const objects = cachedObjects(name, path, site.capture);
+  return selectedWrites(selected.binding, path, site, cachedObjects(name, path, site.capture));
+}
+
+/** Visit indexed writes in evaluation order, preserving the receiver at each replacement. */
+function selectedWrites(
+  binding: VariableDeclaration,
+  path: readonly string[],
+  site: Capture,
+  objects: (depth: number) => readonly Expression[],
+): CapturedWrites {
   const writes = orderedWrites(binding).filter((write) => reachesSavedPath(write, path, site));
-  const relation = (write: Write) =>
-    receiverRelation(write, binding, objects, { path, capture: site.capture, prefix: site.prefix });
+  const changes: DescendantChange[] = [];
+  const compared = { ...site, path, changes };
   const detached = new Map<Node, Write>();
+  const savedPath = path.slice(0, site.prefix);
   let prefixChanged = false;
   const values: Change[] = [];
   const foreign: Change[] = [];
   let replaces = false;
   for (const write of writes) {
-    const on = relation(write);
+    const on = receiverRelation(write, binding, objects, compared);
     if (on === 'separate') continue;
     if (write.path.length <= site.prefix) {
-      markReplacement(detached, write, objects, on !== 'possible');
+      markReplacement(detached, write, objects, { same: on !== 'possible', savedPath });
       prefixChanged = true;
       continue;
     }
     if (isDetached(detached, write, path)) continue;
-    if (
-      on !== 'possible' &&
-      (!prefixChanged || on === 'same') &&
-      definiteWrite(write, site.read) &&
-      replacesAtWrite(write, path, site.prefix, objects)
-    ) {
+    const data =
+      onSavedReceiver(on, prefixChanged) && replacesAtWrite(write, path, site.prefix, objects);
+    if (write.path.length < path.length) changes.push({ write, data, atDepth: new Map() });
+    if (data && definiteWrite(write, site.read)) {
       values.length = 0;
       replaces = true;
     }
@@ -86,6 +101,14 @@ export function writesToCapturedPath(
     group.push({ value: write.value, length: write.path.length });
   }
   return { values: [...values, ...foreign], replaces };
+}
+
+/** A direct name identifies its saved receiver only until that name or its saved prefix changes. */
+function onSavedReceiver(
+  relation: ReturnType<typeof receiverRelation>,
+  prefixChanged: boolean,
+): boolean {
+  return relation === 'same' || (relation === 'binding' && !prefixChanged);
 }
 
 /** Use the receiver's current descendant when an earlier write can have replaced a nested object. */
@@ -136,7 +159,10 @@ function receiverRelation(
   write: Write,
   binding: VariableDeclaration,
   objects: (depth: number) => readonly Expression[],
-  site: Pick<Capture, 'capture' | 'prefix'> & { readonly path: readonly string[] },
+  site: Pick<Capture, 'capture' | 'prefix'> & {
+    readonly path: readonly string[];
+    readonly changes: readonly DescendantChange[];
+  },
 ): 'binding' | 'same' | 'separate' | 'possible' {
   if (write.path.length === 0) return 'binding';
   const root = writtenObjectName(write.node);
@@ -152,10 +178,46 @@ function receiverRelation(
     )
   )
     return 'same';
-  const original = objects(depth);
+  const original = currentDescendants(objects(depth), depth, site, write.node);
   const written = capturedObjects(root, site.path.slice(0, depth), root);
   if (disjoint(original, written)) return 'separate';
   return sameAllocation(original, written) ? 'same' : 'possible';
+}
+
+/** Writes through the saved object can change which of its descendants a different holder still shares. */
+function currentDescendants(
+  original: readonly Expression[],
+  depth: number,
+  site: { readonly path: readonly string[]; readonly changes: readonly DescendantChange[] },
+  point: Node,
+): readonly Expression[] {
+  const possible = new Set<Expression>();
+  for (let index = site.changes.length - 1; index >= 0; index -= 1) {
+    const change = site.changes[index];
+    if (change === undefined || change.write.path.length > depth) continue;
+    const next = descendantAllocations(change, depth, site.path);
+    if (next.length === 0) return [];
+    for (const object of next) possible.add(object);
+    if (change.data && definiteWrite(change.write, point)) return [...possible];
+  }
+  if (original.length === 0) return [];
+  for (const object of original) possible.add(object);
+  return [...possible];
+}
+
+/** Reuse each replacement's selected allocation across comparisons on this saved path. */
+function descendantAllocations(
+  change: DescendantChange,
+  depth: number,
+  path: readonly string[],
+): readonly Expression[] {
+  const cached = change.atDepth.get(depth);
+  if (cached !== undefined) return cached;
+  const { write } = change;
+  const keys = path.slice(write.path.length, depth);
+  const found = capturedSourceObjects([{ value: write.value, keys }], write.node);
+  change.atDepth.set(depth, found);
+  return found;
 }
 
 /** Both source sets name one and the same allocation. */
@@ -177,7 +239,7 @@ function markReplacement(
   detached: Map<Node, Write>,
   write: Write,
   objects: (depth: number) => readonly Expression[],
-  same: boolean,
+  { same, savedPath }: { readonly same: boolean; readonly savedPath: readonly string[] },
 ): void {
   const { definedValues } = write;
   if (definedValues !== undefined && write.value !== definedValues[0]) return;
@@ -188,12 +250,36 @@ function markReplacement(
       replacesCapturedSlot(objects(depth - 1), { ...write, path: write.path.slice(-1) }));
   if (
     replaces &&
-    (definedValues ?? [write.value]).every((value) => separateAllocation(value, objects(depth)))
+    separateDescendants(
+      definedValues ?? [write.value],
+      savedPath.slice(depth),
+      objects(savedPath.length),
+    )
   ) {
     detached.set(write.node.parent.parent, write);
   } else {
     detached.clear();
   }
+}
+
+/** Follow every own data alternative to the saved depth before establishing detachment. */
+function separateDescendants(
+  payloads: readonly Expression[],
+  path: readonly string[],
+  captured: readonly Expression[],
+): boolean {
+  let values = payloads;
+  for (const key of path) {
+    if (key === '__proto__') return false;
+    const next: Expression[] = [];
+    for (const value of values) {
+      const choices = framedDescriptorChoices(value, key);
+      if (choices === undefined || choices.absent) return false;
+      next.push(...choices.values);
+    }
+    values = next;
+  }
+  return values.length > 0 && values.every((value) => separateAllocation(value, captured));
 }
 
 /** An inline literal is fresh, and an immutable alias can identify a separate allocation. */

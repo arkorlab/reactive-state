@@ -41,6 +41,28 @@ describe('ordinary values of saved object members', () => {
   });
 
   it.each([
+    ['formerly shared', 'old.outer.inner=b', 'a', ["'new'"]],
+    ['currently shared', 'old.outer.inner=b', 'b', ["'written'"]],
+    ['still shared', 'old.outer.inner=a', 'a', ["'written'"]],
+    ['possibly shared', 'if(flag)old.outer.inner=b', 'a', ["'new'", "'written'"]],
+    ['not shared after two replacements', 'old.outer.inner=b; old.outer.inner=c', 'b', ["'third'"]],
+  ] as const)(
+    'compares the saved descendant at the member write for %s',
+    (_label, update, shared, expected) => {
+      const selected = selectedLabels(
+        [
+          "const a={label:'written'},b={label:'new'},c={label:'third'};",
+          'let box={outer:{inner:a}};const old=box;const {outer}=old;',
+          `${update};box={outer:{inner:${shared}}};`,
+          "box.outer.inner.label='written';old.outer={inner:a};outer.inner;",
+        ].join('\n'),
+      );
+
+      expect(selected).toStrictEqual(expected);
+    },
+  );
+
+  it.each([
     ['original alias', "old.nested.label='updated';", ["'updated'"]],
     ['replacement binding', "box.nested.label='updated';", ["'saved'"]],
     ['conditional write', "if(flag)old.nested.label='updated';", ["'saved'", "'updated'"]],

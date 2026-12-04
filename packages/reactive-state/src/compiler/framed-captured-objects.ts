@@ -38,7 +38,10 @@ export function capturedObjects(
 }
 
 /** Resolve a set of reaching source expressions at the point at which their field values were copied. */
-function capturedSourceObjects(sources: readonly Held[], point: Node): readonly Expression[] {
+export function capturedSourceObjects(
+  sources: readonly Held[],
+  point: Node,
+): readonly Expression[] {
   const objects = new Set<Expression>();
   const expanded = expandCopiedMembers(sources);
   if (expanded === undefined) return [];
