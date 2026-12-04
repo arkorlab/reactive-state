@@ -314,6 +314,9 @@ describe('retained method selection and explicit receivers', () => {
   );
 
   it.each([
+    { access: 'this.peer!.#next', getter: 'return this.#peek();', changed: false },
+    { access: 'this.peer!.#next', getter: 'return this.#bump();', changed: true },
+    { access: 'this.peer!.#next', getter: 'return this.publicRead();', changed: true },
     { access: 'this.peer!.#next', getter: 'return ++this.n;', changed: true },
     { access: 'this.peer!.#next', getter: 'return this.n;', changed: false },
     { access: 'this.#next !== undefined', getter: 'return () => ++this.n;', changed: false },
@@ -325,7 +328,7 @@ describe('retained method selection and explicit receivers', () => {
     'follows the effects of the selected private getter in $access with $getter',
     async ({ access, getter, changed }) => {
       const app = await fixture(
-        `function use(fn:()=>number){return fn();} class Counter { n=0; peer?:Counter; constructor(root:boolean){if(root)this.peer=new Counter(false);} get #next() { ${getter} } a=()=>${access}; b=()=>1; read=(key:'a'|'b')=>this[key](); } const counter=new Counter(true); export function label(key:'a'|'b'){return String(counter.read(key));}`,
+        `function use(fn:()=>number){return fn();} class Counter { n=0; peer?:Counter; #peek(){return this.n;} #bump(){return ++this.n;} publicRead(){return this.n;} constructor(root:boolean){if(root)this.peer=new Counter(false);} get #next() { ${getter} } a=()=>${access}; b=()=>1; read=(key:'a'|'b')=>this[key](); } const counter=new Counter(true); export function label(key:'a'|'b'){return String(counter.read(key));}`,
       );
       apps.push(app);
 

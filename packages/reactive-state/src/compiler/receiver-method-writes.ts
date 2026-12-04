@@ -4,6 +4,8 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
+  isPrivateIdentifier,
+  isMethodDeclaration,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
@@ -100,7 +102,10 @@ function dispatchWrites(
   if (direct === null && selectsPublicMethod(methods, callee, context)) {
     return publicNames(methods).some((name) => walking.writesThis(methods, name, writtenBy, run));
   }
-  if (direct === null || context.projection?.foreign === true) {
+  if (
+    direct === null ||
+    (context.projection?.foreign === true && !privateMethod(methods, callee, direct))
+  ) {
     if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
     context.onWrite?.(callee.expression, call, context.projection);
     return true;
@@ -111,6 +116,15 @@ function dispatchWrites(
     changed = walking.writesThis(lookup, direct, writtenBy, run) || changed;
   }
   return changed;
+}
+
+/** A branded private method keeps the same implementation when the receiver is a peer instance. */
+function privateMethod(methods: HeldMethods, callee: Node, name: string): boolean {
+  if (!isPropertyAccessExpression(callee) || !isPrivateIdentifier(callee.name)) return false;
+  const entry = methods.get(name);
+  if (entry === undefined) return false;
+  const bodies = methodBodies(entry);
+  return bodies.length > 0 && bodies.every(isMethodDeclaration);
 }
 
 /**
