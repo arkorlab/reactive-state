@@ -119,6 +119,12 @@ export function readsCodeGlobal(node: Node): boolean {
   return readsConstructor(node);
 }
 
+/** Whether `node` reads the object that holds the language's globals, `globalThis` and its kin. */
+export function readsGlobalObject(node: Node): boolean {
+  const path = globalPathOf(node);
+  return path?.length === 1 && GLOBAL_OBJECTS.has(path[0] ?? '');
+}
+
 /**
  * The names a read of a global goes by, the global first — `crypto`, `subtle` of `crypto.subtle`,
  * of `globalThis.crypto.subtle` too, the global object read past — by its name or by text in
@@ -505,7 +511,7 @@ export function patternKey(node: Node): string | undefined {
 }
 
 /** The text `node` writes, a string, past a cast in angle brackets; none of another node. */
-function textOf(node: Node): string | undefined {
+export function textOf(node: Node): string | undefined {
   let written = node;
   while (isTypeAssertion(written)) {
     written = unwrapped(written.expression);

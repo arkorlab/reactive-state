@@ -347,7 +347,7 @@ export function standsIn(node: Node, fn: Answering): boolean {
 }
 
 /** Whether `node` is a function of its own, whose `return`s are its own. */
-function isFunctionLike(node: Node): boolean {
+export function isFunctionLike(node: Node): boolean {
   return (
     isArrowFunction(node) ||
     isFunctionExpression(node) ||

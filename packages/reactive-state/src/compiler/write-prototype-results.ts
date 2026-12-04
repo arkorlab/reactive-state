@@ -75,12 +75,12 @@ function resultUse(original: Expression): Expression {
 }
 
 /** A direct literal spread copies only the target's own fields, never the installed prototype. */
-function directlyCopied(call: CallExpression): boolean {
+export function directlyCopied(call: CallExpression): boolean {
   return isSpreadAssignment(resultUse(call).parent);
 }
 
 /** Only closed fresh literal data proves that a selected own field hides inherited candidates. */
-function shadowsPrototype(
+export function shadowsPrototype(
   call: CallExpression,
   target: Expression,
   key: string | undefined,
