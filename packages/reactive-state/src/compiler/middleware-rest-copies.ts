@@ -28,6 +28,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
+import { inlineArrayElements } from './framed-array-slots.ts';
 import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { constantInitializer } from './framed-native-calls.ts';
 import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
@@ -381,22 +382,6 @@ function restArrayMember(
   if (element === undefined || isOmittedExpression(element) || arrayHasSpread(value))
     return undefined;
   return element;
-}
-
-/** Fresh nested literals expand in order; aliased sources keep their unknown positions. */
-function* inlineArrayElements(array: ArrayLiteralExpression): Iterable<Expression> {
-  const pending = [array.elements[Symbol.iterator]()];
-  for (let at = pending.at(-1); at !== undefined; at = pending.at(-1)) {
-    const next = at.next();
-    if (next.done === true) pending.pop();
-    else {
-      const element = next.value;
-      const spread = isSpreadElement(element) ? unwrapped(element.expression) : undefined;
-      if (spread !== undefined && isArrayLiteralExpression(spread))
-        pending.push(spread.elements[Symbol.iterator]());
-      else yield element;
-    }
-  }
 }
 
 type HeldArrayMember =

@@ -1,8 +1,13 @@
 import {
+  type BindingName,
   type Expression,
   type Node,
+  type ParameterDeclaration,
   type Statement,
+  isBindingElement,
   isBlock,
+  isComputedPropertyName,
+  isIdentifier,
   isIfStatement,
   isReturnStatement,
   isStatement,
@@ -12,7 +17,11 @@ import {
 import type { Answering } from './answers.ts';
 import { accessorStatements } from './array-accessor-completion.ts';
 import { accessorExecutionChildren, accessorTargetMayThrow } from './array-accessor-control.ts';
-import { framedQuietData } from './framed-native-evaluation.ts';
+import { accessorLiteralArgument } from './array-accessor-defaults.ts';
+import { framedQuietData, framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { constantInitializer } from './framed-sources.ts';
+import { type MetadataArgument, metadataParameters, omittedArgument } from './input-bindings.ts';
+import { parameterInitialization } from './throw-parameters.ts';
 
 interface Failures {
   readonly reasons: readonly Expression[];
@@ -20,6 +29,65 @@ interface Failures {
   readonly mayReturn: boolean;
 }
 const FAILURES = new WeakMap<Answering, Failures>();
+
+/** Promise callbacks bind their delivered input before the body can return or throw. */
+export function promiseBindingFailure(
+  fn: Answering,
+  argument: MetadataArgument,
+  defaults: readonly Expression[],
+): { readonly invalid: boolean; readonly unread: boolean } {
+  const parameters = metadataParameters(fn);
+  const patterns = parameters.flatMap((parameter, index) =>
+    isIdentifier(parameter.name) ? [] : [{ parameter, index }],
+  );
+  const invalid =
+    argument !== 'unknown' &&
+    patterns.length > 0 &&
+    parameterInitialization(fn, argument === undefined ? [] : [argument], constantInitializer)
+      .invalid;
+  const unread =
+    defaults.some((value) => accessorTargetMayThrow(value)) ||
+    patterns.some(({ parameter, index }) =>
+      patternMayReject(parameter, index === 0 ? argument : undefined),
+    );
+  return { invalid, unread };
+}
+
+/** The rest array is supplied by the engine, but a nested pattern still binds its element. */
+function patternMayReject(parameter: ParameterDeclaration, supplied: MetadataArgument): boolean {
+  const { name } = parameter;
+  if (isIdentifier(name)) return false;
+  if (computedBindingWork(name)) return true;
+  if (parameter.dotDotDotToken !== undefined) {
+    const nested = name.elements.some(
+      (item) => isBindingElement(item) && item.name !== undefined && !isIdentifier(item.name),
+    );
+    return (
+      nested &&
+      supplied !== undefined &&
+      (supplied === 'unknown' || !accessorLiteralArgument(supplied))
+    );
+  }
+  if (supplied === 'unknown') return true;
+  const actual = omittedArgument(supplied, new Map()) ? parameter.initializer : supplied;
+  return actual !== undefined && !accessorLiteralArgument(actual);
+}
+
+/** Evaluating and converting a computed key can fail even for a literal object input. */
+function computedBindingWork(name: BindingName): boolean {
+  const pending = [name];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (isIdentifier(next)) continue;
+    for (const item of next.elements) {
+      if (!isBindingElement(item)) continue;
+      const key = item.propertyName;
+      if (key !== undefined && isComputedPropertyName(key) && !framedQuietPrimitive(key.expression))
+        return true;
+      if (item.name !== undefined) pending.push(item.name);
+    }
+  }
+  return false;
+}
 
 /** Written throws retain their expressions; other potentially throwing work has an unread reason. */
 export function promiseHandlerFailures(fn: Answering): Failures {

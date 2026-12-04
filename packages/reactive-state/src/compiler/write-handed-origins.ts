@@ -71,14 +71,13 @@ import {
   assignedOrigins,
   collectionSource,
   followSources,
-  visitedSource,
+  sourceVisitor,
   elementSource,
   handedSources,
   literalSources,
   operandSources,
   setterInputSources,
   type Source,
-  type SourceVisits,
 } from './write-origin-values.ts';
 import {
   type AnswerContext,
@@ -180,14 +179,11 @@ function traced(
 /** Read each scoped source once in each mode. */
 function tracedValues({ owner, sources }: ScopedSources, trace: Trace): Reached {
   let reached: Reached = 'none';
-  const raw: readonly [SourceVisits, SourceVisits] = [new Map(), new Map()];
-  const settled: readonly [SourceVisits, SourceVisits] = [new Map(), new Map()];
+  const visited = sourceVisitor();
   const pending = [...sources];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     const at = unwrapped(each.node);
-    const modes = each.awaited === true ? settled : raw;
-    const seen = each.deep ? modes[1] : modes[0];
-    if (visitedSource(seen, each, at)) continue;
+    if (visited(each, at)) continue;
     const step = stepOf(at, each, owner, trace);
     if (step.reached === 'formal') return step.reached;
     if (step.reached === 'own') reached = step.reached;

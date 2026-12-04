@@ -13,6 +13,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
+import { inlineArrayElements } from './framed-array-slots.ts';
 import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
 import { copiedMemberRead, shallowCopySource } from './framed-copied-member-reads.ts';
 import { framedHeldValues } from './framed-held-members.ts';
@@ -84,9 +85,11 @@ function arrayElements(
   const [key, ...rest] = keys;
   const index = key === undefined ? undefined : elementIndex(key);
   if (index === undefined) return [];
-  for (const [position, element] of array.elements.entries()) {
+  let position = 0;
+  for (const element of inlineArrayElements(array)) {
     if (isSpreadElement(element)) return [{ value: array, keys: [] }];
     if (position === index) return [{ value: element, keys: rest }];
+    position += 1;
   }
   return [];
 }

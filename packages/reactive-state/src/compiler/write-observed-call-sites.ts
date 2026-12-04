@@ -425,14 +425,17 @@ function localUses(
   const sites: Node[] = [];
   const reads = referencesOf({ ...binding, scope });
   const owner = executionOwner(binding.name);
+  const { statement } = binding;
+  if (reads.some((read) => executionOwner(read) !== owner)) return undefined;
+  if (
+    isVariableStatement(statement) &&
+    reads.some((read) => read.pos >= statement.pos && read.pos < statement.end)
+  )
+    return undefined;
   for (const read of reads) {
-    if (executionOwner(read) !== owner) return undefined;
-    if (read.pos < binding.statement.end) {
-      if (isVariableStatement(binding.statement) && read.pos >= binding.statement.pos)
-        return undefined;
-      continue;
-    }
+    if (read.pos < statement.end) continue;
     const member = iteratorMemberRead(read, binding.path ?? []);
+    if (member === null) continue;
     if (member === undefined) {
       sites.push(read);
       continue;

@@ -1,17 +1,23 @@
 import {
   type Expression,
+  type ArrayLiteralExpression,
   type ObjectLiteralExpression,
   type Identifier,
+  isArrayLiteralExpression,
   isIdentifier,
   isObjectLiteralExpression,
+  isOmittedExpression,
   isSpreadAssignment,
+  isSpreadElement,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
+import { inlineArrayElements } from './framed-array-slots.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedHeldFields, framedHeldValues } from './framed-held-members.ts';
 import { framedObjectSources } from './framed-object-members.ts';
+
 export interface MemberSelection {
   readonly value: Expression;
   readonly keys: readonly (string | undefined)[];
@@ -95,10 +101,33 @@ function appendProjected(
     const initial = unwrapped(source.value);
     if (source.keys.length === 0 && isObjectLiteralExpression(initial))
       addLiteralCandidates(initial, rest, names, result);
+    else if (source.keys.length === 0 && isArrayLiteralExpression(initial))
+      addArrayCandidates(initial, rest, names, result);
     else result.push({ value: source.value, keys: [...source.keys, undefined, ...rest] });
     if (names.size + result.length > LIMIT) return false;
   }
   return true;
+}
+
+/** Resolve fixed slots on the holder. A spread can shift later elements to unknown indices. */
+function addArrayCandidates(
+  array: ArrayLiteralExpression,
+  rest: MemberSelection['keys'],
+  names: Set<string>,
+  result: MemberSelection[],
+): void {
+  let shifted = false;
+  let position = 0;
+  for (const element of inlineArrayElements(array)) {
+    const index = position;
+    position += 1;
+    if (isOmittedExpression(element)) continue;
+    if (isSpreadElement(element)) {
+      shifted = true;
+      result.push({ value: element.expression, keys: [undefined, ...rest] });
+    } else if (shifted) result.push({ value: element, keys: rest });
+    else names.add(String(index));
+  }
 }
 
 /** Each written name is resolved at the original read, after definite field replacements. */

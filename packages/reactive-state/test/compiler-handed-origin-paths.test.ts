@@ -712,6 +712,92 @@ describe('writes from static generator iteration', () => {
       'const holder = { it: Box.values(original) }; advance(holder.it); holder.it.next(); return Box.item;',
       true,
     ],
+    [
+      afterYield,
+      "const holder = { it: Box.values(original), label: 'items' }; const label = holder.label; holder.it.next(); return Box.item;",
+      false,
+    ],
+    [
+      afterYield,
+      'const holder = { inner: { it: Box.values(original), tag: 1 } }; use(holder.inner.tag); holder.inner.it.next(); return Box.item;',
+      false,
+    ],
+    [
+      afterYield,
+      "const holder = [Box.values(original), 'items']; const label = holder[1]; holder[0].next(); return Box.item;",
+      false,
+    ],
+    [
+      afterYield,
+      'const holder = { it: Box.values(original), get label() { this.it.next(); return 1; } }; const label = holder.label; holder.it.next(); return Box.item;',
+      true,
+    ],
+    [
+      afterYield,
+      'const holder = { it: Box.values(original), step() { this.it.next(); } }; holder.step(); holder.it.next(); return Box.item;',
+      true,
+    ],
+    [
+      afterYield,
+      'const holder = { it: Box.values(original), label: 0 }; advance(holder); holder.it.next(); return Box.item;',
+      true,
+    ],
+    [
+      afterYield,
+      "const holder = { it: Box.values(original), label: 'items' }; const label = holder.label; holder.it.next(); holder.it.next(); return Box.item;",
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [, Box.values(original)]; slots[1] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values(original)]; slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), ...extra]; slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [...extra, Box.values(original)]; slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; if (flag) slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values({})]; slots[0] = Box.values(original); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = { iterators: [Box.values(original)] }; slots.iterators[0] = Box.values({}); [...slots.iterators[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [...[Box.values(original)]]; slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [box, 'const slots = [, ...[Box.values(original)]]; [...slots[index]]; return Box.item;', true],
+    [
+      afterYield,
+      "const holder = { it: Box.values(original), label: 0 }; const key = 'label'; use(holder[key]); holder.it.next(); return Box.item;",
+      false,
+    ],
     [box, 'let iterator = Box.values(original); [...iterator]; return Box.item;', true],
     [
       box,
@@ -1396,6 +1482,86 @@ describe('invocation inputs for nested static writes', () => {
 
 describe('native collection mutations retained by direct origin reads', () => {
   it.each([
+    {
+      body: 'const items = [{}]; const count = items.length; if (flag) items.splice = external; const trim = items.splice.bind(items); trim(original, count); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = [{}]; const count = items.length; items.splice = function () {}; const trim = items.splice.bind(items); trim(original, count); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = [{}]; const count = items.length; const trim = items.splice.bind(items); trim(original, count); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = [{}]; const count = items["length"]; const trim = items.splice.bind(items); trim(count, original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = [{}]; const count = (items).length; const fill = items.fill.bind(items); fill({}, original, count); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = new Array(2); const count = items.length; const trim = items.splice.bind(items); trim(0, count, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = [{}]; const count = items.length; items.splice(original, count); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = [{}]; const count = items.length; expose(items); const trim = items.splice.bind(items); trim(original, count); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = [{}]; const count = items.length; items.splice = function (start) { this[0] = start; }; const trim = items.splice.bind(items); trim(original, count); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = [{}]; const count = items.length; items.splice = function (unused, start) { this[0] = start; }; const trim = items.splice.bind(items, original); trim(count); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = [{}]; const count = items.length; items.splice = function (unused, start) { this[0] = start; }; const trim = items.splice.bind(items, count); trim.call(null, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = [{}]; items.splice = function () { this[0] = original; }; const trim = items.splice.bind(items); trim(); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = [{}]; items.splice = function (start) { return; this[0] = start; }; const trim = items.splice.bind(items); trim(original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = [{}]; items.splice = function (start = original) { this[0] = start; }; const trim = items.splice.bind(items); trim(); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = [{}]; items.splice = function (start = original) { this[0] = start; }; const trim = items.splice.bind(items); trim({}); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = [{}]; items[unknown]; const trim = items.splice.bind(items); trim(original, 0); return items;',
+      deep: true,
+      expected: true,
+    },
     {
       body: 'let items = new Set(); const put = items.add.bind(items); put({}, original); return items;',
       deep: true,

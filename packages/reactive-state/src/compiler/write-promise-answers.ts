@@ -32,7 +32,9 @@ import { namesLocalMemberType } from './local-type-reading.ts';
 import { nonCallableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import type { Source } from './write-origin-values.ts';
-import { promiseHandlerFailures } from './write-promise-failures.ts';
+import { promiseBindingFailure, promiseHandlerFailures } from './write-promise-failures.ts';
+import { forwardedPromiseInput } from './write-promise-inputs.ts';
+import { type Origin, FRESH, UNKNOWN, alternative, combined } from './write-promise-origins.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { provenPromise } from './write-traced-native-calls.ts';
 
@@ -47,14 +49,6 @@ const FACTORIES = new Set([
   'Promise.race',
   'Promise.try',
 ]);
-const FRESH = { reached: 'none', sources: [], argument: undefined } as const;
-const UNKNOWN = { reached: 'formal', sources: [], argument: 'unknown' } as const;
-interface Origin {
-  readonly reached: 'formal' | 'none';
-  readonly sources: readonly Source[];
-  readonly argument: MetadataArgument;
-  readonly adopted?: Origin | undefined;
-}
 interface Settlement {
   readonly fulfilled?: Origin | undefined;
   readonly rejected?: Origin | undefined;
@@ -189,7 +183,7 @@ function continued(state: Settlement, { name, call }: Operation, read: Read): Se
     if (cleanup === undefined) return state;
     return {
       fulfilled: cleanup.fulfilled === undefined ? undefined : state.fulfilled,
-      rejected: combined(state.rejected, cleanup.rejected),
+      rejected: alternative(state.rejected, cleanup.rejected),
     };
   }
   const onFulfilled = name === 'then' ? first : undefined;
@@ -197,11 +191,11 @@ function continued(state: Settlement, { name, call }: Operation, read: Read): Se
   const accepted = handled(state.fulfilled, onFulfilled, call, read);
   const recovered = handled(state.rejected, onRejected, call, read);
   return {
-    fulfilled: combined(
+    fulfilled: alternative(
       accepted === undefined ? state.fulfilled : accepted.fulfilled,
       recovered?.fulfilled,
     ),
-    rejected: combined(
+    rejected: alternative(
       recovered === undefined ? state.rejected : recovered.rejected,
       accepted?.rejected,
     ),
@@ -225,11 +219,14 @@ function handled(
     return { fulfilled: UNKNOWN, rejected: UNKNOWN };
   let value: Origin | undefined;
   let failure: Origin | undefined;
+  const inputs = origin.alternatives ?? [origin];
   for (const fn of targets.functions) {
     if (!isAnswering(fn)) return { fulfilled: UNKNOWN, rejected: UNKNOWN };
-    const answer = callbackValue(fn, origin, call, read);
-    failure = combined(failure, answer.rejected);
-    value = combined(value, answer.fulfilled);
+    for (const actual of inputs) {
+      const answer = callbackValue(fn, actual, call, read);
+      failure = alternative(failure, answer.rejected);
+      value = alternative(value, answer.fulfilled);
+    }
   }
   return { fulfilled: value, rejected: failure };
 }
@@ -247,24 +244,23 @@ function callbackValue(
   const receiver =
     isArrowFunction(fn) && thisOwner(fn) === thisOwner(call) ? read.source.receiver : undefined;
   const context = { receiver, defaults };
+  const binding = promiseBindingFailure(fn, origin.argument, defaults);
+  if (binding.invalid) return { rejected: binding.unread ? UNKNOWN : FRESH };
+  const rawReasons = new Map<Expression, Origin>();
+  const settledReasons = new Map<Expression, Origin>();
   const rejected = rejectionArgument(fn, read.callees);
   if (rejected !== undefined) {
     const value = rejected.reason;
-    if (value === 'unknown') return { rejected: UNKNOWN };
+    if (value === 'unknown' || binding.unread) return { rejected: UNKNOWN };
     if (value === undefined) return { rejected: FRESH };
     return { rejected: thrown(value) };
   }
   const returns = answersOf(fn);
-  const argument = returns.length === 1 ? returns[0] : 'unknown';
   const failures = promiseHandlerFailures(fn);
-  let failure: Origin | undefined = failures.unread ? UNKNOWN : undefined;
-  for (const value of failures.reasons) failure = combined(failure, thrown(value));
+  let failure: Origin | undefined = binding.unread || failures.unread ? UNKNOWN : undefined;
+  for (const value of failures.reasons) failure = alternative(failure, thrown(value));
   const fulfilled = failures.mayReturn
-    ? callbackOrigin(read.captures(fn, { ...context, awaited: true }), origin, {
-        fn,
-        argument,
-        source: { ...read.source, awaited: true },
-      })
+    ? forwarded(read.captures(fn, { ...context, awaited: true }), returns, true)
     : undefined;
   return { fulfilled, rejected: failure };
 
@@ -273,12 +269,41 @@ function callbackValue(
     return framedQuietData(value) ? raw : { ...raw, adopted: reason(value, true) };
   }
 
-  function reason(value: Expression, awaited: boolean): Origin {
-    return callbackOrigin(read.captures(fn, { ...context, awaited }, value), origin, {
-      fn,
-      argument: value,
-      source: { ...read.source, awaited },
-    });
+  function reason(value: Expression, awaited: boolean, level = 0): Origin {
+    const cache = awaited ? settledReasons : rawReasons;
+    const prior = cache.get(value);
+    if (prior !== undefined) return prior;
+    cache.set(value, UNKNOWN);
+    const result = forwarded(
+      read.captures(fn, { ...context, awaited }, value),
+      [value],
+      awaited,
+      level,
+    );
+    cache.set(value, result);
+    return result;
+  }
+
+  function forwarded(
+    reached: Reached,
+    values: readonly Expression[],
+    awaited: boolean,
+    level = 0,
+  ): Origin {
+    const result = values.length === 1 ? values[0] : 'unknown';
+    const source = { ...read.source, awaited };
+    return (
+      forwardedPromiseInput({
+        fn,
+        call,
+        input: origin,
+        source,
+        reached,
+        values,
+        field: reason,
+        level,
+      }) ?? callbackOrigin(reached, origin, { fn, argument: result, source })
+    );
   }
 }
 
@@ -324,24 +349,5 @@ function rejectionArgument(
   const given = framedArgumentPrefix(call, call.arguments, 1);
   return {
     reason: given.unknown || given.alternatives !== undefined ? 'unknown' : given.values[0],
-  };
-}
-
-function combined(first: Origin | undefined, second: Origin | undefined): Origin | undefined {
-  if (first === undefined || second === undefined || first === second) return first ?? second;
-  const raw = merged(first, second);
-  if (first.adopted === undefined && second.adopted === undefined) return raw;
-  return { ...raw, adopted: merged(first.adopted ?? first, second.adopted ?? second) };
-}
-
-function merged(first: Origin, second: Origin): Origin {
-  if (first.reached === 'formal' || second.reached === 'formal') return UNKNOWN;
-  const sources = new Map(
-    [...first.sources, ...second.sources].map((source) => [source.node, source]),
-  );
-  return {
-    reached: 'none',
-    sources: [...sources.values()],
-    argument: first.argument === second.argument ? first.argument : 'unknown',
   };
 }

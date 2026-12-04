@@ -127,10 +127,20 @@ export function isInstanceReceiver(receiver: Source['receiver']): receiver is In
 
 type SetterVisits = Map<SetterInput | undefined, Set<Expression>>;
 type ReceiverVisits = Map<Source['receiver'], SetterVisits>;
-export type SourceVisits = Map<CallFrame | undefined, ReceiverVisits>;
+type SourceVisits = Map<CallFrame | undefined, ReceiverVisits>;
+
+/** Awaiting an expression and inspecting a raw value or its contents are independent reads. */
+export function sourceVisitor(): (source: Source, node: Expression) => boolean {
+  const raw: readonly [SourceVisits, SourceVisits] = [new Map(), new Map()];
+  const settled: readonly [SourceVisits, SourceVisits] = [new Map(), new Map()];
+  return (source, node) => {
+    const modes = source.awaited === true ? settled : raw;
+    return visitedSource(source.deep ? modes[1] : modes[0], source, node);
+  };
+}
 
 /** Reads are independent for each observed receiver and each supplied argument frame. */
-export function visitedSource(seen: SourceVisits, source: Source, node: Expression): boolean {
+function visitedSource(seen: SourceVisits, source: Source, node: Expression): boolean {
   const frame = source.collectionFrame ?? undefined;
   const receivers = seen.get(frame) ?? new Map<Source['receiver'], SetterVisits>();
   const setters =

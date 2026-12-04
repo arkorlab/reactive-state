@@ -1,20 +1,17 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   isArrayLiteralExpression,
-  isArrowFunction,
   isBinaryExpression,
   isCallExpression,
   isElementAccessExpression,
-  isFunctionDeclaration,
-  isFunctionExpression,
   isIdentifier,
   isNewExpression,
   isPropertyAccessExpression,
   isSpreadElement,
   type ElementAccessExpression,
   type PropertyAccessExpression,
-  type Node,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -23,15 +20,21 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
-import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
-import { framedDefiniteOwnMember } from './framed-held-members.ts';
+import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { framedNativeArguments, framedUnresolvedCall } from './framed-native-arguments.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
+import { storedValue } from './native-prototype-lent-uses.ts';
+import { useOf } from './uses.ts';
 import { assignArguments } from './write-assign-members.ts';
 import { collectionIdentity } from './write-collection-identity.ts';
+import {
+  collectionOverrides,
+  overrideWrite,
+  type CollectionOverride,
+} from './write-collection-overrides.ts';
 import {
   type CapturedInputs,
   capturedInputs,
@@ -51,6 +54,7 @@ const COLLECTION_MUTATORS: ReadonlySet<string> = new Set([
   'unshift',
 ]);
 const ARRAY_MUTATORS: ReadonlySet<string> = new Set(['fill', 'push', 'splice', 'unshift']);
+const ARRAY = new Set(['Array']);
 const ARRAY_MUTATOR_CONTROLS: ReadonlySet<string> = new Set(['fill', 'splice']);
 const BORROWED_MAP_SETTERS = new Set(['Map.prototype.set', 'WeakMap.prototype.set']);
 const BORROWED_SINGLE_VALUE = new Set([
@@ -86,7 +90,7 @@ type StoredInputs = 'pair' | 'single' | 'insertions' | 'all' | 'unknown';
 
 interface BoundMutator extends CapturedInputs {
   readonly receivers: readonly Expression[];
-  readonly stored: StoredInputs;
+  readonly stored: StoredInputs | CollectionOverride;
 }
 
 const BOUND_MUTATORS = new WeakMap<CallExpression, BoundMutator | null>();
@@ -99,22 +103,23 @@ function prototypeInputs(target: Expression): StoredInputs {
 }
 
 /** A bound call can capture the prototype method from the native allocation held at that read. */
-function boundInputsOf(target: Expression): StoredInputs | undefined {
-  if (framedNativeConstructor(target, BORROWED_MUTATORS)) return prototypeInputs(target);
+function boundInputsOf(target: Expression): Pick<BoundMutator, 'stored'> | undefined {
+  if (framedNativeConstructor(target, BORROWED_MUTATORS))
+    return { stored: prototypeInputs(target) };
   if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return undefined;
   const method = frameMemberName(target);
   if (method === undefined || !COLLECTION_MUTATORS.has(method)) return undefined;
-  const native = receiverMutator(target.expression, method, target.parent);
-  return native?.exact === false ? 'unknown' : native?.stored;
+  const native = receiverMutator(target.expression, method);
+  if (native === undefined) return undefined;
+  const override = collectionOverrides(target.expression, method, target.parent);
+  return { stored: override ?? (native.exact ? native.stored : 'unknown') };
 }
 
 /** A mutable name can reach several allocations; any compatible native method can store its inputs. */
 function receiverMutator(
   receiver: Expression,
   method: string,
-  point: Node,
 ): { stored: StoredInputs; exact: boolean } | undefined {
-  if (definiteReplacement(receiver, method, point)) return undefined;
   const { known, unread, bindings } = collectionIdentity(receiver);
   const members = [...known].map((value) => allocationInputs(value, method));
   const stored = members.find((input) => input !== undefined);
@@ -122,8 +127,30 @@ function receiverMutator(
   const exact =
     !unread &&
     members.every((input) => input === stored) &&
-    !argumentArrayExposed(receiver, bindings, undefined, true);
+    !argumentArrayExposed(receiver, bindings, readsArrayLength, true);
   return { stored, exact };
+}
+
+/** Reading the own length of a native array passes on a number and leaves its methods unchanged. */
+function readsArrayLength(name: Identifier): boolean {
+  const { at, parent } = useOf(name);
+  if (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) return false;
+  if (
+    parent.expression !== at ||
+    frameMemberName(parent) !== 'length' ||
+    storedValue(parent) !== undefined
+  )
+    return false;
+  const { known, unread } = collectionIdentity(name);
+  return (
+    !unread &&
+    [...known].every((value) => {
+      return (
+        isArrayLiteralExpression(value) ||
+        (isNewExpression(value) && framedNativeConstructor(value.expression, ARRAY))
+      );
+    })
+  );
 }
 
 function allocationInputs(source: Expression, method: string): StoredInputs | undefined {
@@ -206,7 +233,10 @@ function collectionMethodInputs(
   receiver: Expression,
   method: string,
 ): readonly Expression[] {
-  if (ARRAY_MUTATOR_CONTROLS.has(method) && framedWrittenArray(receiver, true) !== undefined) {
+  if (
+    ARRAY_MUTATOR_CONTROLS.has(method) &&
+    framedWrittenArray(receiver, readsArrayLength) !== undefined
+  ) {
     return nativeArrayInputs(call, method);
   }
   return insertedArguments(call.arguments);
@@ -276,6 +306,14 @@ function boundCollectionInputs(
 ): CollectionCall {
   const { fixed, uncertain, possible, stored, receivers } = frame;
   const args = uncertain ? fixed : [...fixed, ...forwarded.args];
+  if (typeof stored !== 'string') {
+    const extra = [
+      ...possible,
+      ...(uncertain ? insertedArguments(forwarded.args) : []),
+      ...(forwarded.possible ?? []),
+    ];
+    return { receivers, ...overrideWrite(stored, { call, args, extra }) };
+  }
   const write = borrowedWrite(call, stored, receivers, { args });
   if (!uncertain && forwarded.possible === undefined) return write;
   const consumed = stored === 'pair' ? 2 : 1;
@@ -331,13 +369,13 @@ function boundMutator(binding: CallExpression): BoundMutator | undefined {
     bindings.add(bound.binding);
     target = constantOrigin(bound.source) ?? unwrapped(bound.source);
   }
-  const stored = boundInputsOf(target);
-  if (stored === undefined) return undefined;
+  const inputs = boundInputsOf(target);
+  if (inputs === undefined) return undefined;
   const ordered = [...bindings].toReversed();
   const first = ordered[0];
   if (first === undefined) return undefined;
   const receivers = [...new Set(nativeArgumentAt(first, first.arguments, 0))];
-  return receivers.length === 0 ? undefined : { receivers, stored, ...capturedInputs(ordered) };
+  return receivers.length === 0 ? undefined : { receivers, ...inputs, ...capturedInputs(ordered) };
 }
 
 /** A native copy keeps the possible contents of each source on its destination. */
@@ -381,7 +419,7 @@ export function nativeMutationValues(
   if (receiver !== undefined && framedWrittenArray(receiver) !== undefined) {
     // The indexed inputs already distinguish exposed arrays from a proved native method.
     return ARRAY_MUTATORS.has(directMethod) &&
-      !definiteReplacement(receiver, directMethod, call.expression)
+      collectionOverrides(receiver, directMethod, call.expression) === undefined
       ? indexed
       : [];
   }
@@ -390,35 +428,29 @@ export function nativeMutationValues(
     ARRAY_MUTATOR_CONTROLS.has(directMethod) &&
     forwarded?.(receiver) === true
   )
-    return definiteReplacement(receiver, directMethod, call.expression)
-      ? []
-      : nativeArrayInputs(call, directMethod);
+    return collectionOverrides(receiver, directMethod, call.expression) === undefined
+      ? nativeArrayInputs(call, directMethod)
+      : [];
   if (forwarded !== undefined) return indexed;
-  if (receiver === undefined) return [];
-  const native = receiverMutator(receiver, directMethod, call.expression);
+  return directValues(call, directMethod, receiver, indexed);
+}
+
+function directValues(
+  call: CallExpression,
+  directMethod: string,
+  receiver: Expression | undefined,
+  indexed: readonly Expression[],
+): readonly Expression[] {
+  if (
+    receiver === undefined ||
+    collectionOverrides(receiver, directMethod, call.expression) !== undefined
+  )
+    return [];
+  const native = receiverMutator(receiver, directMethod);
   if (native === undefined) return [];
   return native.exact
     ? borrowedWrite(call, native.stored, [receiver], { args: call.arguments }).values
     : indexed;
-}
-
-/** A proven source function stored in the selected receiver's own slot replaces the native. */
-function definiteReplacement(receiver: Expression, method: string, point: Node): boolean {
-  const holder = unwrapped(receiver);
-  if (!isIdentifier(holder)) return false;
-  const own = framedDefiniteOwnMember(holder, method, point);
-  return (
-    own?.every((each) => {
-      const value = constantOrigin(each) ?? unwrapped(each);
-      if (isArrowFunction(value) || isFunctionExpression(value)) return true;
-      const declaration = isIdentifier(value) ? frameDeclarationOf(value) : undefined;
-      return (
-        declaration !== undefined &&
-        isFunctionDeclaration(declaration) &&
-        declaration.body !== undefined
-      );
-    }) === true
-  );
 }
 
 function collectionCallInputs(call: CallExpression): CollectionCall | undefined {
