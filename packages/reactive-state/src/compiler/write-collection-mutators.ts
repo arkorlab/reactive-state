@@ -353,15 +353,20 @@ export function nativeMutationValues(
   const { directMethod, receivers } = mutation;
   if (directMethod === undefined) return indexed;
   const [receiver] = receivers;
-  if (
-    receiver !== undefined &&
-    (framedWrittenArray(receiver) !== undefined ||
-      (ARRAY_MUTATOR_CONTROLS.has(directMethod) && forwarded?.(receiver) === true))
-  ) {
+  if (receiver !== undefined && framedWrittenArray(receiver) !== undefined) {
+    // The indexed inputs already distinguish exposed arrays from a proved native method.
     return ARRAY_MUTATORS.has(directMethod) && !definiteReplacement(receiver, directMethod, call)
-      ? nativeArrayInputs(call, directMethod)
+      ? indexed
       : [];
   }
+  if (
+    receiver !== undefined &&
+    ARRAY_MUTATOR_CONTROLS.has(directMethod) &&
+    forwarded?.(receiver) === true
+  )
+    return definiteReplacement(receiver, directMethod, call)
+      ? []
+      : nativeArrayInputs(call, directMethod);
   if (forwarded !== undefined) return indexed;
   return boundInputsOf(unwrapped(call.expression)) === undefined ? [] : indexed;
 }

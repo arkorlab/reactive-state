@@ -18,7 +18,7 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { sourceKeepsNativeBind } from './native-bind-sight.ts';
-import { hasOwnBorrowedWrapper } from './write-borrowed-wrapper.ts';
+import { borrowedWrapper } from './write-borrowed-wrapper.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { type CapturedInputs, capturedInputs, forwardedCall } from './write-forwarded-inputs.ts';
 import { spreadElements } from './write-spread-elements.ts';
@@ -61,28 +61,35 @@ function borrowedMethod<T>(
   target: Expression,
   resolver: MethodResolver<T>,
 ): BorrowedMethod<T> | undefined {
-  if (globalPathOf(target)?.join('.') === 'Reflect.apply') {
-    const [source, receiver, list] = wrapperArguments(call, WRAPPER.reflect) ?? [];
-    if (source === undefined || list === undefined) return undefined;
-    const value = constantOrigin(list) ?? unwrapped(list);
-    if (
-      isVoidExpression(value) ||
-      value.kind === SyntaxKind.BigIntLiteral ||
-      framedQuietPrimitive(value)
-    )
-      return undefined;
-    return borrowedFrom(source, receiver, () => appliedInputs(call, list), resolver);
-  }
+  if (globalPathOf(target)?.join('.') === 'Reflect.apply') return reflectedMethod(call, resolver);
   if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return undefined;
   const name = frameMemberName(target);
   if (name !== 'call' && name !== 'apply') return undefined;
-  if (hasOwnBorrowedWrapper(target.expression, name, target)) return undefined;
-  const supplied = wrapperArguments(call, WRAPPER[name]);
+  const wrapper = borrowedWrapper(target.expression, name, target);
+  if (wrapper === undefined) return undefined;
+  if (wrapper === 'reflect') return reflectedMethod(call, resolver);
+  const supplied = wrapperArguments(call, WRAPPER[wrapper]);
   if (supplied === undefined) return undefined;
   const [receiver, list] = supplied;
   const inputs = (): ConstructorInputs =>
-    name === 'call' ? borrowedCallInputs(call) : appliedInputs(call, list);
+    wrapper === 'call' ? borrowedCallInputs(call) : appliedInputs(call, list);
   return borrowedFrom(target.expression, receiver, inputs, resolver);
+}
+
+function reflectedMethod<T>(
+  call: CallExpression,
+  resolver: MethodResolver<T>,
+): BorrowedMethod<T> | undefined {
+  const [source, receiver, list] = wrapperArguments(call, WRAPPER.reflect) ?? [];
+  if (source === undefined || list === undefined) return undefined;
+  const value = constantOrigin(list) ?? unwrapped(list);
+  if (
+    isVoidExpression(value) ||
+    value.kind === SyntaxKind.BigIntLiteral ||
+    framedQuietPrimitive(value)
+  )
+    return undefined;
+  return borrowedFrom(source, receiver, () => appliedInputs(call, list), resolver);
 }
 
 /** Only source-known callables need their wrapper's potentially exposed argument list read. */

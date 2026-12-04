@@ -208,7 +208,7 @@ export function reflectedLookupData(
   declared: () => OwnData,
 ): OwnData {
   const indexed = lookupEffects(allocation.site.getSourceFile()).get(allocation);
-  if (indexed === undefined) return OWN_DATA.absent;
+  if (indexed === undefined) return declared();
   const at = statementSequencePoint(site);
   const owner = executionOwner(site);
   const local: OwnEffect[] = [];
@@ -225,7 +225,7 @@ export function reflectedLookupData(
     if (executionOwner(entry.site) === owner) local.push(entry);
     else other.push(entry);
   }
-  if (local.length === 0 && other.length === 0) return OWN_DATA.absent;
+  if (local.length === 0 && other.length === 0) return declared();
   // Changes across different executions keep their alternatives even after a definite local one.
   const changes = [...local.toSorted((a, b) => a.order - b.order), ...other];
   return ownState(declared(), changes, site, { frame: undefined, key });

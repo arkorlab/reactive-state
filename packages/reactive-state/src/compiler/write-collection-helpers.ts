@@ -21,6 +21,7 @@ import {
 } from 'typescript/ast';
 
 import { isAnswering, parametersOf } from './answers.ts';
+import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
@@ -40,7 +41,8 @@ import { framedHeldVariable, framedMemberWritesOf } from './framed-member-writes
 import { framedQuietInputs, framedQuietSource } from './framed-native-evaluation.ts';
 import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { instanceMethods } from './held-class-methods.ts';
-import { definedArgument, type MetadataSource } from './input-bindings.ts';
+import { definedArgument, metadataArguments, type MetadataSource } from './input-bindings.ts';
+import { metadataDefaults } from './input-defaults.ts';
 import { sourceKeepsNativeBind } from './native-bind-sight.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
@@ -336,6 +338,49 @@ export function helperFrame(
   };
   HELPER_FRAMES.add(frame);
   return frame;
+}
+
+const FRAME_DEFAULTS = new WeakMap<CallFrame, ReadonlySet<Expression>>();
+
+/** Earlier exact helper inputs let a forwarding formal retain a definitely present value. */
+function outerCollectionBindings(outer: CallFrame | undefined): MetadataSource['bindings'] {
+  const contexts: CallFrame[] = [];
+  for (let frame = outer; frame !== undefined && HELPER_FRAMES.has(frame); frame = frame.outer)
+    contexts.push(frame);
+  let bindings: MetadataSource['bindings'] = new Map();
+  for (const frame of contexts.toReversed()) {
+    if (!isAnswering(frame.fn) || !isCallExpression(frame.call.call)) continue;
+    const info = helperArguments(frame.call.call);
+    if (!info.unknown) bindings = metadataArguments(frame.fn, info.fixed, bindings);
+  }
+  return bindings;
+}
+
+/** Default expressions run only for the argument positions that can be missing in this call. */
+export function runsCollectionDefault(
+  frame: CallFrame | undefined,
+  initializer: Expression,
+): boolean {
+  if (
+    frame === undefined ||
+    !HELPER_FRAMES.has(frame) ||
+    !isAnswering(frame.fn) ||
+    !isCallExpression(frame.call.call)
+  )
+    return true;
+  let defaults = FRAME_DEFAULTS.get(frame);
+  if (defaults === undefined) {
+    const info = helperArguments(frame.call.call);
+    const bindings = metadataArguments(frame.fn, info.fixed, outerCollectionBindings(frame.outer));
+    defaults = new Set(
+      metadataDefaults(frame.fn, bindings, {
+        unknownFrom: info.unknown ? info.fixed.length : undefined,
+        provesMembers: accessorLiteralArgument,
+      }),
+    );
+    FRAME_DEFAULTS.set(frame, defaults);
+  }
+  return defaults.has(initializer);
 }
 
 /** Direct named forwarding preserves a quiet array until a use can alter the receiver. */

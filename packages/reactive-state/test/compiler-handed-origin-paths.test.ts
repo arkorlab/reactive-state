@@ -8,7 +8,9 @@ import {
   isForOfStatement,
   isFunctionDeclaration,
   isIdentifier,
+  isMethodDeclaration,
   isObjectLiteralExpression,
+  isPropertyAccessExpression,
   isVariableStatement,
 } from 'typescript/ast';
 import { assert, describe, expect, it, vi } from 'vitest';
@@ -16,6 +18,7 @@ import { assert, describe, expect, it, vi } from 'vitest';
 import { globalPathOf } from '../src/compiler/code-globals.ts';
 import { functionNodes } from '../src/compiler/cross-functions.ts';
 import { objectMethods } from '../src/compiler/held-object-methods.ts';
+import { instanceFields } from '../src/compiler/instance-fields.ts';
 import { answersOf } from '../src/compiler/kept-code.ts';
 import { unknownMethod } from '../src/compiler/method-uncertainty.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
@@ -23,6 +26,7 @@ import { declaringOf } from '../src/compiler/write-declarations.ts';
 import type { Callees } from '../src/compiler/write-handed-formals.ts';
 import { formalBehind } from '../src/compiler/write-handed-origins.ts';
 import { observedAllocations } from '../src/compiler/write-instance-receivers.ts';
+import { observedMethodFields } from '../src/compiler/write-observed-method-fields.ts';
 
 function classesOf(callee: Expression) {
   const declaration = isIdentifier(callee) ? declaringOf(callee)?.own : undefined;
@@ -80,6 +84,36 @@ describe('detached and replaced wrappers of static methods', () => {
     {
       what: 'does not invoke a method through a proved own wrapper on an alias',
       body: `${writing} const install = Box.install; install.call = () => {}; install.call(Box); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'runs the native call wrapper explicitly installed on the method',
+      body: `${writing} Box.install.call = Function.prototype.call; Box.install.call(Box); return Box.item;`,
+    },
+    {
+      what: 'restores native apply through a constant alias',
+      body: `${writing} const apply = Function.prototype.apply; Box.install.apply = () => {};
+        Box.install.apply = apply; Box.install.apply(Box, []); return Box.item;`,
+    },
+    {
+      what: 'uses the installed native apply argument list through a call-named slot',
+      body: `class Box { static item = {}; static install(x) { this.item = x; } }
+        Box.install.call = Function.prototype.apply; Box.install.call(Box, [original]); return Box.item;`,
+    },
+    {
+      what: 'uses the explicit target of an installed Reflect.apply',
+      body: `${writing} function helper() {} helper.call = Reflect.apply;
+        helper.call(Box.install, Box, []); return Box.item;`,
+    },
+    {
+      what: 'keeps native dispatch possible after a conditional wrapper restoration',
+      body: `${writing} Box.install.call = () => {}; if (flag) Box.install.call = Function.prototype.call;
+        Box.install.call(Box); return Box.item;`,
+    },
+    {
+      what: 'keeps the final plain no-op after restoring a native wrapper',
+      body: `${writing} Box.install.call = Function.prototype.call; Box.install.call = () => {};
+        Box.install.call(Box); return Box.item;`,
       expected: false,
     },
     {
@@ -424,6 +458,231 @@ describe('writes reached through nested static methods', () => {
   });
 });
 
+describe('static receiver lookup, observation and supplied inputs', () => {
+  const setter = 'class Base { static set slot(v) {} }';
+  const stored =
+    'class Box { static saved = {}; static store(v) { this.saved = v; } static get value() { return this.saved; } }';
+
+  it.each([
+    [
+      'heritage uses enclosing this',
+      `class Box { static saved = {}; static choose(v) { this.saved = v; return class {}; }
+        static run(v) { class Inner extends this.choose(v) {} } } Box.run(original); return Box.saved;`,
+      true,
+    ],
+    [
+      'nested method owns its receiver',
+      `class Box { static saved = {}; static choose(v) { this.saved = v; }
+        static run(v) { class Inner { static choose(x) {} static test() { this.choose(v); } } Inner.test(); } }
+        Box.run(original); return Box.saved;`,
+      false,
+    ],
+    [
+      'reflected lookup setter consumes raw input',
+      `${setter} class Other { static slot = {}; }
+      Reflect.set(Base, 'slot', original, Other); return Other.slot;`,
+      false,
+    ],
+    [
+      'reflected data lookup stores its input',
+      `class Base { static slot = {}; } class Other { static slot = {}; }
+      Reflect.set(Base, 'slot', original, Other); return Other.slot;`,
+      true,
+    ],
+    [
+      'setter runs after the earlier pattern target',
+      `class Box { static saved = {}; static set slot(v) { this.saved = v; } }
+      let first, tmp; [tmp = (first = Box.saved), Box.slot] = [undefined, original]; return first;`,
+      false,
+    ],
+    [
+      'setter runs before the later pattern target',
+      `class Box { static saved = {}; static set slot(v) { this.saved = v; } }
+      let later, tmp; [Box.slot, tmp = (later = Box.saved)] = [original, undefined]; return later;`,
+      true,
+    ],
+    [
+      'getter observes the backing field before a later write',
+      `${stored} const early = Box.value; Box.store(original); return early;`,
+      false,
+    ],
+    [
+      'getter observes the backing field after a write',
+      `${stored} Box.store(original); return Box.value;`,
+      true,
+    ],
+    [
+      'a getter returning a previously captured slot keeps its capture point',
+      `${stored} const captured = Box.saved; Box.store(original);
+      class Wrapper { static get result() { return captured; } } return Wrapper.result;`,
+      false,
+    ],
+    [
+      'a getter retains a slot captured after a write',
+      `${stored} Box.store(original); const captured = Box.saved;
+      class Wrapper { static get result() { return captured; } } return Wrapper.result;`,
+      true,
+    ],
+    [
+      'one getter body retains two different observations',
+      `${stored} const early = Box.value; Box.store(original);
+      const later = Box.value; return flag ? early : later;`,
+      true,
+    ],
+    [
+      'inherited getter observes subclass at the original read',
+      `${stored} class Child extends Box {}
+      const early = Child.value; Child.store(original); return early;`,
+      false,
+    ],
+    [
+      'object formal projects a fresh selected field',
+      `class Box { static saved = {}; static store({ item }) { this.saved = item; } }
+      Box.store({ item: 0, other: original }); return Box.saved;`,
+      false,
+    ],
+    [
+      'object formal selects its supplied input',
+      `class Box { static saved = {}; static store({ item }) { this.saved = item; } }
+      Box.store({ item: original }); return Box.saved;`,
+      true,
+    ],
+    [
+      'array formal projects the correct slot',
+      `class Box { static saved = {}; static store([, item]) { this.saved = item; } }
+      Box.store([original, {}]); return Box.saved;`,
+      false,
+    ],
+    [
+      'binding fallback is retained on omission',
+      `class Box { static saved = {}; static store({ item = original }) { this.saved = item; } }
+      Box.store({}); return Box.saved;`,
+      true,
+    ],
+    [
+      'super method writes to subclass',
+      `${stored} class Child extends Box { static run(v) { super.store(v); } }
+      Child.run(original); return Child.saved;`,
+      true,
+    ],
+    [
+      'super method keeps actual receiver on inherited entry',
+      `${stored} class Child extends Box { static run(v) { super.store(v); } }
+      class Grand extends Child {} Grand.run(original); return Grand.saved;`,
+      true,
+    ],
+    [
+      'super method leaves lexical base untouched',
+      `${stored} class Child extends Box { static run(v) { super.store(v); } }
+      Child.run(original); return Box.saved;`,
+      false,
+    ],
+    [
+      'mixed defaulted frames retain a reachable nested call',
+      `class Box { static saved = {}; static store(v) { this.saved = v; }
+      static relay(v = this.store(original)) {} static run() { if (flag) this.relay(); else this.relay(0); } }
+      Box.run(); return Box.saved;`,
+      true,
+    ],
+    [
+      'two supplied frames keep a nested forwarded input',
+      `class Box { static saved = {}; static store(v) { this.saved = v; }
+      static relay(v) { this.store(v); } static run() { this.relay(original); this.relay({}); } }
+      Box.run(); return Box.saved;`,
+      true,
+    ],
+  ] as const)('%s', (_what, body, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'static-reads-and-inputs.ts',
+      `export function outer(original, flag) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('receiver writes through lexical static helpers', () => {
+  it.each([
+    [
+      'const run = (v) => { this.item = v; }; run.call({}, arg);',
+      'Box.start(original); return Box.item;',
+      true,
+    ],
+    [
+      'const run = (v = original) => { this.item = v; }; Reflect.apply(run, {}, [{}]);',
+      'Box.start({}); return Box.item;',
+      false,
+    ],
+    [
+      'const run = () => { this.item = original; }; run();',
+      'Box.start({}); return Box.item;',
+      true,
+    ],
+    ['const run = () => { this.item = original; };', 'Box.start({}); return Box.item;', false],
+    ['const run = () => { this.item = original; }; run();', 'return Box.item;', false],
+    [
+      'const run = (v) => { this.item = v; }; run(arg);',
+      'Box.start(original); return Box.item;',
+      true,
+    ],
+    ['const run = (v) => { this.item = v; }; run(arg);', 'Box.start({}); return Box.item;', false],
+    [
+      'const run = (v = original) => { this.item = v; }; run();',
+      'Box.start({}); return Box.item;',
+      true,
+    ],
+    [
+      'const run = (v = original) => { this.item = v; }; run({});',
+      'Box.start({}); return Box.item;',
+      false,
+    ],
+    [
+      'const run = () => { this.item = original; }; const relay = () => run(); relay();',
+      'Box.start({}); return Box.item;',
+      true,
+    ],
+    [
+      'const run = async () => { await tick(); this.item = original; }; run();',
+      'Box.start({}); return Box.item;',
+      false,
+    ],
+    [
+      'function run() { this.item = original; } run.call({});',
+      'Box.start({}); return Box.item;',
+      false,
+    ],
+    [
+      'const run = () => { this.item = original; }; run();',
+      'class Child extends Box {} Child.start({}); return Box.item;',
+      false,
+    ],
+    [
+      'const run = () => { this.item = original; }; run();',
+      'class Child extends Box {} Child.start({}); return Child.item;',
+      true,
+    ],
+  ] as const)('tracks %s at %s', (body, use, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'lexical-static.ts',
+      `export function outer(original) { class Box { static item = {}; static start(arg) { ${body} } } ${use} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('writes through an invoked static setter', () => {
   const captured =
     'class Box { static payload = {}; static set item(value) { this.payload = original; } }';
@@ -600,6 +859,106 @@ describe('invocation inputs for nested static writes', () => {
 
 describe('native collection mutations retained by direct origin reads', () => {
   it.each([
+    {
+      body: 'function store(out, value, marker = value.push(original)) { out.push(value); } const items = []; store(items, [], 0); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'function store(out, value, marker = value.push(original)) { out.push(value); } const items = []; store(items, []); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, _ = out.push(original)) {} function relay(out, token) { put(out, token); } const items = []; relay(items, 0); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'function put(out, _ = out.push(original)) {} function relay(out, token) { put(out, token); } const items = []; relay(items); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = []; opaque(items); items.fill({}, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = []; items.fill({}, original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = []; opaque(items); items.splice(0, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = []; items.splice(0, original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = []; const copy = structuredClone(items); Array.prototype.push.call(copy, original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = []; const copy = structuredClone(items); Array.prototype.push.call(copy, original); return copy;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'const items = [original]; const copy = structuredClone(items); return copy;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'const items = []; const copy = items; Array.prototype.push.call(copy, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, _ = out.push(original)) {} const items = []; put(items, 0); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'function put(out, _ = out.push(original)) {} const items = []; put(items); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, _ = out.push(original)) {} const items = []; put(items, maybe); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, { v = out.push(original) }) {} const items = []; put(items, { v: 1 }); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'function put(out, value) { Array.prototype.push.call(value, original); out.push(value); } const items = []; put(items, []); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, value) { out.push(value); } const items = []; put(items, []); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'function put(out, value, spare) { Array.prototype.push.call(spare, original); out.push(value); } const items = []; put(items, [], []); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'function put(out, value) { out.push(value); } const items = []; const value = []; Array.prototype.push.call(value, original); put(items, value); return items;',
+      deep: true,
+      expected: true,
+    },
     {
       body: 'function populate(list) { list.push(original); } const items = []; populate(items); return items[0];',
       expected: true,
@@ -3549,6 +3908,266 @@ describe('writes through instance methods selected by a runtime key', () => {
   });
 });
 
+describe('writes through an observed instance’s private method', () => {
+  const write = '#init(v) { this.item = v; }';
+  const direct = 'const b = new Box(); b.#init(original); return b.item;';
+
+  it.each([
+    { what: 'direct lexical call', member: write, body: direct, expected: true },
+    {
+      what: 'fresh argument',
+      member: write,
+      body: direct.replace('#init(original)', '#init({})'),
+      expected: false,
+    },
+    {
+      what: 'private callable installed by the constructor',
+      member: '#init; constructor() { this.#init = (v) => { this.item = v; }; }',
+      body: direct,
+      expected: true,
+    },
+    {
+      what: 'inherited brand with a same-named private member on the derived instance',
+      member: write,
+      body: 'class Child extends Box { #init(v) {} } const b = new Child(); b.#init(original); return b.item;',
+      expected: true,
+    },
+    {
+      what: 'private brand distinct from one on an unrelated receiver',
+      member: write,
+      body: 'class Other { item = {}; #init(v) { this.item = v; } } const b = new Other(); b.#init(original); return b.item;',
+      expected: false,
+    },
+    {
+      what: 'public string spelling of a private member',
+      member: write,
+      body: "const b = new Box(); b['#init'](original); return b.item;",
+      expected: false,
+    },
+    {
+      what: 'public method under the same string spelling',
+      member: "#init(v) {} ['#init'](v) { this.item = v; }",
+      body: "const b = new Box(); b['#init'](original); return b.item;",
+      expected: true,
+    },
+    {
+      what: 'actual receiver of a borrowed private callable',
+      member: write,
+      body: 'const source = new Box(); const b = new Box(); Reflect.apply(source.#init, b, [original]); return b.item;',
+      expected: true,
+    },
+    {
+      what: 'looked-up receiver of a borrowed private callable',
+      member: write,
+      body: 'const source = new Box(); const b = new Box(); Reflect.apply(source.#init, b, [original]); return source.item;',
+      expected: false,
+    },
+    {
+      what: 'direct lexical call from an observed instance method',
+      member: `${write} run(v) { this.#init(v); }`,
+      body: 'const b = new Box(); b.run(original); return b.item;',
+      expected: true,
+    },
+  ])('uses the $what', ({ member, body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'private-instance-call.ts',
+      `class Box { item = {}; ${member} static make(original) { ${body} } }`,
+    );
+    const [box] = parsed.sourceFile.statements;
+    assert(box !== undefined && isClassDeclaration(box));
+    const make = box.members.at(-1);
+    assert(make !== undefined && isMethodDeclaration(make));
+    const [answer] = answersOf(make);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('setter lookup and writes through returned instances', () => {
+  const base = 'class Base { set item(v) { this.payload = original; } }';
+  const receive = 'class Result { payload = {}; } const result = new Result();';
+
+  it.each([
+    {
+      what: 'declared own data on a separate reflected lookup',
+      body: `${base} class Lookup extends Base { item = {}; } ${receive}
+        const lookup = new Lookup(); Reflect.set(lookup, 'item', {}, result); return result.payload;`,
+      expected: false,
+    },
+    {
+      what: 'declared own data beside an unrelated indexed property',
+      body: `${base} class Lookup extends Base { item = {}; } ${receive}
+        const lookup = new Lookup(); delete lookup.other;
+        Reflect.set(lookup, 'item', {}, result); return result.payload;`,
+      expected: false,
+    },
+    {
+      what: 'an inherited setter on a reflected prototype with an unread key',
+      body: `${base} class Child extends Base {} ${receive}
+        Reflect.set(Child.prototype, key, {}, result); return result.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a named setter shadowed by a non-setter on a reflected prototype',
+      body: `${base} class Child extends Base { item() {} } ${receive}
+        Reflect.set(Child.prototype, key, {}, result); return result.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a private setter outside the public reflected names',
+      body: `class Local { set #item(v) { this.payload = original; } } ${receive}
+        Reflect.set(Local.prototype, key, {}, result); return result.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a computed static field installed after a textually later setter',
+      body: `class Box { static [key] = {}; static set item(v) { this.payload = v; } }
+        Box.item = original; return Box.item;`,
+      expected: true,
+    },
+    {
+      what: 'the static setter remaining possible beside a computed data field',
+      body: `class Box { static [key] = {}; static set item(v) { this.payload = v; } }
+        Box.item = original; return Box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'setter inputs at successive invocations of the same method',
+      body: `class Box { constructor() { this.store({}); this.store(original); }
+        store(v) { this.item = { data: v }; } set item({ data }) { this.payload = data; } }
+        const result = new Box(); return result.payload;`,
+      expected: true,
+    },
+    {
+      what: 'fresh inputs at successive setter invocations',
+      body: `class Box { constructor() { this.store({}); this.store({}); }
+        store(v) { this.item = { data: v }; } set item({ data }) { this.payload = data; } }
+        const result = new Box(); return result.payload;`,
+      expected: false,
+    },
+  ])('traces $what', ({ body, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'setter-origins.ts',
+      `export function outer(original, key) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+
+  it('keeps distinct setter bindings from successive invocations of one method', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'setter-frames.ts',
+      `class Box {
+      constructor(original) { this.store({}); this.store(original); }
+      store(v) { this.item = { data: v }; } set item({ data }) { this.payload = data; } }`,
+    );
+    const [box] = parsed.sourceFile.statements;
+    assert(box !== undefined && isClassDeclaration(box));
+    const fields = instanceFields(box)?.filter(({ keys }) => keys[0] === 'payload');
+
+    expect(fields).toHaveLength(2);
+  });
+});
+
+describe('writes projected from the factory that returned an instance', () => {
+  const writer = 'class Writer { payload = {}; initialize(v) { this.payload = v; } }';
+
+  it.each([
+    {
+      what: 'a write before a factory returns its allocation',
+      stored: ['original'],
+      body: `${writer} function build() { const box = new Writer(); const applied = box.initialize(original); return box; }
+        const result = build(); return result.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a write before a nested factory returns its allocation',
+      stored: ['original'],
+      body: `${writer} function make() { return new Writer(); } function build() { const box = make();
+        const applied = box.initialize(original); return box; } const result = build(); return result.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a write on an allocation the factory does not return',
+      stored: [],
+      body: `${writer} function make() { return new Writer(); } function build() { const box = make();
+        const applied = box.initialize(original); return make(); } const result = build(); return result.payload;`,
+      expected: false,
+    },
+    {
+      what: 'distinct arguments in separate factory executions',
+      stored: ['{}'],
+      body: `${writer} function build(v) { const box = new Writer(); const applied = box.initialize(v); return box; }
+        build(original); const result = build({}); return result.payload;`,
+      expected: false,
+    },
+    {
+      what: 'a factory argument stored before returning its allocation',
+      stored: ['original'],
+      body: `${writer} function build(v) { const box = new Writer(); const applied = box.initialize(v); return box; }
+        const result = build(original); return result.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a direct call statement on the instance returned by a nested factory',
+      stored: ['original'],
+      body: `${writer} function make() { return new Writer(); } function build() { const box = make();
+        box.initialize(original); return box; } const result = build(); return result.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a setter write before its factory returns',
+      stored: ['original'],
+      body: `class Writer { set item(v) { this.payload = v; } } function build(v) {
+        const box = new Writer(); box.item = v; return box; } const result = build(original); return result.payload;`,
+      expected: true,
+    },
+    {
+      what: 'a call after the factory already returned',
+      stored: [],
+      body: `${writer} function build() { const box = new Writer(); return box;
+        box.initialize(original); } const result = build(); return result.payload;`,
+      expected: false,
+    },
+    {
+      what: 'an uncalled local function in the factory',
+      stored: [],
+      body: `${writer} function build() { const box = new Writer(); function later() {
+        box.initialize(original); } return box; } const result = build(); return result.payload;`,
+      expected: false,
+    },
+  ])('traces $what', ({ body, expected, stored }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'setter-factory-origins.ts',
+      `export function outer(original, key) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    assert(isPropertyAccessExpression(answer));
+    const fields = observedMethodFields(answer.expression, answer, false, answer.name.text);
+
+    expect(fields.map(({ node }) => node.getText())).toStrictEqual(stored);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
 describe('borrowed methods writing to an observed instance', () => {
   const method =
     'class Box { item = {}; initialize(value) { this.item = value; } } const box = new Box();';
@@ -3583,6 +4202,14 @@ describe('borrowed methods writing to an observed instance', () => {
     {
       source: `${borrowed} const initialize = writer.initialize; initialize.call(box, original); return box.item;`,
       expected: true,
+    },
+    {
+      source: `${method} box.initialize.call = Function.prototype.call; box.initialize.call(box, original); return box.item;`,
+      expected: true,
+    },
+    {
+      source: `${method} box.initialize.call = () => {}; box.initialize.call(box, original); return box.item;`,
+      expected: false,
     },
     {
       source: `${method} box.initialize.call(box, {}, original); return box.item;`,
@@ -4024,6 +4651,35 @@ describe('method writes when an iterator resumes its source generator', () => {
         'function* run() { box.initialize(original); yield 0; } const iterator = run(); for (const value of iterator) { break; }',
       answer: 'box.item',
       expected: true,
+    },
+    {
+      calls:
+        'function* run() { box.initialize(original); yield 0; } for (const v of flag ? run() : []) { break; }',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls:
+        'function* run() { box.initialize(original); } const source = flag ? [] : run(); for (const v of source) {}',
+      answer: 'box.item',
+      expected: true,
+    },
+    {
+      calls: 'function* run() { box.initialize(original); } for (const v of false ? run() : []) {}',
+      answer: 'box.item',
+      expected: false,
+    },
+    {
+      calls:
+        'function* run() { box.initialize(original); } const source = flag ? run() : []; void source;',
+      answer: 'box.item',
+      expected: false,
+    },
+    {
+      calls:
+        'async function* run() { box.initialize(original); } for (const v of flag ? run() : []) {}',
+      answer: 'box.item',
+      expected: false,
     },
     {
       calls: 'function* run() { yield 0; box.initialize(original); } for (const value of run()) {}',
@@ -5785,9 +6441,9 @@ describe('writable property creation in observed methods with an omitted argumen
         class Box {
           ${member}
           fill(value) {
-            this.item = value;
+            try { this.item = value; } catch {}
             Object.defineProperty(this, 'item', { value: {} });
-            this.item = original;
+            try { this.item = original; } catch {}
           }
         }
         const box = new Box();

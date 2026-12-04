@@ -32,11 +32,12 @@ interface MutationRead {
 type SeenScopes = Map<Node, Set<Node>>;
 
 interface ObservedMutations {
-  follows(helper: CollectionHelper, scope: Node): boolean;
+  follows(helper: CollectionHelper, scope: Node, frames: CallFrame | undefined): boolean;
   values(
     write: IndexedWrite,
     scope: Node,
     nativeArray: (receiver: Expression) => boolean,
+    frames: CallFrame | undefined,
   ): readonly Expression[];
 }
 
@@ -129,7 +130,7 @@ function appendWrites(
   const nativeArray = (receiver: Expression): boolean =>
     forwardedNativeArray(receiver, frames, trace.helpersOfFrames);
   for (const write of ordered) {
-    const selected = trace.observed?.values(write, scope, nativeArray) ?? write.values;
+    const selected = trace.observed?.values(write, scope, nativeArray, frames) ?? write.values;
     values.push(...framedValues(selected, frames));
   }
 }
@@ -170,7 +171,7 @@ function appendRemaining(
     const roots = mutationRoots(next.formal, trace.indexOf(next.fn), seen);
     appendWrites(roots.writes, { scope: next.fn, frames: trace.outer }, trace, values);
     for (const nested of roots.helpers) {
-      if (trace.observed?.follows(nested, next.fn) === false) continue;
+      if (trace.observed?.follows(nested, next.fn, undefined) === false) continue;
       values.push(...framedValues(collectionHelperActuals(nested.call), trace.outer));
       pending.push(nested);
     }
@@ -211,7 +212,7 @@ export function mutationInputs(
     const roots = mutationRoots(bound, traced.indexOf(scope), seen);
     appendWrites(roots.writes, next, traced, values);
     for (const helper of roots.helpers)
-      if (traced.observed?.follows(helper, scope) !== false)
+      if (traced.observed?.follows(helper, scope, frames) !== false)
         followHelper(helper, frames, traced, reading);
   }
   return values;

@@ -4,10 +4,14 @@ import {
   isArrayBindingPattern,
   isArrayLiteralExpression,
   isBindingElement,
+  isExpression,
   isIdentifier,
+  isObjectBindingPattern,
   isObjectLiteralExpression,
   isOmittedExpression,
+  isParameterDeclaration,
   isPropertyAssignment,
+  isSourceFile,
   isSpreadElement,
   isStringLiteral,
   type Node,
@@ -49,6 +53,28 @@ interface Reading extends DefaultOptions {
 }
 const UNKNOWN: Selection = { unknown: true, value: undefined };
 const PRESENT: Selection = { present: true, unknown: true, value: undefined };
+
+/** The written parameter or binding default that can execute this projected call site. */
+export function parameterDefaultAt(site: Node, owner: Node): Expression | undefined {
+  for (let at = site; at !== owner && !isSourceFile(at); at = at.parent) {
+    const parent = at.parent;
+    if (
+      isExpression(at) &&
+      (isParameterDeclaration(parent) || isBindingElement(parent)) &&
+      parent.initializer === at &&
+      inParameters(parent, owner)
+    )
+      return at;
+  }
+  return undefined;
+}
+
+function inParameters(declaration: Node, owner: Node): boolean {
+  let at = declaration;
+  while (isBindingElement(at) || isArrayBindingPattern(at) || isObjectBindingPattern(at))
+    at = at.parent;
+  return isParameterDeclaration(at) && at.parent === owner;
+}
 
 /** Selected parameter and pattern defaults, including possible defaults of unknown projections. */
 export function metadataDefaults(

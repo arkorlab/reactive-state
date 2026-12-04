@@ -100,13 +100,17 @@ interface SourceCall {
 }
 
 /** Original source frames share their existing body, callable and native-invoker restrictions. */
-export function framedCallSource(call: CallExpression, resolve: Resolve): SourceCall | undefined {
+export function framedCallSource(
+  call: CallExpression,
+  resolve: Resolve,
+  statementEffects = false,
+): SourceCall | undefined {
   const invocation = framedFactoryCall(call, (callee) => localFactory(callee, resolve), resolve);
   if (invocation === undefined) return undefined;
   const { fn } = invocation;
   if (answersLater(fn) || fn.body === undefined) return undefined;
   const returned = isBlock(fn.body)
-    ? framedFactoryReturns(fn.body, constantStatement)
+    ? framedFactoryReturns(fn.body, constantStatement, statementEffects)
     : returnedBy(fn);
   return returned === undefined ? undefined : { ...invocation, returned };
 }

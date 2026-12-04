@@ -5,6 +5,8 @@ import {
   type GetAccessorDeclaration,
   isGetAccessorDeclaration,
   isClassDeclaration,
+  isComputedPropertyName,
+  isPrivateIdentifier,
   isClassExpression,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
@@ -21,7 +23,7 @@ import {
 
 import { candidatesOf } from './class-candidates.ts';
 import { keyOf, memberEntries } from './class-member-entries.ts';
-import { frameMemberName } from './framed-bindings.ts';
+import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { methodUncertaintyOf } from './method-uncertainty.ts';
 
 interface HelperBases {
@@ -192,7 +194,7 @@ function rememberSetter(member: SetterEntry, index: SetterIndex): void {
     if (previous === undefined || previous === DATA_METHOD) index.named.set(key, GETTER_ONLY);
   } else {
     index.named.set(key, bodies);
-    index.positions.set(key, member.pos);
+    index.positions.set(key, index.computed.length);
   }
 }
 
@@ -231,14 +233,12 @@ function setterChoices(index: SetterIndex, key: Selector): readonly (Bodies | un
   const cached = choices.get(key);
   if (cached !== undefined) return cached;
   const exact = key === undefined ? undefined : named.get(key);
-  const cutoff = key === undefined ? -1 : (positions.get(key) ?? -1);
+  const cutoff = key === undefined ? 0 : (positions.get(key) ?? 0);
   const result = [
     exact,
     ...computed
-      .filter(
-        ({ member }) =>
-          member.pos > cutoff && (!isGetAccessorDeclaration(member) || (exact?.length ?? 0) === 0),
-      )
+      .slice(cutoff)
+      .filter(({ member }) => !isGetAccessorDeclaration(member) || (exact?.length ?? 0) === 0)
       .map(({ bodies }) => bodies),
   ];
   choices.set(key, result);
@@ -261,7 +261,34 @@ export function lexicalSetters(home: ClassLikeDeclaration, key: Selector): Sette
   return inheritedSetters(helperBases(home), key, new Set([home]));
 }
 
-const NO_SETTERS: SetterLookup = { bodies: [], handled: false };
+const PUBLIC_SELECTORS = new WeakMap<ClassLikeDeclaration, readonly Selector[]>();
+
+/** A computed call can select any written public key or a still-unread computed declaration. */
+export function publicSelectors(root: ClassLikeDeclaration): readonly Selector[] {
+  const cached = PUBLIC_SELECTORS.get(root);
+  if (cached !== undefined) return cached;
+  const found = new Set<Selector>([undefined]);
+  const pending = [root];
+  const seen = new Set<ClassLikeDeclaration>();
+  for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
+    if (seen.has(declared)) continue;
+    seen.add(declared);
+    for (const member of declared.members) {
+      if (
+        (!isPrototypeMember(member) && !isPropertyDeclaration(member)) ||
+        isPrivateIdentifier(member.name) ||
+        member.modifiers?.some(({ kind }) => kind === SyntaxKind.StaticKeyword) === true
+      )
+        continue;
+      const { name } = member;
+      found.add(isComputedPropertyName(name) ? constantKey(name.expression) : keyOf(name));
+    }
+    pending.push(...helperBases(declared).classes);
+  }
+  const keys = [...found];
+  PUBLIC_SELECTORS.set(root, keys);
+  return keys;
+}
 
 /** An explicit source class prototype is the lookup object, independent of the receiver's fields. */
 export function reflectedPrototypeSetters(
@@ -273,10 +300,17 @@ export function reflectedPrototypeSetters(
     frameMemberName(target) !== 'prototype'
   )
     return undefined;
-  if (key === undefined) return NO_SETTERS;
   const { values, unresolved } = candidatesOf(target.expression);
   const classes = values.filter((value) => isClassDeclaration(value) || isClassExpression(value));
-  return inheritedSetters({ classes, other: unresolved || classes.length !== values.length }, key);
+  const lookup = { classes, other: unresolved || classes.length !== values.length };
+  if (key !== undefined) return inheritedSetters(lookup, key);
+  const keys = new Set(classes.flatMap((declared) => publicSelectors(declared)));
+  const bodies = new Set<Node>();
+  for (const name of keys) {
+    const selected = inheritedSetters(lookup, name);
+    for (const body of selected.bodies) bodies.add(body);
+  }
+  return { bodies: [...bodies], handled: false };
 }
 
 const STATIC_LOOKUPS = new WeakMap<ClassLikeDeclaration, Map<Selector, SetterLookup>>();

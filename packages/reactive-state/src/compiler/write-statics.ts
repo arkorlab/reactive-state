@@ -1,4 +1,5 @@
 import {
+  type ArrowFunction,
   type ClassLikeDeclaration,
   type Expression,
   isArrowFunction,
@@ -45,6 +46,7 @@ export function staticThisMethod(value: Expression): MethodDeclaration | undefin
 }
 
 export type StaticBody = MethodDeclaration | SetAccessorDeclaration;
+export type StaticExecution = StaticBody | ArrowFunction;
 
 /** An assignment can enter a static setter with the assigned class as its receiver. */
 export function staticThisBody(value: Expression): StaticBody | undefined {

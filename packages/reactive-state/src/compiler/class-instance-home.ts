@@ -50,8 +50,12 @@ export function ownsThis(node: Node): boolean {
 
 /** The nearest function or class that binds this, across any nested lexical arrows. */
 export function thisOwner(node: Node): Node | undefined {
-  for (let each = node.parent; each.kind !== SyntaxKind.SourceFile; each = each.parent)
-    if (ownsThis(each)) return each;
+  for (
+    let child = node, each = node.parent;
+    each.kind !== SyntaxKind.SourceFile;
+    child = each, each = each.parent
+  )
+    if (ownsThis(each) && !isHeritageClause(child)) return each;
   return undefined;
 }
 

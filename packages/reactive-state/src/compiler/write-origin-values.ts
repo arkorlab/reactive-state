@@ -95,12 +95,17 @@ export function isInstanceRead(node: Node | undefined): node is InstanceRead {
   );
 }
 
+export interface StaticReadReceiver {
+  readonly owner: ClassLikeDeclaration;
+  readonly observation: Expression | undefined;
+}
+
 /** A value what is written may be — or, `deep`, may hold at a member. */
 export interface Source {
   readonly node: Expression;
   readonly deep: boolean;
   /** The class of a static read, or the observed instance on which a getter ran. */
-  readonly receiver?: ClassLikeDeclaration | InstanceReceiver;
+  readonly receiver?: StaticReadReceiver | InstanceReceiver;
   /** A forwarded setter input switches to its outer frame, or explicitly leaves setter scope. */
   readonly setter?: SetterInput | null;
   /** A collection helper's payload is read in that invocation's argument frame. */
@@ -108,7 +113,7 @@ export interface Source {
 }
 
 export function isInstanceReceiver(receiver: Source['receiver']): receiver is InstanceReceiver {
-  return receiver !== undefined && !('kind' in receiver);
+  return receiver !== undefined && 'site' in receiver;
 }
 
 type SetterVisits = Map<SetterInput | undefined, Set<Expression>>;

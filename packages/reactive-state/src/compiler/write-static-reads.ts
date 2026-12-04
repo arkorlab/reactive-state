@@ -17,13 +17,19 @@ import {
 import { unwrapped } from './bounded.ts';
 import { keyOf, ownsThis } from './class-member-entries.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
+import { executionOwner } from './framed-array-mutations.ts';
 import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { basesOf } from './instance-fields.ts';
 import { assignedTo } from './write-declarations.ts';
 import { isStatic } from './write-handed-classes.ts';
 import { observedMethodFields } from './write-observed-method-fields.ts';
-import { elementSource, isInstanceReceiver, type Source } from './write-origin-values.ts';
+import {
+  elementSource,
+  isInstanceReceiver,
+  type Source,
+  type StaticReadReceiver,
+} from './write-origin-values.ts';
 import { staticGetterOwner, staticOriginValues } from './write-static-origins.ts';
 import { staticOwner } from './write-statics.ts';
 
@@ -60,6 +66,20 @@ function staticReceiver(
   return undefined;
 }
 
+const GETTER_READS = new WeakMap<ClassLikeDeclaration, WeakMap<Node, StaticReadReceiver>>();
+
+/** Give recursive getter answers a stable identity at each observed read of their receiver. */
+function getterReceiver(
+  owner: ClassLikeDeclaration,
+  observation: Expression | undefined,
+): StaticReadReceiver {
+  const cache = GETTER_READS.get(owner) ?? new WeakMap<Node, StaticReadReceiver>();
+  const site = observation ?? owner;
+  const receiver = cache.get(site) ?? { owner, observation };
+  GETTER_READS.set(owner, cache.set(site, receiver));
+  return receiver;
+}
+
 /** An inherited getter runs with the class that was read as its receiver. */
 function selectedSources(
   owner: ClassLikeDeclaration,
@@ -76,17 +96,24 @@ function selectedSources(
   return staticOriginValues(owner, key, deep, read).map(({ value, carrier }) => {
     return staticGetterOwner(value) === undefined
       ? elementSource(value, deep || carrier)
-      : { node: value, deep: deep || carrier, receiver: actual };
+      : { node: value, deep: deep || carrier, receiver: getterReceiver(actual, read) };
   });
+}
+
+function observedRead(read: Expression, actual: StaticReadReceiver | undefined): Expression {
+  if (actual?.observation === undefined) return read;
+  const scope = executionOwner(read);
+  return isGetAccessorDeclaration(scope) && isStatic(scope) ? actual.observation : read;
 }
 
 /** The selected static slot of a source class rather than all the data held by its constructor. */
 function selectedStaticRead(
   read: PropertyAccessExpression | ElementAccessExpression,
   deep: boolean,
-  actual: ClassLikeDeclaration | undefined,
+  actual: StaticReadReceiver | undefined,
 ): readonly Source[] | undefined {
   const receiver = unwrapped(read.expression);
+  const observation = observedRead(read, actual);
   const key = isPropertyAccessExpression(read)
     ? keyOf(read.name)
     : constantKey(read.argumentExpression);
@@ -96,16 +123,19 @@ function selectedStaticRead(
     const base = basesOf(owner);
     if (base?.other === true) return undefined;
     return (
-      base?.classes.flatMap((each) =>
-        selectedSources(each, key, deep, { actual: staticReceiver(receiver, actual), read }),
-      ) ?? []
+      base?.classes.flatMap((each) => {
+        return selectedSources(each, key, deep, {
+          actual: staticReceiver(receiver, actual?.owner),
+          read: observation,
+        });
+      }) ?? []
     );
   }
   const owner =
     receiver.kind === SyntaxKind.ThisKeyword
-      ? staticReceiver(receiver, actual)
+      ? staticReceiver(receiver, actual?.owner)
       : namedClass(receiver);
-  return owner === undefined ? undefined : selectedSources(owner, key, deep, { read });
+  return owner === undefined ? undefined : selectedSources(owner, key, deep, { read: observation });
 }
 
 /** Possible origins for the class binding itself and for data reachable through its members. */
@@ -138,7 +168,9 @@ export function staticReadSources(
     );
   }
   if (!isClassExpression(at) && at.kind !== SyntaxKind.ThisKeyword) return undefined;
-  const owner = isClassExpression(at) ? at : staticReceiver(at, actual);
+  const owner = isClassExpression(at) ? at : staticReceiver(at, actual?.owner);
   if (owner === undefined) return undefined;
-  return deep ? selectedSources(owner, undefined, true) : [];
+  if (!deep) return [];
+  const options = actual === undefined ? {} : { read: observedRead(at, actual) };
+  return selectedSources(owner, undefined, true, options);
 }

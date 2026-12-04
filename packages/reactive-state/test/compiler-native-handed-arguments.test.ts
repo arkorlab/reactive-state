@@ -17,6 +17,29 @@ import type { Callees, Written } from '../src/compiler/write-handed-formals.ts';
 import { nativeHanded, nativeUse } from '../src/compiler/write-handed-natives.ts';
 import { thisMethods } from '../src/compiler/write-handed-this.ts';
 import { importedWrappedPromiseInput } from '../src/compiler/write-imported-promise-inputs.ts';
+import { spreadElements } from '../src/compiler/write-spread-elements.ts';
+
+describe('source values from a nested spread', () => {
+  it.each([
+    { source: 'const/*note*/ entries = [published]; [...entries]', expected: ['published'] },
+    { source: 'const entries = [published]; [...entries]', expected: ['published'] },
+    { source: 'const/*note*/ entries = [[published]]; [...entries]', expected: ['[published]'] },
+    {
+      source: 'const/*note*/ entries = [published]; expose(entries); [...entries]',
+      expected: ['entries', 'published'],
+    },
+    { source: 'let entries = [published]; [...entries]', expected: ['entries'] },
+  ])('selects the written values of $source', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'nested-spread.ts', source);
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(statement !== undefined && isExpressionStatement(statement));
+
+    expect(spreadElements(statement.expression).map((value) => value.getText())).toStrictEqual(
+      expected,
+    );
+  });
+});
 
 const CALLEES: Callees = {
   functionsOf: () => ({ functions: [], unread: false }),

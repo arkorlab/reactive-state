@@ -41,12 +41,12 @@ import { repeatedInstanceCalls } from './write-instance-helper-repeats.ts';
 import {
   GETTER_ONLY,
   helperBases,
-  isPrototypeMember,
   lexicalSetters,
   namedPrototypeBodies,
   namedPrototypeSetter,
   prototypeChoices,
   prototypeSetterChoices,
+  publicSelectors,
   type SetterLookup,
 } from './write-instance-prototype-entries.ts';
 import { passedInstanceCall } from './write-instance-receiver-paths.ts';
@@ -281,35 +281,6 @@ function superMethods(home: ClassLikeDeclaration, key: Selector): Bodies {
   return bodies;
 }
 
-const PUBLIC_SELECTORS = new WeakMap<ClassLikeDeclaration, readonly Selector[]>();
-
-/** A computed call can select any written public key or a still-unread computed declaration. */
-function publicSelectors(root: ClassLikeDeclaration): readonly Selector[] {
-  const cached = PUBLIC_SELECTORS.get(root);
-  if (cached !== undefined) return cached;
-  const found = new Set<Selector>([undefined]);
-  const pending = [root];
-  const seen = new Set<ClassLikeDeclaration>();
-  for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
-    if (seen.has(declared)) continue;
-    seen.add(declared);
-    for (const member of declared.members) {
-      if (
-        (!isPrototypeMember(member) && !isPropertyDeclaration(member)) ||
-        isPrivateIdentifier(member.name) ||
-        member.modifiers?.some(({ kind }) => kind === SyntaxKind.StaticKeyword) === true
-      )
-        continue;
-      const { name } = member;
-      found.add(isComputedPropertyName(name) ? constantKey(name.expression) : keyOf(name));
-    }
-    pending.push(...helperBases(declared).classes);
-  }
-  const keys = [...found];
-  PUBLIC_SELECTORS.set(root, keys);
-  return keys;
-}
-
 interface MethodUse {
   readonly call: CallExpression;
   readonly current: InstanceHelper | undefined;
@@ -445,7 +416,7 @@ export function instanceHelperSites(
   },
 ): InstanceHelperSites {
   const seen = new Map<CallExpression, Map<SetterInput | InstanceHelper | undefined, Set<Node>>>();
-  const seenSetters = new WeakMap<Expression, FollowedSetters>();
+  const seenSetters = new Map<InstanceHelper | undefined, WeakMap<Expression, FollowedSetters>>();
   const repeats = repeatedInstanceCalls(options?.receiver ?? declared, ownReceiver);
   const definitions = instanceDataDefinitions(ownReceiver, options);
   const context = { root: options?.receiver ?? declared, phase: declared, before: beforeField };
@@ -496,9 +467,10 @@ export function instanceHelperSites(
             });
       if (bodies.length === 0) return { helpers: [], handled };
       const site = 'kind' in target ? target : target.operation;
+      const sites = seenSetters.get(caller) ?? new WeakMap<Expression, FollowedSetters>();
       const followed =
-        seenSetters.get(site) ?? new Map<Node, Map<Expression, Set<SetterInput | undefined>>>();
-      seenSetters.set(site, followed);
+        sites.get(site) ?? new Map<Node, Map<Expression, Set<SetterInput | undefined>>>();
+      seenSetters.set(caller, sites.set(site, followed));
       return {
         helpers: bodies.flatMap((fn) => setterAt(fn, { target: site, source, caller }, followed)),
         handled,

@@ -3,6 +3,8 @@ import {
   type Expression,
   isBinaryExpression,
   isCallExpression,
+  isClassDeclaration,
+  isClassExpression,
   type SourceFile,
   isElementAccessExpression,
   isPropertyAccessExpression,
@@ -10,6 +12,7 @@ import {
   type SetAccessorDeclaration,
 } from 'typescript/ast';
 
+import { candidatesOf } from './class-candidates.ts';
 import { framedMemberNames } from './framed-keys.ts';
 import { assignedCopyMembers } from './write-assign-members.ts';
 import { type InstanceHelper, setterAt } from './write-instance-helper-inputs.ts';
@@ -36,9 +39,11 @@ interface SetterWork {
   readonly owner: ClassLikeDeclaration | undefined;
   readonly method: SetAccessorDeclaration;
   readonly frame: InstanceHelper;
+  readonly patternTarget?: Expression;
 }
 
 interface Assignment {
+  readonly patternTarget?: Expression;
   readonly target: Expression;
   readonly lookup: Expression;
   readonly keys: readonly string[] | undefined;
@@ -74,7 +79,15 @@ function assignments(site: StaticSite, caller: InstanceHelper | undefined): read
     return values.flatMap((given) => {
       const inputs =
         given.keys.length === 0 ? [given] : staticWriteInputs({ ...given, path: [] }, caller, site);
-      return inputs.map(({ value }) => ({ target: receiver, lookup: receiver, keys, value }));
+      return inputs.map(({ value }) => {
+        return {
+          target: receiver,
+          lookup: receiver,
+          keys,
+          value,
+          patternTarget: target,
+        };
+      });
     });
   });
 }
@@ -93,7 +106,13 @@ export function staticSetterWork(
     for (const { method, owner } of targets) {
       const source = { value: write.value };
       const frames = setterAt(method, { target: site, source, caller }, new Map());
-      for (const frame of frames) result.push({ owner, method, frame });
+      for (const frame of frames)
+        result.push({
+          owner,
+          method,
+          frame,
+          ...(write.patternTarget !== undefined && { patternTarget: write.patternTarget }),
+        });
     }
   }
   return result;
@@ -152,7 +171,22 @@ export function consumedStaticInput(owner: ClassLikeDeclaration, write: MemberGi
     (write.writtenAt === undefined && write.copiedAt === undefined)
   )
     return false;
-  if (!staticSetters(owner, key).handled) return false;
+  if (write.lookup === undefined) {
+    if (!staticSetters(owner, key).handled) return false;
+  } else {
+    const { values, unresolved } = candidatesOf(write.lookup);
+    if (
+      unresolved ||
+      values.length === 0 ||
+      values.some((value) => {
+        return !(
+          (isClassDeclaration(value) || isClassExpression(value)) &&
+          staticSetters(value, key).handled
+        );
+      })
+    )
+      return false;
+  }
   const changed = changedDescriptors(owner.getSourceFile());
   return !changed.has(key) && !changed.has(undefined);
 }

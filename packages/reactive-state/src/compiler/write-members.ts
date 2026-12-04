@@ -4,6 +4,7 @@ import {
   type ClassLikeDeclaration,
   type Expression,
   type Identifier,
+  isArrowFunction,
   isBinaryExpression,
   isCallExpression,
   isElementAccessExpression,
@@ -42,7 +43,7 @@ import { declaringOf, type Given, type Keys, memberName } from './write-declarat
 import { memberPatternTargets } from './write-member-patterns.ts';
 import { prototypeArguments } from './write-prototype-arguments.ts';
 import { reflectedSetMembers } from './write-reflect-members.ts';
-import { type StaticBody, staticOwner, staticThisBody } from './write-statics.ts';
+import { type StaticExecution, staticOwner, staticThisBody } from './write-statics.ts';
 import { includesApplication } from './written-evaluation.ts';
 
 /** A member the code assigns a value to, from its root outward: `current` of `holders.current = box`. */
@@ -56,6 +57,8 @@ export interface MemberGiven extends Given {
   readonly definedAt?: Node;
   /** The native assignment that copies this possible member into its explicit receiver. */
   readonly copiedAt?: Node;
+  /** Reflect.set can look up a descriptor on a different object from its receiver. */
+  readonly lookup?: Expression;
   /** This copied data value is an original source getter answer. */
   readonly returned?: true;
 }
@@ -65,7 +68,7 @@ interface Giving extends MemberGiven {
   readonly root: Identifier;
 }
 
-type StaticReceiver = ClassLikeDeclaration | StaticBody;
+type StaticReceiver = ClassLikeDeclaration | StaticExecution;
 
 export type StaticSite = BinaryExpression | CallExpression;
 
@@ -145,7 +148,10 @@ function staticRoot(at: Expression): StaticReceiver | undefined {
   if (at.kind !== SyntaxKind.ThisKeyword) return undefined;
   const method = staticThisBody(at);
   if (method === undefined) return staticOwner(at);
-  return executionOwner(at) === method && framedPossibleBranch(at) ? method : undefined;
+  if (!framedPossibleBranch(at)) return undefined;
+  const scope = executionOwner(at);
+  if (isArrowFunction(scope)) return scope;
+  return scope === method ? method : undefined;
 }
 
 /** The local receiver a whole immutable lexical alias names. */
@@ -302,9 +308,11 @@ function copiedMembers(call: CallExpression): readonly DefinedMember[] {
 
 /** Reflected data keeps ordinary Set semantics on the actual supplied receiver. */
 function reflectedMembers(call: CallExpression): readonly DefinedMember[] {
-  return reflectedSetMembers(call).flatMap(({ target, key, value }) => {
+  return reflectedSetMembers(call).flatMap(({ target, lookup, key, value }) => {
     const member = memberOf(target, [key]);
-    return member === undefined ? [] : [{ ...member, value, keys: [], copiedAt: call }];
+    return member === undefined
+      ? []
+      : [{ ...member, value, keys: [], copiedAt: call, ...(target !== lookup && { lookup }) }];
   });
 }
 
@@ -492,12 +500,13 @@ export function staticMembersGiven(
 /** Source calls and the receiver-relative method writes available to those calls. */
 export function staticMethodWrites(file: SourceFile): {
   readonly calls: readonly StaticSite[];
-  readonly methods: ReadonlyMap<StaticBody, readonly MemberGiven[]>;
+  readonly methods: ReadonlyMap<StaticExecution, readonly MemberGiven[]>;
 } {
   const { calls, statics } = membersIn(file);
-  const methods = new Map<StaticBody, readonly MemberGiven[]>();
+  const methods = new Map<StaticExecution, readonly MemberGiven[]>();
   for (const [owner, writes] of statics)
-    if (isMethodDeclaration(owner) || isSetAccessorDeclaration(owner)) methods.set(owner, writes);
+    if (isMethodDeclaration(owner) || isSetAccessorDeclaration(owner) || isArrowFunction(owner))
+      methods.set(owner, writes);
   return { calls, methods };
 }
 

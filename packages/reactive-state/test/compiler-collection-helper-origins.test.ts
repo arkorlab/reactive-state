@@ -261,6 +261,34 @@ describe('collection writes through a source helper', () => {
       absent: ['original'],
     },
     {
+      what: 'only original container writes when a clone is mutated',
+      helper: '',
+      calls: 'const copy = structuredClone(items); Array.prototype.push.call(copy, original);',
+      retained: [],
+      absent: ['original'],
+    },
+    {
+      what: 'only original container writes for an inline cloned receiver',
+      helper: '',
+      calls: 'Array.prototype.push.call(structuredClone(items), original);',
+      retained: [],
+      absent: ['original'],
+    },
+    {
+      what: 'the possible shared branch beside a cloned branch',
+      helper: '',
+      calls:
+        'const to = choose ? structuredClone(sibling) : items; Array.prototype.push.call(to, original);',
+    },
+    {
+      what: 'only original container writes through a conditional clone',
+      helper: '',
+      calls:
+        'const to = choose ? structuredClone(items) : sibling; Array.prototype.push.call(to, original);',
+      retained: [],
+      absent: ['original'],
+    },
+    {
       what: 'an actual relayed through two helpers',
       helper: `function store(list: string[], payload: string) { list.push(payload); }
                function populate(list: string[], payload: string) { store(list, payload); }`,

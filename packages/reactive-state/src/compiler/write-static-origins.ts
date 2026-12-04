@@ -239,12 +239,12 @@ function retainInvoked(
   const { read, sequence } = context;
   for (const { write, sites } of writes) {
     if ((!deep && write.path.length > 1) || consumedStaticInput(owner, write)) continue;
-    const reached = sites.some(({ node, order }) => {
+    const reached = sites.some(({ node, order, target }) => {
       return (
         deletionMayPrecede(order, sequence, owner) &&
         (read === undefined ||
           (!exclusiveObservation(read, node, owner) &&
-            !observationPrecedesWrite(read, node, owner)))
+            !observationPrecedesWrite(read, node, owner, target)))
       );
     });
     if (reached) retainValue(found, write.value, write.keys.length > 0);

@@ -2,6 +2,7 @@ import {
   type Block,
   type Expression,
   isBlock,
+  isExpressionStatement,
   isFunctionDeclaration,
   isIfStatement,
   isInterfaceDeclaration,
@@ -18,8 +19,15 @@ import { framedCondition } from './framed-sources.ts';
 export function framedFactoryReturns(
   body: Block,
   constant: (statement: VariableStatement) => boolean,
+  statementEffects = false,
 ): readonly Expression[] | undefined {
-  const flow: FactoryFlow = { constant, pending: [body.statements], seen: new Set(), values: [] };
+  const flow: FactoryFlow = {
+    constant,
+    statementEffects,
+    pending: [body.statements],
+    seen: new Set(),
+    values: [],
+  };
   for (
     let statements = flow.pending.pop();
     statements !== undefined;
@@ -31,6 +39,7 @@ export function framedFactoryReturns(
 }
 
 interface FactoryFlow {
+  readonly statementEffects: boolean;
   readonly constant: (statement: VariableStatement) => boolean;
   readonly pending: (readonly Statement[])[];
   readonly seen: Set<Statement>;
@@ -51,7 +60,11 @@ function collectStatements(statements: readonly Statement[], flow: FactoryFlow):
       flow.pending.push(...branchStatements(statement).map((branch) => [...branch, ...rest]));
       break;
     }
-    if (!transparentStatement(statement, flow.constant)) return false;
+    if (
+      !(flow.statementEffects && isExpressionStatement(statement)) &&
+      !transparentStatement(statement, flow.constant)
+    )
+      return false;
   }
   return true;
 }

@@ -6,6 +6,7 @@ import {
   type FunctionExpression,
   type Identifier,
   isArrayLiteralExpression,
+  isCallExpression,
   isArrowFunction,
   isFunctionDeclaration,
   isFunctionExpression,
@@ -192,13 +193,45 @@ export function setterAt(
   followed.set(fn, values.set(value, scopes.add(outer)));
   const inputs = { given: [omitted === true ? undefined : value] };
   const helper = helperWork(fn, fn.body, { site: target, inputs, caller });
+  const enclosing = outer ?? setterCaller(caller, value);
   const setter = {
     declaration: fn,
     value,
     defaults: new Set(helper.defaults),
-    ...(outer !== undefined && { outer }),
+    ...(enclosing !== undefined && { outer: enclosing }),
   };
   return [{ ...helper, setter }];
+}
+
+/** A setter argument may contain a formal read inside the method that supplied it. */
+function setterCaller(
+  caller: InstanceHelper | undefined,
+  value: Expression,
+): SetterInput | undefined {
+  if (
+    caller === undefined ||
+    caller.setter !== undefined ||
+    value.pos < caller.fn.pos ||
+    value.end > caller.fn.end
+  )
+    return undefined;
+  const pending = [caller];
+  let current = caller.caller;
+  while (current !== undefined && current.setter === undefined) {
+    pending.push(current);
+    current = current.caller;
+  }
+  let outer = current?.setter;
+  for (const frame of pending.toReversed()) {
+    if (!isCallExpression(frame.site)) continue;
+    outer = {
+      value: frame.site,
+      defaults: new Set(frame.defaults),
+      helper: { declaration: frame.fn, inputs: { ...frame.inputs, site: frame.site } },
+      ...(outer !== undefined && { outer }),
+    };
+  }
+  return outer;
 }
 
 function helperWork(

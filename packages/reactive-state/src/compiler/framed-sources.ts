@@ -167,8 +167,8 @@ function nullishResults(left: Expression, right: Expression): readonly Expressio
   return [left, right];
 }
 
-/** An unshadowed native clone preserves error identity and source-written error words. */
-function nativeClone(node: Expression): node is Expression & {
+/** A call of the unshadowed structured clone operation. */
+export function nativeClone(node: Node): node is Expression & {
   readonly arguments: readonly Expression[];
 } {
   return (
@@ -267,7 +267,7 @@ export function constantInitializer(name: Identifier): Expression | undefined {
     return undefined;
   const statement = declared.parent.parent;
   return isVariableStatement(statement) &&
-    /^const\s/u.test(statement.declarationList.getText(statement.getSourceFile()))
+    /^const\b/u.test(statement.declarationList.getText(statement.getSourceFile()))
     ? declared.initializer
     : undefined;
 }

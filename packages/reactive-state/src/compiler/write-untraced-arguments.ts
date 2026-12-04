@@ -13,6 +13,7 @@ import {
   isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
+  isSourceFile,
   isTypeNode,
   isVariableDeclaration,
   type Node,
@@ -34,19 +35,22 @@ import {
   constantInitializer,
   framedNativeConstructor,
   framedSourceValues,
+  nativeClone,
 } from './framed-sources.ts';
 import { repeatedFrameRead } from './framed-writes.ts';
 import { handedValues } from './generator-yields.ts';
 import { immediateBody } from './immediate-body.ts';
+import { parameterDefaultAt } from './input-defaults.ts';
 import { answersOf } from './kept-code.ts';
 import { argumentValues } from './native-call-arguments.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
 import { branchArms } from './write-branch-arms.ts';
-import { type CallFrame, framesKey } from './write-call-frames.ts';
+import { type CallFrame, frameInto, framesKey } from './write-call-frames.ts';
 import {
   type CollectionHelper,
   collectionHelpers,
   framedFormalValues,
+  runsCollectionDefault,
 } from './write-collection-helpers.ts';
 import {
   framedValues,
@@ -137,18 +141,18 @@ function boundName(variable: Variable, read: Identifier): Identifier | undefined
 
 /** The lexical bindings an expression may read. */
 function* bindingReads(node: Expression): Iterable<Identifier> {
-  for (const each of runtimeReads(node)) {
+  for (const each of runtimeReads(node, true)) {
     const variable = declaringOf(each)?.variable;
     const bound = variable === undefined ? undefined : boundName(variable, each);
     if (bound !== undefined && bound !== each) yield bound;
   }
 }
 
-/** The runtime binding reads in a subtree, in their original syntax order. */
-function* runtimeReads(node: Node): Iterable<Identifier> {
+/** Runtime reads in syntax order. A native clone allocates a separate container for alias reads. */
+function* runtimeReads(node: Node, aliasesOnly = false): Iterable<Identifier> {
   const pending = [node];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeNode(each)) continue;
+    if (isTypeNode(each) || (aliasesOnly && nativeClone(each))) continue;
     if (isIdentifier(each) && readsBinding(each)) yield each;
     const children: Node[] = [];
     each.forEachChild((child) => {
@@ -281,11 +285,15 @@ export function observedCollectionValues(
   const bound = boundName(holder, name);
   if (bound === undefined) return [];
   const owner = executionOwner(read);
-  const file = holder.getSourceFile();
+  const scopeOfRead = isParameterDeclaration(holder) ? holder.parent : holder.getSourceFile();
+  if (isParameterDeclaration(holder) && frameInto(frames, scopeOfRead) === undefined) return [];
   const identity = (): CollectionIdentity => collectionIdentity(read);
-  const reachable = (call: CallExpression, scope: Node): boolean => {
+  const reachable = (call: CallExpression, scope: Node, active: CallFrame | undefined): boolean => {
     if (!framedPossibleBranch(call)) return false;
-    if (scope !== file) return reachedHelperInput(call, scope);
+    const frame = frameInto(active, scope);
+    const fallback = frame === undefined ? undefined : parameterDefaultAt(call, scope);
+    if (fallback !== undefined && !runsCollectionDefault(frame, fallback)) return false;
+    if (scope !== scopeOfRead) return reachedHelperInput(call, scope);
     return (
       executionOwner(call) === owner &&
       ((call.end <= read.pos && !framedOpposingBranches(call, read, owner)) ||
@@ -293,16 +301,16 @@ export function observedCollectionValues(
     );
   };
   const trace = mutationTrace(mutationIndex, frames, {
-    follows: (helper, scope) =>
-      reachable(helper.call, scope) && compatibleCollection(helper.actual, identity()),
-    values: ({ mutator, values }, scope, nativeArray) => {
-      if (mutator === undefined || !reachable(mutator, scope)) return [];
+    follows: (helper, scope, active) =>
+      reachable(helper.call, scope, active) && compatibleCollection(helper.actual, identity()),
+    values: ({ mutator, values }, scope, nativeArray, active) => {
+      if (mutator === undefined || !reachable(mutator, scope, active)) return [];
       if (!matchingCollection(mutator, identity())) return [];
-      const forwarded = scope === file ? undefined : nativeArray;
+      const forwarded = isSourceFile(scope) ? undefined : nativeArray;
       return nativeMutationValues(mutator, values, forwarded);
     },
   });
-  return mutationInputs({ bound, scope: file, frames }, trace);
+  return mutationInputs({ bound, scope: scopeOfRead, frames }, trace);
 }
 
 const HELPER_ROOTS = new WeakMap<Node, ReadonlySet<Node>>();
@@ -325,18 +333,18 @@ function reachedHelperInput(call: CallExpression, scope: Node): boolean {
 /** Whole aliases keep the identifier of the selected pattern binding as well as its declaration. */
 function collectionBinding(
   read: Identifier,
-): { readonly holder: VariableDeclaration; readonly name: Identifier } | undefined {
+): { readonly holder: Variable; readonly name: Identifier } | undefined {
   const declared = declaringOf(read)?.variable;
-  if (declared === undefined || !isVariableDeclaration(declared)) return undefined;
+  if (declared === undefined) return undefined;
   let holder = declared;
   let name = read;
-  const seen = new Set<VariableDeclaration>([holder]);
+  const seen = new Set<Variable>([holder]);
   for (;;) {
     const initializer = constantInitializer(name);
     const next = initializer === undefined ? undefined : unwrapped(initializer);
     if (next === undefined || !isIdentifier(next)) break;
     const target = declaringOf(next)?.variable;
-    if (target === undefined || !isVariableDeclaration(target) || seen.has(target)) break;
+    if (target === undefined || seen.has(target)) break;
     seen.add(target);
     holder = target;
     name = next;
@@ -371,6 +379,7 @@ function freshCollection(value: Expression): boolean {
   return (
     isArrayLiteralExpression(value) ||
     isObjectLiteralExpression(value) ||
+    nativeClone(value) ||
     (isNewExpression(value) && framedNativeConstructor(value.expression, FRESH_COLLECTIONS))
   );
 }

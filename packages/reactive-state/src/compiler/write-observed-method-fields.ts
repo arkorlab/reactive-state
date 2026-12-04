@@ -21,10 +21,14 @@ import {
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { candidatesOf } from './class-candidates.ts';
+import { executionOwner } from './framed-array-mutations.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
+import { framedFactoryArguments } from './framed-factory-arguments.ts';
 import { framedMemberNames } from './framed-keys.ts';
 import { framedWrittenTargets } from './framed-written-targets.ts';
-import { instanceMethods } from './held-class-methods.ts';
+import { instanceMethods, keyOf } from './held-class-methods.ts';
+import { immediateBody } from './immediate-body.ts';
 import {
   basesOf,
   type Constructible,
@@ -43,8 +47,10 @@ import { instanceHelperSites } from './write-instance-helpers.ts';
 import { receiverPath } from './write-instance-receiver-paths.ts';
 import {
   definitelyObservedAllocation,
+  type FactoryResult,
   type ObservedAllocation,
   observedAllocations,
+  returnedAllocations,
   sameWrappedReceiver,
 } from './write-instance-receivers.ts';
 import { ownHelperRoots } from './write-instance-walk.ts';
@@ -91,9 +97,13 @@ interface ReceiverOperations {
   readonly properties: ReadonlyMap<ObservedAllocation, ReadonlySet<Node>>;
 }
 
+const FACTORY_ROOTS = new WeakMap<Node, ReadonlySet<Node>>();
 const OPERATIONS = new WeakMap<SourceFile, ReceiverOperations>();
+const DIRECT = new WeakMap<ObservedAllocation, readonly ObservedField[]>();
 const EFFECTS = new WeakMap<ObservedAllocation, readonly ObservedField[]>();
-const METHODS = new WeakMap<NewExpression, ReadonlyMap<string, readonly Node[]>>();
+type MethodTable = ReadonlyMap<string, readonly Node[]>;
+const PRIVATE_ACCESS = new WeakMap<NewExpression, MethodTable>();
+const PUBLIC_ACCESS = new WeakMap<NewExpression, MethodTable>();
 const NO_METHODS: ReadonlyMap<string, readonly Node[]> = new Map();
 const UNKNOWN_METHODS = new WeakMap<ReadonlyMap<string, readonly Node[]>, readonly Node[]>();
 const borrowedInvocation = borrowedMethodReader(sourceMethods);
@@ -197,25 +207,30 @@ function recordCall(call: CallExpression, calls: Map<ObservedAllocation, Receive
 }
 
 function sourceMethods(target: Expression | undefined): readonly SelectedMethod[] {
-  if (
-    !isInstanceRead(target) ||
-    (isPropertyAccessExpression(target) && isPrivateIdentifier(target.name))
-  )
-    return [];
-  const keys = framedMemberNames(target);
+  if (!isInstanceRead(target)) return [];
+  const name =
+    isPropertyAccessExpression(target) && isPrivateIdentifier(target.name)
+      ? target.name
+      : undefined;
+  const privateKey = name === undefined ? undefined : keyOf(name);
+  if (name !== undefined && privateKey === undefined) return [];
+  const keys = privateKey === undefined ? framedMemberNames(target) : [privateKey];
+  const cache = privateKey === undefined ? PUBLIC_ACCESS : PRIVATE_ACCESS;
   const selected: SelectedMethod[] = [];
   for (const allocation of observedAllocations(target.expression)) {
     const table =
-      METHODS.get(allocation.site) ?? instanceMethods(allocation.site, 'public') ?? NO_METHODS;
-    METHODS.set(allocation.site, table);
-    const methods = selectedPublicMethods(table, keys);
+      cache.get(allocation.site) ??
+      instanceMethods(allocation.site, privateKey === undefined ? 'public' : undefined) ??
+      NO_METHODS;
+    cache.set(allocation.site, table);
+    const methods = selectedMethods(table, keys);
     if (methods.length > 0) selected.push({ allocation, member: target, methods });
   }
   return selected;
 }
 
 /** An unread property key can reach any surviving public callable of this allocation. */
-function selectedPublicMethods(
+function selectedMethods(
   table: ReadonlyMap<string, readonly Node[]>,
   keys: readonly string[] | undefined,
 ): readonly Node[] {
@@ -262,8 +277,94 @@ function recordBorrowedCall(
     recordReceiverCall(calls, actual, { call, methods, inputs });
 }
 
+interface FieldProjection {
+  readonly result: ObservedAllocation;
+  readonly factory: FactoryResult;
+}
+
+interface FactoryField {
+  readonly from: ObservedAllocation;
+  readonly original: ObservedField;
+  readonly current: ObservedField;
+}
+
+function factoryTargets(
+  root: ObservedAllocation,
+): ReadonlyMap<ObservedAllocation, readonly FieldProjection[]> {
+  const targets = new Map<ObservedAllocation, FieldProjection[]>([[root, []]]);
+  const pending = [root];
+  for (let result = pending.pop(); result !== undefined; result = pending.pop()) {
+    const factory = returnedAllocations(result);
+    if (factory === undefined) continue;
+    for (const source of factory.sources) {
+      if (!targets.has(source)) pending.push(source);
+      const uses = targets.get(source) ?? [];
+      uses.push({ result, factory });
+      targets.set(source, uses);
+    }
+  }
+  return targets;
+}
+
+type FieldVisits = Map<ObservedAllocation, Map<ObservedField, Set<Expression>>>;
+
+/** A returned allocation carries effects that ran before the factory exited. */
+function runsInFactory(site: Node, { fn }: FactoryResult): boolean {
+  if (executionOwner(site) !== fn || fn.body === undefined) return false;
+  const roots = FACTORY_ROOTS.get(fn) ?? new Set(immediateBody(fn.body, 'possible'));
+  FACTORY_ROOTS.set(fn, roots);
+  for (let at = site; at !== fn; at = at.parent) if (roots.has(at)) return true;
+  return false;
+}
+
+/** Project reachable field values in the argument frame of the exact returning invocation. */
+function projectedFields(
+  { result, factory }: FieldProjection,
+  { original, current }: FactoryField,
+  visited: FieldVisits,
+): readonly ObservedField[] {
+  if (current.sites.every(({ site }) => !runsInFactory(site, factory))) return [];
+  const values = framedFactoryArguments(current.field.value, factory.call, factory.fn, {
+    given: factory.given,
+    resolve: frameDeclarationOf,
+  });
+  const fields = visited.get(result) ?? new Map<ObservedField, Set<Expression>>();
+  const seen = fields.get(original) ?? new Set<Expression>();
+  visited.set(result, fields.set(original, seen));
+  return values.flatMap((value) => {
+    if (seen.has(value)) return [];
+    seen.add(value);
+    return [{ field: { ...current.field, value }, sites: observationSites(factory.call, result) }];
+  });
+}
+
+/** Carry only a factory's own observed effects to that particular call's result. */
 function methodFields(allocation: ObservedAllocation): readonly ObservedField[] {
-  const known = EFFECTS.get(allocation);
+  const cached = EFFECTS.get(allocation);
+  if (cached !== undefined) return cached;
+  const found = [...directMethodFields(allocation)];
+  const targets = factoryTargets(allocation);
+  const pending: FactoryField[] = [];
+  for (const source of targets.keys()) {
+    const direct = directMethodFields(source);
+    for (const item of direct) pending.push({ from: source, original: item, current: item });
+  }
+  const visited: FieldVisits = new Map();
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    const uses = targets.get(each.from) ?? [];
+    for (const target of uses) {
+      const projected = projectedFields(target, each, visited);
+      if (allocation === target.result) found.push(...projected);
+      for (const current of projected)
+        pending.push({ from: target.result, original: each.original, current });
+    }
+  }
+  EFFECTS.set(allocation, found);
+  return found;
+}
+
+function directMethodFields(allocation: ObservedAllocation): readonly ObservedField[] {
+  const known = DIRECT.get(allocation);
   if (known !== undefined) return known;
   const { calls, properties } = operationsByReceiver(allocation.site.getSourceFile());
   const invoked = calls.get(allocation) ?? [];
@@ -280,7 +381,7 @@ function methodFields(allocation: ObservedAllocation): readonly ObservedField[] 
   }
   if (writes !== undefined && receiver !== undefined)
     observedSetterFields(allocation, writes, { receiver, dataKeys }, found);
-  EFFECTS.set(allocation, found);
+  DIRECT.set(allocation, found);
   return found;
 }
 

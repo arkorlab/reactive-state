@@ -4,6 +4,8 @@ import {
   type ForOfStatement,
   type Identifier,
   isArrowFunction,
+  isBinaryExpression,
+  isConditionalExpression,
   isBlock,
   isCallExpression,
   isElementAccessExpression,
@@ -31,7 +33,7 @@ import { browserOnlyIn } from './browser-only.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
-import { constantInitializer, constantOrigin } from './framed-sources.ts';
+import { constantInitializer, constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { framedLocalCallable } from './framed-values.ts';
 import { hasSeparateRuntimeExport } from './native-prototype-globals.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
@@ -194,11 +196,23 @@ function resumedGenerator(call: CallExpression): Node | undefined {
 /** Iteration resumes a known generator at the loop that advances it. */
 function recordIteration(loop: ForOfStatement, found: Map<Node, Node[]>): void {
   if (!framedPossibleBranch(loop)) return;
-  const generator = knownGenerator(loop.expression);
-  if (generator === undefined) return;
-  const { fn } = generator;
-  const asynchronous = fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true;
-  if (!asynchronous || loop.awaitModifier !== undefined) record(found, fn, loop);
+  const pending = [loop.expression];
+  const seen = new Set<Expression>();
+  for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
+    const value = constantOrigin(source);
+    if (value === undefined || seen.has(value)) continue;
+    seen.add(value);
+    if (isConditionalExpression(value) || isBinaryExpression(value)) {
+      pending.push(...(framedSourceValues(value) ?? []));
+      continue;
+    }
+    const generator = knownGenerator(value);
+    if (generator === undefined) continue;
+    const { fn } = generator;
+    const asynchronous =
+      fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true;
+    if (!asynchronous || loop.awaitModifier !== undefined) record(found, fn, loop);
+  }
 }
 
 function knownGenerator(

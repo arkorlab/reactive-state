@@ -22,6 +22,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import type { Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
@@ -49,7 +50,8 @@ const LOGICAL_RECEIVERS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.QuestionQuestionToken,
 ]);
 interface ReceiverFactory {
-  readonly fn: Node;
+  readonly fn: Answering;
+  readonly given: readonly Expression[] | null;
   readonly returns: readonly Expression[];
 }
 
@@ -80,6 +82,7 @@ interface AllocationNode {
 }
 
 const ALLOCATIONS = new WeakMap<Expression, AllocationChoices>();
+const RETURNED = new WeakMap<ObservedAllocation, Set<ObservedAllocation>>();
 const INSTANCES = new WeakMap<NewExpression, WeakMap<Expression, ObservedAllocation>>();
 
 /** Repeated getter answers at the same observation and construction share their recursion and result caches. */
@@ -227,15 +230,29 @@ function propagateAllocations(nodes: ReadonlyMap<Expression, AllocationNode>): v
     for (const allocation of node.allocations) pending.push({ node, allocation });
   }
   for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
-    const { site, result } = entry.allocation;
-    for (const { fn, call, receiver } of entry.node.callers) {
-      const answer =
-        result.pos >= fn.pos && result.end <= fn.end ? instanceAt(site, call) : entry.allocation;
+    for (const caller of entry.node.callers) {
+      const { receiver } = caller;
+      const answer = returnToCaller(entry.allocation, caller);
       if (receiver.allocations.has(answer)) continue;
       receiver.allocations.add(answer);
       pending.push({ node: receiver, allocation: answer });
     }
   }
+}
+
+/** A result created in this invocation gets its own identity and inherits the source's earlier writes. */
+function returnToCaller(
+  allocation: ObservedAllocation,
+  { fn, call }: AllocationCaller,
+): ObservedAllocation {
+  const { site, result } = allocation;
+  if (result.pos < fn.pos || result.end > fn.end) return allocation;
+  const answer = instanceAt(site, call);
+  if (answer !== allocation) {
+    const sources = RETURNED.get(answer) ?? new Set<ObservedAllocation>();
+    RETURNED.set(answer, sources.add(allocation));
+  }
+  return answer;
 }
 
 /** One source allocation can produce distinct instances at separate factory invocations. */
@@ -245,6 +262,20 @@ function instanceAt(site: NewExpression, result: Expression): ObservedAllocation
   const allocation = uses.get(result) ?? { site, result };
   uses.set(result, allocation);
   return allocation;
+}
+
+export interface FactoryResult extends ReceiverFactory {
+  readonly sources: ReadonlySet<ObservedAllocation>;
+  readonly call: CallExpression;
+}
+
+/** An allocation returned by a source factory can already carry writes from inside that invocation. */
+export function returnedAllocations(allocation: ObservedAllocation): FactoryResult | undefined {
+  const sources = RETURNED.get(allocation);
+  const call = allocation.result;
+  if (sources === undefined || !isCallExpression(call)) return undefined;
+  const factory = receiverFactory(call);
+  return factory === undefined ? undefined : { ...factory, sources, call };
 }
 
 /** In a direct wrapper call, adjacent reads of one name select the same allocation. */
@@ -363,12 +394,13 @@ function closedOtherValue(value: Expression): boolean {
 function receiverFactory(call: CallExpression): ReceiverFactory | undefined {
   const cached = FACTORIES.get(call);
   if (cached !== undefined) return cached ?? undefined;
-  const invocation = framedCallSource(call, frameDeclarationOf);
+  const invocation = framedCallSource(call, frameDeclarationOf, true);
   const found =
     invocation === undefined
       ? undefined
       : {
           fn: invocation.fn,
+          given: invocation.given,
           returns: [...new Set(framedReturnArguments(call, invocation, frameDeclarationOf))],
         };
   FACTORIES.set(call, found ?? null);
