@@ -23,15 +23,12 @@ import {
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer, framedSourceValues } from './framed-sources.ts';
-import { objectMethods } from './held-object-methods.ts';
 import { selected } from './input-selections.ts';
-import { methodBodies } from './method-bodies.ts';
-import { unknownMethod } from './method-uncertainty.ts';
 import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
 import { isListingMethod } from './native-member-values.ts';
 import { boundActuals } from './write-handed-bound.ts';
 import type { Callees } from './write-handed-formals.ts';
-import { changesReceiver } from './write-handed-natives.ts';
+import { objectCallbackMayWrite } from './write-handed-object-callbacks.ts';
 import { rootAndKeys } from './write-handed-syntax.ts';
 import { membersGiven, prototypesGiven } from './write-members.ts';
 
@@ -216,12 +213,7 @@ function literalMethodMayWrite(receiver: Expression, name: string, callees: Call
     return !nativeCallbackReceiver(path, name, isNewExpression(receiver), callees);
   }
   if (!isObjectLiteralExpression(receiver)) return true;
-  const methods = objectMethods(receiver);
-  const member = methods.get(name);
-  return (
-    unknownMethod(methods, name) ||
-    (member !== undefined && changesReceiver({ functions: methodBodies(member), unread: false }))
-  );
+  return objectCallbackMayWrite(receiver, name, callees);
 }
 
 interface MethodReceiver {
@@ -241,7 +233,9 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
     if (checked.has(source.name)) continue;
     seen.set(value, checked.add(source.name));
     methods.add(source.name);
-    if (receiverReference(value)) {
+    if (unboundNativeReceiver(value, callees)) {
+      roots.add(value);
+    } else if (receiverReference(value)) {
       const inputs = projectedReceiverInputs(value, source.name, callees);
       const { root, keys } = rootAndKeys(value);
       if (
@@ -260,6 +254,8 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
   return (
     roots.size > 0 &&
     [...roots].every((value) => {
+      if (unboundNativeReceiver(value, callees))
+        return [...methods].every((method) => !openCallbackPrototype(method, callees));
       if (isArrayLiteralExpression(value))
         return (
           !callees.nativeOpen('Array') &&

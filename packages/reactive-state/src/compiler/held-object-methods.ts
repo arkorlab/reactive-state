@@ -36,6 +36,7 @@ import { assignedTo, declaringOf, memberName } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
 
 type Methods = ReadonlyMap<string, Node | readonly Node[]>;
+const FIELD_VALUES = new WeakMap<Node | readonly Node[], Expression>();
 const OBJECTS = new WeakMap<ObjectLiteralExpression, Methods>();
 const OWN_OBJECTS = new WeakMap<ObjectLiteralExpression, Methods>();
 const STABLE = new WeakMap<VariableDeclaration, boolean>();
@@ -116,10 +117,19 @@ function spreadLiteral(value: Expression, prototype = false): ObjectLiteralExpre
 /** A literal object's own callable entries; arrows keep their separate lexical receiver. */
 function functionsOf(property: ObjectLiteralElementLike): readonly Node[] {
   if (isMethodDeclaration(property)) return [property];
-  let source: Node | undefined;
+  let source: Expression | undefined;
   if (isPropertyAssignment(property)) source = property.initializer;
-  else if (isShorthandPropertyAssignment(property)) source = property.name;
-  return source === undefined ? [] : functionNodes(source).filter((fn) => !isArrowFunction(fn));
+  else if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
+    source = property.name;
+  if (source === undefined) return [];
+  const functions = functionNodes(source).filter((fn) => !isArrowFunction(fn));
+  FIELD_VALUES.set(functions, source);
+  return functions;
+}
+
+/** The original data initializer of an effective method, preserved when its entry is copied or inherited. */
+export function objectMethodValue(entry: Node | readonly Node[]): Expression | undefined {
+  return FIELD_VALUES.get(entry);
 }
 
 interface Entries {

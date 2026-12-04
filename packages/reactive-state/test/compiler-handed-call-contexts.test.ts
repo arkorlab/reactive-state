@@ -259,6 +259,22 @@ describe('callable writes and discarded return values', () => {
       'function run(rows) { rows.filter(x=>true).map(x=>x.id); } run({filter(){return custom;}});',
       true,
     ],
+    [
+      'export function project(rows){read(rows);}function read(items){items.filter(x=>true).map(x=>x.id);}',
+      false,
+    ],
+    [
+      'export function project(rows){forward(rows);}function forward(input){read(input);}function read(items){items.slice().filter(x=>true).map(x=>x.id);}',
+      false,
+    ],
+    [
+      'export function project(rows){read(rows);}function read(items){items.filter(x=>true).map(x=>x.id++);}',
+      true,
+    ],
+    [
+      'export function project(rows){rows.filter=function(){this.pop();};read(rows);}function read(items){items.filter(x=>true).map(x=>x.id);}',
+      true,
+    ],
     ['function run(target) { target.map(() => 0); } run(new Array(2));', false],
     [
       'export function project(rows){read(rows);}function read(items){items.map(row=>row.id);}',
@@ -345,6 +361,52 @@ describe('callable writes and discarded return values', () => {
     ['function run(target) { target.reduce(() => 0, 0); } run(Uint8Array.of(2));', false],
     ['function run(target) { target.forEach(() => 0); } run(new Map());', false],
     ['function run(target) { target.map(() => 0); } run(new Widget());', true],
+    [
+      'function read(rows){rows.forEach(()=>{});}function make(){return function(){this.count++;};}read(flag?[]:{forEach:make()});',
+      true,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function make(){return function(){return 1;};}read(flag?[]:{forEach:make()});',
+      false,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function make(){return ()=>0;}read(flag?[]:{forEach:make()});',
+      false,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function make(){return function(){this.count++;};}const forEach=make();read(flag?[]:{forEach});',
+      true,
+    ],
+    ['function read(rows){rows.forEach(()=>{});}read(flag?[]:{forEach:dependency()});', true],
+    ['function read(rows){rows.forEach(()=>{});}read(flag?[]:{forEach:0});', false],
+    [
+      'function read(rows){rows.forEach(()=>{});}function method(){return function(){this.count++;};}read(flag?[]:{...{forEach:method()}});',
+      true,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function method(){return function(){this.count++;};}const defaults={forEach:method()};read(flag?[]:{...defaults});',
+      true,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function method(){return function(){this.count++;};}read(flag?[]:{__proto__:{forEach:method()}});',
+      true,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function method(){return function(){this.count++;};}read(flag?[]:{...{forEach:method()},forEach(){}});',
+      false,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function method(){return function(){this.count++;};}const defaults={__proto__:{forEach:method()}};read(flag?[]:{...defaults});',
+      false,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function method(){return function(){this.count++;};}const defaults={forEach:()=>0};read(flag?[]:{forEach:method(),...defaults});',
+      false,
+    ],
+    [
+      'function read(rows){rows.forEach(()=>{});}function method(){return function(){this.count++;};}const defaults={forEach:method()};read(flag?[]:{forEach(){},...defaults});',
+      true,
+    ],
     ['function run(target) { target.map(() => 0); } run({ map() {} });', false],
     ['function run(target) { target.map(() => 0); } run({ map() { this.value = 1; } });', true],
   ] as const)('checks the actual method receiver in %s', (source, expected) => {

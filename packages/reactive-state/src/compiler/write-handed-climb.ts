@@ -50,7 +50,7 @@ import { bindingIdentifiers } from './scope.ts';
 import type { Keys } from './write-declarations.ts';
 import { borrowedCallbackWrites } from './write-handed-borrowed.ts';
 import { declaredMethod } from './write-handed-classes.ts';
-import { answeredPath, copiedInto, setsMembers } from './write-handed-copies.ts';
+import { answeredPath, copiedInto, fromEntriesKey, setsMembers } from './write-handed-copies.ts';
 import {
   type Callable,
   type Callees,
@@ -189,7 +189,7 @@ function step(climb: Climb, walk: Walk): Node | undefined {
     climb.written = true;
     return undefined;
   }
-  const holder = containerStep(climb, parent);
+  const holder = containerStep(climb, parent, walk.callees);
   if (holder === null) {
     climb.written = false;
     return undefined;
@@ -320,12 +320,12 @@ function isClassLike(node: Node): boolean {
 }
 
 /** What holds what the walk reads as a part — an array, an object — at the path it is put at. */
-function containerStep(climb: Climb, parent: Node): Node | null | undefined {
+function containerStep(climb: Climb, parent: Node, callees: Callees): Node | null | undefined {
   const { at, path } = climb;
   let holder: Node | undefined;
   if (isArrayLiteralExpression(parent)) {
     holder = parent;
-    climb.path = [undefined, ...path];
+    climb.path = [fromEntriesKey(parent, at, callees), ...path];
   } else if (isSpreadElement(parent) && isArrayLiteralExpression(parent.parent)) {
     holder = parent.parent;
     climb.path = [undefined, ...path.slice(1)];
