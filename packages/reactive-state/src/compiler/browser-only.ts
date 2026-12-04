@@ -187,7 +187,7 @@ function reactNamesOf(sourceFile: SourceFile): ReactNames {
  * `onMount` of `{ useEffect as onMount }`; or a member of `react` imported whole, `React.useEffect`
  * — none of a function of the file's own, nor of another module's, of the name.
  */
-function namesHook(callee: Expression, names: ReadonlySet<string>): boolean {
+export function namesHook(callee: Expression, names: ReadonlySet<string>): boolean {
   const named = uncast(callee);
   const react = reactNamesOf(named.getSourceFile());
   if (isIdentifier(named)) {
