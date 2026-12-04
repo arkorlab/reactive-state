@@ -34,6 +34,7 @@ import { isGeneratedFile } from './app-route.ts';
 import { isErased, readsCodeGlobal } from './code-globals.ts';
 import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
+import { FRAMEWORK_REACT } from './module-specifiers.ts';
 import { containsDirectory, directoryMatcher, OPERATION_STUB_PROLOGUE } from './output-paths.ts';
 import { browserMapped, ManifestStore, packageFiles, type Side } from './packages.ts';
 import { unsettledIn } from './settled.ts';
@@ -95,7 +96,7 @@ export const COMPONENT_SUFFIX = '.reactive.tsx';
 export const OPERATIONS_SUFFIX = '.operations.ts';
 
 /** The module the intrinsic is imported from, which no output imports. */
-export const FRAMEWORK = 'framework/react';
+export { FRAMEWORK_REACT as FRAMEWORK } from './module-specifiers.ts';
 
 /** The packages whose components the host renders by name: React's and Next.js's. */
 const ELEMENT_PACKAGE = /^(?:next|react|react-dom)(?:\/|$)/u;
@@ -195,7 +196,7 @@ export class Modules implements Disposable {
   /** What a module of no directive is, by what it imports and what it holds. */
   #dependedKind(file: string, sourceFile: SourceFile): ModuleKind {
     const dependencies = dependenciesOf(sourceFile);
-    if (dependencies.some((dependency) => dependency.specifier === FRAMEWORK)) {
+    if (dependencies.some((dependency) => dependency.specifier === FRAMEWORK_REACT)) {
       return 'hooks';
     }
     let kind: DependedKind = holdsRunTime(sourceFile) ? 'package' : 'shared';

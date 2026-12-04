@@ -9,6 +9,46 @@ const MULTIPART_REASON =
 
 const CASES = [
   {
+    body: "async function select() { let saved = Promise.resolve(new FormData()); expose(saved); const options = flag ? {body: await saved} : {get body() { return new FormData(); }}; return new Request('https://example.com/', options); } return select();",
+    expected: MULTIPART_REASON,
+    id: 'definite-getter-body-beside-a-possible-awaited-body',
+  },
+  {
+    body: "async function select() { let saved = Promise.resolve(new FormData()); expose(saved); return new Request('https://example.com/', {body: await saved}); } return select();",
+    expected: 'possible multipart boundary',
+    id: 'possible-awaited-body-alone',
+  },
+  {
+    body: "function makeBody() { return new FormData(); } return new Request('https://example.com/', Object.assign({}, {body: makeBody()}));",
+    expected: MULTIPART_REASON,
+    id: 'assigned-function-result-body',
+  },
+  {
+    body: "return new Request('https://example.com/', Object.assign({ set body(value) {} }, {body: new FormData()}));",
+    expected: undefined,
+    id: 'target-setter-consumes-assigned-body',
+  },
+  {
+    body: "return new Request('https://example.com/', Object.assign({}, {body: multipartParam}));",
+    expected: MULTIPART_REASON,
+    id: 'assigned-parameter-body',
+  },
+  {
+    body: "return new Request('https://example.com/', {body: new FormData(), ...Object.assign({}, {body: 'fixed'})});",
+    expected: undefined,
+    id: 'assigned-string-spread-overwrites-an-earlier-body',
+  },
+  {
+    body: "return new Request('https://example.com/', Object.assign({body: multipartParam}, {body: 'fixed'}));",
+    expected: undefined,
+    id: 'last-assigned-string-overwrites-parameter',
+  },
+  {
+    body: "return new Request('https://example.com/', Object.assign({}, {body: new FormData()}));",
+    expected: MULTIPART_REASON,
+    id: 'last-assigned-fresh-form-data',
+  },
+  {
     body: "let body: BodyInit = 'fixed'; body = new FormData(); return new Response(body);",
     expected: MULTIPART_REASON,
     id: 'reassigned-response-to-form-data',

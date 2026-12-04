@@ -45,8 +45,7 @@ function multipartArguments(
   const { ambiguous, bodies } = requestReading(args, path, point, state);
   const options = path === 'Request' ? args[1] : undefined;
   return (
-    readBodies(bodies, ambiguous === true, state) ??
-    readBodies(addedBodies(options, point, state), false, state) ??
+    readBodies([...bodies, ...addedBodies(options, point, state)], ambiguous === true, state) ??
     (options !== undefined &&
     possibleAwaitedOptions(options, (value, body) => {
       const candidates = body === true ? [value] : requestBodies([value, value], 'Request', point);
