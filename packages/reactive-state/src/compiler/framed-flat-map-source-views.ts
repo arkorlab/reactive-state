@@ -12,6 +12,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
+import { arrayWritesUnfollowed, literalArrayBinding } from './framed-array-elements.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { selectedRunItems } from './framed-array-flatten-runs.ts';
 import { expandedReturnRun, flatMappedSourceIndex } from './framed-array-flatten.ts';
@@ -19,6 +20,7 @@ import { executionOwner } from './framed-array-mutations.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { literalArraySlots } from './framed-array-slots.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { flatMapWrittenArray } from './framed-flat-map-guards.ts';
 import type { framedHeldValues } from './framed-held-members.ts';
 import { constantOrigin } from './framed-sources.ts';
 
@@ -56,10 +58,7 @@ export function flatMapSourceViews(
     run === undefined
       ? editedSlots(source, mapping)
       : { length: run.length, entries: (at: number | undefined) => selectedRunItems(run, at) };
-  if (slots === undefined) {
-    const element = isObjectLiteralExpression(constantOrigin(source) ?? unwrapped(source));
-    return [{ value: source, index: undefined, element, capture, unread: changed }];
-  }
+  if (slots === undefined) return unresolvedSourceViews(source, mapping, changed);
   const size = slots.length;
   const visits = source === receiver ? size : expandedReturnRun(receiver, proven)?.length;
   if (size === 0 || visits === 0) return [];
@@ -70,6 +69,28 @@ export function flatMapSourceViews(
   if (entries === undefined) return [{ value: source, index: undefined, capture, unread: true }];
   const input = fixedReceiver ? flatMappedSourceIndex(receiver, ordinal) : undefined;
   return entries.flatMap((entry) => (isOmittedExpression(entry) ? [] : project(entry, input)));
+}
+
+/** A known array keeps its element reads; an opaque replacement may also contribute its own identity. */
+function unresolvedSourceViews(
+  source: Expression,
+  { receiver, capture }: SourceMapping,
+  changed: boolean,
+): readonly ArrayElementView[] {
+  const view = { value: source, index: undefined, capture };
+  if (isObjectLiteralExpression(constantOrigin(source) ?? unwrapped(source)))
+    return [{ ...view, element: true }];
+  const array = {
+    ...view,
+    unread:
+      changed &&
+      (literalArrayBinding(source) === undefined || arrayWritesUnfollowed(source, capture)),
+  };
+  return source === receiver ||
+    framedWrittenArray(source) !== undefined ||
+    flatMapWrittenArray(source)
+    ? [array]
+    : [array, { ...view, element: true }];
 }
 
 /** Assigning to an existing slot preserves the run length and every other position. */

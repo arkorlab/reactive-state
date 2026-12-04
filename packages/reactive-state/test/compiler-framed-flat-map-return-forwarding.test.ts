@@ -10,6 +10,54 @@ import { application, type Application, compiledApp, removed } from './fixtures/
 
 const CASES = [
   {
+    id: 'third-formal-returns-scalar',
+    source:
+      'function frames(error:Error){return [1].flatMap((_value,_index,items:unknown)=>{items=error;return items;})[0]!.stack;}',
+    reader: true,
+    refused: true,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'third-formal-returns-object',
+    source:
+      'function frames(error:Error){const value={stack:"fixed"};return [1].flatMap((_v,_i,items:unknown)=>{items=value;return items;})[0]!.stack;}',
+    reader: false,
+    refused: false,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'third-formal-returns-array',
+    source:
+      'function frames(error:Error){const values=[error];return [1].flatMap((_v,_i,items:unknown)=>{items=values;return items;})[0]!.stack;}',
+    reader: true,
+    refused: true,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'third-formal-after-string-append',
+    source:
+      'function frames(error:Error){const items=["a"];items.push("b");return String(items.flatMap((_v,_i,array)=>array)[0]);}',
+    reader: false,
+    refused: false,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'third-formal-after-error-append',
+    source:
+      'function frames(error:Error){const items=["a",error];items.push(error);return String(items.flatMap((_v,_i,array)=>array)[2]);}',
+    reader: true,
+    refused: true,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
+    id: 'third-formal-after-opaque-change',
+    source:
+      'function frames(error:Error){const items=["a"];function write(list:unknown[]){list.push(error);}write(items);return String(items.flatMap((_v,_i,array)=>array)[1]);}',
+    reader: true,
+    refused: true,
+    invocation: 'frames(new Error("ours"))',
+  },
+  {
     id: 'flatmap-literal-spread-error',
     source: 'function frames(error:Error){return[0].flatMap(()=>[...[error]])[0]!.stack;}',
     reader: true,
