@@ -579,6 +579,84 @@ describe('mutated shells returned from Promise continuations', () => {
 describe('awaited answers of Promise continuations', () => {
   it.each([
     [
+      'typed conditional direct typed loader capture',
+      'const task: Promise<number> = loadFirst(); return await task.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'typed conditional untyped outer and typed inner can fulfill',
+      'const inner: Promise<number> = flag ? loadFirst() : loadSecond(); const task=ready ? inner : Promise.reject(1); return await task.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'typed conditional untyped outer and typed inner return fresh',
+      'const inner: Promise<number> = flag ? loadFirst() : loadSecond(); const task=ready ? inner : Promise.resolve(1); return await task.then(()=>({}),()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'typed conditional two loaders return a captured value',
+      'const task: Promise<number> = flag ? loadFirst() : loadSecond(); return await task.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'typed conditional two loaders return a boxed capture',
+      'const task: Promise<number> = flag ? loadFirst() : loadSecond(); return await task.then(()=>({item: original}));',
+      false,
+      true,
+    ],
+    [
+      'typed conditional rejection can enter a catch',
+      'const task: Promise<number> = flag ? loadFirst() : loadSecond(); return await task.catch(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'typed conditional unknown branch can reject beside a known resolve',
+      'const task: Promise<number> = flag ? Promise.resolve(1) : loadSecond(); return await task.catch(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'typed conditional unknown branch can fulfill beside a known rejection',
+      'const task: Promise<number> = flag ? Promise.reject(1) : loadSecond(); return await task.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'typed conditional nested loaders through a constant alias',
+      'const task: Promise<number> = flag ? (ready ? loadFirst() : loadSecond()) : loadThird(); const selected = task; return await selected.then(()=>original);',
+      true,
+      true,
+    ],
+    [
+      'typed conditional fresh callbacks on both outcomes',
+      'const task: Promise<number> = flag ? loadFirst() : loadSecond(); return await task.then(()=>({}),()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'typed conditional dead loader preserves known settlement',
+      'const task: Promise<number> = false ? loadFirst() : Promise.resolve(1); return await task.catch(()=>original);',
+      false,
+      false,
+    ],
+    [
+      'typed conditional known fulfilled branches keep catch unreachable',
+      'const task: Promise<number> = flag ? Promise.resolve(2) : Promise.resolve(1); return await task.catch(()=>original);',
+      false,
+      false,
+    ],
+    [
+      'typed conditional known rejected branches keep fulfillment unreachable',
+      'const task: Promise<number> = flag ? Promise.reject(2) : Promise.reject(1); return await task.then(()=>original);',
+      false,
+      false,
+    ],
+    [
       'conditional Promise receivers',
       'return await (flag?Promise.resolve(0):Promise.resolve(1)).then(()=>original);',
       true,

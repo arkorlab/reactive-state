@@ -113,6 +113,7 @@ function promiseChain(
   const links: Operation[] = [];
   const seen = new Set<Expression>();
   let at: Expression = start;
+  let root: Expression = start;
   while (isCallExpression(at) && !seen.has(at)) {
     seen.add(at);
     const method = unwrapped(at.expression);
@@ -123,21 +124,25 @@ function promiseChain(
     if (isIdentifier(receiver) && (framedHeldValues(receiver, [name], at)?.held.length ?? 0) > 0)
       return undefined;
     links.push({ name, call: at });
+    root = receiver;
     const resolved = constantOrigin(receiver);
     at =
       resolved !== undefined && (isCallExpression(resolved) || isNewExpression(resolved))
         ? resolved
         : receiver;
   }
-  return links.length === 0 ? undefined : { root: at, links };
+  return links.length === 0 ? undefined : { root, links };
 }
 
-/** Unknown outcomes of a written native promise still enter its continuation. */
-function promiseInput(value: Expression): boolean {
+interface ReceiverBranch {
+  readonly value: Expression;
+  readonly typed: boolean;
+}
+
+/** A binding's written Promise type also describes its reachable initializer alternatives. */
+function typedPromise(value: Expression): boolean {
   const typed = frameTypeOf(value);
-  if (typed !== undefined && namesLocalMemberType(typed.type, typed.keys, PROMISE_TYPES))
-    return true;
-  return provenPromise(value, (leaf) => [constantOrigin(leaf) ?? unwrapped(leaf)], new Set());
+  return typed !== undefined && namesLocalMemberType(typed.type, typed.keys, PROMISE_TYPES);
 }
 
 function nativePath(callee: Expression, callees: Callees): string | undefined {
@@ -146,23 +151,12 @@ function nativePath(callee: Expression, callees: Callees): string | undefined {
 
 /** Each possible receiver keeps its own fulfillment or rejection before the next handler runs. */
 function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
-  const pending = [value];
-  const seen = new Set<Expression>();
+  const branches = receiverBranches(value);
+  if (branches === undefined) return { mixed: true };
   let state: Settlement | undefined;
   let opaque = false;
-  for (let receiver = pending.pop(); receiver !== undefined; receiver = pending.pop()) {
-    const at = constantOrigin(receiver) ?? unwrapped(receiver);
-    if (seen.has(at)) continue;
-    if (seen.size >= MAX_RECEIVERS) return { mixed: true };
-    seen.add(at);
-    const branches =
-      isConditionalExpression(at) || isBinaryExpression(at) ? framedSourceValues(at) : undefined;
-    if (branches !== undefined) {
-      pending.push(...branches);
-      continue;
-    }
-    const native =
-      promiseRoot(at, read) ?? (promiseInput(receiver) ? UNKNOWN_SETTLEMENT : undefined);
+  for (const receiver of branches) {
+    const native = promiseRoot(receiver.value, read) ?? unknownReceiver(receiver);
     if (native === undefined) opaque = true;
     else
       state = {
@@ -171,6 +165,34 @@ function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
       };
   }
   return { mixed: state !== undefined && opaque, state };
+}
+
+/** Follow each branch with its own type evidence, keeping precise native settlements available. */
+function receiverBranches(value: Expression): readonly ReceiverBranch[] | undefined {
+  const pending = [{ value, typed: false }];
+  const known = new Set<Expression>();
+  const untyped = new Set<Expression>();
+  const found: ReceiverBranch[] = [];
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    const typed = item.typed || typedPromise(item.value);
+    const at = constantOrigin(item.value) ?? unwrapped(item.value);
+    const visited = typed ? known : untyped;
+    if (visited.has(at)) continue;
+    if (known.size + untyped.size >= MAX_RECEIVERS) return undefined;
+    visited.add(at);
+    const branches =
+      isConditionalExpression(at) || isBinaryExpression(at) ? framedSourceValues(at) : undefined;
+    if (branches === undefined) found.push({ value: at, typed });
+    else for (const branch of branches) pending.push({ value: branch, typed });
+  }
+  return found;
+}
+
+function unknownReceiver(branch: ReceiverBranch): Settlement | undefined {
+  return branch.typed ||
+    provenPromise(branch.value, (leaf) => [constantOrigin(leaf) ?? unwrapped(leaf)], new Set())
+    ? UNKNOWN_SETTLEMENT
+    : undefined;
 }
 
 function otherPromise(name: string, node: Expression): boolean {
