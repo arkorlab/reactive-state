@@ -26,6 +26,7 @@ import { parameterInitialization } from './throw-parameters.ts';
 interface Failures {
   readonly reasons: readonly Expression[];
   readonly unread: boolean;
+  readonly precedingMayThrow: boolean;
   readonly returnsValue: boolean;
   readonly returnsUndefined: boolean;
 }
@@ -104,12 +105,14 @@ function handlerFailures({ body }: Answering): Failures {
     return {
       reasons: [],
       unread: body === undefined || !framedQuietData(body),
+      precedingMayThrow: body === undefined,
       returnsValue: true,
       returnsUndefined: false,
     };
   const reasons: Expression[] = [];
   const pending: Statement[] = [];
-  let unread = false;
+  let returnMayThrow = false;
+  let precedingMayThrow = false;
   const visit = (child: Node): void => {
     if (isStatement(child)) pending.push(child);
   };
@@ -119,14 +122,15 @@ function handlerFailures({ body }: Answering): Failures {
     else if (isThrowStatement(each)) reasons.push(each.expression);
     else if (isIfStatement(each)) {
       accessorExecutionChildren(each, visit);
-      unread ||= accessorTargetMayThrow(each.expression);
+      precedingMayThrow ||= accessorTargetMayThrow(each.expression);
     } else if (isReturnStatement(each)) {
-      unread ||= each.expression !== undefined && !framedQuietData(each.expression);
-    } else unread ||= accessorStatements([each], true).throws;
+      returnMayThrow ||= each.expression !== undefined && !framedQuietData(each.expression);
+    } else precedingMayThrow ||= accessorStatements([each], true).throws;
   }
   return {
     reasons,
-    unread,
+    unread: precedingMayThrow || returnMayThrow,
+    precedingMayThrow,
     returnsValue: completion.returnsValue,
     returnsUndefined: completion.normal || completion.returnsBare,
   };

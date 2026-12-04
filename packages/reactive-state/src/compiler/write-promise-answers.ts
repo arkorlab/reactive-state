@@ -8,6 +8,7 @@ import {
   isBlock,
   isReturnStatement,
   isThrowStatement,
+  isVoidExpression,
   isAwaitExpression,
   isCallExpression,
   isConditionalExpression,
@@ -27,15 +28,17 @@ import { framedHeldValues } from './framed-held-members.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { constantInitializer, constantOrigin, framedSourceValues } from './framed-sources.ts';
+import { isNullishExpression } from './framed-template-argument-receivers.ts';
 import { type MetadataArgument, metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { answersOf } from './kept-code.ts';
-import { onlyNamedMemberTypes } from './local-type-member-arguments.ts';
+import { onlyNamedReceiverTypes } from './local-type-member-arguments.ts';
 import { nonCallableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import type { Source } from './write-origin-values.ts';
 import { promiseBindingFailure, promiseHandlerFailures } from './write-promise-failures.ts';
 import { forwardedPromiseInput } from './write-promise-inputs.ts';
+import { ordinaryMethodSettlement, type Settlement } from './write-promise-method-settlements.ts';
 import { type Origin, FRESH, UNKNOWN, alternative, combined } from './write-promise-origins.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { provenPromise } from './write-traced-native-calls.ts';
@@ -51,13 +54,10 @@ const FACTORIES = new Set([
   'Promise.race',
   'Promise.try',
 ]);
-interface Settlement {
-  readonly fulfilled?: Origin | undefined;
-  readonly rejected?: Origin | undefined;
-}
 interface ReceiverSettlement {
   readonly state?: Settlement | undefined;
-  readonly mixed: boolean;
+  /** Omitted when the receiver alternatives exceed the traversal bound. */
+  readonly ordinary?: readonly Expression[] | undefined;
 }
 const UNKNOWN_SETTLEMENT: Settlement = { fulfilled: UNKNOWN, rejected: UNKNOWN };
 const MAX_RECEIVERS = 2048;
@@ -93,17 +93,56 @@ export function promiseContinuationAnswers(
   const read = { source, callees, captures: reads.captures };
   const receiver = promiseReceiver(chain.root, read);
   let { state } = receiver;
-  if (state === undefined) return receiver.mixed ? UNKNOWN : undefined;
+  if (state === undefined) return receiver.ordinary === undefined ? UNKNOWN : undefined;
   if (callees.nativeOpen('Promise')) return UNKNOWN;
-  const first = receiver.mixed ? chain.links.at(-1) : undefined;
-  const ordinary = first === undefined ? undefined : ordinaryOrigin(first.call, source, reads);
-  if (!awaited && !source.deep) return ordinary ?? FRESH;
+  const ordinary = sourceOperation(chain.links, receiver.ordinary, source, reads);
+  if (!awaited && !source.deep) return ordinary?.origin ?? FRESH;
   for (const op of chain.links.toReversed()) {
     state = continued(state, op, read);
-    if (op === first && ordinary !== undefined)
-      state = { fulfilled: alternative(state.fulfilled, ordinary), rejected: state.rejected };
+    if (op === ordinary?.op) {
+      state = withOrdinarySettlement(state, ordinary, read);
+    }
   }
   return (awaited ? state.fulfilled : combined(state.fulfilled, state.rejected)) ?? FRESH;
+}
+
+interface OrdinaryOperation {
+  readonly op: Operation;
+  readonly receivers: readonly Expression[];
+  readonly origin: Origin;
+}
+
+function sourceOperation(
+  links: readonly Operation[],
+  receivers: readonly Expression[] | undefined,
+  source: Source,
+  reads: ContinuationReads,
+): OrdinaryOperation | undefined {
+  if (receivers === undefined || receivers.length === 0) return undefined;
+  const op = links.at(-1);
+  return op === undefined
+    ? undefined
+    : { op, receivers, origin: ordinaryOrigin(op.call, source, reads) };
+}
+
+function withOrdinarySettlement(
+  state: Settlement,
+  ordinary: OrdinaryOperation,
+  read: Read,
+): Settlement {
+  const other = ordinaryMethodSettlement(ordinary.receivers, ordinary.op.name, {
+    fallback: ordinary.origin,
+    callees: read.callees,
+    native: (value) => promiseRoot(value, read),
+    origin: (fn, value, awaited) => {
+      const reached = read.captures(fn, { awaited }, value);
+      return reached === 'own' ? UNKNOWN : supplied(value, { ...read.source, awaited });
+    },
+  });
+  return {
+    fulfilled: alternative(state.fulfilled, other.fulfilled),
+    rejected: alternative(state.rejected, other.rejected),
+  };
 }
 
 /** The call observed at an await or returned directly from the enclosing helper. */
@@ -167,7 +206,7 @@ interface ReceiverBranch {
 /** A binding's written Promise type also describes its reachable initializer alternatives. */
 function typedPromise(value: Expression): boolean {
   const typed = frameTypeOf(value);
-  return typed !== undefined && onlyNamedMemberTypes(typed.type, typed.keys, PROMISE_TYPES);
+  return typed !== undefined && onlyNamedReceiverTypes(typed.type, typed.keys, PROMISE_TYPES);
 }
 
 function nativePath(callee: Expression, callees: Callees): string | undefined {
@@ -177,19 +216,19 @@ function nativePath(callee: Expression, callees: Callees): string | undefined {
 /** Each possible receiver keeps its own fulfillment or rejection before the next handler runs. */
 function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
   const branches = receiverBranches(value);
-  if (branches === undefined) return { mixed: true };
+  if (branches === undefined) return {};
   let state: Settlement | undefined;
-  let opaque = false;
+  const ordinary: Expression[] = [];
   for (const receiver of branches) {
     const native = promiseRoot(receiver.value, read) ?? unknownReceiver(receiver);
-    if (native === undefined) opaque = true;
+    if (native === undefined) ordinary.push(receiver.value);
     else
       state = {
         fulfilled: alternative(state?.fulfilled, native.fulfilled),
         rejected: alternative(state?.rejected, native.rejected),
       };
   }
-  return { mixed: state !== undefined && opaque, state };
+  return { ordinary, state };
 }
 
 /** Follow each branch with its own type evidence, keeping precise native settlements available. */
@@ -210,7 +249,12 @@ function receiverBranches(value: Expression): readonly ReceiverBranch[] | undefi
     if (branches === undefined) found.push({ value: at, typed });
     else for (const branch of branches) pending.push({ value: branch, typed });
   }
-  return found;
+  return found.filter((branch) => canReceive(branch));
+}
+
+/** A definitely absent receiver cannot invoke a continuation handler. */
+function canReceive({ value }: ReceiverBranch): boolean {
+  return !isNullishExpression(value) && !isVoidExpression(value);
 }
 
 function unknownReceiver(branch: ReceiverBranch): Settlement | undefined {
