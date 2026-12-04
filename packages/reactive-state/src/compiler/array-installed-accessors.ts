@@ -7,6 +7,7 @@ import {
   isCallExpression,
   isDeleteExpression,
   isElementAccessExpression,
+  isExpression,
   isExpressionStatement,
   isGetAccessorDeclaration,
   isIdentifier,
@@ -21,7 +22,11 @@ import {
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
-import { accessorExecutions, compareAccessorOrder } from './array-accessor-execution.ts';
+import {
+  accessorExecutions,
+  compareAccessorOrder,
+  visitSetterChildren,
+} from './array-accessor-execution.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
@@ -32,6 +37,7 @@ import { methodsAt } from './cross-methods.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix, framedKeyNames } from './framed-keys.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { methodWritesThis } from './held-methods.ts';
 import { isInvocation } from './method-invocations.ts';
 import { selectedValue } from './middleware-selections.ts';
@@ -40,7 +46,8 @@ import type { ReceiverProjection } from './receiver-method-calls.ts';
 import { isTypeOnly } from './scope.ts';
 import { receiverPath } from './this-aliases.ts';
 import { memberName } from './write-declarations.ts';
-import { writtenBy } from './written.ts';
+import { consumedStream } from './written-streams.ts';
+import { writtenArgumentBy, writtenBy } from './written.ts';
 
 /** Source-installed setters invoke writes below a local array's otherwise independent shell. */
 
@@ -429,7 +436,9 @@ function setterWrites(descriptor: Expression | undefined, context: Context): boo
 /** Source setter callables use the effective dispatch receiver for their dynamic this. */
 function settersWrite(setters: readonly Node[], context: Context): boolean {
   const methods = methodsAt(context.receiver, [], { bases: () => [], classes: () => [] });
+  const arrays = arraysOf(context.receiver);
   return setters.some((setter) => {
+    if (capturedArrayWrite(setter, arrays)) return true;
     if (isArrowFunction(setter)) return false;
     let nested = false;
     methodWritesThis(methods, setter, writtenBy, {
@@ -443,12 +452,57 @@ function settersWrite(setters: readonly Node[], context: Context): boolean {
   });
 }
 
+/** Setter closures may mutate a retained element through its lexical array or element alias. */
+function capturedArrayWrite(setter: Node, arrays: readonly ArrayLiteralExpression[]): boolean {
+  if (!isAnswering(setter) || setter.body === undefined) return false;
+  const pending: Node[] = [setter.body];
+  const visited = new Set<Node>();
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (visited.has(node)) continue;
+    visited.add(node);
+    const primary = writtenBy(node);
+    if (primary !== undefined && capturedElementWritten(primary, node, arrays)) return true;
+    for (const target of writtenArgumentBy(node))
+      if (capturedElementWritten(target, node, arrays)) return true;
+    visitSetterChildren(node, (child) => {
+      pending.push(child);
+    });
+  }
+  return false;
+}
+
+/** A member's assignment changes its owner; a mutating native call changes its argument directly. */
+function capturedElementWritten(
+  target: Node,
+  operation: Node,
+  arrays: readonly ArrayLiteralExpression[],
+): boolean {
+  if (!isExpression(target)) return false;
+  let at = unwrapped(target);
+  if (
+    !isInvocation(operation) &&
+    target !== consumedStream(operation) &&
+    (isPropertyAccessExpression(at) || isElementAccessExpression(at))
+  )
+    at = at.expression;
+  at = constantOrigin(at) ?? at;
+  const seen = new Set<Node>();
+  while (isPropertyAccessExpression(at) || isElementAccessExpression(at)) {
+    if (seen.has(at)) break;
+    seen.add(at);
+    if (arraysOf(at.expression).some((array) => arrays.includes(array))) return true;
+    at = constantOrigin(at.expression) ?? unwrapped(at.expression);
+  }
+  return false;
+}
+
 /** A write below this reaches an element; changing this's own shell does not reach its contents. */
 function nestedReceiver(target: Node, operation: Node, projection?: ReceiverProjection): boolean {
   let receiver = target;
   if (
     !isInvocation(operation) &&
-    (isPropertyAccessExpression(target) || isElementAccessExpression(target))
+    (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
+    target !== consumedStream(operation)
   )
     receiver = target.expression;
   const path = receiverPath(receiver);

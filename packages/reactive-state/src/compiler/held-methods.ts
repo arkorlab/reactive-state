@@ -14,6 +14,7 @@ import {
   isConstructorDeclaration,
   isExpressionWithTypeArguments,
   isElementAccessExpression,
+  isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
@@ -25,6 +26,7 @@ import {
   isReturnStatement,
   isSetAccessorDeclaration,
   isSpreadAssignment,
+  isVariableDeclarationList,
   type Node,
   type ObjectLiteralExpression,
   SyntaxKind,
@@ -45,6 +47,7 @@ import { MethodWalk } from './method-walk.ts';
 import { nestedMethodWrites, type ThisWriting } from './receiver-method-writes.ts';
 import { combinedSuperMethods, rememberSuperMethods } from './super-methods.ts';
 import { receiverOf, receiverWrite } from './this-aliases.ts';
+import { consumedStream, type StreamReceiver } from './written-streams.ts';
 
 /** A source receiver's possible function bodies, including lexical alias alternatives. */
 export type HeldMethods = ReadonlyMap<string, Node | readonly Node[]>;
@@ -348,6 +351,8 @@ export function methodWritesThis(
   const deferred = deferredBody(method, call);
   const walked = context.walked ?? new MethodWalk();
   if (!walked.enter(methods, method, deferred, context)) return false;
+  const invokedOn = context.invokedOn ?? directReceiver(context);
+  const reading = invokedOn === undefined ? context : { ...context, invokedOn };
   let found = false;
   const visit = (node: Node): void => {
     if (node === deferred || (found && context.onWrite === undefined)) return;
@@ -356,11 +361,11 @@ export function methodWritesThis(
       return;
     }
     const invocation = isInvocation(node) ? node : undefined;
-    const changes = writesReceiver(node, writtenBy, context);
+    const changes = writesReceiver(node, writtenBy, reading);
     const nested =
       invocation !== undefined &&
       nestedMethodWrites(methods, invocation, writtenBy, {
-        context: { ...context, seen, walked },
+        context: { ...reading, seen, walked },
         walking: { writesThis, methodWritesThis, methodKey, thisCalled },
       });
     found = changes || nested || found;
@@ -370,17 +375,41 @@ export function methodWritesThis(
   return found;
 }
 
+/** Direct calls keep their actual receiver through sibling calls within the same walk. */
+function directReceiver({ call }: ThisWriting): StreamReceiver | undefined {
+  if (call === undefined) return undefined;
+  const callee = unwrapped(calleeOf(call));
+  return isPropertyAccessExpression(callee) || isElementAccessExpression(callee)
+    ? { value: callee.expression, point: call }
+    : undefined;
+}
+
+/** An explicit invocation receiver can replace the one on the outer direct call. */
+function streamReceiver(context: ThisWriting): StreamReceiver | undefined {
+  const { projection, call, invokedOn } = context;
+  if (projection === undefined) return invokedOn;
+  if (projection.keys.length > 0) return undefined;
+  if (projection.receiver === undefined) return invokedOn;
+  return call === undefined ? undefined : { value: projection.receiver, point: call };
+}
+
 /** Whether `node` writes into the receiver, through any target of a pattern it assigns. */
 function writesReceiver(
   node: Node,
   writtenBy: (node: Node) => Node | undefined,
   context: ThisWriting,
 ): boolean {
-  const written = writtenBy(node);
-  const targets =
-    written === undefined ? [] : targetsOf(written).filter((each) => receiverWrite(each, node));
+  const stream = isForOfStatement(node) ? consumedStream(node, streamReceiver(context)) : undefined;
+  const written =
+    isForOfStatement(node) && isVariableDeclarationList(node.initializer)
+      ? stream
+      : writtenBy(node);
+  const targets = new Set(
+    written === undefined ? [] : targetsOf(written).filter((each) => receiverWrite(each, node)),
+  );
+  if (stream !== undefined && receiverOf(stream)) targets.add(stream);
   for (const each of targets) context.onWrite?.(each, node, context.projection);
-  return targets.length > 0;
+  return targets.size > 0;
 }
 
 /** A method body is visited once per receiver walk, even when super and this select different names. */

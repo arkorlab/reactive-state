@@ -60,7 +60,7 @@ const NATIVES: Readonly<Record<'Map' | 'Set', readonly string[]>> = {
  * configuration names, the ones a program of the modules alone would miss. Its other files the
  * modules import where they read them.
  */
-const DECLARATION_FILE = /\.d\.[cm]?ts$/u;
+export const DECLARATION_FILE = /\.d\.[cm]?ts$/u;
 
 /**
  * A file of the application's own: a rooted path, `/…` or a drive's `C:/…` as TypeScript writes

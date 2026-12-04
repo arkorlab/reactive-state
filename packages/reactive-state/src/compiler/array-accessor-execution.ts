@@ -45,6 +45,7 @@ import { globalPathOf } from './code-globals.ts';
 import { functionNodes } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { definedExpressions } from './held-class-methods.ts';
 import { metadataInitializer } from './input-callees.ts';
 import { isTypeOnly } from './scope.ts';
 import { possibleBindingGetters, possibleOwnReadGetter } from './throw-getters.ts';
@@ -410,6 +411,24 @@ function executingChildren(node: Node): readonly Node[] | undefined {
     if (isReturnStatement(statement) || isThrowStatement(statement)) break;
   }
   return statements;
+}
+
+/** Visit a setter's source-written effects, leaving nested function bodies deferred. */
+export function visitSetterChildren(node: Node, visit: (child: Node) => void): void {
+  if (isClassDefinition(node)) {
+    for (const root of accessorClassRoots(node, Infinity)) visit(root.owner);
+    return;
+  }
+  if (deferred(node)) {
+    for (const child of definedExpressions(node)) visit(child);
+    return;
+  }
+  if (isNewExpression(node) || isCallExpression(node)) {
+    for (const root of accessorConstructions(node)) visit(root);
+  }
+  const children = executingChildren(node);
+  if (children === undefined) node.forEachChild(visit);
+  else for (const child of children) visit(child);
 }
 
 /** Creating a function or a class is not a call of its deferred bodies. */

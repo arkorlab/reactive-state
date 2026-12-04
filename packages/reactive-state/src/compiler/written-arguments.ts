@@ -19,6 +19,7 @@ import { frameBindingOf } from './framed-bindings.ts';
 import { patternSymbolName } from './pattern-writes.ts';
 import { readsBinding } from './scope.ts';
 import { constFollowedValue, unmutatedTuple } from './tuple-spreads.ts';
+import { assignedTo } from './write-declarations.ts';
 
 /**
  * Call arguments mutated beside a method's receiver: slot-aligned spread expansion, `.bind`
@@ -305,7 +306,9 @@ export function followedValue(node: Expression): Expression {
     seen.add(value);
     const selected = frameBindingOf(value);
     const declared =
-      selected?.keys.length === 0 && isVariableDeclaration(selected.binding)
+      selected?.keys.length === 0 &&
+      isVariableDeclaration(selected.binding) &&
+      assignedTo(selected.binding, value).length === 0
         ? selected.binding.initializer
         : undefined;
     if (declared === undefined) {
