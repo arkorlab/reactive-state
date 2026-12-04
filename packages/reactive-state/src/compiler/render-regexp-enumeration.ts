@@ -40,8 +40,9 @@ export function regexpEnumerationSelections(
   if (!validSelection(keys, entries)) return [];
   const index = keys[0];
   const prefix = framedArgumentPrefix(call, call.arguments, 1);
-  const first = prefix.values[0];
-  if (first === undefined || prefix.unknown || prefix.alternatives !== undefined) return [];
+  const argument = prefix.values[0];
+  if (argument === undefined || prefix.unknown || prefix.alternatives !== undefined) return [];
+  const first = unwrapped(argument);
   const source = originalObject(first) ?? mutableObject(first);
   const rest = keys.slice(entries ? 2 : 1);
   if (source === undefined)
