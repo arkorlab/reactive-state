@@ -206,15 +206,18 @@ function stepOf(at: Expression, source: Source, field: Node | undefined, trace: 
     getterOrigins(lookup, deep, trace) ??
     mapperAnswerSources(at, deep, trace.proof.callees) ??
     returnedClosureOrigins(at, source, trace.proof.callees) ??
-    nativeCallbackAnswers(at, source, trace.proof.callees, (fn, context, value) => {
-      if (value === undefined) return answered(fn, deep, trace, context);
-      const selected = {
-        node: value,
-        deep,
-        awaited: context.awaited,
-        ...(context.receiver !== undefined && { receiver: context.receiver }),
-      };
-      return traced([selected], fn, trace.proof, context.defaults);
+    nativeCallbackAnswers(at, source, trace.proof.callees, {
+      ordinary: (call, input) => callStep(call, input, trace),
+      captures: (fn, context, value) => {
+        if (value === undefined) return answered(fn, deep, trace, context);
+        const selected = {
+          node: value,
+          deep,
+          awaited: context.awaited,
+          ...(context.receiver !== undefined && { receiver: context.receiver }),
+        };
+        return traced([selected], fn, trace.proof, context.defaults);
+      },
     });
   if (result !== undefined) return result;
   const instance = getterReceiverSources(at, deep, receiver, trace.answer);

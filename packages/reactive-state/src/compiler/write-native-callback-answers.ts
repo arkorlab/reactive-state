@@ -24,7 +24,7 @@ import { constantValue } from './numbers.ts';
 import { groupingCallbackThrows, nonIterableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { elementSource, type Source } from './write-origin-values.ts';
-import { promiseContinuationAnswers } from './write-promise-answers.ts';
+import { type ContinuationReads, promiseContinuationAnswers } from './write-promise-answers.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { reducerAnswers } from './write-reducer-answers.ts';
 import { reviverKeepsFormal } from './write-reviver-answers.ts';
@@ -51,10 +51,11 @@ export function nativeCallbackAnswers(
   node: Expression,
   source: Source,
   callees: Callees,
-  captures: Capture,
+  reads: ContinuationReads,
 ): Answer | undefined {
   const { deep, receiver } = source;
-  const continued = promiseContinuationAnswers(node, source, callees, captures);
+  const { captures } = reads;
+  const continued = promiseContinuationAnswers(node, source, callees, reads);
   if (continued !== undefined) return continued;
   const parsed = reviverKeepsFormal(
     node,

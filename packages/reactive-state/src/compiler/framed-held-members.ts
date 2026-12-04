@@ -226,7 +226,7 @@ export function framedOwnMemberValues(
       each.node !== point.parent &&
       each.node !== point &&
       path.some((_, depth) => removesAt(each, path, depth)) &&
-      reaches(each.node, name, point)
+      framedWriteReaches(each.node, name, point)
     );
   });
   return removed ? undefined : framedHeldValues(name, path, point);
@@ -259,7 +259,7 @@ export function framedHeldFields(
       write.path
         .slice(0, prefix.length)
         .some((part, index) => part?.includes(prefix[index] ?? '') === false) ||
-      !reaches(write.node, name, point)
+      !framedWriteReaches(write.node, name, point)
     )
       continue;
     const first = write.path[prefix.length];
@@ -299,7 +299,7 @@ function heldPrototypes(name: Identifier, path: readonly string[], point: Node):
         write.holder === holder &&
         write.path.length < path.length &&
         write.path.every((names, index) => names?.includes(path[index] ?? '') !== false) &&
-        reaches(write.node, name, point)
+        framedWriteReaches(write.node, name, point)
       );
     })
     .map((write) => ({ value: write.value, keys: path.slice(write.path.length) }));
@@ -322,7 +322,7 @@ function deletedPrototypes(
   const { initializer } = holder;
   if (initializer === undefined) return [];
   const deletes = framedMemberDeletes(name.getSourceFile()).filter(
-    (each) => each.holder === holder && reaches(each.node, name, point),
+    (each) => each.holder === holder && framedWriteReaches(each.node, name, point),
   );
   const held: Held[] = [];
   for (const depth of path.keys()) {
@@ -392,7 +392,8 @@ function memberChanges(
   for (const [order, write] of framedMemberWritesOf(name.getSourceFile(), holder).entries()) {
     if (write.path.length > path.length) continue;
     if (write.path.some((names, index) => names?.includes(path[index] ?? '') === false)) continue;
-    if (!reaches(write.node, name, point) || copied?.allows(write, false) === false) continue;
+    if (!framedWriteReaches(write.node, name, point) || copied?.allows(write, false) === false)
+      continue;
     reached.push({
       node: write.node,
       held: { value: write.value, keys: path.slice(write.path.length) },
@@ -403,7 +404,7 @@ function memberChanges(
 }
 
 /** Whether a write can come before a read: from another function, before it, or in a loop again. */
-function reaches(write: Node, name: Identifier, point: Node): boolean {
+export function framedWriteReaches(write: Node, name: Identifier, point: Node): boolean {
   if (!framedPossibleBranch(write)) return false;
   const owner = executionOwner(point);
   if (executionOwner(write) !== owner || write.pos < point.end || destructuredFirst(write, point))
