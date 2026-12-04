@@ -48,10 +48,12 @@ function unchangedRequestAtUse(given: Expression): boolean {
     current = current.parent;
   }
   const target = isCallExpression(current)
-    ? (nativePairArguments(current, CONSTRUCTS)?.[0] ?? current.expression)
+    ? nativePairArguments(current, CONSTRUCTS)?.[0]
     : current.expression;
+  if (target === undefined) return false;
   const bound = boundCallOf({ expression: target });
   const original = bound?.source ?? target;
+  if (!framedNativeConstructor(original, REQUESTS)) return false;
   if (bound !== undefined && !unchangedNativeBind(original, bound.binding, REQUESTS)) return false;
   return unchangedNativeBind(original, current, REQUESTS, quietFormDataRead);
 }

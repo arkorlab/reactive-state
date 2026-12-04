@@ -184,12 +184,17 @@ function explicitSerializerMultipart(
     chain.classes.some((declared) => !quietSerializerClass(declared))
   )
     return undefined;
-  for (const declared of chain.classes.toReversed()) {
+  let given: readonly Expression[] = argumentsOf;
+  let point: Node = node;
+  for (const declared of chain.classes) {
     const constructor = declared.members.find(isConstructorDeclaration);
     if (constructor === undefined) continue;
-    return directSuperMultipart(constructor, node, targetName, readers);
+    const applied = superArguments(constructor, given);
+    if (applied === undefined) return undefined;
+    given = applied.given;
+    point = applied.call;
   }
-  return undefined;
+  return superMultipart({ given, point }, node, targetName, readers);
 }
 
 /** Global holder escapes may replace a native constructor before the superclass call. */
@@ -210,33 +215,44 @@ function exposedGlobalHolder(node: Node): boolean {
   return false;
 }
 
-/** A single original super argument retains direct native FormData construction. */
-function directSuperMultipart(
+/** Evaluate the visible super arguments in the constructor that declares their formals. */
+function superArguments(
   constructor: ConstructorDeclaration,
+  given: readonly Expression[],
+): { call: CallExpression; given: readonly Expression[] } | undefined {
+  const first = constructor.body?.statements[0];
+  if (first === undefined || !isExpressionStatement(first)) return undefined;
+  const call = unwrapped(first.expression);
+  if (!isCallExpression(call) || call.expression.kind !== SyntaxKind.SuperKeyword) return undefined;
+  const actuals: Expression[] = [];
+  for (const argument of call.arguments) {
+    const value = unwrapped(argument);
+    const index = constructor.parameters.findIndex(
+      ({ name }) => isIdentifier(name) && isIdentifier(value) && name.text === value.text,
+    );
+    const actual = index === -1 ? argument : given[index];
+    if (actual === undefined) return undefined;
+    actuals.push(actual);
+  }
+  return { call, given: actuals };
+}
+
+/** Check the body that ultimately reaches the native constructor after each derived call. */
+function superMultipart(
+  { given, point }: { given: readonly Expression[]; point: Node },
   construction: NewExpression,
   targetName: 'Request' | 'Response',
   readers: MultipartReaders,
 ): string | undefined {
-  const statements = constructor.body?.statements;
-  if (statements?.length !== 1) return undefined;
-  const statement = statements[0];
-  if (statement === undefined || !isExpressionStatement(statement)) return undefined;
-  const call = unwrapped(statement.expression);
-  if (!isCallExpression(call) || call.expression.kind !== SyntaxKind.SuperKeyword) return undefined;
   const bodies =
-    targetName === 'Request'
-      ? readers.bodies(call.arguments, targetName, call)
-      : call.arguments.slice(0, 1);
-  const body = bodies.find((candidate) => {
-    const source = unwrapped(candidate);
-    return isNewExpression(source) && formDataConstructor(source.expression);
-  });
-  const source = body === undefined ? undefined : unwrapped(body);
-  if (source === undefined || !isNewExpression(source) || !formDataConstructor(source.expression))
-    return undefined;
-  if (!unchangedNativeBind(source.expression, construction, FORM_DATA, quietFormDataRead))
+    targetName === 'Request' ? readers.bodies(given, targetName, point) : given.slice(0, 1);
+  const body = bodies
+    .map((candidate) => unwrapped(candidate))
+    .find((candidate) => isNewExpression(candidate) && formDataConstructor(candidate.expression));
+  if (body === undefined || !isNewExpression(body)) return undefined;
+  if (!unchangedNativeBind(body.expression, construction, FORM_DATA, quietFormDataRead))
     return 'may use an altered FormData constructor';
-  return readers.read(call.arguments, targetName, call);
+  return readers.read(given, targetName, point);
 }
 
 /** Class creation and instance fields may not alter the native superclass or serializer. */
@@ -283,6 +299,13 @@ function quietSerializerSuper(constructor: ConstructorDeclaration): boolean {
     isCallExpression(call) &&
     call.expression.kind === SyntaxKind.SuperKeyword &&
     call.arguments.every((argument) => !isSpreadElement(argument)) &&
-    framedQuietInputs(call.arguments, FORM_DATA)
+    call.arguments.every((argument) => {
+      return (
+        framedQuietInputs([argument], FORM_DATA) ||
+        constructor.parameters.some(
+          ({ name }) => isIdentifier(name) && isIdentifier(argument) && name.text === argument.text,
+        )
+      );
+    })
   );
 }
