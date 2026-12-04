@@ -10,12 +10,15 @@ import {
   isIdentifier,
   isNewExpression,
   isRegularExpressionLiteral,
+  isVoidExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
 import { declaredName } from './cross-declarations.ts';
 import { exportedValue } from './cross-exports.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
+import { framedQuietOperand, framedRunsNoCode } from './framed-quiet-operands.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { initializerOf } from './framed.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
@@ -111,15 +114,22 @@ export function nativeRegExpSource(expression: Expression): Expression | undefin
       return fallback;
     if (isNewExpression(source)) return source;
     const [input, flags] = source.arguments;
-    if (
-      input === undefined ||
-      (flags !== undefined && nativeCallableSource(flags).path?.join('.') !== 'undefined')
-    )
-      return source;
-    fallback ??= source;
+    if (input === undefined || (flags !== undefined && !quietUndefinedFlags(flags))) return source;
+    fallback = source;
     value = input;
   }
   return fallback;
+}
+
+/** A flags expression can retain pattern identity when its undefined value is quiet. */
+function quietUndefinedFlags(flags: Expression): boolean {
+  const { path, source } = nativeCallableSource(flags);
+  if (path?.join('.') === 'undefined') return true;
+  const value = framedQuietOperand(source);
+  return (
+    globalPathOf(value)?.join('.') === 'undefined' ||
+    (isVoidExpression(value) && framedRunsNoCode(value.expression))
+  );
 }
 
 /** A function-form RegExp may retain its pattern input whenever flags are not proven defined. */

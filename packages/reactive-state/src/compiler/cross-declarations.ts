@@ -29,8 +29,9 @@ function localName(sourceFile: SourceFile, name: string): Identifier | undefined
 
 /** An export list selects its lexical name once, before an unrelated same-spelled local. */
 export function declaredName(sourceFile: SourceFile, name: string): Identifier | undefined {
-  const renamed = sourceFile.statements
+  const exported = sourceFile.statements
     .flatMap((statement) => exportsOf(statement))
-    .find((each) => each.name === name && each.local !== undefined && each.local !== name);
-  return localName(sourceFile, renamed?.local ?? name);
+    .find((each) => each.name === name);
+  if (exported?.imported !== undefined) return undefined;
+  return localName(sourceFile, exported?.local ?? name);
 }
