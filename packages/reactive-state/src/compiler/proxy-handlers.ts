@@ -96,7 +96,7 @@ interface Handed {
 /** A trap a handler's literal names rather than writes there, and what the language hands it, by place. */
 export interface NamedTrap {
   readonly callee: Expression;
-  readonly handed: readonly { readonly at: number; readonly value: Expression }[];
+  readonly handed: readonly (Handed & { readonly at: number })[];
 }
 
 /** The path the code writes `node` by, of the language's: `Proxy.revocable`. */
@@ -507,7 +507,7 @@ export function trapHanded(parameter: ParameterDeclaration): readonly Handed[] |
     if (place === 0) {
       return proxy.target === undefined ? [] : [{ keys: [], value: proxy.target }];
     }
-    return receiving ? [{ keys: proxy.revocable ? ['proxy'] : [], value: proxy.node }] : [];
+    return receiving ? [proxyReceiver(proxy)] : [];
   });
 }
 
@@ -546,13 +546,18 @@ function literalsOf(handler: Expression): readonly ObjectLiteralExpression[] {
   });
 }
 
-/** What the language hands a trap named `name` of `making`, by place: its target, its receiver. */
+/** A receiver is the proxy itself, selected from the revocable result when necessary. */
+function proxyReceiver(making: Making): Handed {
+  return { keys: making.revocable ? ['proxy'] : [], value: making.node };
+}
+
+/** The actual target and receiver for a named trap, in runtime argument order. */
 function handedBy(making: Making, name: string): NamedTrap['handed'] {
-  const { node, target } = making;
+  const { target } = making;
   const receiver = receiverAt(name);
   return [
-    ...(target === undefined ? [] : [{ at: 0, value: target }]),
-    ...(receiver === undefined ? [] : [{ at: receiver, value: node }]),
+    ...(target === undefined ? [] : [{ at: 0, keys: [], value: target }]),
+    ...(receiver === undefined ? [] : [{ at: receiver, ...proxyReceiver(making) }]),
   ];
 }
 
