@@ -14,12 +14,14 @@ import {
   isSpreadElement,
   type ElementAccessExpression,
   type PropertyAccessExpression,
+  type Node,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { argumentArrayExposed } from './framed-array-exposure.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedDefiniteOwnMember } from './framed-held-members.ts';
@@ -29,6 +31,7 @@ import { framedQuietSource } from './framed-native-evaluation.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { argumentValues, nativeArgumentAt } from './native-call-arguments.ts';
 import { assignArguments } from './write-assign-members.ts';
+import { collectionIdentity } from './write-collection-identity.ts';
 import {
   type CapturedInputs,
   capturedInputs,
@@ -79,7 +82,7 @@ interface BorrowedArguments {
 
 const MUTATOR_INPUTS = new WeakMap<CallExpression, CollectionCall | null>();
 
-type StoredInputs = 'pair' | 'single' | 'insertions' | 'all';
+type StoredInputs = 'pair' | 'single' | 'insertions' | 'all' | 'unknown';
 
 interface BoundMutator extends CapturedInputs {
   readonly receivers: readonly Expression[];
@@ -95,14 +98,35 @@ function prototypeInputs(target: Expression): StoredInputs {
   return framedNativeConstructor(target, BORROWED_SPLICE) ? 'insertions' : 'all';
 }
 
-/** An unchanged literal or native construction can also supply the same prototype method directly. */
+/** A bound call can capture the prototype method from the native allocation held at that read. */
 function boundInputsOf(target: Expression): StoredInputs | undefined {
   if (framedNativeConstructor(target, BORROWED_MUTATORS)) return prototypeInputs(target);
   if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return undefined;
   const method = frameMemberName(target);
   if (method === undefined || !COLLECTION_MUTATORS.has(method)) return undefined;
-  const source = framedQuietSource(target.expression);
-  if (source === undefined) return undefined;
+  const native = receiverMutator(target.expression, method, target.parent);
+  return native?.exact === false ? 'unknown' : native?.stored;
+}
+
+/** A mutable name can reach several allocations; any compatible native method can store its inputs. */
+function receiverMutator(
+  receiver: Expression,
+  method: string,
+  point: Node,
+): { stored: StoredInputs; exact: boolean } | undefined {
+  if (definiteReplacement(receiver, method, point)) return undefined;
+  const { known, unread, bindings } = collectionIdentity(receiver);
+  const members = [...known].map((value) => allocationInputs(value, method));
+  const stored = members.find((input) => input !== undefined);
+  if (stored === undefined) return undefined;
+  const exact =
+    !unread &&
+    members.every((input) => input === stored) &&
+    !argumentArrayExposed(receiver, bindings, undefined, true);
+  return { stored, exact };
+}
+
+function allocationInputs(source: Expression, method: string): StoredInputs | undefined {
   const ctor = isNewExpression(source)
     ? (constantOrigin(source.expression) ?? unwrapped(source.expression))
     : undefined;
@@ -196,7 +220,7 @@ function borrowedWrite(
   input: BorrowedArguments,
 ): CollectionCall {
   const map = stored === 'pair';
-  const returnsReceiver = map || stored === 'single';
+  const returnsReceiver = map || stored === 'single' || stored === 'unknown';
   const { args, applied } = input;
   if (args === undefined) {
     return {
@@ -205,6 +229,7 @@ function borrowedWrite(
       returnsReceiver,
     };
   }
+  if (stored === 'unknown') return { receivers, values: insertedArguments(args), returnsReceiver };
   const slots = map ? [0, 1] : [0];
   if (returnsReceiver) {
     const values = slots.flatMap((slot) => insertedAt(call, args, slot));
@@ -254,7 +279,7 @@ function boundCollectionInputs(
   const write = borrowedWrite(call, stored, receivers, { args });
   if (!uncertain && forwarded.possible === undefined) return write;
   const consumed = stored === 'pair' ? 2 : 1;
-  if (write.returnsReceiver && args.length >= consumed) return write;
+  if (stored !== 'unknown' && write.returnsReceiver && args.length >= consumed) return write;
   return {
     ...write,
     values: [
@@ -355,7 +380,8 @@ export function nativeMutationValues(
   const [receiver] = receivers;
   if (receiver !== undefined && framedWrittenArray(receiver) !== undefined) {
     // The indexed inputs already distinguish exposed arrays from a proved native method.
-    return ARRAY_MUTATORS.has(directMethod) && !definiteReplacement(receiver, directMethod, call)
+    return ARRAY_MUTATORS.has(directMethod) &&
+      !definiteReplacement(receiver, directMethod, call.expression)
       ? indexed
       : [];
   }
@@ -364,18 +390,23 @@ export function nativeMutationValues(
     ARRAY_MUTATOR_CONTROLS.has(directMethod) &&
     forwarded?.(receiver) === true
   )
-    return definiteReplacement(receiver, directMethod, call)
+    return definiteReplacement(receiver, directMethod, call.expression)
       ? []
       : nativeArrayInputs(call, directMethod);
   if (forwarded !== undefined) return indexed;
-  return boundInputsOf(unwrapped(call.expression)) === undefined ? [] : indexed;
+  if (receiver === undefined) return [];
+  const native = receiverMutator(receiver, directMethod, call.expression);
+  if (native === undefined) return [];
+  return native.exact
+    ? borrowedWrite(call, native.stored, [receiver], { args: call.arguments }).values
+    : indexed;
 }
 
 /** A proven source function stored in the selected receiver's own slot replaces the native. */
-function definiteReplacement(receiver: Expression, method: string, call: CallExpression): boolean {
+function definiteReplacement(receiver: Expression, method: string, point: Node): boolean {
   const holder = unwrapped(receiver);
   if (!isIdentifier(holder)) return false;
-  const own = framedDefiniteOwnMember(holder, method, call.expression);
+  const own = framedDefiniteOwnMember(holder, method, point);
   return (
     own?.every((each) => {
       const value = constantOrigin(each) ?? unwrapped(each);

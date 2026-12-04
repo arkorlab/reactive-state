@@ -32,10 +32,12 @@ import { namesLocalMemberType } from './local-type-reading.ts';
 import { nonCallableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import type { Source } from './write-origin-values.ts';
+import { promiseHandlerFailures } from './write-promise-failures.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { provenPromise } from './write-traced-native-calls.ts';
 
 const REJECT = 'Promise.reject';
+const RESOLVE = 'Promise.resolve';
 const PROMISE_TYPES = new Set(['Promise', 'PromiseLike']);
 const METHODS = new Set(['catch', 'finally', 'then']);
 const FACTORIES = new Set([
@@ -51,6 +53,7 @@ interface Origin {
   readonly reached: 'formal' | 'none';
   readonly sources: readonly Source[];
   readonly argument: MetadataArgument;
+  readonly adopted?: Origin | undefined;
 }
 interface Settlement {
   readonly fulfilled?: Origin | undefined;
@@ -78,7 +81,7 @@ export function promiseContinuationAnswers(
     ? (constantOrigin(node.expression) ?? unwrapped(node.expression))
     : node;
   if (!isCallExpression(start)) return undefined;
-  const chain = promiseChain(start);
+  const chain = promiseChain(start) ?? adoptedFactory(start, awaited, callees);
   if (chain === undefined) return undefined;
   const read = { source, callees, captures };
   let state = promiseRoot(chain.root, read);
@@ -90,6 +93,17 @@ export function promiseContinuationAnswers(
   if (!awaited && !source.deep) return FRESH;
   for (const op of chain.links.toReversed()) state = continued(state, op, read);
   return (awaited ? state.fulfilled : combined(state.fulfilled, state.rejected)) ?? FRESH;
+}
+
+/** A returned native resolve or reject is itself adopted by the enclosing handler. */
+function adoptedFactory(
+  root: CallExpression,
+  awaited: boolean,
+  callees: Callees,
+): { readonly root: Expression; readonly links: readonly Operation[] } | undefined {
+  if (!awaited) return undefined;
+  const name = nativePath(root.expression, callees);
+  return name === RESOLVE || name === REJECT ? { root, links: [] } : undefined;
 }
 
 function promiseChain(
@@ -143,13 +157,14 @@ function promiseRoot(value: Expression, { source, callees }: Read): Settlement |
     const name = nativePath(at.expression, callees);
     if (name === undefined) return fallback;
     if (otherPromise(name, at)) return { fulfilled: UNKNOWN, rejected: UNKNOWN };
-    if (!isCallExpression(at) || (name !== 'Promise.resolve' && name !== REJECT)) return fallback;
+    if (!isCallExpression(at) || (name !== RESOLVE && name !== REJECT)) return fallback;
     const args = framedArgumentPrefix(at, at.arguments, 1);
     if (args.unknown || args.alternatives !== undefined)
       return { fulfilled: UNKNOWN, rejected: UNKNOWN };
     const [arg] = args.values;
-    const origin = supplied(arg, source);
-    if (name === REJECT) return { rejected: origin };
+    const origin = supplied(arg, { ...source, awaited: true });
+    if (name === REJECT)
+      return { rejected: { ...supplied(arg, { ...source, awaited: false }), adopted: origin } };
     if (arg === undefined || framedQuietData(arg)) return { fulfilled: origin };
     fallback = { fulfilled: origin, rejected: UNKNOWN };
     at = constantOrigin(arg) ?? unwrapped(arg);
@@ -237,26 +252,34 @@ function callbackValue(
     const value = rejected.reason;
     if (value === 'unknown') return { rejected: UNKNOWN };
     if (value === undefined) return { rejected: FRESH };
-    return {
-      rejected: callbackOrigin(read.captures(fn, context, value), origin, {
-        fn,
-        argument: value,
-        source: read.source,
-      }),
-    };
+    return { rejected: thrown(value) };
   }
   const returns = answersOf(fn);
   const argument = returns.length === 1 ? returns[0] : 'unknown';
-  const late = fn.body !== undefined && isBlock(fn.body) && fn.body.statements.length > 1;
-  const failure = late || returns.some((each) => !framedQuietData(each)) ? UNKNOWN : undefined;
-  return {
-    fulfilled: callbackOrigin(read.captures(fn, context), origin, {
+  const failures = promiseHandlerFailures(fn);
+  let failure: Origin | undefined = failures.unread ? UNKNOWN : undefined;
+  for (const value of failures.reasons) failure = combined(failure, thrown(value));
+  const fulfilled = failures.mayReturn
+    ? callbackOrigin(read.captures(fn, { ...context, awaited: true }), origin, {
+        fn,
+        argument,
+        source: { ...read.source, awaited: true },
+      })
+    : undefined;
+  return { fulfilled, rejected: failure };
+
+  function thrown(value: Expression): Origin {
+    const raw = reason(value, false);
+    return framedQuietData(value) ? raw : { ...raw, adopted: reason(value, true) };
+  }
+
+  function reason(value: Expression, awaited: boolean): Origin {
+    return callbackOrigin(read.captures(fn, { ...context, awaited }, value), origin, {
       fn,
-      argument,
-      source: read.source,
-    }),
-    rejected: failure,
-  };
+      argument: value,
+      source: { ...read.source, awaited },
+    });
+  }
 }
 
 function callbackOrigin(
@@ -278,6 +301,8 @@ function callbackOrigin(
     }
   }
   if (reached === 'formal') return UNKNOWN;
+  if (reached === 'own' && source.awaited === true && input.adopted !== undefined)
+    return input.adopted;
   if (reached === 'own') return input;
   return { ...FRESH, argument };
 }
@@ -304,6 +329,12 @@ function rejectionArgument(
 
 function combined(first: Origin | undefined, second: Origin | undefined): Origin | undefined {
   if (first === undefined || second === undefined || first === second) return first ?? second;
+  const raw = merged(first, second);
+  if (first.adopted === undefined && second.adopted === undefined) return raw;
+  return { ...raw, adopted: merged(first.adopted ?? first, second.adopted ?? second) };
+}
+
+function merged(first: Origin, second: Origin): Origin {
   if (first.reached === 'formal' || second.reached === 'formal') return UNKNOWN;
   const sources = new Map(
     [...first.sources, ...second.sources].map((source) => [source.node, source]),

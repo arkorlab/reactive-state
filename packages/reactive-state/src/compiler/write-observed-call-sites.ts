@@ -45,6 +45,7 @@ import {
   nextReceiver,
 } from './write-generator-iteration.ts';
 import { referencesOf } from './write-handed-references.ts';
+import { iteratorMemberRead, iteratorStorage } from './write-iterator-members.ts';
 import type { StaticExecutionSite } from './write-members.ts';
 
 interface SourceInvocations {
@@ -339,15 +340,18 @@ export function generatorReaches(
 }
 
 interface IteratorBinding {
+  readonly path?: readonly string[];
   readonly declaration: VariableDeclaration;
   readonly name: Identifier;
   readonly statement: VariableStatement | ExpressionStatement;
 }
 
 function iteratorBinding(source: Expression): IteratorBinding | undefined {
-  const { at, parent } = useOf(source);
+  const { value, path } = iteratorStorage(source);
+  const { at, parent } = useOf(value);
   if (!isVariableDeclaration(parent) || !Object.is(parent.initializer, at)) return undefined;
-  return blockIterator(parent);
+  const binding = blockIterator(parent);
+  return binding === undefined ? undefined : { ...binding, path };
 }
 
 function blockIterator(declaration: VariableDeclaration): IteratorBinding | undefined {
@@ -428,18 +432,23 @@ function localUses(
         return undefined;
       continue;
     }
-    const alias = iteratorBinding(read);
-    if (alias?.statement.parent === scope) {
-      if (alias.statement.pos < binding.statement.end) return undefined;
-      aliases.push(alias);
+    const member = iteratorMemberRead(read, binding.path ?? []);
+    if (member === undefined) {
+      sites.push(read);
       continue;
     }
-    sites.push(localResume(read, scope) ?? read);
+    const alias = iteratorBinding(member);
+    if (alias?.statement.parent !== scope) {
+      sites.push(localResume(member, scope) ?? member);
+      continue;
+    }
+    if (alias.statement.pos < binding.statement.end) return undefined;
+    aliases.push(alias);
   }
   return sites;
 }
 
-function localResume(reference: Identifier, scope: Node): Node | undefined {
+function localResume(reference: Expression, scope: Node): Node | undefined {
   const { at, parent: member } = useOf(reference);
   if (
     isYieldExpression(member) &&

@@ -12,16 +12,19 @@ import { writtenArrayKey } from './framed-array-functions.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedHeldFields, framedHeldValues } from './framed-held-members.ts';
 import { framedObjectSources } from './framed-object-members.ts';
-import type { RegexpSelection } from './render-regexp-member-selection.ts';
+export interface MemberSelection {
+  readonly value: Expression;
+  readonly keys: readonly (string | undefined)[];
+}
 
 const LIMIT = 2048;
 const UNREAD_NAME = '\0';
 
 /** Written holder fields retain the original read point and remaining member path. */
-export function regexpHeldSelections(
+export function heldMemberSelections(
   value: Expression,
-  keys: RegexpSelection['keys'],
-): readonly RegexpSelection[] | undefined {
+  keys: MemberSelection['keys'],
+): readonly MemberSelection[] | undefined {
   if (keys.length === 0) return [];
   const unknown = keys.indexOf(undefined);
   if (unknown !== -1 && isObjectLiteralExpression(value)) {
@@ -45,7 +48,7 @@ export function regexpHeldSelections(
 function knownHolder(
   value: Identifier,
   keys: readonly string[],
-): readonly RegexpSelection[] | undefined {
+): readonly MemberSelection[] | undefined {
   const held = framedHeldValues(value, keys, value);
   if (held === undefined) return [];
   if (held.held.length + Number(held.initial !== undefined) > LIMIT) return undefined;
@@ -56,8 +59,8 @@ function knownHolder(
 function unknownHolder(
   value: Identifier,
   prefix: readonly string[],
-  rest: RegexpSelection['keys'],
-): readonly RegexpSelection[] | undefined {
+  rest: MemberSelection['keys'],
+): readonly MemberSelection[] | undefined {
   const fields = framedHeldFields(value, value, prefix);
   const whole = framedHeldValues(value, prefix, value);
   if (fields === undefined || whole === undefined) return [];
@@ -75,18 +78,18 @@ function unknownHolder(
 
 /** An original field value keeps the path remaining after its selected member. */
 function remainingSelection(
-  source: RegexpSelection,
-  rest: RegexpSelection['keys'],
-): RegexpSelection {
+  source: MemberSelection,
+  rest: MemberSelection['keys'],
+): MemberSelection {
   return { value: source.value, keys: [...source.keys, ...rest] };
 }
 
 /** Original projected nodes retain the remaining path after their spread source. */
 function appendProjected(
-  projected: readonly RegexpSelection[],
-  rest: RegexpSelection['keys'],
+  projected: readonly MemberSelection[],
+  rest: MemberSelection['keys'],
   names: Set<string>,
-  result: RegexpSelection[],
+  result: MemberSelection[],
 ): boolean {
   for (const source of projected) {
     const initial = unwrapped(source.value);
@@ -103,10 +106,10 @@ function appendNamed(
   value: Identifier,
   selection: {
     readonly prefix: readonly string[];
-    readonly rest: RegexpSelection['keys'];
+    readonly rest: MemberSelection['keys'];
     readonly names: ReadonlySet<string>;
   },
-  result: RegexpSelection[],
+  result: MemberSelection[],
 ): boolean {
   const { prefix, rest, names } = selection;
   for (const name of names) {
@@ -126,9 +129,9 @@ function appendNamed(
 /** A literal's named fields retain read-time overwrite handling; spreads keep original nodes. */
 function addLiteralCandidates(
   object: ObjectLiteralExpression,
-  rest: RegexpSelection['keys'],
+  rest: MemberSelection['keys'],
   names: Set<string>,
-  result: RegexpSelection[],
+  result: MemberSelection[],
 ): void {
   for (const property of object.properties) {
     if (isSpreadAssignment(property))
@@ -148,10 +151,10 @@ function addLiteralCandidates(
 /** Literal names and spreads remain original nodes; unread computed names stay possible. */
 function literalFields(
   object: ObjectLiteralExpression,
-  rest: RegexpSelection['keys'],
-): readonly RegexpSelection[] | undefined {
+  rest: MemberSelection['keys'],
+): readonly MemberSelection[] | undefined {
   const names = new Set<string>();
-  const sources: RegexpSelection[] = [];
+  const sources: MemberSelection[] = [];
   addLiteralCandidates(object, rest, names, sources);
   if (names.size + sources.length > LIMIT) return undefined;
   for (const name of names) {

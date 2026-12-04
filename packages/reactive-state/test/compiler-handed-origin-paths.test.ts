@@ -636,6 +636,82 @@ describe('writes from static generator iteration', () => {
   const afterYield = `class Box { static item = {}; static *values(v) { yield 0; this.item = v; } }`;
 
   it.each([
+    [
+      box,
+      'const holder = { iterator: Box.values(original) }; [...holder.iterator]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const holder = { slots: [Box.values(original)] }; Array.from(holder.slots[0]); return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const holder = { iterator: Box.values({}) }; holder.iterator = Box.values(original); holder.iterator.next(); return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const holder = { iterator: Box.values(original) }; holder.iterator = Box.values({}); [...holder.iterator]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const holder = { iterator: Box.values(original), other: Box.values({}) }; [...holder.other]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const holder = { iterator: Box.values(original) }; const saved = holder.iterator; holder.iterator = Box.values({}); [...saved]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const holder = { iterator: Box.values({}) }; const saved = holder.iterator; holder.iterator = Box.values(original); [...saved]; return Box.item;',
+      false,
+    ],
+    [box, 'const holder = { iterator: Box.values(original) }; return Box.item;', false],
+    [
+      afterYield,
+      'const holder = { iterator: Box.values(original) }; holder.iterator.next(); return Box.item;',
+      false,
+    ],
+    [
+      afterYield,
+      'const holder = { iterator: Box.values(original) }; holder.iterator.next(); holder.iterator.next(); return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const holder = { a: Box.values(original), b: Box.values({}) }; [...holder[key]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const holder = {}; holder.iterator = Box.values(original); [...holder[key]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const holder = { iterator: Box.values(original) }; holder.iterator = Box.values({}); [...holder[key]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      "const holder = { a: Box.values(original), b: Box.values({}) }; const quiet = 'b'; [...holder[quiet]]; return Box.item;",
+      false,
+    ],
+    [
+      afterYield,
+      'const holder = [(Box.values(original))]; holder[0].next(); return Box.item;',
+      false,
+    ],
+    [
+      afterYield,
+      'const holder = { it: Box.values(original) }; advance(holder.it); holder.it.next(); return Box.item;',
+      true,
+    ],
     [box, 'let iterator = Box.values(original); [...iterator]; return Box.item;', true],
     [
       box,
@@ -1320,6 +1396,134 @@ describe('invocation inputs for nested static writes', () => {
 
 describe('native collection mutations retained by direct origin reads', () => {
   it.each([
+    {
+      body: 'let items = new Set(); const put = items.add.bind(items); put({}, original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = new Set(); expose(items); const put = items.add.bind(items); put({}, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = [{}]; expose(items); items.fill({}, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = new Set(); expose(items); items.add({}, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = new Set(); const alias = items; items = new Set(); alias.add(original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = new Set(); const alias = items; items = new Set(); alias.add(original); return alias;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = new Set(); items = { add() {} }; items.add(original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = new Set(); items.delete(original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = new Set(); items.add(original); return items;',
+      deep: true,
+      expected: true,
+    },
+    { body: 'let items = new Set(); items.add(original); return items;', expected: false },
+    {
+      body: 'let items; items = new Set(); items.add(original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = new Map(); items.set(original, {}); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = new WeakMap(); items.set({}, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'var items = new WeakSet(); items.add(original); return items;',
+      deep: true,
+      expected: true,
+    },
+    { body: 'let items = []; items.push(original); return items;', deep: true, expected: true },
+    { body: 'let items = [{}]; items.fill(original); return items;', deep: true, expected: true },
+    {
+      body: 'let items = [{}]; items.fill({}, original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = []; items.splice(0, 0, original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = []; items.splice(0, original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = new Set(); const alias = items; alias.add(original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = new Set(); const save = items.add.bind(items); save(original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = new Set(); if (flag) items = { add() {} }; items.add(original); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'let items = new Set(); items.add(original); items = new Set(); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = new Set(); items.add = () => {}; items.add(original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = { add() {} }; items.add(original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'class Set { add() {} } let items = new Set(); items.add(original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = new Set(); items.add({}, original); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'let items = new Map(); items.set({}, {}, original); return items;',
+      deep: true,
+      expected: false,
+    },
     {
       body: 'function store(out, value, marker = value.push(original)) { out.push(value); } const items = []; store(items, [], 0); return items;',
       deep: true,

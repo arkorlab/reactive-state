@@ -1,7 +1,7 @@
 import { isFunctionDeclaration, isReturnStatement } from 'typescript/ast';
 import { assert, describe, expect, it } from 'vitest';
 
-import { regexpHeldSelections } from '../src/compiler/render-regexp-held-selections.ts';
+import { heldMemberSelections } from '../src/compiler/framed-held-selections.ts';
 import { regexpMemberSelection } from '../src/compiler/render-regexp-member-selection.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
@@ -21,7 +21,7 @@ describe('unknown nested formal selection', () => {
       statement !== undefined && isReturnStatement(statement) && statement.expression !== undefined,
     );
     const { value, keys } = regexpMemberSelection(statement.expression);
-    const selected = regexpHeldSelections(value, keys);
+    const selected = heldMemberSelections(value, keys);
 
     expect(selected?.map((item) => [item.value.getText(), item.keys])).toStrictEqual([
       ['holder', ['label']],

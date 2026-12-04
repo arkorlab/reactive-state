@@ -28,15 +28,9 @@ import { containedFunctionSources } from './cross-functions.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
 import { framedOpposingBranches, framedPossibleBranch } from './framed-branches.ts';
-import { framedHeldValues } from './framed-held-members.ts';
 import { patternMemberWrites } from './framed-pattern-members.ts';
 import { patternSourceValues } from './framed-selected-sources.ts';
-import {
-  constantInitializer,
-  framedNativeConstructor,
-  framedSourceValues,
-  nativeClone,
-} from './framed-sources.ts';
+import { constantInitializer, framedNativeConstructor, nativeClone } from './framed-sources.ts';
 import { repeatedFrameRead } from './framed-writes.ts';
 import { handedValues } from './generator-yields.ts';
 import { immediateBody } from './immediate-body.ts';
@@ -52,6 +46,11 @@ import {
   framedFormalValues,
   runsCollectionDefault,
 } from './write-collection-helpers.ts';
+import {
+  COLLECTION_CONSTRUCTORS,
+  type CollectionIdentity,
+  collectionIdentity,
+} from './write-collection-identity.ts';
 import {
   framedValues,
   type IndexedWrite,
@@ -92,14 +91,6 @@ export interface UntracedArguments {
   readonly imports: readonly UntracedImport[];
 }
 
-const COLLECTION_CONSTRUCTORS: ReadonlySet<string> = new Set([
-  'Map',
-  'Set',
-  'WeakMap',
-  'WeakRef',
-  'WeakSet',
-]);
-const FRESH_COLLECTIONS = new Set([...COLLECTION_CONSTRUCTORS, 'Array']);
 const MEMBER_WRITE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.AmpersandAmpersandEqualsToken,
   SyntaxKind.BarBarEqualsToken,
@@ -352,13 +343,6 @@ function collectionBinding(
   return { holder, name };
 }
 
-interface CollectionIdentity {
-  readonly known: ReadonlySet<Expression>;
-  readonly unread: boolean;
-}
-
-const COLLECTION_IDENTITIES = new WeakMap<Expression, CollectionIdentity>();
-
 /** Compare the identities at each use. A reassigned alias cannot reconnect known separate arrays. */
 function matchingCollection(call: CallExpression, read: CollectionIdentity): boolean {
   if (read.unread) return true;
@@ -373,54 +357,6 @@ function compatibleCollection(receiver: Expression, read: CollectionIdentity): b
   if (read.unread) return true;
   const target = collectionIdentity(receiver);
   return target.unread || [...target.known].some((value) => read.known.has(value));
-}
-
-function freshCollection(value: Expression): boolean {
-  return (
-    isArrayLiteralExpression(value) ||
-    isObjectLiteralExpression(value) ||
-    nativeClone(value) ||
-    (isNewExpression(value) && framedNativeConstructor(value.expression, FRESH_COLLECTIONS))
-  );
-}
-
-function collectionIdentity(root: Expression): CollectionIdentity {
-  const cached = COLLECTION_IDENTITIES.get(root);
-  if (cached !== undefined) return cached;
-  const known = new Set<Expression>();
-  const seen = new Set<Expression>();
-  const pending: (Expression | undefined)[] = [root];
-  let unread = false;
-  while (pending.length > 0) {
-    const next = pending.pop();
-    if (next === undefined) {
-      unread = true;
-      continue;
-    }
-    const value = unwrapped(next);
-    if (seen.has(value)) continue;
-    seen.add(value);
-    if (freshCollection(value)) {
-      known.add(value);
-      continue;
-    }
-    const sources = isIdentifier(value)
-      ? collectionBindingValues(value)
-      : framedSourceValues(value);
-    if (sources === undefined || sources.length === 0) unread = true;
-    else pending.push(...sources);
-  }
-  const identity = { known, unread: unread || known.size === 0 };
-  COLLECTION_IDENTITIES.set(root, identity);
-  return identity;
-}
-
-/** Each binding is read where that reference was evaluated, including a constant capture. */
-function collectionBindingValues(read: Identifier): readonly (Expression | undefined)[] {
-  const values = framedHeldValues(read, [], read);
-  if (values === undefined) return [];
-  const sources = values.initial === undefined ? values.held : [values.initial, ...values.held];
-  return sources.map((value) => givenValue(value));
 }
 
 /** Match a helper's receiver formal to the lexical binding passed at that call site. */

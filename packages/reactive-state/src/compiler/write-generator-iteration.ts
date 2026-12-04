@@ -31,6 +31,7 @@ import { framedHeldValues } from './framed-held-members.ts';
 import { constantOrigin, framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
+import { memberIterators } from './write-iterator-members.ts';
 import type { StaticExecutionSite } from './write-members.ts';
 import type { StaticExecution } from './write-statics.ts';
 
@@ -129,6 +130,8 @@ export function generatorAcquisitions(site: StaticExecutionSite): Acquisition[] 
     seen.add(value);
     if (isIdentifier(value)) {
       pending.push(...heldIterators(value));
+    } else if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+      pending.push(...memberIterators(value));
     } else if (isConditionalExpression(value) || isBinaryExpression(value)) {
       pending.push(...(framedSourceValues(value) ?? []));
     } else if (isCallExpression(value)) {

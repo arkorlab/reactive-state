@@ -20,9 +20,9 @@ import { enumeratedArrayViews, framedEnumeratedKeys } from './framed-array-enume
 import { argumentArrayExposed } from './framed-array-selections.ts';
 import { frameBindingOf, frameMemberName, type FrameBinding } from './framed-bindings.ts';
 import { framedHeldValues } from './framed-held-members.ts';
+import { heldMemberSelections } from './framed-held-selections.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { regexpHeldSelections } from './render-regexp-held-selections.ts';
 import type { RegexpSelection } from './render-regexp-member-selection.ts';
 
 const VALUES: ReadonlySet<string> = new Set(['Object.values']);
@@ -46,7 +46,7 @@ export function regexpEnumerationSelections(
   const source = originalObject(first) ?? mutableObject(first);
   const rest = keys.slice(entries ? 2 : 1);
   if (source === undefined)
-    return isIdentifier(first) ? regexpHeldSelections(first, [undefined, ...rest]) : [];
+    return isIdentifier(first) ? heldMemberSelections(first, [undefined, ...rest]) : [];
   if (source.written && isIdentifier(first))
     return writtenSelection(first, source.object, index, rest);
   const views =

@@ -215,6 +215,7 @@ function stepOf(at: Expression, source: Source, field: Node | undefined, trace: 
       const selected = {
         node: value,
         deep,
+        awaited: context.awaited,
         ...(context.receiver !== undefined && { receiver: context.receiver }),
       };
       return traced([selected], fn, trace.proof, context.defaults);
