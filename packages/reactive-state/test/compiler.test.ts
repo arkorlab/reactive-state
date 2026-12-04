@@ -1117,6 +1117,20 @@ describe('its command line', () => {
     expect(ran.stderr).toContain(said);
   });
 
+  it.each(['missing-source', 'tsconfig.json', 'tsconfig.json/nested'])(
+    'refuses %s as a source path that is not a directory',
+    async (entry) => {
+      const app = await application();
+      apps.push(app);
+      const src = path.join(app.root, entry);
+      const ran = cli(src, '--out', app.out, '--app', app.appDir);
+
+      expect(ran.stderr).toBe(`<srcDir> must name an existing directory: ${JSON.stringify(src)}\n`);
+      expect(ran.status).toBe(2);
+      expect(existsSync(app.out)).toBe(false);
+    },
+  );
+
   it(
     'writes the build, says it is current, then which of it is stale and what is left over',
     async () => {
