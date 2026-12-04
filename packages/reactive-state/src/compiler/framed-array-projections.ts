@@ -7,14 +7,12 @@ import {
   isFunctionDeclaration,
   isIdentifier,
   isOmittedExpression,
-  isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSpreadElement,
   isSourceFile,
   isVariableDeclaration,
   isVariableStatement,
-  isTypeReferenceNode,
   type Node,
   type ParameterDeclaration,
   type VariableDeclaration,
@@ -37,37 +35,33 @@ import { sourceArrayFunction } from './framed-array-functions.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { framedAtMethod } from './framed-at-methods.ts';
-import {
-  frameBindingOf,
-  frameDeclarationOf,
-  frameMemberName,
-  frameTypeOf,
-} from './framed-bindings.ts';
+import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { concatSource } from './framed-concat-properties.ts';
 import { framedUnreadCallback } from './framed-copied-inputs.ts';
 import { flatReturnAlternatives } from './framed-flat-alternatives.ts';
 import {
   directMappedInput,
-  flatMapArrayPrefixContains,
   flatMapOwnedSource,
   flatMapReturnSource,
   flatMapWrittenArray,
   quietFlatMapReturn,
 } from './framed-flat-map-guards.ts';
+import {
+  fixedIdentityViews,
+  identityScalar,
+  identityOriginViews,
+} from './framed-flat-map-identity.ts';
 import { flatMapSourceViews } from './framed-flat-map-source-views.ts';
 import { framedGroupByOwnedInput } from './framed-groupby-inputs.ts';
 import type { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
-import { framedMapKey } from './framed-map-keys.ts';
 import { mapperDefaultViews } from './framed-mapper-defaults.ts';
 import { mapperReturnedMemberViews } from './framed-mapper-member-returns.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
 import { mapperRestFlatViews, mapperRestReturnedViews } from './framed-mapper-rest.ts';
-import { mapperSlotValues } from './framed-mapper-slots.ts';
 import { mapperSpreadViews } from './framed-mapper-spreads.ts';
-import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
+import { framedSourceValues } from './framed-sources.ts';
 import { framedAssignedValues } from './framed-writes.ts';
-import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 import { constantValue } from './numbers.ts';
 
 /**
@@ -402,47 +396,22 @@ function identityMappedViews(
     source.elements.every((each) => isOmittedExpression(each) || identityScalar(each)) &&
     all.every((each) => (each.keys?.length ?? 0) === 0 && identityScalar(each.value));
   if (!scalars && !singleMapInput(source)) {
-    if (replacements.length === 0 && flatMapArrayPrefixContains(source, index, stable))
-      return original;
+    const fixed = fixedIdentityViews(source, {
+      index,
+      stable,
+      replacements,
+      defaults:
+        declaration.initializer === undefined
+          ? undefined
+          : mapperDefaultViews(name, declaration, { ...mapping, index: undefined }),
+    });
+    if (fixed !== undefined) return fixed;
     return [...original, ...all.flatMap((each) => identityOriginViews(each, undefined))];
   }
   const at = flatMappedSourceIndex(source, index);
   if (at === Infinity && scalars) return original;
   const added = scalars ? origins(at) : all;
   return [...original, ...added.flatMap((each) => identityOriginViews(each, scalars ? 0 : index))];
-}
-
-/** Literal data and native Error identities occupy one flatMap slot rather than an array layer. */
-function identityScalar(source: Expression): boolean {
-  return mapperSlotValues(source).every((value) => {
-    if (value === 'absent') return true;
-    if (typeof value === 'string') return false;
-    const actual = unwrapped(value);
-    if (isObjectLiteralExpression(actual) || framedMapKey(actual) !== undefined) return true;
-    if (isNewExpression(actual) && framedNativeConstructor(actual.expression, STANDARD_ERRORS))
-      return true;
-    const selected = frameTypeOf(actual);
-    return (
-      selected?.keys.length === 0 &&
-      isTypeReferenceNode(selected.type) &&
-      isIdentifier(selected.type.typeName) &&
-      framedNativeConstructor(selected.type.typeName, STANDARD_ERRORS)
-    );
-  });
-}
-
-/** An added array result loses one native layer; a scalar occupies only the first output position. */
-function identityOriginViews(
-  view: ArrayElementView,
-  index: number | undefined,
-): readonly ArrayElementView[] {
-  const value = unwrapped(view.value);
-  const array =
-    isArrayLiteralExpression(value) ||
-    flattenedReturnValues(value) !== undefined ||
-    flatMapWrittenArray(value);
-  if (array) return [{ ...view, index, element: false }];
-  return index === undefined || index === 0 ? [view] : [];
 }
 
 /** A fixed callback result length maps a flattened output position back to its original input. */

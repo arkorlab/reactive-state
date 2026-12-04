@@ -9,6 +9,62 @@ import { compilerApplications } from './support/compiler-applications.ts';
 /** Source-known native array results and writes preserve selected error identities. */
 const CASES = [
   {
+    id: 'fixed-mixed-width-first-default',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'fixed'}]].flatMap(function(this:void,item:Data|Data[]=error){return item})[1]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'fixed-mixed-width-last-default',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [[{stack:'first'},{stack:'second'}],undefined].flatMap(function(this:void,item:Data|Data[]=error){return item})[2]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'fixed-mixed-width-before-default',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [[{stack:'first'},{stack:'second'}],undefined].flatMap(function(this:void,item:Data|Data[]=error){return item})[1]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'fixed-mixed-width-array-default',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'third'}]].flatMap(function(this:void,item:Data|Data[]=[{stack:'first'},error]){return item})[1]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'fixed-mixed-width-after-array-default',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'third'}]].flatMap(function(this:void,item:Data|Data[]=[{stack:'first'},error]){return item})[2]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: false,
+    refused: false,
+  },
+  {
+    id: 'fixed-mixed-width-empty-default',
+    source:
+      'type Data={stack?:string};function frames(error:Error){return [undefined,[error]].flatMap(function(this:void,item:Data|Data[]=[]){return item})[0]!.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
+    id: 'fixed-mixed-width-sparse-prefix',
+    source:
+      "type Data={stack?:string};function frames(error:Error){return [[,{stack:'fixed'}],undefined].flatMap(function(this:void,item:Data|Data[]=error){return item})[1]!.stack;}",
+    invocation: 'frames(new Error("ours"))',
+    reader: true,
+    refused: true,
+  },
+  {
     id: 'typed-flat-mixed-width-default',
     source:
       "type Data={stack?:string};function frames(error:Error){return [undefined,[{stack:'fixed'}]].flatMap(function(this:void,item:Data|Data[]=error){return item})[0]!.stack;}",

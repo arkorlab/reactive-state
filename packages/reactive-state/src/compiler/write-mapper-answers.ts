@@ -28,6 +28,7 @@ import { framedAtMethod } from './framed-at-methods.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments } from './framed-keys.ts';
+import { mapperRestReadingViews } from './framed-mapper-rest.ts';
 import { constantOrigin, framedNativeConstructor } from './framed-sources.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 import { metadataParameters } from './input-bindings.ts';
@@ -121,6 +122,11 @@ function receiverAnswers(mapping: Mapping): readonly ArrayElementView[] | undefi
 
 /** Callback-owned positions and receivers are actuals of the mapping, while captures keep their scope. */
 function viewSources(view: ArrayElementView, read: OriginRead): readonly Source[] {
+  if (view.packedRest !== undefined && (view.keys?.length ?? 0) > 0) {
+    const argumentsOf = mapperRestReadingViews(view);
+    if (argumentsOf !== undefined)
+      return argumentsOf.flatMap((argument) => viewSources(argument, read));
+  }
   const { value } = view;
   const { call, mapping, deep, owners } = read;
   if (value.kind === SyntaxKind.ThisKeyword && owners.some((fn) => fn === thisOwner(value))) {

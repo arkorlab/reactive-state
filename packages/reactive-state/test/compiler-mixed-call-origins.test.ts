@@ -1982,6 +1982,31 @@ describe('return origins of array reducers', () => {
 
 describe('return origins of native array mappers', () => {
   it.each([
+    ['item', '[original].flatMap((...args) => args)[0]', true, true],
+    ['index', '[original].flatMap((...args) => args)[1]', false, false],
+    ['source', '[original].flatMap((...args) => args)[2]', false, true],
+    ['source after item', '[original].flatMap((item, ...args) => args)[1]', false, true],
+    ['second item', '[{}, original].flatMap((...args) => args)[3]', true, true],
+    ['first fresh item', '[{}, original].flatMap((...args) => args)[0]', false, false],
+  ] as const)('tracks flattened rest argument %s', (_name, expression, shallow, deep) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'flat-rest.ts',
+      `function outer(original) { return ${expression}; }`,
+    );
+    const [outer] = parsed.sourceFile.statements;
+    assert(outer !== undefined && isFunctionDeclaration(outer));
+    const [answer] = answersOf(outer);
+    assert(answer !== undefined);
+
+    expect([
+      formalBehind(answer, false, CALLEES),
+      formalBehind(answer, true, CALLEES),
+    ]).toStrictEqual([shallow, deep]);
+  });
+
+  it.each([
     [
       'method rest after the item',
       '[original].map(function(this: void, item, ...tail){return tail})[0]',
