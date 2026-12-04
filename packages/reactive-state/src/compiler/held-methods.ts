@@ -20,6 +20,7 @@ import {
   isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
+  isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isReturnStatement,
@@ -413,11 +414,30 @@ export function methodWritesThis(
         context: { ...context, seen, walked },
         walking: { writesThis, methodWritesThis, methodKey, thisCalled },
       });
-    found = changes || nested || found;
+    const getter = privateGetterBodies(node, methods).some((body) => {
+      return (
+        !seen.has(methodKey(body)) &&
+        methodWritesThis(methods, body, writtenBy, { ...context, seen, walked })
+      );
+    });
+    found = changes || nested || getter || found;
     if (!found || context.onWrite !== undefined) node.forEachChild(visit);
   };
   visit(method);
   return found;
+}
+
+/** A private property read executes the getter of the class that declared its name. */
+function privateGetterBodies(node: Node, methods: HeldMethods): readonly Node[] {
+  if (
+    !isPropertyAccessExpression(node) ||
+    !isPrivateIdentifier(node.name) ||
+    !receiverOf(node.expression, true)
+  )
+    return [];
+  const key = keyOf(node.name);
+  const entry = key === undefined ? undefined : methods.get(key);
+  return entry === undefined ? [] : methodBodies(entry).filter(isGetAccessorDeclaration);
 }
 
 /** Whether `node` writes into the receiver, through any target of a pattern it assigns. */

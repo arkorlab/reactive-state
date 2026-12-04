@@ -106,6 +106,10 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
     (isSetAccessorDeclaration(member) && entries.getters.has(key))
   ) {
     entries.getters.add(key);
+    if (isPrivateIdentifier(member.name)) {
+      if (isGetAccessorDeclaration(member)) entries.methods.set(key, member);
+      return;
+    }
     entries.methods.set(key, []);
     entries.known.delete(key);
     entries.opaque = true;

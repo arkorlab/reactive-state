@@ -294,6 +294,25 @@ describe('retained method selection and explicit receivers', () => {
     },
   );
 
+  it.each([
+    { access: 'this.#prefix', getter: "return 'a';", changed: false },
+    { access: 'this.#prefix()', getter: 'return () => ++this.n;', changed: true },
+    { access: 'this.#prefix', getter: 'return ++this.n;', changed: true },
+    { access: '++this.n', getter: "return 'a';", changed: true },
+  ])(
+    'tracks private access separately from computed public dispatch with $access',
+    async ({ access, getter, changed }) => {
+      const app = await fixture(
+        `class Base { constructor() { return {}; } } class Child extends Base { n=0; get #prefix() { ${getter} } a = () => ${access}; b = () => 'b'; read = (key:'a'|'b') => this[key](); } const counter = new Child(); export function label(key:'a'|'b') { return String(counter.read(key)); }`,
+      );
+      apps.push(app);
+
+      expect(compile(app).refusals.map(({ reason }) => reason.includes(retained))).toStrictEqual(
+        changed ? [true] : [],
+      );
+    },
+  );
+
   it('keeps unknown superclass dispatch on a replacement instance', async () => {
     const app = await fixture(
       'class Root { update() { return ++this.n; } } function getRoot() { return Root; } class Base extends getRoot() { constructor() { super(); return {n: 0}; } } class Child extends Base { read = () => super.update(); } const counter = new Child(); export function label(value:string) { return value + counter.read(); }',
