@@ -4,8 +4,6 @@ import {
   isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
-  isIdentifier,
-  isSpreadAssignment,
   isObjectLiteralExpression,
   isSourceFile,
   isVariableDeclaration,
@@ -19,11 +17,10 @@ import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import {
   capturedObjects,
-  capturedSourceObjects,
   replacesCapturedSlot,
   writtenObjectName,
 } from './framed-captured-objects.ts';
-import { definitelyBefore, framedHeldValues } from './framed-held-members.ts';
+import { definitelyBefore } from './framed-held-members.ts';
 import {
   framedHeldVariable,
   framedMemberWritesOf,
@@ -31,7 +28,7 @@ import {
   type MemberWrite,
 } from './framed-member-writes.ts';
 import { constantOrigin } from './framed-sources.ts';
-import { framedPossibleBranch, loopBody } from './framed-writes.ts';
+import { framedPossibleBranch } from './framed-writes.ts';
 
 interface Capture {
   readonly capture: Node;
@@ -46,7 +43,7 @@ interface CapturedWrites {
   readonly values: readonly Change[];
   readonly replaces: boolean;
 }
-type Write = Pick<MemberWrite, 'node' | 'path' | 'value' | 'reopened'>;
+type Write = Pick<MemberWrite, 'node' | 'path' | 'value' | 'reopened' | 'definedValues'>;
 
 /** Writes below a saved object's path can reach it until an earlier assignment replaces that object. */
 export function writesToCapturedPath(
@@ -61,7 +58,7 @@ export function writesToCapturedPath(
   const objects = cachedObjects(name, path, site.capture);
   const writes = orderedWrites(binding).filter((write) => reachesSavedPath(write, path, site));
   const relation = (write: Write) =>
-    receiverRelation(write, binding, objects, { path, capture: site.capture });
+    receiverRelation(write, binding, objects, { path, capture: site.capture, prefix: site.prefix });
   const detached = new Map<Node, Write>();
   let prefixChanged = false;
   const values: Change[] = [];
@@ -71,16 +68,17 @@ export function writesToCapturedPath(
     const on = relation(write);
     if (on === 'separate') continue;
     if (write.path.length <= site.prefix) {
-      markReplacement(detached, write, objects, on === 'same');
+      markReplacement(detached, write, objects, on !== 'possible');
       prefixChanged = true;
       continue;
     }
-    if (isDetached(detached, write.node)) continue;
-    const data = replacesCapturedSlot(objects(site.prefix), {
-      ...write,
-      path: write.path.slice(site.prefix),
-    });
-    if (!prefixChanged && data && on === 'same' && definiteWrite(write, site.read)) {
+    if (isDetached(detached, write, path)) continue;
+    if (
+      on !== 'possible' &&
+      (!prefixChanged || on === 'same') &&
+      definiteWrite(write, site.read) &&
+      replacesAtWrite(write, path, site.prefix, objects)
+    ) {
       values.length = 0;
       replaces = true;
     }
@@ -88,6 +86,23 @@ export function writesToCapturedPath(
     group.push({ value: write.value, length: write.path.length });
   }
   return { values: [...values, ...foreign], replaces };
+}
+
+/** Use the receiver's current descendant when an earlier write can have replaced a nested object. */
+function replacesAtWrite(
+  write: Write,
+  path: readonly string[],
+  prefix: number,
+  objects: (depth: number) => readonly Expression[],
+): boolean {
+  const root = writtenObjectName(write.node);
+  const depth = write.path.length - 1;
+  if (root !== undefined && depth > prefix)
+    return replacesCapturedSlot(capturedObjects(root, path.slice(0, depth), root), {
+      ...write,
+      path: write.path.slice(-1),
+    });
+  return replacesCapturedSlot(objects(prefix), { ...write, path: write.path.slice(prefix) });
 }
 
 /** Read allocations once at each depth of this particular captured path. */
@@ -121,66 +136,31 @@ function receiverRelation(
   write: Write,
   binding: VariableDeclaration,
   objects: (depth: number) => readonly Expression[],
-  site: { readonly capture: Node; readonly path: readonly string[] },
-): 'same' | 'separate' | 'possible' {
-  if (write.path.length === 0) return 'same';
+  site: Pick<Capture, 'capture' | 'prefix'> & { readonly path: readonly string[] },
+): 'binding' | 'same' | 'separate' | 'possible' {
+  if (write.path.length === 0) return 'binding';
   const root = writtenObjectName(write.node);
   if (root === undefined) return 'possible';
-  if (frameBindingOf(root)?.binding === binding) return 'same';
+  if (frameBindingOf(root)?.binding === binding) return 'binding';
   if (executionOwner(root) !== executionOwner(site.capture)) return 'possible';
   const depth = write.path.length - 1;
+  if (
+    depth > site.prefix &&
+    sameAllocation(
+      objects(site.prefix),
+      capturedObjects(root, site.path.slice(0, site.prefix), root),
+    )
+  )
+    return 'same';
   const original = objects(depth);
-  const written = writtenReceiverObjects(root, site.path.slice(0, depth));
+  const written = capturedObjects(root, site.path.slice(0, depth), root);
   if (disjoint(original, written)) return 'separate';
-  return original.length === 1 && written.length === 1 && original[0] === written[0]
-    ? 'same'
-    : 'possible';
+  return sameAllocation(original, written) ? 'same' : 'possible';
 }
 
-/** A shallow copy selects fields on the spread operand at the copy, before a holder is rebound. */
-function writtenReceiverObjects(root: Identifier, keys: readonly string[]): readonly Expression[] {
-  const known = capturedObjects(root, keys, root);
-  if (known.length > 0 || keys.length === 0) return known;
-  const held = framedHeldValues(root, keys, root);
-  if (held === undefined) return [];
-  const candidates = held.initial === undefined ? held.held : [...held.held, held.initial];
-  const source = candidates[0];
-  if (
-    source === undefined ||
-    !isObjectLiteralExpression(source.value) ||
-    source.keys.length === 0 ||
-    source.value.properties.length !== 1
-  )
-    return [];
-  if (
-    candidates.some((entry) => {
-      return (
-        entry.value !== source.value ||
-        entry.keys.length !== source.keys.length ||
-        entry.keys.some((key, index) => source.keys[index] !== key)
-      );
-    })
-  )
-    return [];
-  const [spread] = source.value.properties;
-  if (spread === undefined || !isSpreadAssignment(spread)) return [];
-  const operand = unwrapped(spread.expression);
-  if (!isIdentifier(operand) || repeatedCopy(operand)) return [];
-  const before = framedHeldValues(operand, source.keys, operand);
-  if (before === undefined) return [];
-  const entries = before.initial === undefined ? before.held : [...before.held, before.initial];
-  return capturedSourceObjects(
-    entries.filter((entry) => entry.value !== source.value),
-    operand,
-  );
-}
-
-/** A previous loop pass can already have installed a copy from this same expression. */
-function repeatedCopy(operand: Identifier): boolean {
-  const owner = executionOwner(operand);
-  for (let at: Node = operand; at !== owner && !isSourceFile(at); at = at.parent)
-    if (loopBody(at) !== undefined) return true;
-  return false;
+/** Both source sets name one and the same allocation. */
+function sameAllocation(left: readonly Expression[], right: readonly Expression[]): boolean {
+  return left.length === 1 && right.length === 1 && left[0] === right[0];
 }
 
 /** Keep writes between the capture and read, including possible writes in another execution owner. */
@@ -199,29 +179,33 @@ function markReplacement(
   objects: (depth: number) => readonly Expression[],
   same: boolean,
 ): void {
-  if (!same) {
-    detached.clear();
-    return;
-  }
+  const { definedValues } = write;
+  if (definedValues !== undefined && write.value !== definedValues[0]) return;
   const depth = write.path.length;
+  const replaces =
+    same &&
+    (depth === 0 ||
+      replacesCapturedSlot(objects(depth - 1), { ...write, path: write.path.slice(-1) }));
   if (
-    depth > 0 &&
-    !replacesCapturedSlot(objects(depth - 1), { ...write, path: write.path.slice(-1) })
+    replaces &&
+    (definedValues ?? [write.value]).every((value) => separateAllocation(value, objects(depth)))
   ) {
+    detached.set(write.node.parent.parent, write);
+  } else {
     detached.clear();
-    return;
   }
-  const value = unwrapped(write.value);
+}
+
+/** An inline literal is fresh, and an immutable alias can identify a separate allocation. */
+function separateAllocation(source: Expression, captured: readonly Expression[]): boolean {
+  const value = unwrapped(source);
+  if (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)) return true;
   const origin = constantOrigin(value);
-  const other =
+  return (
     origin !== undefined &&
     (isObjectLiteralExpression(origin) || isArrayLiteralExpression(origin)) &&
-    disjoint(objects(depth), [origin]);
-  if (!other && !isObjectLiteralExpression(value) && !isArrayLiteralExpression(value)) {
-    detached.clear();
-    return;
-  }
-  detached.set(write.node.parent.parent, write);
+    disjoint(captured, [origin])
+  );
 }
 
 /** Two complete sets of fresh allocation sites with no object in common. */
@@ -230,13 +214,34 @@ function disjoint(left: readonly Expression[], right: readonly Expression[]): bo
 }
 
 /** A replacement in one conditional arm does not detach the saved object in its sibling. */
-function isDetached(detached: ReadonlyMap<Node, Write>, point: Node): boolean {
+function isDetached(
+  detached: ReadonlyMap<Node, Write>,
+  write: Write,
+  path: readonly string[],
+): boolean {
   if (detached.size === 0) return false;
+  const point = write.node;
   for (let at: Node = point; ; at = at.parent) {
     const cut = detached.get(at);
-    if (cut !== undefined && definiteWrite(cut, point)) return true;
+    if (cut !== undefined && definiteWrite(cut, point) && throughReplacement(cut, write, path))
+      return true;
     if (isSourceFile(at)) return false;
   }
+}
+
+/** Rebinding one variable leaves its saved aliases intact. Replacing a field changes all aliases to its owner. */
+function throughReplacement(cut: Write, write: Write, path: readonly string[]): boolean {
+  const replaced = writtenObjectName(cut.node);
+  const current = writtenObjectName(write.node);
+  if (replaced === undefined || current === undefined) return false;
+  const binding = frameBindingOf(replaced)?.binding;
+  if (binding !== undefined && binding === frameBindingOf(current)?.binding) return true;
+  if (cut.path.length === 0) return false;
+  const parent = path.slice(0, cut.path.length - 1);
+  return sameAllocation(
+    capturedObjects(replaced, parent, replaced),
+    capturedObjects(current, parent, current),
+  );
 }
 
 /** Only an unconditional assignment or indexed native write of a known path is definitive. */

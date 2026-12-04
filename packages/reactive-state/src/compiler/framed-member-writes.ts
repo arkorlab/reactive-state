@@ -64,6 +64,8 @@ export interface MemberWrite {
    * source it does not follow, a spread it does not expand. The write is then no definite last one.
    */
   readonly reopened: boolean;
+  /** All possible payloads when a property descriptor always defines its value. */
+  readonly definedValues?: readonly Expression[];
 }
 
 /** The member writes of each module, read once. */
@@ -346,6 +348,7 @@ function definedEntry(node: CallExpression): readonly MemberWrite[] {
         path: [...written.path, names],
         value,
         reopened: descriptor === undefined || choices?.absent !== false || index > 0,
+        ...(descriptor !== undefined && choices?.absent === false && { definedValues: values }),
       };
     });
   });
