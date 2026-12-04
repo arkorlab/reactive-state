@@ -1143,6 +1143,71 @@ describe('invoking a callable returned by a source factory', () => {
       [true, true],
     ],
     [
+      'conditional assignment from a capturing factory',
+      'function make() { return () => original; } let read = () => ({}); if (flag) read = make(); return read();',
+      [true, true],
+    ],
+    [
+      'saved factory closure retained across a conditional replacement',
+      'function make(value) { return () => value; } let read = make(original); if (flag) read = () => ({}); return read();',
+      [true, true],
+    ],
+    [
+      'separate creation frames of the same saved closure',
+      'function make(value) { return () => value; } let read = make({}); if (flag) read = make(original); return read();',
+      [true, true],
+    ],
+    [
+      'different saved closures can hold an input only in a fresh shell',
+      'function boxed(value) { return () => ({ value }); } function fresh() { return () => ({}); } let read = fresh(); if (flag) read = boxed(original); return read();',
+      [false, true],
+    ],
+    [
+      'direct closure beside a conditionally saved fresh factory result',
+      'function make() { return () => ({}); } let read = () => original; if (flag) read = make(); return read();',
+      [true, true],
+    ],
+    [
+      'fresh answers of all saved callable alternatives',
+      'function make(unused) { return () => ({}); } let read = () => ({}); if (flag) read = make(original); return read();',
+      [false, false],
+    ],
+    [
+      'final unconditional overwrite clears earlier captures',
+      'function make(value) { return () => value; } let read = make(original); if (flag) read = make(original); read = make({}); return read();',
+      [false, false],
+    ],
+    [
+      'final unconditional overwrite installs a new capture',
+      'function make(value) { return () => value; } let read = () => ({}); if (flag) read = make({}); read = make(original); return read();',
+      [true, true],
+    ],
+    [
+      'unreachable replacement of a saved callable',
+      'function make() { return () => original; } let read = () => ({}); if (false) read = make(); return read();',
+      [false, false],
+    ],
+    [
+      'snapshot of capturing alternatives before a later overwrite',
+      'function make(value) { return () => value; } let read = () => ({}); if (flag) read = make(original); const saved = read; read = make({}); return saved();',
+      [true, true],
+    ],
+    [
+      'earlier snapshot unaffected by a later capturing assignment',
+      'function make(value) { return () => value; } let read = make({}); const saved = read; if (flag) read = make(original); return saved();',
+      [false, false],
+    ],
+    [
+      'conditional initializer selecting a saved factory result',
+      'function make(value) { return () => value; } let read = flag ? make(original) : () => ({}); return read();',
+      [true, true],
+    ],
+    [
+      'conditionally saved closure returned by a curried factory',
+      'function make(value) { return () => () => value; } let read = () => ({}); if (flag) read = make(original)(); return read();',
+      [true, true],
+    ],
+    [
       'assigned closure',
       'function make() { return () => original; } let read; read = make(); return read();',
       [true, true],

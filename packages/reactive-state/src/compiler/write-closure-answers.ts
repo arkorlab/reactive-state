@@ -6,7 +6,6 @@ import {
   isElementAccessExpression,
   isIdentifier,
   isPropertyAccessExpression,
-  type Node,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -37,13 +36,18 @@ interface ClosureCall {
 
 interface Target {
   readonly fn: Answering;
-  readonly capture: CallFrame;
+  readonly capture: CallFrame | undefined;
 }
 interface Targets {
   readonly known: readonly Target[];
   readonly unread: boolean;
   readonly captured: readonly Source[];
   readonly incomplete?: true;
+}
+
+interface OriginResult {
+  readonly sources: readonly Source[];
+  readonly reached: 'none' | 'formal';
 }
 
 const RECEIVERS = new WeakMap<CallFrame, readonly Source[]>();
@@ -55,7 +59,7 @@ export function returnedClosureOrigins(
   at: Expression,
   context: Source,
   callees: Callees,
-): { readonly sources: readonly Source[]; readonly reached: 'none' | 'formal' } | undefined {
+): OriginResult | undefined {
   const outer = context.collectionFrame ?? undefined;
   if (at.kind === SyntaxKind.ThisKeyword) {
     const owner = thisOwner(at);
@@ -69,37 +73,96 @@ export function returnedClosureOrigins(
         };
   }
   if (!isCallExpression(at)) return undefined;
-  const chain: ClosureCall[] = [];
-  const seen = new Set<Node>();
-  let action = closureCall(at);
-  while (action !== undefined && !seen.has(action.call)) {
-    seen.add(action.call);
-    const creation = creationAt(action);
-    if (creation === undefined || !isCallExpression(creation)) return undefined;
-    chain.push(action);
-    const source = framedCallSource(creation, frameDeclarationOf, true);
-    if (source !== undefined) {
-      const capture = capturedFactory(creation, source, outer);
-      const values = framedReturnArguments(creation, source, frameDeclarationOf);
-      return invokeChain(chain, returnedTargets(values, capture, callees), { context, callees });
+  const action = closureCall(at);
+  return action === undefined ? undefined : savedClosureOrigins(action, context, callees);
+}
+
+interface SavedCreation {
+  readonly value: Expression;
+  readonly chain: readonly ClosureCall[];
+}
+
+/** Each reaching assignment can produce its function through a different chain of calls. */
+function savedClosureOrigins(
+  action: ClosureCall,
+  context: Source,
+  callees: Callees,
+): OriginResult | undefined {
+  const values = creationValues(action);
+  if (values === undefined) return undefined;
+  const pending: SavedCreation[] = values.map((value) => ({ value, chain: [action] }));
+  const sources: Source[] = [];
+  let visited = 0;
+  let branched = values.length > 1;
+  const outer = context.collectionFrame ?? undefined;
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    visited += 1;
+    if (visited > MAX_CLOSURE_TARGETS) return UNREAD;
+    const selected = savedCreation(current, outer);
+    if (selected === undefined && !branched) return undefined;
+    if (selected !== undefined && 'values' in selected) {
+      branched ||= selected.values.length > 1;
+      for (const value of selected.values) pending.push({ value, chain: selected.chain });
+      continue;
     }
-    action = closureCall(creation);
+    const entries = selected?.entries ?? [{ value: current.value, capture: outer }];
+    const targets = returnedTargetEntries(entries, callees, isCallExpression(current.value));
+    const result = invokeSaved(current, targets, branched, { context, callees });
+    if (result === undefined || result.reached === 'formal') return result;
+    sources.push(...result.sources);
   }
-  return undefined;
+  return { sources, reached: 'none' };
+}
+
+/** A non-callable branch produces no result. An unread callable still needs a conservative origin. */
+function invokeSaved(
+  current: SavedCreation,
+  targets: Targets,
+  branched: boolean,
+  tracing: { readonly context: Source; readonly callees: Callees },
+): OriginResult | undefined {
+  if (branched && targets.known.length === 0 && !targets.unread)
+    return { sources: [], reached: 'none' };
+  return invokeChain([...current.chain], targets, tracing) ?? (branched ? UNREAD : undefined);
+}
+
+function savedCreation(
+  { value, chain }: SavedCreation,
+  outer: CallFrame | undefined,
+):
+  | { readonly entries: readonly ReturnedValue[] }
+  | { readonly values: readonly Expression[]; readonly chain: readonly ClosureCall[] }
+  | undefined {
+  const branches = alternativesOf(value);
+  if (branches !== undefined) return { values: branches, chain };
+  if (!isCallExpression(value)) return { entries: [{ value, capture: outer }] };
+  const entries = nestedFactory(value, outer);
+  if (entries !== undefined) return { entries };
+  const action = closureCall(value);
+  if (action === undefined) return undefined;
+  const values = creationValues(action);
+  return values === undefined ? undefined : { values, chain: [...chain, action] };
 }
 
 /** A variable can receive a closure in an assignment before the invocation reads it. */
-function creationAt({ call, target }: ClosureCall): Expression | undefined {
+function creationValues({ call, target }: ClosureCall): readonly Expression[] | undefined {
   const constant = constantOrigin(target);
+  if (constant !== undefined)
+    return isCallExpression(constant) || alternativesOf(constant) !== undefined
+      ? [constant]
+      : undefined;
   const name = unwrapped(target);
-  if (constant !== undefined || !isIdentifier(name)) return constant;
-  const values = framedHeldValues(name, [], call);
-  if (values === undefined) return undefined;
-  const entries = values.initial === undefined ? values.held : [values.initial, ...values.held];
-  const [one] = entries;
-  return one !== undefined &&
-    entries.every((each) => each.keys.length === 0 && each.value === one.value)
-    ? constantOrigin(one.value)
+  if (!isIdentifier(name)) return undefined;
+  const selected = framedHeldValues(name, [], call);
+  if (selected === undefined) return undefined;
+  const entries =
+    selected.initial === undefined ? selected.held : [selected.initial, ...selected.held];
+  if (entries.some((each) => each.keys.length > 0)) return undefined;
+  const values = [...new Set(entries.map(({ value }) => constantOrigin(value) ?? value))];
+  const [one] = values;
+  return selected.held.length > 0 ||
+    (one !== undefined && (isCallExpression(one) || alternativesOf(one) !== undefined))
+    ? values
     : undefined;
 }
 
@@ -150,7 +213,7 @@ function invokeChain(
   chain: ClosureCall[],
   initial: Targets,
   { context, callees }: { readonly context: Source; readonly callees: Callees },
-): { readonly sources: readonly Source[]; readonly reached: 'none' | 'formal' } | undefined {
+): OriginResult | undefined {
   // Conditional returns can branch at every application of a curried function.
   let remaining = MAX_CLOSURE_TARGETS;
   let targets = initial;
@@ -244,16 +307,27 @@ function closureReturns(fn: Answering): readonly Expression[] {
 
 interface ReturnedValue {
   readonly value: Expression;
-  readonly capture: CallFrame;
+  readonly capture: CallFrame | undefined;
 }
 
 /** Follow a factory returned by another factory with its own arguments and lexical environment. */
 function returnedTargets(
   values: readonly Expression[],
-  capture: CallFrame,
+  capture: CallFrame | undefined,
   callees: Callees,
 ): Targets {
-  const pending = values.map((value) => ({ value, capture }));
+  return returnedTargetEntries(
+    values.map((value) => ({ value, capture })),
+    callees,
+  );
+}
+
+function returnedTargetEntries(
+  entries: readonly ReturnedValue[],
+  callees: Callees,
+  fromFactory = true,
+): Targets {
+  const pending = [...entries];
   const found: { known: Target[]; captured: Source[]; unread: boolean } = {
     known: [],
     captured: [],
@@ -278,17 +352,16 @@ function returnedTargets(
     found.known.push(
       ...result.functions.filter(isAnswering).map((fn) => ({ fn, capture: item.capture })),
     );
-    if (result.unread) {
-      found.unread = true;
-      found.captured.push(...unresolvedCapture(root, item));
-    }
+    if (!result.unread) continue;
+    found.unread = true;
+    found.captured.push(...unresolvedCapture(root, item, fromFactory));
   }
   return found;
 }
 
 function nestedFactory(
   call: CallExpression,
-  outer: CallFrame,
+  outer: CallFrame | undefined,
 ): readonly ReturnedValue[] | undefined {
   const source = framedCallSource(call, frameDeclarationOf, true);
   if (source === undefined) return undefined;
@@ -298,9 +371,15 @@ function nestedFactory(
 }
 
 /** An unknown callable can retain the receiver and arguments of the call that produced it. */
-function unresolvedCapture(root: Expression, item: ReturnedValue): readonly Source[] {
+function unresolvedCapture(
+  root: Expression,
+  item: ReturnedValue,
+  fromFactory: boolean,
+): readonly Source[] {
+  // Direct callbacks receive the invocation arguments without returning their own identity.
+  if (!fromFactory) return [];
   const retained = isCallExpression(root)
     ? handedSources(root)
     : [{ node: item.value, deep: true }];
-  return retained.map((source) => ({ ...source, collectionFrame: item.capture }));
+  return retained.map((source) => ({ ...source, collectionFrame: item.capture ?? null }));
 }

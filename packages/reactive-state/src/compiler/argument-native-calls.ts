@@ -100,11 +100,12 @@ export function classifyNativeInvocation(
 export function jsonReviverCall(
   node: NativeInvocation,
   calleeOf: CalleeLookup,
+  given?: readonly Expression[],
 ): {
   readonly input: Expression | undefined;
   readonly decision: NativeDecision;
 } {
-  const expanded = expandNativeArguments(node);
+  const expanded = expandNativeArguments(node, given);
   const input =
     expanded.unresolvedAt === 0 || isTaggedTemplateExpression(node)
       ? undefined
@@ -190,8 +191,10 @@ function classifyNativeCallback(
 }
 
 /** Expands unmutated array-literal spreads and records the earliest unresolved spread index. */
-function expandNativeArguments(node: NativeInvocation): ExpandedArguments {
-  const given = isTaggedTemplateExpression(node) ? tagArguments(node) : (node.arguments ?? []);
+function expandNativeArguments(
+  node: NativeInvocation,
+  given = isTaggedTemplateExpression(node) ? tagArguments(node) : (node.arguments ?? []),
+): ExpandedArguments {
   const values: Expression[] = [];
   const stack = given.toReversed();
   const seen = new Set<ArrayLiteralExpression>();

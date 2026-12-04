@@ -6,9 +6,11 @@ import {
   isBinaryExpression,
   isCallExpression,
   isConditionalExpression,
+  isElementAccessExpression,
   isForOfStatement,
   isMethodDeclaration,
   isNewExpression,
+  isPropertyAccessExpression,
   isSpreadElement,
   isVariableDeclaration,
   type Node,
@@ -17,12 +19,21 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { constantOrigin, framedSourceValues } from './framed-sources.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { constantOrigin, framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
+import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
 import type { StaticExecutionSite } from './write-members.ts';
 import { firstResume, firstYield, nextReceiver } from './write-observed-call-sites.ts';
 import type { StaticExecution } from './write-statics.ts';
 
-const COLLECTIONS = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
+const ITERATING_CONSTRUCTORS = new Set([
+  'Map',
+  'Set',
+  'WeakMap',
+  'WeakSet',
+  ...TYPED_ARRAY_CONSTRUCTORS,
+]);
 const CONSUMERS = new Set([
   'Array.from',
   'Map.groupBy',
@@ -40,30 +51,42 @@ interface Consumption {
   readonly async: boolean;
 }
 
-function iteratedInput(site: StaticExecutionSite): Expression | undefined {
-  if (isForOfStatement(site) || isSpreadElement(site)) return site.expression;
+/** TypedArray.from requires the constructor as its receiver. A detached method cannot iterate. */
+function consumingCall(call: CallExpression): boolean {
+  const target = unwrapped(call.expression);
+  if (CONSUMERS.has(globalPathOf(target)?.join('.') ?? '')) return true;
+  return (
+    (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
+    frameMemberName(target) === 'from' &&
+    framedNativeConstructor(target.expression, TYPED_ARRAY_CONSTRUCTORS)
+  );
+}
+
+function iteratedInputs(site: StaticExecutionSite): readonly Expression[] {
+  if (isForOfStatement(site) || isSpreadElement(site)) return [site.expression];
   if (isVariableDeclaration(site))
-    return isArrayBindingPattern(site.name) && site.name.elements.length > 0
-      ? site.initializer
-      : undefined;
+    return isArrayBindingPattern(site.name) &&
+      site.name.elements.length > 0 &&
+      site.initializer !== undefined
+      ? [site.initializer]
+      : [];
   if (isBinaryExpression(site)) {
     const left = unwrapped(site.left);
-    return isArrayLiteralExpression(left) && left.elements.length > 0 ? site.right : undefined;
+    return isArrayLiteralExpression(left) && left.elements.length > 0 ? [site.right] : [];
   }
-  const name = globalPathOf(unwrapped(site.expression))?.join('.');
-  if (name === undefined || !(isNewExpression(site) ? COLLECTIONS : CONSUMERS).has(name))
-    return undefined;
-  return site.arguments?.[0];
+  const consumes = isNewExpression(site)
+    ? framedNativeConstructor(site.expression, ITERATING_CONSTRUCTORS)
+    : consumingCall(site);
+  return consumes ? nativeArgumentAt(site, site.arguments ?? [], 0) : [];
 }
 
 /** Bind the receiver and arguments at acquisition, and place its body writes at iteration. */
 export function generatorConsumptions(site: StaticExecutionSite): Consumption[] {
   const next = isCallExpression(site) ? nextReceiver(unwrapped(site.expression)) : undefined;
-  const input = next ?? iteratedInput(site);
-  if (input === undefined) return [];
+  const pending = next === undefined ? [...iteratedInputs(site)] : [next];
+  if (pending.length === 0) return [];
   const async = next !== undefined || (isForOfStatement(site) && site.awaitModifier !== undefined);
   const found: Consumption[] = [];
-  const pending = [input];
   const seen = new Set<Expression>();
   for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
     const value = constantOrigin(source);

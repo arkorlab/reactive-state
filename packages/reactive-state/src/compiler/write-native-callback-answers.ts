@@ -7,7 +7,6 @@ import {
   isIdentifier,
   isOmittedExpression,
   isNewExpression,
-  isTaggedTemplateExpression,
   type Node,
   TokenFlags,
 } from 'typescript/ast';
@@ -48,16 +47,13 @@ interface SelectorRead {
 /** Native callbacks can contribute captured return values to an allocation made by the language. */
 export function nativeCallbackAnswers(
   node: Expression,
-  { deep, receiver }: Source,
+  source: Source,
   callees: Callees,
   captures: Capture,
 ): Answer | undefined {
-  if (isCallExpression(node) || isTaggedTemplateExpression(node)) {
-    const callee = isCallExpression(node) ? node.expression : node.tag;
-    if (callees.nativePathOf(callee) === 'JSON.parse') {
-      return reviverKeepsFormal(node, deep, receiver, captures) ? UNREAD : FRESH;
-    }
-  }
+  const { deep, receiver } = source;
+  const parsed = reviverKeepsFormal(node, source, callees.nativePathOf, captures);
+  if (parsed !== undefined) return parsed ? UNREAD : FRESH;
   if (!isCallExpression(node) && !isNewExpression(node)) return undefined;
   const call = node;
   const invocation =
