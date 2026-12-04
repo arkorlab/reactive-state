@@ -52,7 +52,7 @@ import {
 import { type Answering, answersLater, isAnswering, returnedBy } from './answers.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedFactoryArguments } from './framed-factory-arguments.ts';
-import { framedFactoryCall } from './framed-factory-calls.ts';
+import { type FactoryInvocation, framedFactoryCall } from './framed-factory-calls.ts';
 import { framedFactoryReturns } from './framed-factory-returns.ts';
 
 /** Written assertion types and synchronous local results, without a runtime type checker. */
@@ -93,25 +93,41 @@ export function framedValueShape(node: Expression): {
 }
 
 /** A proven source factory retains its original callable, finite input frame and returned syntax. */
-interface SourceCall {
-  readonly fn: Answering;
-  readonly given: readonly Expression[] | null;
+interface SourceCall extends FactoryInvocation {
   readonly returned: readonly Expression[];
 }
 
-/** Original source frames share their existing body, callable and native-invoker restrictions. */
-export function framedCallSource(call: CallExpression, resolve: Resolve): SourceCall | undefined {
-  const invocation = framedFactoryCall(call, (callee) => localFactory(callee, resolve), resolve);
+/** A creation frame follows preceding statements and keeps the complete arguments for later rest reads. */
+export function framedCallSource(
+  call: CallExpression,
+  resolve: Resolve,
+  creationFrame = false,
+): SourceCall | undefined {
+  const invocation = framedFactoryCall(
+    call,
+    (callee) => localFactory(callee, resolve),
+    resolve,
+    creationFrame,
+  );
   if (invocation === undefined) return undefined;
   const { fn } = invocation;
   if (answersLater(fn) || fn.body === undefined) return undefined;
   const returned = isBlock(fn.body)
-    ? framedFactoryReturns(fn.body, constantStatement)
+    ? framedFactoryReturns(fn.body, constantStatement, creationFrame)
     : returnedBy(fn);
   return returned === undefined ? undefined : { ...invocation, returned };
 }
 
 /** Source-written synchronous factories, excluding imported, async and generator results. */
+export function framedReturnArguments(
+  call: CallExpression,
+  { fn, given, returned }: SourceCall,
+  resolve: Resolve,
+): readonly Expression[] {
+  return returned.flatMap((value) => framedFactoryArguments(value, call, fn, { resolve, given }));
+}
+
+/** Resolve returned values, optionally selecting and projecting members in the same call frame. */
 export function framedCallReturns(
   call: CallExpression,
   resolve: Resolve,
@@ -119,10 +135,8 @@ export function framedCallReturns(
 ): readonly Expression[] | undefined {
   const invocation = framedCallSource(call, resolve);
   if (invocation === undefined) return undefined;
-  const { fn, given, returned } = invocation;
-  const projected = returned.flatMap((value) =>
-    framedFactoryArguments(value, call, fn, { resolve, given }),
-  );
+  const { fn, given } = invocation;
+  const projected = framedReturnArguments(call, invocation, resolve);
   if (select === undefined) return projected;
   const selected: Expression[] = [];
   for (const value of projected) {
