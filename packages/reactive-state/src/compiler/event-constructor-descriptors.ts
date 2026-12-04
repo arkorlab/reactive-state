@@ -11,8 +11,9 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
+import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
 import { frameBindingOf } from './framed-bindings.ts';
-import { framedSelectedMembers, framedSelectedValues } from './framed-forwarded-selections.ts';
+import { framedListedMembers, framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedAssignedSources } from './framed-writes.ts';
 import { constantValue } from './numbers.ts';
 import { receiverSources } from './receiver-sources.ts';
@@ -36,13 +37,17 @@ export function constructorDescriptorInputs(
   const descriptors = many[1];
   if (descriptors === undefined) return [];
   const [name, ...rest] = keys;
+  const unlisted: AssignedFrameSource[] = [];
   const choices =
     name === undefined
-      ? framedSelectedMembers(descriptors, [], call)
+      ? framedListedMembers(descriptors, [], call, unlisted)
       : framedSelectedValues(descriptors, [name], call);
-  return choices
-    .filter((each) => each.keys.length === 0)
-    .flatMap((each) => descriptorInputs(each.value, rest, call));
+  return [
+    ...unlisted.map((source) => source.value),
+    ...choices.flatMap((each) =>
+      each.keys.length === 0 ? descriptorInputs(each.value, rest, call) : [each.value],
+    ),
+  ];
 }
 
 /** A known different property cannot supply this selected field. */
@@ -112,7 +117,7 @@ function descriptorValueInputs(
       rest.length === 0 ? [each.value] : receiverSources(each.value, rest).filter(isExpression),
     );
   const getters = functionSources(descriptor, ['get']).functions.flatMap((fn) =>
-    callableAnswers(fn, true),
+    callableAnswers(fn),
   );
   const answers = getters.flatMap((answer) =>
     rest.length === 0 ? [answer] : receiverSources(answer, rest).filter(isExpression),
