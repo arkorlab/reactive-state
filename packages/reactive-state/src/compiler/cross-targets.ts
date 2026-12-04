@@ -31,7 +31,7 @@ import {
 import { installedArrayWrite } from './array-installed-accessors.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
-import { candidatesOf } from './class-candidates.ts';
+import { candidatesOf, selectionOf } from './class-candidates.ts';
 import { borrowedCallOf } from './cross-calls.ts';
 import { prototypeInitializer } from './exported-prototypes.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
@@ -45,6 +45,7 @@ import {
   assignedTo,
   declaredAt,
   declaringOf,
+  type Given,
   memberName,
   type Variable,
 } from './write-declarations.ts';
@@ -123,10 +124,12 @@ function dispatchedMethod(call: Invocation): string | undefined {
 }
 
 /** Unresolved member dispatch keeps the installation's earlier conservative receiver fallback. */
-function unresolvedMemberInvocation(operation: Node): boolean {
-  const pending: Node[] = [operation.getSourceFile()];
+function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
+  const pending = [...roots];
+  const seen = new Set<Node>();
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
+    if (seen.has(node) || isTypeNode(node)) continue;
+    seen.add(node);
     if (isInvocation(node)) {
       const callee = unwrapped(calleeOf(node));
       if (isElementAccessExpression(callee) && literalName(callee) === undefined) return true;
@@ -139,14 +142,18 @@ function unresolvedMemberInvocation(operation: Node): boolean {
 }
 
 /** A closed native bound definition installs its member without dispatching that same member. */
-function closedBoundDefinition(operation: Invocation): boolean {
+function closedBoundDefinition(operation: Invocation, member: Given): boolean {
   if (!isCallExpression(operation)) return false;
   const bound = boundCallOf(operation);
+  if (bound === undefined) return false;
+  const method = selectionOf(member);
+  if (method === undefined || !isExpression(method)) return false;
+  const selected = candidatesOf(method);
   return (
-    bound !== undefined &&
     framedQuietSource(operation.expression) === bound.binding &&
     prototypeApisUnexposed(bound.binding, [bound.source], BIND_NAMESPACES) &&
-    !unresolvedMemberInvocation(operation) &&
+    !selected.unresolved &&
+    !unresolvedMemberInvocation([operation, bound.binding, ...selected.values]) &&
     unchangedNativeBind(bound.source, bound.binding, OWN_DEFINITIONS)
   );
 }
@@ -155,11 +162,12 @@ function closedBoundDefinition(operation: Invocation): boolean {
 function invokesAssignedMethod(name: Expression, operation: Node): boolean {
   if (!isIdentifier(name) || !isInvocation(operation) || definesOwnData(operation)) return false;
   const method = dispatchedMethod(operation);
-  return membersGiven(name).some(({ definedAt, path }) => {
+  return membersGiven(name).some((member) => {
+    const { definedAt, path } = member;
     return (
       path.length === 1 &&
       (method === undefined || path[0] === undefined || path[0] === method) &&
-      (definedAt !== operation || !closedBoundDefinition(operation))
+      (definedAt !== operation || !closedBoundDefinition(operation, member))
     );
   });
 }

@@ -93,7 +93,7 @@ function assignedValues(binding: Binding): Candidates {
 }
 
 /** The value an assignment gives, or what its pattern selects of it; none the code does not show. */
-function selectionOf({ value, keys }: Given): Node | undefined {
+export function selectionOf({ value, keys }: Given): Node | undefined {
   if (keys.length === 0) return value;
   const named = keys.flatMap((key) => (key === undefined ? [] : [key]));
   return named.length === keys.length ? selectedValue(value, named) : undefined;
