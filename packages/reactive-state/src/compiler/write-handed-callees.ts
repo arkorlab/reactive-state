@@ -60,8 +60,8 @@ import {
   isLibraryImport,
   PRIMITIVES,
 } from './write-handed-alternatives.ts';
-import { boundActuals, exposedName, exposedReceiver } from './write-handed-bound.ts';
-import { exposedHeld } from './write-handed-exposure.ts';
+import { boundActuals, exposedReceiver } from './write-handed-bound.ts';
+import { exposedHeld, exposedImportedReceiver } from './write-handed-exposure.ts';
 import { type Callees, type Resolved, sameNode } from './write-handed-formals.ts';
 import { outsideOf, type Sight } from './write-handed-importers.ts';
 import { isLanguageMethod } from './write-handed-methods.ts';
@@ -121,7 +121,7 @@ export function handedCallees(reading: WriteReading, files?: readonly string[]):
   const opened = new Map<string, boolean>();
   const callees: HandedCallees = {
     reading,
-    importedReceiver: (name, method) => importedReceiver(name, method, sight),
+    importedReceiver: (name, method) => importedReceiver(name, method, sight, callees),
     classesOf: (callee) => [...localClasses(callee), ...importedClasses(callee, reading)],
     classesAlone: (callee) => classesAlone(callee, callees, sight),
     replacedOn: (fn, name) => memberReplaced(fn, name, sight),
@@ -153,7 +153,12 @@ export function handedCallees(reading: WriteReading, files?: readonly string[]):
 }
 
 /** Ignore the very handoff being analyzed while retaining other escapes and member replacements. */
-function importedReceiver(name: Identifier, method: string, sight: Sight): Expression | undefined {
+function importedReceiver(
+  name: Identifier,
+  method: string,
+  sight: Sight,
+  callees: Callees,
+): Expression | undefined {
   if (declaringOf(name)?.imported === undefined || sight.files === undefined) return undefined;
   const outside = outsideOf(name, sight, name);
   if (
@@ -168,10 +173,7 @@ function importedReceiver(name: Identifier, method: string, sight: Sight): Expre
   if (
     actual !== undefined &&
     isIdentifier(actual) &&
-    exposedName(
-      { name: actual, whole: true },
-      { key: method, object: constantInitializer(actual), linked: new Set() },
-    )
+    exposedImportedReceiver(actual, method, callees)
   )
     return undefined;
   return actual !== undefined && isExpression(actual) ? actual : undefined;

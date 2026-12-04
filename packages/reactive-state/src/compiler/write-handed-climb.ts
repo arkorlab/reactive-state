@@ -45,6 +45,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { type FrameBinding, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { selected, selectedPropertyKey } from './input-selections.ts';
 import { bindingIdentifiers } from './scope.ts';
 import type { Keys } from './write-declarations.ts';
 import { borrowedCallbackWrites } from './write-handed-borrowed.ts';
@@ -96,7 +97,6 @@ import {
   writtenAt,
 } from './write-handed-syntax.ts';
 import { diverges, overwrittenObjectEntry, storageUse } from './write-handed-wildcards.ts';
-import { memberName } from './write-member-names.ts';
 
 /**
  * Whether a use of what a formal holds may write it (`writtenThrough`), read along the path at
@@ -190,6 +190,10 @@ function step(climb: Climb, walk: Walk): Node | undefined {
     return undefined;
   }
   const holder = containerStep(climb, parent);
+  if (holder === null) {
+    climb.written = false;
+    return undefined;
+  }
   if (holder === undefined) return heldStep(climb, walk);
   // An object's own methods and accessors may write what it holds through `this`, however they run.
   if (isObjectLiteralExpression(holder) && thisWrites(ownSelves(holder), climb.path, walk)) {
@@ -316,7 +320,7 @@ function isClassLike(node: Node): boolean {
 }
 
 /** What holds what the walk reads as a part — an array, an object — at the path it is put at. */
-function containerStep(climb: Climb, parent: Node): Node | undefined {
+function containerStep(climb: Climb, parent: Node): Node | null | undefined {
   const { at, path } = climb;
   let holder: Node | undefined;
   if (isArrayLiteralExpression(parent)) {
@@ -330,7 +334,13 @@ function containerStep(climb: Climb, parent: Node): Node | undefined {
     (isShorthandPropertyAssignment(parent) && sameNode(parent.name, at))
   ) {
     holder = parent.parent;
-    climb.path = [memberName(parent.name) ?? SPREAD_KEY, ...path];
+    const key = selectedPropertyKey(parent.name);
+    const last =
+      key !== undefined && isObjectLiteralExpression(holder)
+        ? selected(holder, key).value
+        : undefined;
+    if (last !== undefined && !sameNode(last, at)) return null;
+    climb.path = [key ?? SPREAD_KEY, ...path];
   } else if (isSpreadAssignment(parent)) {
     holder = parent.parent;
     climb.path = spreadPath(path);

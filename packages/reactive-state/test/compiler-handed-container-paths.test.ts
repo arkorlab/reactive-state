@@ -59,6 +59,23 @@ describe('paths through mapped container elements', () => {
     ['const array = []; array.push({}, item); array[1].label = 1;', true],
     ['const array = []; array.splice(0, 0, item); array[0].label = 1;', true],
     ['const bag = { [key]: item }; bag.size.count++;', true],
+    ['const key="entry"; const bag={[key]:item};bag.entry.count++;', true],
+    ['const key="entry",alias=key; const bag={[alias]:item};bag[alias].count++;', true],
+    ['const key="entry"; const bag={[key]:item};bag.other.count++;', false],
+    ['const key="entry"; const bag={[key]:item,entry:{}};bag.entry.count++;', false],
+    ['const key="entry"; const bag={entry:{},[key]:item};bag.entry.count++;', true],
+    [
+      'const defaults={enabled:true};function make(){return {constructor(){},...defaults};}make().constructor(item);',
+      false,
+    ],
+    [
+      'const defaults={constructor(x){x.changed=true;}};function make(){return {constructor(){},...defaults};}make().constructor(item);',
+      true,
+    ],
+    [
+      'const defaults={enabled:true};function make(){return {toString(){},...defaults};}make().toString(item);',
+      false,
+    ],
     ['const bag={...item,__proto__:null};bag.__proto__.count++;', true],
     ['const bag={...item,["__proto__"]:{count:0}};bag.__proto__.count++;', false],
     ['const __proto__={count:0};const bag={...item,__proto__};bag.__proto__.count++;', false],

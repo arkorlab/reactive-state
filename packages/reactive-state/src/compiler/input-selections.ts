@@ -189,15 +189,21 @@ function selectedProperty(value: ObjectLiteralExpression, key: string): LiteralS
       inherited ||= !ignoredPrototype(property.initializer);
       continue;
     }
-    const named = isComputedPropertyName(property.name)
-      ? constantValue(property.name.expression, metadataInitializer)
-      : literalPropertyName(property.name);
+    const named = selectedPropertyKey(property.name);
     if (named === undefined) {
       return UNKNOWN_SELECTION;
     }
-    if (String(named) === key) return ownPropertyValue(property);
+    if (named === key) return ownPropertyValue(property);
   }
   return inherited ? UNKNOWN_SELECTION : { unknown: false, value: undefined };
+}
+
+/** The constant key used both when storing a reference and selecting it again. */
+export function selectedPropertyKey(name: Node): string | undefined {
+  const key = isComputedPropertyName(name)
+    ? constantValue(name.expression, metadataInitializer)
+    : literalPropertyName(name);
+  return key === undefined ? undefined : String(key);
 }
 
 /** The stored value of an own data property; a method or accessor remains opaque. */

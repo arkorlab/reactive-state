@@ -1,6 +1,11 @@
 import {
   type Expression,
   isCallExpression,
+  isStringLiteral,
+  isNoSubstitutionTemplateLiteral,
+  isNumericLiteral,
+  isPrefixUnaryExpression,
+  SyntaxKind,
   isElementAccessExpression,
   isIdentifier,
   isPropertyAccessExpression,
@@ -9,7 +14,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import type { WriteReading } from './cross-write-types.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
 import { selected } from './input-selections.ts';
 import { nativeDescriptorValueSource } from './native-descriptor-value-sources.ts';
 import { callableAnswers } from './write-call-returns.ts';
@@ -78,6 +83,7 @@ function answeredFunctions(callee: Expression, callees: Reading): Resolved {
 function returnedMember(answer: Expression, key: string | undefined, callees: Reading): Resolved {
   if (key === undefined) return callees.functionsOf(answer, []);
   const resolved = callees.functionsOf(answer, [key]);
+  if (openBoxedPrimitive(answer, callees)) return { ...resolved, unread: true };
   if (
     resolved.idle === true ||
     resolved.unread ||
@@ -90,6 +96,20 @@ function returnedMember(answer: Expression, key: string | undefined, callees: Re
     functions: [],
     unread: value.unknown || (value.value !== undefined && !framedQuietPrimitive(value.value)),
   };
+}
+
+/** A primitive's method lookup boxes its value and can reach an open native prototype. */
+function openBoxedPrimitive(answer: Expression, callees: Reading): boolean {
+  const source = framedQuietSource(answer);
+  if (source === undefined || !framedQuietPrimitive(source)) return false;
+  if (isNumericLiteral(source) || isPrefixUnaryExpression(source))
+    return callees.nativeOpen('Number');
+  if (isStringLiteral(source) || isNoSubstitutionTemplateLiteral(source))
+    return callees.nativeOpen('String');
+  return (
+    (source.kind === SyntaxKind.TrueKeyword || source.kind === SyntaxKind.FalseKeyword) &&
+    callees.nativeOpen('Boolean')
+  );
 }
 
 /**

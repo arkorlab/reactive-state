@@ -10,7 +10,7 @@ import {
   isIdentifier,
   type Node,
 } from 'typescript/ast';
-import { describe, expect, it, assert } from 'vitest';
+import { describe, expect, it, assert, vi } from 'vitest';
 
 import { importedClasses } from '../src/compiler/cross-imported-classes.ts';
 import { importedRawBufferWrites } from '../src/compiler/cross-imported-raw-buffer.ts';
@@ -261,6 +261,45 @@ describe('callable writes and discarded return values', () => {
     ],
     ['function run(target) { target.map(() => 0); } run(new Array(2));', false],
     ['function run(target) { target.map(() => 0); } run(Array.from([1]));', false],
+    ['function read(options){options.rows.slice().map(row=>row.id);}read({rows:[]});', false],
+    [
+      'function read(options){options.rows.forEach(row=>row.id);}const opts={rows:[]};opts.rows=custom;read(opts);',
+      true,
+    ],
+    [
+      'function read(options){options.rows.forEach(row=>row.id);}const opts={rows:[]};opts.rows.forEach=function(){this.changed=true};read(opts);',
+      true,
+    ],
+    [
+      'function read(options){options.rows.forEach(row=>row.id);}const opts={rows:[]};opts.label="changed";read(opts);',
+      false,
+    ],
+    ['function read(options){options.rows.forEach(row=>row.id);}read({rows:[]});', false],
+    [
+      'function read(options){options.nested.rows.map(row=>row.id);}read({nested:{rows:[]}});',
+      false,
+    ],
+    ['function read(options){options.rows.forEach(row=>row.id++);}read({rows:[{id:1}]});', true],
+    [
+      'function read(options){options.rows.forEach(row=>row.id);}read({rows:{forEach(){this.updated=true;}}});',
+      true,
+    ],
+    [
+      'function read(options){options.rows.forEach(row=>row.id);}read({rows:[]});read({rows:custom});',
+      true,
+    ],
+    [
+      'function read(rows){rows.map(row=>row.id);}Object.values=()=>custom;read(Object.values({}));',
+      true,
+    ],
+    [
+      'function read(rows){rows.map(row=>row.id);}Reflect.ownKeys=()=>custom;read(Reflect.ownKeys({}));',
+      true,
+    ],
+    [
+      'function read(rows){rows.map(row=>row.id);}Object.entries=()=>custom;read(Object.values({}));',
+      false,
+    ],
     ['function run(rows){rows.map(row=>row.id);}run(Object.values(records));', false],
     ['function run(rows){rows.map(row=>row[1]);}run(Object.entries(records));', false],
     ['function run(rows){rows.map(row=>row.id++);}run(Object.values(records));', true],
@@ -285,6 +324,33 @@ describe('callable writes and discarded return values', () => {
 
     expect(written).toBe(expected);
   });
+
+  it.each([
+    ['0', 'Number', true],
+    ['0', 'String', false],
+    ['"plain"', 'String', true],
+    ['true', 'Boolean', true],
+    ['0', 'Boolean', false],
+  ] as const)(
+    'retains unresolved method dispatch on %s when %s is open',
+    (value, open, expected) => {
+      const modules = {
+        'app.ts': `function inspect(x){const holder=choose();holder.run(x);}function choose(){if(flag)return {run(){}};return ${value};}`,
+      };
+      const written = inspect(modules, (reading) => {
+        const callees = handedCallees(reading, reading.files);
+        const nativeOpen = callees.nativeOpen;
+        vi.spyOn(callees, 'nativeOpen').mockImplementation(
+          (name) => name === open || nativeOpen(name),
+        );
+        const fn = reading.parse('app.ts').statements[0];
+        assert.ok(fn);
+        return formalsWritten(fn, callees).positions.has(0);
+      });
+
+      expect(written).toBe(expected);
+    },
+  );
 
   it('classifies the same parsed database module separately in each reading', () => {
     const values = inspect(
@@ -347,12 +413,18 @@ describe('receiver writes across ordinary module imports', () => {
   });
 
   it.each([
-    ['entries.filter=()=>custom;', ''],
-    ['function install(rows){rows.filter=()=>custom;}install(entries);', ''],
-    ['const alias=entries;function install(rows){rows.filter=()=>custom;}install(alias);', ''],
-    ['', 'entries.filter=()=>custom;'],
-    ['', 'expose(entries);'],
-  ] as const)('retains an open imported array method after %s %s', (atSource, inApp) => {
+    ['entries.filter=()=>custom;', '', true],
+    ['function install(rows){rows.filter=()=>custom;}install(entries);', '', true],
+    [
+      'const alias=entries;function install(rows){rows.filter=()=>custom;}install(alias);',
+      '',
+      true,
+    ],
+    ['', 'entries.filter=()=>custom;', true],
+    ['', 'expose(entries);', true],
+    ['function count(rows){return rows.length;}count(entries);', '', false],
+    ['const list=entries;function count(rows){return rows.length;}count(list);', '', false],
+  ] as const)('tracks an imported array method after %s %s', (atSource, inApp, expected) => {
     const modules = {
       'values.ts': `export const entries=[{id:1}];${atSource}`,
       'app.ts': `import {entries} from './values.ts'; import { expose } from 'external'; ${inApp} function read(rows){rows.filter(x=>true).map(x=>x.id);} read(entries);`,
@@ -365,7 +437,7 @@ describe('receiver writes across ordinary module imports', () => {
       return formalsWritten(fn, handedCallees(reading, reading.files)).positions.has(0);
     });
 
-    expect(written).toBe(true);
+    expect(written).toBe(expected);
   });
 
   it.each([

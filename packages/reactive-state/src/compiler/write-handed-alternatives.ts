@@ -45,6 +45,7 @@ import { followed } from './cross-write-origins.ts';
 import type { WriteReading } from './cross-write-types.ts';
 import { isPrototypeEntry, nullPrototype } from './exported-prototypes.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { answersOf } from './kept-code.ts';
 import { bindingIdentifiers } from './scope.ts';
@@ -520,7 +521,12 @@ function memberItems(
   // What a spread copies is its own members alone.
   const prototype = item.ownAt === keys.length ? undefined : supply.prototype;
   if (prototype === undefined && members.length === 0 && spreads.length === 0) {
-    if (Object.hasOwn(Object.prototype, key) && !nullPrototype(object)) return undefined;
+    if (
+      item.ownAt !== keys.length &&
+      Object.hasOwn(Object.prototype, key) &&
+      !nullPrototype(object)
+    )
+      return undefined;
     // None of the application's: a call of it throws, or runs the language's.
     found.idle += 1;
     return [];
@@ -591,8 +597,8 @@ function owned(member: ObjectLiteralElementLike, supply: Supply): void {
  * anything else, which may hold any.
  */
 function copiedMember(value: Expression, key: string): ObjectLiteralElementLike | null | undefined {
-  const literal = unwrapped(value);
-  if (!isObjectLiteralExpression(literal)) return undefined;
+  const literal = framedQuietSource(value, false);
+  if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
   const named = literal.properties.every((each) => {
     const accessor = isGetAccessorDeclaration(each) || isSetAccessorDeclaration(each);
     if (accessor || isSpreadAssignment(each)) return false;

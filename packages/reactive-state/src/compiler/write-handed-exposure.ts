@@ -1,8 +1,10 @@
 import {
   type Expression,
+  type Identifier,
   isCallExpression,
   isElementAccessExpression,
   isIdentifier,
+  isVariableDeclaration,
   isNewExpression,
   isPropertyAccessExpression,
   type Node,
@@ -10,6 +12,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { constantInitializer } from './framed-sources.ts';
 import { objectMethods } from './held-object-methods.ts';
 import { methodBodies } from './method-bodies.ts';
 import { unknownMethod } from './method-uncertainty.ts';
@@ -26,6 +29,7 @@ import {
 import { nativeWritten } from './write-handed-native-writes.ts';
 import { changesReceiver, nativeReceivers } from './write-handed-natives.ts';
 import { formalsWritten } from './write-handed-uses.ts';
+import { membersGiven, prototypesGiven } from './write-members.ts';
 
 /**
  * Whether code may have replaced a method a callee is read as through a name that holds its object
@@ -55,6 +59,47 @@ export function exposedHeld({ object, key, through }: HeldObject, callees: Calle
   return through.some((each) => exposedName(each, exposure));
 }
 
+/** Track the exporting module's constant aliases and the effects of its local helper calls. */
+export function exposedImportedReceiver(name: Identifier, key: string, callees: Callees): boolean {
+  const pending = [name];
+  const seen = new Set<Node>();
+  const linked = new Set<Node>();
+  const handed = (use: Node): boolean => {
+    const at = outermost(use);
+    const parent = at.parent;
+    if (
+      isVariableDeclaration(parent) &&
+      sameNode(parent.initializer, at) &&
+      isIdentifier(parent.name) &&
+      constantInitializer(parent.name) !== undefined
+    ) {
+      pending.push(parent.name);
+      return false;
+    }
+    return handsOn(use, callees);
+  };
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    const declared = frameDeclarationOf(current);
+    if (declared === undefined || seen.has(declared)) continue;
+    seen.add(declared);
+    if (
+      prototypesGiven(current).length > 0 ||
+      membersGiven(current).some(
+        ({ path }) => path[0] === undefined || path[0] === key || path[0] === '__proto__',
+      )
+    )
+      return true;
+    if (
+      exposedName(
+        { name: current, whole: true },
+        { key, object: constantInitializer(current), linked, handsOn: handed },
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
 /** The method an exposure asks about, and the key it is held at. */
 interface Held {
   readonly method: Resolved;
@@ -82,7 +127,7 @@ function runsHeldMethod(callee: Expression | undefined, receiver: Expression, he
  * member of it: anything but an argument of a call whose functions write nothing they land it at —
  * the language's as `nativeWritten` reads them, the application's as `formalsWritten` does.
  */
-function handsOn(use: Node, callees: Callees, held: Held | undefined): boolean {
+function handsOn(use: Node, callees: Callees, held?: Held): boolean {
   const at = outermost(use);
   const call = at.parent;
   if (!isCallExpression(call) && !isNewExpression(call)) return true;

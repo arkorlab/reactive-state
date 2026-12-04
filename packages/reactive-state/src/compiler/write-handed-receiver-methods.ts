@@ -1,5 +1,6 @@
 import {
   type CallExpression,
+  type ElementAccessExpression,
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
@@ -15,12 +16,14 @@ import {
   isStringLiteral,
   isTemplateExpression,
   type Node,
+  type PropertyAccessExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { objectMethods } from './held-object-methods.ts';
+import { selected } from './input-selections.ts';
 import { methodBodies } from './method-bodies.ts';
 import { unknownMethod } from './method-uncertainty.ts';
 import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
@@ -28,6 +31,7 @@ import { isListingMethod } from './native-member-values.ts';
 import { boundActuals } from './write-handed-bound.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { changesReceiver } from './write-handed-natives.ts';
+import { rootAndKeys } from './write-handed-syntax.ts';
 import { membersGiven, prototypesGiven } from './write-members.ts';
 
 const ARRAY_LISTINGS: ReadonlySet<string> = new Set([
@@ -65,8 +69,8 @@ export function callbackMethodMayWrite(member: Node, name: string, callees: Call
     const receiver = unwrapped(next);
     if (seen.has(receiver)) continue;
     seen.add(receiver);
-    if (isIdentifier(receiver)) {
-      const inputs = receiverInputs(receiver, name, callees);
+    if (receiverReference(receiver)) {
+      const inputs = projectedReceiverInputs(receiver, name, callees);
       if (inputs === undefined) return true;
       pending.push(...inputs);
     } else if (literalMethodMayWrite(receiver, name, callees)) return true;
@@ -103,6 +107,56 @@ function unboundNativeReceiver(receiver: Expression, callees: Callees): boolean 
     prototypesGiven(current).length === 0 &&
     membersGiven(current).length === 0
   );
+}
+
+/** Names and member paths can refer to actuals bound at the helper's call sites. */
+function receiverReference(
+  value: Expression,
+): value is Identifier | PropertyAccessExpression | ElementAccessExpression {
+  return (
+    isIdentifier(value) || isPropertyAccessExpression(value) || isElementAccessExpression(value)
+  );
+}
+
+/** Any replacement along this path can change the selected implementation. */
+function changedReceiverPath(root: Expression, target: readonly (string | undefined)[]): boolean {
+  return (
+    isIdentifier(root) &&
+    membersGiven(root).some(({ path }) => {
+      return (
+        path.length <= target.length &&
+        path.every(
+          (key, index) => key === undefined || target[index] === undefined || key === target[index],
+        )
+      );
+    })
+  );
+}
+
+/** Follow a closed member path on each actual bound to a formal receiver. */
+function projectedReceiverInputs(
+  receiver: Expression,
+  name: string,
+  callees: Callees,
+): readonly Expression[] | undefined {
+  if (isIdentifier(receiver)) return receiverInputs(receiver, name, callees);
+  const { root, keys } = rootAndKeys(receiver);
+  if (!isIdentifier(root)) return undefined;
+  const target = [...keys, name];
+  if (changedReceiverPath(root, target)) return undefined;
+  const inputs = receiverInputs(root, keys[0] ?? name, callees);
+  if (inputs === undefined) return undefined;
+  const values: Expression[] = [];
+  for (let value of inputs) {
+    if (changedReceiverPath(value, target)) return undefined;
+    for (const key of keys) {
+      const member = selected(value, key);
+      if (member.unknown || member.value === undefined) return undefined;
+      value = member.value;
+    }
+    values.push(value);
+  }
+  return values;
 }
 
 /** A receiver name keeps its inputs only while the chosen member has not been replaced. */
@@ -167,12 +221,13 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
     if (checked.has(source.name)) continue;
     seen.set(value, checked.add(source.name));
     methods.add(source.name);
-    if (isIdentifier(value)) {
-      const inputs = receiverInputs(value, source.name, callees);
+    if (receiverReference(value)) {
+      const inputs = projectedReceiverInputs(value, source.name, callees);
+      const { root, keys } = rootAndKeys(value);
       if (
         inputs === undefined ||
         inputs.length === 0 ||
-        membersGiven(value).some(({ path }) => path[0] === 'constructor')
+        changedReceiverPath(root, [...keys, 'constructor'])
       )
         return false;
       pending.push(...inputs.map((input) => ({ value: input, name: source.name })));
@@ -220,8 +275,7 @@ function nativeCallbackReceiver(
   if (path === undefined) return false;
   const [owner, factory, ...rest] = path.split('.');
   if (owner === undefined || rest.length > 0 || callees.nativeOpen(owner)) return false;
-  if (!constructed && ARRAY_LISTINGS.has(path))
-    return !callees.nativeOpen('Array') && isListingMethod('Array', name);
+  if (ARRAY_LISTINGS.has(path)) return closedListing(path, name, constructed, callees);
   if (factory !== undefined && (constructed || !['from', 'of'].includes(factory))) return false;
   if (owner === 'Array') return isListingMethod(owner, name);
   if (TYPED_ARRAY_CONSTRUCTORS.has(owner))
@@ -233,5 +287,20 @@ function nativeCallbackReceiver(
     factory === undefined &&
     (owner === 'Map' || owner === 'Set') &&
     name === 'forEach'
+  );
+}
+
+/** Calling an unchanged listing creates an ordinary array with native methods. */
+function closedListing(
+  path: string,
+  name: string,
+  constructed: boolean,
+  callees: Callees,
+): boolean {
+  return (
+    !constructed &&
+    !callees.nativeOpen(path) &&
+    !callees.nativeOpen('Array') &&
+    isListingMethod('Array', name)
   );
 }
