@@ -1,6 +1,9 @@
 import {
   type Expression,
   type CallExpression,
+  type Identifier,
+  type ParameterDeclaration,
+  isCallExpression,
   isArrowFunction,
   isIdentifier,
   isParameterDeclaration,
@@ -16,9 +19,10 @@ import { keyOf } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { constantOrigin } from './framed-sources.ts';
+import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { definedArgument, metadataParameters, omittedArgument } from './input-bindings.ts';
 import { answersOf } from './kept-code.ts';
+import { nonCallableWritten } from './throw-collections.ts';
 import { getterReturnBranches } from './write-getter-return-branches.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { asyncMethodBindingFailure, promiseHandlerFailures } from './write-promise-failures.ts';
@@ -52,6 +56,7 @@ interface MethodRead {
   readonly origin: (fn: Answering, answer: Expression, awaited: boolean) => Origin;
 }
 
+const UNKNOWN_METHOD = { raw: UNKNOWN, fulfilled: UNKNOWN, rejected: UNKNOWN };
 const ACTIVE_METHODS = new WeakSet<Answering>();
 
 /** A source method contributes the settlements of its returned value alongside the native receiver. */
@@ -97,7 +102,11 @@ function missingMethod(receiver: Expression, name: string, read: MethodRead): bo
 }
 
 /** Reentrant reads of an ordinary method may depend on the active invocation. */
-function guardedMethod(fn: Answering, receiver: Expression, read: MethodRead): MethodSettlement {
+function guardedMethod(
+  fn: Answering,
+  receiver: Expression | undefined,
+  read: MethodRead,
+): MethodSettlement {
   if (ACTIVE_METHODS.has(fn)) {
     read.next?.add(read.call);
     return { raw: UNKNOWN, fulfilled: UNKNOWN, rejected: UNKNOWN };
@@ -108,7 +117,9 @@ function guardedMethod(fn: Answering, receiver: Expression, read: MethodRead): M
       if (read.next !== undefined) return {};
       const reached = read.generator(fn);
       const contents =
-        reached === 'own' ? read.opaque(receiver) : { formal: UNKNOWN, none: FRESH }[reached];
+        reached === 'own'
+          ? read.opaque(receiver ?? read.call)
+          : { formal: UNKNOWN, none: FRESH }[reached];
       return { raw: FRESH, fulfilled: { ...contents, iterator: read.call, argument: read.call } };
     }
     return methodResult(fn, { ...read, origin: invocationOrigin(receiver, read) });
@@ -118,18 +129,21 @@ function guardedMethod(fn: Answering, receiver: Expression, read: MethodRead): M
 }
 
 /** A returned receiver or positional formal belongs to this particular invocation. */
-function invocationOrigin(receiver: Expression, read: MethodRead): MethodRead['origin'] {
+function invocationOrigin(
+  receiver: Expression | undefined,
+  read: MethodRead,
+): MethodRead['origin'] {
   return (owner, answer, awaited) => {
     const bound = (value: Expression) => {
       const source = constantOrigin(value) ?? unwrapped(value);
-      return source.kind === SyntaxKind.ThisKeyword && !isArrowFunction(owner)
-        ? read.input(receiver, awaited)
-        : boundOrigin(owner, value, read, awaited);
+      if (source.kind === SyntaxKind.ThisKeyword && !isArrowFunction(owner))
+        return receiver === undefined ? FRESH : read.input(receiver, awaited);
+      return boundOrigin(owner, value, read, awaited);
     };
     const reference = constantOrigin(answer) ?? unwrapped(answer);
-    const parameter = methodParameter(owner, reference);
-    if (parameter === undefined || !isIdentifier(reference)) return bound(answer);
-    const writes = returnedParameterValues(owner, parameter, reference);
+    const formal = methodReference(owner, reference);
+    if (formal === undefined) return bound(answer);
+    const writes = returnedParameterValues(owner, formal.parameter, formal.name);
     if (writes.unknown) return UNKNOWN;
     let origin: Origin | undefined = writes.initial ? bound(answer) : undefined;
     for (const written of writes.values) origin = alternative(origin, bound(written));
@@ -156,12 +170,22 @@ function boundOrigin(
   return bound ?? read.origin(owner, answer, awaited);
 }
 
-function methodParameter(fn: Answering, expression: Expression) {
-  const name = constantOrigin(expression) ?? unwrapped(expression);
-  const declared = isIdentifier(name) ? frameDeclarationOf(name) : undefined;
-  return declared !== undefined && isParameterDeclaration(declared) && declared.parent === fn
-    ? declared
-    : undefined;
+function methodReference(fn: Answering, expression: Expression) {
+  let formal: { parameter: ParameterDeclaration; name: Identifier } | undefined;
+  let value = unwrapped(expression);
+  const seen = new Set<Expression>();
+  while (isIdentifier(value) && !seen.has(value)) {
+    seen.add(value);
+    const declared = frameDeclarationOf(value);
+    if (declared !== undefined && isParameterDeclaration(declared) && declared.parent === fn) {
+      formal = { parameter: declared, name: value };
+      break;
+    }
+    const initial = constantInitializer(value);
+    if (initial === undefined) break;
+    value = unwrapped(initial);
+  }
+  return formal;
 }
 
 /** Bind a returned formal through the initializers selected for this invocation. */
@@ -171,7 +195,7 @@ function returnedDefault(
   read: MethodRead,
   awaited: boolean,
 ): Origin | undefined {
-  let parameter = methodParameter(fn, value);
+  let parameter = methodReference(fn, value)?.parameter;
   if (parameter?.initializer === undefined) return undefined;
   const parameters = metadataParameters(fn);
   const prefix = framedArgumentPrefix(read.call, read.call.arguments, parameters.length);
@@ -188,8 +212,8 @@ function returnedDefault(
       origin = alternative(origin, read.input(actual, awaited));
     if (definedArgument(actual, bindings) || parameter.initializer === undefined)
       return origin ?? FRESH;
-    const fallback = parameter.initializer;
-    parameter = methodParameter(fn, fallback);
+    const fallback: Expression = parameter.initializer;
+    parameter = methodReference(fn, fallback)?.parameter;
     if (parameter === undefined) return alternative(origin, read.origin(fn, fallback, awaited));
   }
   return UNKNOWN;
@@ -243,6 +267,8 @@ function initializedMethodResult(fn: Answering, read: MethodRead): MethodSettlem
 
 function returnedValue(fn: Answering, value: Expression, read: MethodRead): MethodSettlement {
   const at = constantOrigin(value) ?? unwrapped(value);
+  const callback = returnedCallback(fn, at, read);
+  if (callback !== undefined) return callback;
   const native = read.native(at);
   const asyncMethod = asyncNonGenerator(fn);
   if (native !== undefined)
@@ -254,6 +280,52 @@ function returnedValue(fn: Answering, value: Expression, read: MethodRead): Meth
     return { raw };
   }
   return { ...adoptedMethodValue(fn, value, at, read), raw };
+}
+
+/** Calling a callback supplied to an ordinary method creates a new invocation frame. */
+function returnedCallback(
+  owner: Answering,
+  value: Expression,
+  read: MethodRead,
+): MethodSettlement | undefined {
+  if (!isCallExpression(value)) return undefined;
+  const formal = methodReference(owner, value.expression);
+  if (formal === undefined) return undefined;
+  const selection = read.origin(owner, formal.name, false);
+  const nested: MethodRead = {
+    ...read,
+    call: value,
+    input: (argument, awaited) => read.origin(owner, argument, awaited),
+  };
+  let raw: Origin | undefined;
+  let fulfilled: Origin | undefined;
+  let rejected: Origin | undefined;
+  const alternatives = selection.alternatives ?? [selection];
+  for (const source of alternatives) {
+    const targets = callbackTargets(source, read);
+    if (targets === undefined) return UNKNOWN_METHOD;
+    if (targets.length === 0) {
+      if (asyncNonGenerator(owner)) rejected = UNKNOWN;
+      continue;
+    }
+    for (const target of targets) {
+      const result = guardedMethod(target, undefined, nested);
+      raw = alternative(raw, result.raw);
+      fulfilled = alternative(fulfilled, result.fulfilled);
+      rejected = alternative(rejected, result.rejected);
+    }
+  }
+  return { raw, fulfilled, rejected };
+}
+
+function callbackTargets(origin: Origin, read: MethodRead): readonly Answering[] | undefined {
+  const value = origin.argument;
+  if (value === 'unknown') return undefined;
+  if (value === undefined || nonCallableWritten(value, constantOrigin)) return [];
+  const targets = read.callees.functionsOf(value, []);
+  if (targets.unread || targets.functions.length === 0 || !targets.functions.every(isAnswering))
+    return undefined;
+  return targets.functions;
 }
 
 /** Awaiting a literal preserves its selected members unless the literal can adopt another value. */

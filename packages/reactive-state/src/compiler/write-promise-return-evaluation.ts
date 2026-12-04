@@ -1,6 +1,9 @@
 import {
   type Expression,
   isCallExpression,
+  isClassDeclaration,
+  isClassExpression,
+  type NewExpression,
   isNewExpression,
   isPropertyAccessExpression,
   isElementAccessExpression,
@@ -21,11 +24,15 @@ import {
 
 import { accessorTargetMayThrow } from './array-accessor-control.ts';
 import { unwrapped } from './bounded.ts';
+import { candidatesOf } from './class-candidates.ts';
 import { keyOf } from './class-member-entries.ts';
 import { framedQuietData, framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
+import { instanceMethods } from './held-class-methods.ts';
+import { answersOf } from './kept-code.ts';
 import { nonCallableWritten } from './throw-collections.ts';
 import { getterReturnBranches } from './write-getter-return-branches.ts';
+import { prototypeGetters } from './write-instance-getter-reads.ts';
 
 /** An async method can reject before it returns a value, while evaluating an argument or a field. */
 export function promiseReturnMayThrow(input: readonly Expression[]): boolean {
@@ -76,16 +83,32 @@ export function factoryArgumentsMayThrow(value: Expression): boolean {
 /** A written callable then can settle its enclosing await with either channel. */
 export function writtenThenable(value: Expression): boolean {
   const at = constantOrigin(value) ?? unwrapped(value);
-  if (isObjectLiteralExpression(at)) return literalThen(at);
-  if (!isConditionalExpression(at) && !isBinaryExpression(at)) return false;
+  if (!isConditionalExpression(at) && !isBinaryExpression(at)) return selectedThen(at);
   const branches = getterReturnBranches(at);
   return (
     branches === undefined ||
-    branches.some((branch) => {
-      const selected = constantOrigin(branch) ?? unwrapped(branch);
-      return isObjectLiteralExpression(selected) && literalThen(selected);
-    })
+    branches.some((branch) => selectedThen(constantOrigin(branch) ?? unwrapped(branch)))
   );
+}
+
+function selectedThen(value: Expression): boolean {
+  if (isObjectLiteralExpression(value)) return literalThen(value);
+  return isNewExpression(value) && constructedThen(value);
+}
+
+/** A source instance can inherit a method, install an own callback, or supply one through a getter. */
+function constructedThen(value: NewExpression): boolean {
+  if (instanceMethods(value, 'public')?.has('then') === true) return true;
+  return candidatesOf(value.expression).values.some((candidate) => {
+    if (!isClassDeclaration(candidate) && !isClassExpression(candidate)) return false;
+    const lookup = prototypeGetters(candidate, 'then');
+    return (
+      lookup.unread ||
+      lookup.getters.some((getter) =>
+        answersOf(getter).some((answer) => !nonCallableWritten(answer, constantOrigin)),
+      )
+    );
+  });
 }
 
 function literalThen(value: ObjectLiteralExpression): boolean {
