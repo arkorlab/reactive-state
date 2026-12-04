@@ -24,7 +24,8 @@ however large it is; one that reads as text is searched as any text is, within t
 
 What is said under the publisher's name and is no mention of a host is blanked first, to something
 that joins no words on either side of it: the `x-arkor-edge` header of the edge the framework runs
-behind, that edge's `.arkor` build directory and `__arkor` marker, the organization's `arkorlab`
+behind and the shell's `x-arkor-capture` and `x-arkor-gate-resume` headers it exchanges with that
+edge, that edge's `.arkor` build directory and `__arkor` marker, the organization's `arkorlab`
 name, the security contact, and the copyright line of the licences. Each is blanked only where
 nothing of a name — a letter or a digit of any script, `_` or `-` — stands next to it, so another
 name made from it is still searched as any name is. The security contact is an address, so it is
