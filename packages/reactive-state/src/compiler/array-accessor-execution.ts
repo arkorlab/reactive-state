@@ -371,7 +371,7 @@ function callsOf(owner: Node): readonly ExecutionAnchor[] {
       found.push(node);
       continue;
     }
-    const children = executingChildren(node);
+    const children = accessorExecutionPrefix(node);
     if (children !== undefined) {
       pending.push(...children);
       continue;
@@ -394,7 +394,7 @@ function callsOf(owner: Node): readonly ExecutionAnchor[] {
 }
 
 /** Literal branch selection and an unconditional completion retain the direct execution prefix. */
-function executingChildren(node: Node): readonly Node[] | undefined {
+export function accessorExecutionPrefix(node: Node): readonly Node[] | undefined {
   if (isIfStatement(node)) {
     const children: Node[] = [node.expression];
     const condition = unwrapped(node.expression).kind;

@@ -297,9 +297,9 @@ function nativeFunctionPrototypeGet(value: CallExpression): boolean {
   const target = nativePrefixArguments(value, GET_PROTOTYPE, 1)?.[0];
   return (
     target !== undefined &&
+    unchangedNativeBind(value.expression, value, GLOBALS) &&
     (framedNativeConstructor(target, FUNCTION_PROTOTYPE_TARGETS) ||
-      (unchangedNativeBind(value.expression, value, GLOBALS) &&
-        nativeSourceFunctionPrototype(target, value) &&
+      (nativeSourceFunctionPrototype(target, value) &&
         value.arguments.every(
           (argument) => argument === target || framedQuietInputs([argument], GLOBALS),
         )))

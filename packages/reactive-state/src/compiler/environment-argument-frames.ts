@@ -49,8 +49,9 @@ export function environmentArgumentFrames(
   const found: Expression[][] = [];
   for (const returned of source.returned) {
     const array = unwrapped(returned);
-    if (!isArrayLiteralExpression(array)) continue;
+    if (!isArrayLiteralExpression(array)) return undefined;
     const prefixes = tupleFrames(array.elements, context);
+    if (prefixes === undefined) return undefined;
     if (!state.overflow) {
       found.push(...prefixes.map((prefix) => [...prefix, ...args.slice(1)]));
       if (found.length > LIMIT) {
@@ -59,14 +60,17 @@ export function environmentArgumentFrames(
       }
     }
   }
-  return state.overflow && state.process ? undefined : [args, ...found];
+  return state.overflow && state.process ? undefined : found;
 }
 
 /** Expand only original, source-written tuple elements and their actual arguments. */
-function tupleFrames(elements: readonly Expression[], context: Context): Expression[][] {
+function tupleFrames(
+  elements: readonly Expression[],
+  context: Context,
+): Expression[][] | undefined {
   let prefixes: Expression[][] = [[]];
   for (const [index, item] of elements.slice(0, RELEVANT_SLOTS).entries()) {
-    if (isSpreadElement(item) || isOmittedExpression(item)) return [];
+    if (isSpreadElement(item) || isOmittedExpression(item)) return undefined;
     const values = framedFactoryArguments(item, context.helper, context.source.fn, {
       resolve: frameDeclarationOf,
       given: context.source.given,

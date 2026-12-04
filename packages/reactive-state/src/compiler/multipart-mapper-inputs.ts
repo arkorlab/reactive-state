@@ -10,7 +10,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
-import { sourceArrayFunction } from './framed-array-functions.ts';
+import { sourceArrayFunction, sourceCallbackFunction } from './framed-array-functions.ts';
 import { arrayProjectedViews } from './framed-array-projections.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedSelectedMembers } from './framed-forwarded-selections.ts';
@@ -22,7 +22,7 @@ import { returnedArguments } from './write-return-arguments.ts';
 const LIMIT = 2048;
 interface Mapper {
   readonly receiver: Expression;
-  readonly callback: Expression;
+  readonly callback: Expression | undefined;
   readonly method: 'map' | 'flatMap';
 }
 interface Work {
@@ -34,8 +34,8 @@ interface Work {
 /** Source-written mapper results retain their original input-member selection. */
 export function multipartMapperInputs(call: CallExpression): readonly Expression[] | undefined {
   const mapper = mapperFrame(call);
-  if (mapper === undefined || arrayProjectedViews(call, undefined, () => false) === undefined)
-    return [];
+  if (mapper === undefined) return [];
+  if (arrayProjectedViews(call, undefined, () => false) === undefined) return undefined;
   const pending = mapperWork(call, mapper);
   if (pending === undefined) return undefined;
   const found: Expression[] = [];
@@ -58,8 +58,13 @@ function mapperWork(call: CallExpression, mapper: Mapper): Work[] | undefined {
   const entries = framedSelectedMembers(mapper.receiver, [], call).filter(
     (entry) => entry.keys.length === 0,
   );
+  if (entries.length === 0) return [];
+  if (mapper.callback === undefined || !sourceCallbackFunction(mapper.callback)) return undefined;
+  const targets = functionSources(mapper.callback);
+  if (targets.opaque || targets.imports.length > 0 || targets.functions.length === 0)
+    return undefined;
   const pending: Work[] = [];
-  for (const fn of functionSources(mapper.callback).functions) {
+  for (const fn of targets.functions) {
     const answers = callableAnswers(fn, true);
     for (const entry of entries) {
       for (const answer of answers) {
@@ -83,18 +88,28 @@ function mapperFrame(call: CallExpression): Mapper | undefined {
       borrowed.applied === undefined
         ? borrowed.given
         : framedAppliedArguments(call, borrowed.applied);
-    const callback = args === undefined ? undefined : framedArgumentPrefix(call, args, 1).values[0];
-    return callback === undefined ? undefined : { receiver: borrowed.receiver, callback, method };
+    return { receiver: borrowed.receiver, callback: mapperCallback(call, args), method };
   }
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return undefined;
   const name = frameMemberName(member);
   if (name !== 'map' && name !== 'flatMap') return undefined;
   if (sourceArrayFunction(member)) return undefined;
-  const callback = framedArgumentPrefix(call, call.arguments, 1).values[0];
-  return callback === undefined
-    ? undefined
-    : { receiver: member.expression, callback, method: name };
+  return {
+    receiver: member.expression,
+    callback: mapperCallback(call, call.arguments),
+    method: name,
+  };
+}
+
+/** Only a fixed callback position can identify which mapper produced the result. */
+function mapperCallback(
+  call: CallExpression,
+  args: readonly Expression[] | undefined,
+): Expression | undefined {
+  if (args === undefined) return undefined;
+  const prefix = framedArgumentPrefix(call, args, 1);
+  return prefix.unknown || prefix.alternatives !== undefined ? undefined : prefix.values[0];
 }
 
 /** A selected formal member keeps the original actual value, bounded as it is projected. */

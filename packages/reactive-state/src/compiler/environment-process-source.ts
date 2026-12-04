@@ -13,9 +13,11 @@ import {
   isConditionalExpression,
   isComputedPropertyName,
   isElementAccessExpression,
+  isExternalModuleReference,
   isFunctionExpression,
   isIdentifier,
   isImportDeclaration,
+  isImportEqualsDeclaration,
   isNamedImports,
   isNamespaceImport,
   isObjectLiteralExpression,
@@ -229,16 +231,17 @@ function reflectedEnvironmentSources(
   const read = reflectedRead(value);
   if (read?.key === undefined) return undefined;
   const names = framedKeyNames(read.key);
-  if (names !== undefined)
-    return names.map((name) => ({ value: read.target, keys: [name, ...keys] }));
-  const selected: SourceReading[] = ['env', 'proxy'].map((name) => {
+  const selected: SourceReading[] = (names ?? ['env', 'proxy']).map((name) => {
     const source: SourceReading = { value: read.target, keys: [name, ...keys] };
     return source;
   });
   const written = plainWrittenContainer(read.target);
   if (written === null) return null;
   if (!written) return selected;
-  const members = framedSelectedMembers(read.target, [], value);
+  const members =
+    names === undefined
+      ? framedSelectedMembers(read.target, [], value)
+      : names.flatMap((name) => framedSelectedValues(read.target, [name], value));
   if (selected.length + members.length > LIMIT) return null;
   selected.push(
     ...members.map((member) => ({ value: member.value, keys: [...member.keys, ...keys] })),
@@ -320,6 +323,17 @@ function importedOrigins(source: SourceFile): ReadonlyMap<string, Origin> {
 
 /** Only value-bearing imports from Node's process builtin provide native identities. */
 function collectImport(statement: Node, found: Map<string, Origin>): void {
+  if (isImportEqualsDeclaration(statement)) {
+    const reference = statement.moduleReference;
+    if (
+      !statement.isTypeOnly &&
+      isExternalModuleReference(reference) &&
+      isStringLiteral(reference.expression) &&
+      ['node:process', 'process'].includes(reference.expression.text)
+    )
+      found.set(statement.name.text, 'process');
+    return;
+  }
   if (!isImportDeclaration(statement) || !isStringLiteral(statement.moduleSpecifier)) return;
   const module = statement.moduleSpecifier.text;
   if (module !== 'process' && module !== 'node:process') return;

@@ -1,7 +1,5 @@
 import {
   type CallExpression,
-  type ClassDeclaration,
-  type ClassExpression,
   type ConstructorDeclaration,
   type Expression,
   type NewExpression,
@@ -11,11 +9,14 @@ import {
   isClassDeclaration,
   isClassExpression,
   isConstructorDeclaration,
-  isExpressionStatement,
   isExpressionWithTypeArguments,
   isNewExpression,
+  isSetAccessorDeclaration,
 } from 'typescript/ast';
 
+import { isAnswering } from './answers.ts';
+import { accessorExecutionPrefix } from './array-accessor-execution.ts';
+import { framedPossibleBranch } from './framed-branches.ts';
 import { regexpConstructionCallables } from './render-regexp-construction-callables.ts';
 import type { RegexpSelection } from './render-regexp-member-selection.ts';
 import { callableAnswers } from './write-call-returns.ts';
@@ -76,11 +77,10 @@ function walkOne(
   if (candidates === undefined) return undefined;
   const values: RegexpSelection[] = [];
   const pending: Work[] = [];
-  for (const constructor of candidates) {
+  const frames = candidates.flatMap((candidate) => constructorFrames(candidate));
+  for (const frame of frames) {
     budget.visits += 1;
     if (budget.visits > LIMIT) return undefined;
-    const frame = constructorFrame(constructor);
-    if (frame === undefined) continue;
     if (work.links.some((link) => link.frame.ctor === frame.ctor)) return undefined;
     const batch = frameAnswers(frame, work.query);
     if (batch === undefined) return undefined;
@@ -105,16 +105,41 @@ function nestedWork(batch: Batch, frame: SuperFrame, work: Work): readonly Work[
   ];
 }
 
-/** Constructor declarations retain their original lexical class. */
-function constructorFrame(value: Node): SuperFrame | undefined {
-  if (!isConstructorDeclaration(value)) return undefined;
-  const candidate = value.parent;
-  return isClassDeclaration(candidate) || isClassExpression(candidate)
-    ? superFrame(candidate)
-    : undefined;
+/** Each reachable super call keeps its source arguments and lexical constructor. */
+function constructorFrames(value: Node): readonly SuperFrame[] {
+  if (
+    !isConstructorDeclaration(value) ||
+    value.body === undefined ||
+    callableAnswers(value).length > 0
+  )
+    return [];
+  const owner = value.parent;
+  if (!isClassDeclaration(owner) && !isClassExpression(owner)) return [];
+  const heritage = owner.heritageClauses?.find(
+    (clause) => clause.token === SyntaxKind.ExtendsKeyword,
+  );
+  const parent = heritage?.types[0];
+  if (parent === undefined || !isExpressionWithTypeArguments(parent)) return [];
+  const found: SuperFrame[] = [];
+  const pending: Node[] = [value.body];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isCallExpression(node) && node.expression.kind === SyntaxKind.SuperKeyword)
+      found.push({ ctor: value, call: node, parent: parent.expression });
+    if (isAnswering(node) || isConstructorDeclaration(node) || isSetAccessorDeclaration(node))
+      continue;
+    const prefix = accessorExecutionPrefix(node);
+    if (prefix !== undefined) {
+      pending.push(...prefix);
+      continue;
+    }
+    node.forEachChild((child) => {
+      if (framedPossibleBranch(child)) pending.push(child);
+    });
+  }
+  return found;
 }
 
-/** Each base answer retains its own lexical node and possible formal projection. */
+/** The source-written base answers and arguments it receives in this call frame. */
 function frameAnswers(frame: SuperFrame, query: Query): Batch | undefined {
   const bases = regexpConstructionCallables(frame.parent);
   if (bases === undefined) return undefined;
@@ -177,30 +202,4 @@ function projectChild(
       ? []
       : [{ value: input.value, keys: [...input.path, ...path.slice(input.consumed ?? 0)] }];
   });
-}
-
-/** A written direct super call without a later value return preserves the constructed receiver. */
-function superFrame(candidate: ClassDeclaration | ClassExpression): SuperFrame | undefined {
-  const ctor = candidate.members.find(isConstructorDeclaration);
-  if (ctor?.body === undefined || callableAnswers(ctor).length > 0) return undefined;
-  const statement = ctor.body.statements.find((each) => {
-    return (
-      isExpressionStatement(each) &&
-      isCallExpression(each.expression) &&
-      each.expression.expression.kind === SyntaxKind.SuperKeyword
-    );
-  });
-  if (
-    statement === undefined ||
-    !isExpressionStatement(statement) ||
-    !isCallExpression(statement.expression)
-  )
-    return undefined;
-  const heritage = candidate.heritageClauses?.find(
-    (clause) => clause.token === SyntaxKind.ExtendsKeyword,
-  );
-  const parent = heritage?.types[0];
-  return parent !== undefined && isExpressionWithTypeArguments(parent)
-    ? { ctor, call: statement.expression, parent: parent.expression }
-    : undefined;
 }
