@@ -7,6 +7,108 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 describe('a bound native property definition on a fresh array', () => {
   it.each([
     {
+      setup: 'const decorators={}; class Reader { constructor(@(decorators[name]()) x) {} }',
+      method: 'function(){new Reader(1);}',
+      changed: false,
+    },
+    {
+      setup: 'const decorators={};',
+      method: 'function(){class Reader { constructor(@(decorators[name]()) x) {} }}',
+      changed: true,
+    },
+    {
+      setup:
+        'class Parent { inspect() {this.effect();} } class Reader extends Parent {run(){super.inspect();} effect(){this[name]();}} class Quiet {effect(){return 1;}}',
+      method: 'function(){new Reader().run.bind(...[new Quiet()])();}',
+      changed: false,
+    },
+    {
+      setup:
+        'const owner={}; class Base { run=(cb)=>cb(); constructor(){this.run(()=>owner[key]());}} class Reader extends Base {run=(_cb)=>1;}',
+      method: 'function(){new Reader();}',
+      changed: true,
+    },
+    {
+      setup:
+        'class Reader {constructor(o){this.run(o);return {run(){return 1;}};} run(o){o[key]();}}',
+      method: 'function(){new Reader(this);}',
+      changed: true,
+    },
+    {
+      setup:
+        'class Loud { run(){this.check();} check(){this[name]();} } class Quiet {check(){ return 1; }}',
+      method: 'function(){new Loud().run.call(new Quiet());}',
+      changed: false,
+    },
+    {
+      setup:
+        'class Quiet { run(){this.check();} check(){return 1;} } class Loud {check(){this[name]();}}',
+      method: 'function(){new Quiet().run.apply(new Loud(),[]);}',
+      changed: true,
+    },
+    {
+      setup:
+        'class Quiet { run(){this.check();} check(){return 1;} } class Loud {check(){this[name]();}}',
+      method: 'function(){new Quiet().run.bind(new Loud())();}',
+      changed: true,
+    },
+    {
+      setup:
+        'class Quiet { run=()=>this.check(); check(){return 1;} } class Loud {check(){this[name]();}}',
+      method: 'function(){new Quiet().run.call(new Loud());}',
+      changed: false,
+    },
+    {
+      setup: '',
+      method:
+        'function(){const owner=this; class Reader { run(){owner.push(1);} } new Reader().run();}',
+      changed: false,
+    },
+    {
+      setup: '',
+      method:
+        'function(){class Reader { run(o){const self=this;self.check(o);} check(o){o[name]();} } new Reader().run(this);}',
+      changed: true,
+    },
+    {
+      setup: 'const decorators={};',
+      method: 'function(){ class Reader { @(decorators[name]()) value=1; } new Reader(); }',
+      changed: true,
+    },
+    {
+      setup: 'const helpers={run(o){this.inspect(o);},inspect(o){o[key]();}};',
+      method: 'function(){helpers.run(this);}',
+      changed: true,
+    },
+    {
+      setup: 'const helpers={run(o){this.inspect(o);},inspect(o){return o.fixed;}};',
+      method: 'function(){helpers.run(this);}',
+      changed: false,
+    },
+    {
+      setup:
+        'class Base { inspect(o){o[name]();} } class Reader extends Base { run(o){super.inspect(o);} inspect(o){return 1;} }',
+      method: 'function(){new Reader().run(this);}',
+      changed: true,
+    },
+    {
+      setup:
+        'class Base { inspect(o){return o.fixed;} } class Reader extends Base { run(o){super.inspect(o);} inspect(o){o[name]();} }',
+      method: 'function(){new Reader().run(this);}',
+      changed: false,
+    },
+    {
+      setup:
+        'class Base { inspect(o){this.read(o);} } class Reader extends Base { run(o){super.inspect(o);} read(o){o[name]();} }',
+      method: 'function(){new Reader().run(this);}',
+      changed: true,
+    },
+    {
+      setup: 'class Reader extends Other { run(o){super.inspect(o);} }',
+      method: 'function(){new Reader().run(this);}',
+      changed: true,
+    },
+    {
       setup: 'class Reader { constructor(o){this.run(o);} run(o){o[name]();} }',
       method: 'function(){new Reader(this);}',
       changed: true,

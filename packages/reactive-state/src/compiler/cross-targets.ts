@@ -1,4 +1,5 @@
 import {
+  type CallExpression,
   type Expression,
   type ImportEqualsDeclaration,
   type ObjectLiteralExpression,
@@ -30,19 +31,23 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { isAnswering, parametersOf } from './answers.ts';
 import { installedArrayWrite } from './array-installed-accessors.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { candidatesOf, extendedValues, selectionOf } from './class-candidates.ts';
 import { borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
+import { dispatchArgumentFunctions } from './cross-dispatch-arguments.ts';
 import {
   constructedDispatch,
   constructedMemberDispatch,
   type DispatchStep,
+  type DispatchContext,
+  constructionStep,
+  forwardedSteps,
 } from './cross-dispatch-constructions.ts';
-import { containedFunctionSources, functionSources } from './cross-functions.ts';
+import { functionSources } from './cross-functions.ts';
 import { prototypeInitializer } from './exported-prototypes.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { prototypeApisUnexposed } from './framed-prototype-apis.ts';
@@ -59,8 +64,7 @@ import {
   memberName,
   type Variable,
 } from './write-declarations.ts';
-import { readsArguments } from './write-handed-formals.ts';
-import { referencesOf } from './write-handed-references.ts';
+import { isCallable, listedParameters } from './write-handed-formals.ts';
 import { importAliasOf } from './write-import-aliases.ts';
 import { definesOwnData, membersGiven, prototypesGiven } from './write-members.ts';
 import { methodOf, writtenArgumentBy } from './written.ts';
@@ -120,90 +124,130 @@ function dispatchedMethod(call: Invocation): string | undefined {
 
 /** Unresolved member dispatch keeps the installation's earlier conservative receiver fallback. */
 function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
-  const pending: DispatchStep[] = roots.map((node) => ({ node, receiver: undefined }));
-  const seen = new Map<Node, Set<NewExpression | undefined>>();
+  const pending: DispatchStep[] = roots.map((node) => ({ node }));
+  const seen = new Map<Node, DispatchContext[]>();
   for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
-    const { node, receiver } = step;
-    const contexts = seen.get(node) ?? new Set<NewExpression | undefined>();
-    if (contexts.has(receiver) || isTypeNode(node)) continue;
-    seen.set(node, contexts.add(receiver));
-    const invoked = invokedDispatch(node, receiver);
+    const { node } = step;
+    const current = step;
+    const contexts = seen.get(node) ?? [];
+    if (isTypeNode(node) || contexts.some((previous) => sameDispatchContext(previous, current)))
+      continue;
+    contexts.push(current);
+    seen.set(node, contexts);
+    const invoked = invokedDispatch(node, current);
     if (invoked === undefined) return true;
     pending.push(...invoked);
     const visit = (child: Node): void => {
       const eager = isFunctionCode(child) ? definedExpressions(child) : [child];
-      for (const current of eager) pending.push({ node: current, receiver });
+      for (const expression of eager) pending.push({ ...current, node: expression });
     };
-    if (isInstanceField(node)) {
-      if (node.initializer !== undefined) visit(node.initializer);
-    } else node.forEachChild(visit);
+    visitExecutedChildren(node, visit);
   }
   return false;
+}
+
+/** Construction and invocation evaluate parameter bindings and bodies after their headers were defined. */
+function visitExecutedChildren(node: Node, visit: (child: Node) => void): void {
+  if (isInstanceField(node)) {
+    if (node.initializer !== undefined) visit(node.initializer);
+    return;
+  }
+  if (!isCallable(node)) {
+    node.forEachChild(visit);
+    return;
+  }
+  for (const formal of listedParameters(node)) {
+    visit(formal.name);
+    if (formal.initializer !== undefined) visit(formal.initializer);
+  }
+  if (node.body !== undefined) visit(node.body);
+}
+
+function sameDispatchContext(left: DispatchContext, right: DispatchContext): boolean {
+  return (
+    left.receiver === right.receiver &&
+    left.owner === right.owner &&
+    left.building === right.building &&
+    left.home === right.home
+  );
 }
 
 /** The constructor or callable bodies executed by one invocation. */
 function invokedDispatch(
   node: Node,
-  receiver: NewExpression | undefined,
+  context: DispatchContext,
 ): readonly DispatchStep[] | undefined {
   if (isNewExpression(node)) {
     const roots = constructedDispatch(node);
     if (roots === undefined) return undefined;
-    const bodies = roots.map((root) => ({ node: root, receiver: node }));
+    const bodies = roots.map((root) => constructionStep(root, node));
     const constructors = roots.filter(
       (root) => isConstructorDeclaration(root) || isFunctionDeclaration(root),
     );
     if (constructors.length === 0) return bodies;
-    return withArgumentCallbacks(bodies, constructors, node.arguments ?? [], receiver);
+    return withArgumentCallbacks(bodies, constructors, node, context);
   }
   if (!isInvocation(node)) return [];
   const callee = unwrapped(calleeOf(node));
   if (isElementAccessExpression(callee) && literalName(callee) === undefined) return undefined;
-  return dispatchFunctions(node, callee, receiver);
+  return dispatchFunctions(node, callee, context);
 }
 
 /** An installed method can invoke a callable handed to one of its local or native helpers. */
 function dispatchFunctions(
   call: Invocation,
   callee: Expression,
-  receiver: NewExpression | undefined,
+  context: DispatchContext,
 ): readonly DispatchStep[] | undefined {
   const forwarded = isCallExpression(call) ? borrowedCallsOf(call) : [];
   const bound = isCallExpression(call) ? boundCallOf(call) : undefined;
-  const targets: readonly Given[] =
-    forwarded.length > 0
-      ? forwarded.map((entry) => ({ value: entry.source, keys: entry.sourceKeys }))
-      : [{ value: bound?.source ?? callee, keys: [] }];
-  const functions: DispatchStep[] = [];
   const direct = forwarded.length === 0 && bound === undefined;
-  for (const target of targets) {
-    const invoked = dispatchTarget(target, direct, receiver);
-    if (invoked === undefined) return undefined;
-    functions.push(...invoked);
+  const functions: DispatchStep[] = [];
+  if (forwarded.length > 0) {
+    for (const entry of forwarded) {
+      const steps = dispatchTarget({ value: entry.source, keys: entry.sourceKeys }, false, context);
+      if (steps === undefined) return undefined;
+      const receiver = selectionOf({ value: entry.receiver, keys: entry.receiverKeys });
+      functions.push(...forwardedSteps(steps, receiver, context));
+    }
+  } else {
+    const steps = directOrBoundSteps(callee, bound, context);
+    if (steps === undefined) return undefined;
+    functions.push(...steps);
   }
   if (!isCallExpression(call)) return functions;
   return withArgumentCallbacks(
     functions,
     direct ? functions.map((step) => step.node) : [],
-    call.arguments,
-    receiver,
+    call,
+    context,
   );
+}
+
+function directOrBoundSteps(
+  callee: Expression,
+  bound: ReturnType<typeof boundCallOf>,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined {
+  const steps = dispatchTarget(
+    { value: bound?.source ?? callee, keys: [] },
+    bound === undefined,
+    context,
+  );
+  if (steps === undefined || bound === undefined) return steps;
+  return forwardedSteps(steps, framedArgumentPrefix(bound.binding).values[0], context);
 }
 
 /** Skip only callable inputs untouched by every known implementation. */
 function withArgumentCallbacks(
   steps: DispatchStep[],
   targets: readonly Node[],
-  args: readonly Expression[],
-  receiver: NewExpression | undefined,
+  call: CallExpression | NewExpression,
+  context: DispatchContext,
 ): readonly DispatchStep[] | undefined {
-  for (const [index, argument] of args.entries()) {
-    if (targets.length > 0 && targets.every((fn) => unusedInput(fn, index))) continue;
-    const handed = containedFunctionSources(argument);
-    if (handed.imports.length > 0) return undefined;
-    for (const node of handed.functions)
-      steps.push({ node, receiver: isArrowFunction(node) ? receiver : undefined });
-  }
+  const functions = dispatchArgumentFunctions(call, targets, installedFunctions);
+  if (functions === undefined) return undefined;
+  for (const node of functions) steps.push(isArrowFunction(node) ? { ...context, node } : { node });
   return steps;
 }
 
@@ -211,32 +255,16 @@ function withArgumentCallbacks(
 function dispatchTarget(
   target: Given,
   direct: boolean,
-  receiver: NewExpression | undefined,
+  context: DispatchContext,
 ): readonly DispatchStep[] | undefined {
   if (isCallExpression(target.value))
     return installedFunctions(target)?.map((node) => ({ node, receiver: undefined }));
-  const member = constructedMemberDispatch(target.value, receiver);
+  const member = constructedMemberDispatch(target.value, context);
   if (member !== null) return member;
   const sources = functionSources(target.value, target.keys);
   if ((!direct || isIdentifier(target.value)) && (sources.opaque || sources.imports.length > 0))
     return undefined;
-  return sources.functions.map((node) => {
-    return {
-      node,
-      receiver: isArrowFunction(node) ? receiver : undefined,
-    };
-  });
-}
-
-/** A known source parameter that is never read cannot invoke the function given to it. */
-function unusedInput(fn: Node, index: number): boolean {
-  if ((!isAnswering(fn) && !isConstructorDeclaration(fn)) || readsArguments(fn)) return false;
-  const formals = isConstructorDeclaration(fn) ? fn.parameters : parametersOf(fn);
-  const formal =
-    formals[index] ?? formals.find((parameter) => parameter.dotDotDotToken !== undefined);
-  if (formal === undefined) return true;
-  if (!isIdentifier(formal.name)) return false;
-  return referencesOf({ declaration: formal, name: formal.name, scope: fn }).length === 0;
+  return sources.functions.map((node) => (isArrowFunction(node) ? { ...context, node } : { node }));
 }
 
 /** Every known local function selected by an installed value or a factory callee. */
