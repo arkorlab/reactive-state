@@ -28,12 +28,13 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { isAnswering, parametersOf } from './answers.ts';
 import { installedArrayWrite } from './array-installed-accessors.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { candidatesOf, selectionOf } from './class-candidates.ts';
 import { borrowedCallOf } from './cross-calls.ts';
-import { functionSources } from './cross-functions.ts';
+import { containedFunctionSources, functionSources } from './cross-functions.ts';
 import { prototypeInitializer } from './exported-prototypes.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
@@ -50,6 +51,8 @@ import {
   memberName,
   type Variable,
 } from './write-declarations.ts';
+import { readsArguments } from './write-handed-formals.ts';
+import { referencesOf } from './write-handed-references.ts';
 import { importAliasOf } from './write-import-aliases.ts';
 import { definesOwnData, membersGiven, prototypesGiven } from './write-members.ts';
 import { methodOf, writtenArgumentBy } from './written.ts';
@@ -134,15 +137,39 @@ function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
     if (isInvocation(node)) {
       const callee = unwrapped(calleeOf(node));
       if (isElementAccessExpression(callee) && literalName(callee) === undefined) return true;
-      const sources = functionSources(callee);
-      if (isIdentifier(callee) && (sources.opaque || sources.imports.length > 0)) return true;
-      pending.push(...sources.functions);
+      const invoked = dispatchFunctions(node, callee);
+      if (invoked === undefined) return true;
+      pending.push(...invoked);
     }
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
   return false;
+}
+
+/** An installed method can invoke a callable handed to one of its local or native helpers. */
+function dispatchFunctions(call: Invocation, callee: Expression): readonly Node[] | undefined {
+  const sources = functionSources(callee);
+  if (isIdentifier(callee) && (sources.opaque || sources.imports.length > 0)) return undefined;
+  const functions = [...sources.functions];
+  if (!isCallExpression(call)) return functions;
+  for (const [index, argument] of call.arguments.entries()) {
+    if (sources.functions.length > 0 && sources.functions.every((fn) => unusedInput(fn, index)))
+      continue;
+    const handed = containedFunctionSources(argument);
+    if (handed.imports.length > 0) return undefined;
+    functions.push(...handed.functions);
+  }
+  return functions;
+}
+
+/** A known source parameter that is never read cannot invoke the function given to it. */
+function unusedInput(fn: Node, index: number): boolean {
+  if (!isAnswering(fn) || readsArguments(fn)) return false;
+  const formal = parametersOf(fn)[index];
+  if (formal === undefined || !isIdentifier(formal.name)) return false;
+  return referencesOf({ declaration: formal, name: formal.name, scope: fn }).length === 0;
 }
 
 /** Every known local function selected by an installed value or a factory callee. */

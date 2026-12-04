@@ -6,6 +6,36 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 describe('a bound native property definition on a fresh array', () => {
   it.each([
+    {
+      setup: 'function inspect(o) { o[name](); } function use(fn, o) { fn(o); }',
+      method: 'function () { use(inspect, this); }',
+      changed: true,
+    },
+    {
+      setup: 'function inspect(o) { return o.fixed; } function use(fn, o) { fn(o); }',
+      method: 'function () { use(inspect, this); }',
+      changed: false,
+    },
+    {
+      setup: 'function inspect(o) { o[name](); } ',
+      method: 'function () { [this].forEach(inspect); }',
+      changed: true,
+    },
+    {
+      setup: 'function inspect(o) { return o.fixed; } ',
+      method: 'function () { [this].forEach(inspect); }',
+      changed: false,
+    },
+    {
+      setup: 'function inspect(o) { o[name](); } function ignore(fn, o) { return o.fixed; }',
+      method: 'function () { ignore(inspect, this); }',
+      changed: false,
+    },
+    {
+      setup: 'function inspect(o) { o[name](); } function use(fn, owner) { arguments[0](owner); }',
+      method: 'function () { use(inspect, this); }',
+      changed: true,
+    },
     { setup: '', method: '() => 1', changed: false },
     {
       setup: 'function make() { return function () { this[name](); }; }',
