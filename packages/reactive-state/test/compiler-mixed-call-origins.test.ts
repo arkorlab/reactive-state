@@ -299,6 +299,69 @@ describe('keys and members retained by native Map.groupBy', () => {
       'const Groups = Map; return Groups.groupBy([0], () => original);',
       true,
     ],
+    ['rest index is supplied', 'return Map.groupBy([0], (_v, ...[i = original]) => i);', false],
+    [
+      'leading rest index is supplied',
+      'return Map.groupBy([0], (...[, i = original]) => i);',
+      false,
+    ],
+    [
+      'rest default past index',
+      'return Map.groupBy([0], (_v, ...[, extra = original]) => extra);',
+      true,
+    ],
+    [
+      'leading rest default past index',
+      'return Map.groupBy([0], (...[, , extra = original]) => extra);',
+      true,
+    ],
+    ['leading rest known value', 'return Map.groupBy([0], (...[v = original]) => v);', false],
+    [
+      'leading rest absent value',
+      'return Map.groupBy([undefined], (...[v = original]) => v);',
+      true,
+    ],
+    [
+      'unknown value with supplied rest index',
+      'return Map.groupBy(external, (...[, i = original]) => i);',
+      false,
+    ],
+    [
+      'unknown value with second-position rest index',
+      'return Map.groupBy(external, (_v, ...[i = original]) => i);',
+      false,
+    ],
+    [
+      'unknown value with a default',
+      'return Map.groupBy(external, (...[v = original]) => v);',
+      true,
+    ],
+    [
+      'unknown value with a later default',
+      'return Map.groupBy(external, (...[, , extra = original]) => extra);',
+      true,
+    ],
+    ['nested rest index', 'return Map.groupBy([0], (...[, ...[i = original]]) => i);', false],
+    [
+      'later default reads the supplied index',
+      'return Map.groupBy([0], (_v, i, [k = original] = [i]) => k);',
+      false,
+    ],
+    [
+      'later default reads the unknown supplied value',
+      'return Map.groupBy(external, (v, _i, [k = original] = [v]) => k);',
+      true,
+    ],
+    [
+      'rest object numeric index',
+      'return Map.groupBy([0], (_v, ...{0: i = original}) => i);',
+      false,
+    ],
+    [
+      'rest object absent numeric key',
+      'return Map.groupBy([0], (_v, ...{1: i = original}) => i);',
+      true,
+    ],
     ['invalid selector', 'return Map.groupBy([0], 0);', false],
     ['captured member', 'return Map.groupBy([original], () => 0);', true],
     ['fresh input as key', 'return Map.groupBy([{}], (item) => item);', false],
@@ -565,6 +628,91 @@ describe('return origins of native array mappers', () => {
 describe('invoking a callable returned by a source factory', () => {
   it.each([
     [
+      'nested returned alias',
+      'function build(v) { return () => v; } function make(v) { const other = build(v); return flag ? () => ({}) : other; } return make(original)();',
+      [true, true],
+    ],
+    [
+      'nested bound receiver',
+      'function build() { return () => this; } function make(v) { return flag ? () => ({}) : build.bind(v)(); } return make(original)();',
+      [true, true],
+    ],
+    [
+      'nested factory returning another factory',
+      'function inner(v) { return () => v; } function build(v) { return inner(v); } function make(v) { return flag ? () => ({}) : build(v); } return make(original)();',
+      [true, true],
+    ],
+    [
+      'fully opaque callable created from an input',
+      'function make(v) { return external(v); } return make(original)();',
+      [true, true],
+    ],
+    [
+      'fresh input used to create a fully opaque callable',
+      'function make(v) { return external(v); } return make({})();',
+      [false, false],
+    ],
+    [
+      'an unread method can retain its creation receiver',
+      'function make(v) { return flag ? () => ({}) : v.make(); } return make(original)();',
+      [true, true],
+    ],
+    [
+      'a returned factory branch captures its creation input',
+      'function build(value) { return () => value; } function make(value) { return flag ? () => ({}) : build(value); } return make(original)();',
+      [true, true],
+    ],
+    [
+      'a fresh capture in both returned branches',
+      'function build(value) { return () => value; } function make(value) { return flag ? () => ({}) : build(value); } return make({})();',
+      [false, false],
+    ],
+    [
+      'a nested factory ignores its captured input',
+      'function build(value) { return () => ({}); } function make(value) { return flag ? () => ({}) : build(value); } return make(original)();',
+      [false, false],
+    ],
+    [
+      'a nested factory reads an enclosing value directly',
+      'function build() { return () => original; } function make(value) { return flag ? () => ({}) : build(); } return make()();',
+      [true, true],
+    ],
+    [
+      'a nested factory input only inside a fresh shell',
+      'function build(value) { return () => [value]; } function make(value) { return flag ? () => ({}) : build(value); } return make(original)();',
+      [false, true],
+    ],
+    [
+      'a nested factory branch returns its later invocation argument',
+      'function build() { return value => value; } function make(value) { return flag ? () => ({}) : build(); } return make()(original);',
+      [true, true],
+    ],
+    [
+      'the alternate factory is never selected',
+      'function build(value) { return () => value; } function make(value) { return true ? () => ({}) : build(value); } return make(original)();',
+      [false, false],
+    ],
+    [
+      'an opaque factory can hold its creation input',
+      'function build(value) { return () => value; } function make(value) { return flag ? () => ({}) : external(value); } return make(original)();',
+      [true, true],
+    ],
+    [
+      'an opaque factory has only fresh inputs',
+      'function build(value) { return () => value; } function make(value) { return flag ? () => ({}) : external(value); } return make({})();',
+      [false, false],
+    ],
+    [
+      'an opaque factory can use its invocation input',
+      'function build() { return () => ({}); } function make(value) { return flag ? () => ({}) : external(); } return make()(original);',
+      [true, true],
+    ],
+    [
+      'a result from another factory with no direct closure alternative',
+      'function build(value) { return () => value; } function make(value) { return build(value); } return make(original)();',
+      [true, true],
+    ],
+    [
       'enclosing input',
       'function make() { return () => original; } const read = make(); return read();',
       [true, true],
@@ -682,6 +830,96 @@ describe('invoking a callable returned by a source factory', () => {
     [
       'fresh captured receiver',
       'function make() { return () => this; } return make.call({}).call(original);',
+      [false, false],
+    ],
+    [
+      'bound factory receiver',
+      'function make() { return () => this; } return make.bind(original)()();',
+      [true, true],
+    ],
+    [
+      'bound receiver used through an immutable alias',
+      'function make() { return () => this; } const run = make.bind(original); const again = run; return again()();',
+      [true, true],
+    ],
+    [
+      'receiver of a bound factory invoked with call',
+      'function make() { return () => this; } const run = make.bind(original); return run.call({})();',
+      [true, true],
+    ],
+    [
+      'receiver of a bound factory invoked with apply',
+      'function make() { return () => this; } const run = make.bind(original); return Reflect.apply(run, {}, [])();',
+      [true, true],
+    ],
+    [
+      'fresh bound receiver ignores the apply receiver',
+      'function make() { return () => this; } const run = make.bind({}); return run.apply(original, [])();',
+      [false, false],
+    ],
+    [
+      'first receiver of a rebound factory',
+      'function make() { return () => this; } return make.bind(original).bind({})()();',
+      [true, true],
+    ],
+    [
+      'later receiver ignored when rebinding a factory',
+      'function make() { return () => this; } return make.bind({}).bind(original)()();',
+      [false, false],
+    ],
+    [
+      'first captured argument across repeated binds',
+      'function make(first, second) { return () => first; } return make.bind(null, original).bind(null, {})()();',
+      [true, true],
+    ],
+    [
+      'suffix captured argument across repeated binds',
+      'function make(first, second) { return () => second; } return make.bind(null, original).bind(null, {})()();',
+      [false, false],
+    ],
+    [
+      'bound receiver retained by an arrow invoked on a different object',
+      'function make() { return () => this; } return make.bind(original)().call({});',
+      [true, true],
+    ],
+    [
+      'later call receiver ignored by a returned arrow',
+      'function make() { return () => this; } return make.bind({})().call(original);',
+      [false, false],
+    ],
+    [
+      'bound receiver ignored by a regular returned function',
+      'function make() { return function() { return this; }; } return make.bind(original)().call({});',
+      [false, false],
+    ],
+    [
+      'later receiver of a regular returned function',
+      'function make() { return function() { return this; }; } return make.bind({})().call(original);',
+      [true, true],
+    ],
+    [
+      'bound receiver holding the input in a field',
+      'function make() { return () => this; } return make.bind({ item: original })()();',
+      [false, true],
+    ],
+    [
+      'bound arguments remain distinct from this',
+      'function make(value) { return () => this; } return make.bind({}, original)()();',
+      [false, false],
+    ],
+    [
+      'receiver in a spread bound prefix',
+      'function make() { return () => this; } return make.bind(...[original, {}])()();',
+      [true, true],
+    ],
+    [
+      'possible receiver following an unknown spread',
+      'function make() { return () => this; } return make.bind(...others, original)()();',
+      [true, true],
+    ],
+    [
+      'replacement factory bind',
+      'function make() { return () => this; } make.bind = () => () => () => ({}); return make.bind(original)()();',
       [false, false],
     ],
     [

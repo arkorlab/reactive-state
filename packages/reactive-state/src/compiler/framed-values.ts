@@ -52,7 +52,7 @@ import {
 import { type Answering, answersLater, isAnswering, returnedBy } from './answers.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedFactoryArguments } from './framed-factory-arguments.ts';
-import { framedFactoryCall } from './framed-factory-calls.ts';
+import { type FactoryInvocation, framedFactoryCall } from './framed-factory-calls.ts';
 import { framedFactoryReturns } from './framed-factory-returns.ts';
 
 /** Written assertion types and synchronous local results, without a runtime type checker. */
@@ -93,9 +93,7 @@ export function framedValueShape(node: Expression): {
 }
 
 /** A proven source factory retains its original callable, finite input frame and returned syntax. */
-interface SourceCall {
-  readonly fn: Answering;
-  readonly given: readonly Expression[] | null;
+interface SourceCall extends FactoryInvocation {
   readonly returned: readonly Expression[];
 }
 

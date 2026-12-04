@@ -19,6 +19,7 @@ import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedFactoryCall } from './framed-factory-calls.ts';
 import { framedFactoryReturns } from './framed-factory-returns.ts';
 import { framedHeldValues } from './framed-held-members.ts';
+import { alternativesOf } from './framed-mutator-getters.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { framedCallSource, framedReturnArguments } from './framed-values.ts';
 import { yieldedAnswers } from './generator-yields.ts';
@@ -41,6 +42,8 @@ interface Target {
 interface Targets {
   readonly known: readonly Target[];
   readonly unread: boolean;
+  readonly captured: readonly Source[];
+  readonly incomplete?: true;
 }
 
 const RECEIVERS = new WeakMap<CallFrame, readonly Source[]>();
@@ -76,8 +79,7 @@ export function returnedClosureOrigins(
     chain.push(action);
     const source = framedCallSource(creation, frameDeclarationOf, true);
     if (source !== undefined) {
-      const capture = factoryCallFrame({ ...source, call: creation }, outer);
-      bindReceiver(capture, closureCall(creation), outer);
+      const capture = capturedFactory(creation, source, outer);
       const values = framedReturnArguments(creation, source, frameDeclarationOf);
       return invokeChain(chain, returnedTargets(values, capture, callees), { context, callees });
     }
@@ -115,9 +117,24 @@ function closureCall(call: CallExpression): ClosureCall | undefined {
     : undefined;
 }
 
+/** A closure stops at the factory's own this, including a receiver captured earlier by native bind. */
+function capturedFactory(
+  creation: CallExpression,
+  source: NonNullable<ReturnType<typeof framedCallSource>>,
+  outer: CallFrame | undefined,
+): CallFrame {
+  const frame = factoryCallFrame({ ...source, call: creation }, outer);
+  const receiver =
+    source.binding === undefined
+      ? closureCall(creation)
+      : { call: source.binding, receiverSlot: 0 };
+  bindReceiver(frame, receiver, outer);
+  return frame;
+}
+
 function bindReceiver(
   frame: CallFrame,
-  action: ClosureCall | undefined,
+  action: Pick<ClosureCall, 'call' | 'receiverSlot'> | undefined,
   outer: CallFrame | undefined,
 ): void {
   const receivers =
@@ -140,7 +157,9 @@ function invokeChain(
   let targets = initial;
   const sources: Source[] = [];
   for (let action = chain.pop(); action !== undefined; action = chain.pop()) {
-    if (targets.known.length === 0) return undefined;
+    if (targets.incomplete === true) return UNREAD;
+    if (targets.known.length === 0 && !targets.unread) return undefined;
+    sources.push(...targets.captured);
     remaining -= targets.known.length;
     if (
       remaining < 0 ||
@@ -150,20 +169,14 @@ function invokeChain(
     )
       return UNREAD;
     if (targets.unread) sources.push(...handedSources(action.call));
-    const next: Target[] = [];
-    let unread = targets.unread;
-    for (const target of targets.known) {
-      const result = invokeTarget(action, target, {
-        context,
-        callees,
-        sources,
-        final: chain.length === 0,
-      });
-      if (result === undefined) return undefined;
-      next.push(...result.known);
-      unread ||= result.unread;
-    }
-    targets = { known: next, unread };
+    const next = nextTargets(action, targets, {
+      context,
+      callees,
+      sources,
+      final: chain.length === 0,
+    });
+    if (next === undefined) return undefined;
+    targets = next;
   }
   return { sources, reached: 'none' };
 }
@@ -174,7 +187,22 @@ interface Calling {
   readonly sources: Source[];
   readonly final: boolean;
 }
-const NO_TARGETS: Targets = { known: [], unread: false };
+const NO_TARGETS: Targets = { known: [], unread: false, captured: [] };
+
+/** Each alternative retains its own receiver and the lexical environment of its selection. */
+function nextTargets(action: ClosureCall, targets: Targets, calling: Calling): Targets | undefined {
+  const known: Target[] = [];
+  const captured: Source[] = [];
+  let unread = targets.unread;
+  for (const target of targets.known) {
+    const result = invokeTarget(action, target, calling);
+    if (result === undefined || result.incomplete === true) return result;
+    known.push(...result.known);
+    captured.push(...result.captured);
+    unread ||= result.unread;
+  }
+  return { known, unread, captured };
+}
 
 /** Bind the actual arguments once per returned callable before following its own answers. */
 function invokeTarget(
@@ -215,17 +243,65 @@ function closureReturns(fn: Answering): readonly Expression[] {
   return written ?? answersOf(fn);
 }
 
+interface ReturnedValue {
+  readonly value: Expression;
+  readonly capture: CallFrame;
+}
+
+/** Follow a factory returned by another factory with its own arguments and lexical environment. */
 function returnedTargets(
   values: readonly Expression[],
   capture: CallFrame,
   callees: Callees,
 ): Targets {
-  const functions = new Set<Answering>();
-  let unread = false;
-  for (const value of values) {
-    const result = callees.functionsOf(value, []);
-    unread ||= result.unread;
-    for (const fn of result.functions) if (isAnswering(fn)) functions.add(fn);
+  const pending = values.map((value) => ({ value, capture }));
+  const found: { known: Target[]; captured: Source[]; unread: boolean } = {
+    known: [],
+    captured: [],
+    unread: false,
+  };
+  let visited = 0;
+  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
+    visited += 1;
+    if (visited > MAX_CLOSURE_TARGETS) return { ...found, incomplete: true };
+    const root = constantOrigin(item.value) ?? unwrapped(item.value);
+    const branches = alternativesOf(root);
+    if (branches !== undefined) {
+      for (const value of branches) pending.push({ value, capture: item.capture });
+      continue;
+    }
+    const local = isCallExpression(root) ? nestedFactory(root, item.capture) : undefined;
+    if (local !== undefined) {
+      pending.push(...local);
+      continue;
+    }
+    const result = callees.functionsOf(item.value, []);
+    found.known.push(
+      ...result.functions.filter(isAnswering).map((fn) => ({ fn, capture: item.capture })),
+    );
+    if (result.unread) {
+      found.unread = true;
+      found.captured.push(...unresolvedCapture(root, item));
+    }
   }
-  return { known: [...functions].map((fn) => ({ fn, capture })), unread };
+  return found;
+}
+
+function nestedFactory(
+  call: CallExpression,
+  outer: CallFrame,
+): readonly ReturnedValue[] | undefined {
+  const source = framedCallSource(call, frameDeclarationOf, true);
+  if (source === undefined) return undefined;
+  const capture = capturedFactory(call, source, outer);
+  const values = framedReturnArguments(call, source, frameDeclarationOf);
+  return values.map((value) => ({ value, capture }));
+}
+
+/** An unknown callable can retain the receiver and arguments of the call that produced it. */
+function unresolvedCapture(root: Expression, item: ReturnedValue): readonly Source[] {
+  const retained = isCallExpression(root)
+    ? handedSources(root)
+    : [{ node: item.value, deep: true }];
+  return retained.map((source) => ({ ...source, collectionFrame: item.capture }));
 }

@@ -1,5 +1,6 @@
 import {
   type Expression,
+  factory,
   type CallExpression,
   isArrowFunction,
   isCallExpression,
@@ -8,6 +9,7 @@ import {
   isNewExpression,
   isTaggedTemplateExpression,
   type Node,
+  TokenFlags,
 } from 'typescript/ast';
 
 import { type Answering, isAnswering } from './answers.ts';
@@ -26,6 +28,8 @@ import { elementSource, type Source } from './write-origin-values.ts';
 import type { AnswerContext } from './write-recursive-answers.ts';
 import { reviverKeepsFormal } from './write-reviver-answers.ts';
 
+/** Default selection only needs the native index's defined numeric shape. */
+const INDEX = factory.createNumericLiteral('0', TokenFlags.None);
 const GROUP_BY = new Set(['Map.groupBy']);
 const FRESH = { reached: 'none', sources: [] } as const;
 const UNREAD = { reached: 'formal', sources: [] } as const;
@@ -109,19 +113,18 @@ function keyDefaults(
     )
   )
     return [];
-  const presentParameter = parameters[1];
-  if (elements === undefined)
-    return metadataDefaults(fn, new Map(), { unknownFrom: 0, presentParameter });
   const defaults = new Set<Expression>();
-  for (const entry of elements) {
+  const items = elements ?? (['unknown'] as const);
+  for (const element of items) {
+    const entry = element !== 'unknown' && isOmittedExpression(element) ? undefined : element;
     const bindings = metadataArguments(
       fn,
-      [isOmittedExpression(entry) ? undefined : entry],
+      [entry === 'unknown' ? undefined : entry, INDEX],
       new Map(),
     );
     const selected = metadataDefaults(fn, bindings, {
-      presentParameter,
-      provesMembers: accessorLiteralArgument,
+      nativeArguments: entry === 'unknown' ? [entry, INDEX] : undefined,
+      provesMembers: (read, literal) => read === literal || accessorLiteralArgument(read),
     });
     for (const value of selected) defaults.add(value);
   }

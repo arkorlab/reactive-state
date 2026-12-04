@@ -13,7 +13,6 @@ import {
   isPropertyAssignment,
   isSourceFile,
   isSpreadElement,
-  isStringLiteral,
   type Node,
   type ParameterDeclaration,
   SyntaxKind,
@@ -31,21 +30,24 @@ import {
   selected,
 } from './input-bindings.ts';
 import { metadataInitializer } from './input-callees.ts';
+import { literalPropertyName } from './input-selections.ts';
 
 /** Parameter defaults selected by known argument projections, with unknown projections conservative. */
+
+type Argument = Expression | 'unknown' | undefined;
 
 interface Selection {
   readonly value: Expression | undefined;
   readonly unknown: boolean;
   readonly present?: boolean;
-  readonly entries?: PresentParameterArray['entries'];
+  readonly entries?: readonly Argument[];
   readonly raw?: PresentParameterArray['raw'];
   readonly unknownTail?: boolean;
   readonly unknownMembers?: boolean;
 }
 interface DefaultOptions {
-  /** A native callback supplies this parameter with a defined value. */
-  readonly presentParameter?: ParameterDeclaration | undefined;
+  /** Exact argument positions of a native invocation that supplies a value of unknown origin. */
+  readonly nativeArguments?: readonly Argument[] | undefined;
   readonly unknownFrom?: number | undefined;
   readonly provesMembers?: ((read: Expression, literal: Expression) => boolean) | undefined;
 }
@@ -132,7 +134,13 @@ function parameterSelection(
   reading: Reading,
 ): Selection {
   const { bindings, unknownFrom } = reading;
-  if (reading.presentParameter === parameter) return PRESENT;
+  const given = reading.nativeArguments;
+  if (given !== undefined) {
+    if (parameter.dotDotDotToken !== undefined) {
+      return { entries: given.slice(index), present: true, unknown: false, value: undefined };
+    }
+    return argumentSelection(given[index]);
+  }
   const array = presentParameterArray(bindings, parameter);
   if (array !== undefined) {
     const { entries: items, raw } = array;
@@ -170,7 +178,7 @@ function bindingDefaults(binding: BindingName, actual: Selection, reading: Readi
     }
     const key = isArrayBindingPattern(binding)
       ? String(index)
-      : propertyName(element.propertyName ?? element.name);
+      : literalPropertyName(element.propertyName ?? element.name);
     const value =
       element.dotDotDotToken === undefined
         ? selectedDefault(actual, key, reading)
@@ -253,7 +261,8 @@ function selectedDefault(actual: Selection, key: string | undefined, reading: Re
     Object.hasOwn(Object.prototype, key) &&
     isObjectLiteralExpression(value) &&
     !value.properties.some(
-      (property) => isPropertyAssignment(property) && propertyName(property.name) === '__proto__',
+      (property) =>
+        isPropertyAssignment(property) && literalPropertyName(property.name) === '__proto__',
     )
   ) {
     return PRESENT;
@@ -271,12 +280,8 @@ function memberSource(actual: Selection, reading: Reading): Selection {
 }
 
 /** An indexed or inherited property read from a known array or template strings list. */
-function arraySelection(
-  actual: Selection,
-  array: PresentParameterArray['entries'],
-  key: string,
-): Selection {
-  if (array.some((entry) => entry !== undefined && isSpreadElement(entry))) {
+function arraySelection(actual: Selection, array: readonly Argument[], key: string): Selection {
+  if (hasSpreadArgument(array)) {
     return UNKNOWN;
   }
   if (key === 'raw' && actual.raw !== undefined) {
@@ -292,7 +297,17 @@ function arraySelection(
   const index = Number(key);
   const isIndex = String(index) === key && Number.isSafeInteger(index) && index >= 0;
   if (isIndex && index >= array.length && actual.unknownTail === true) return UNKNOWN;
-  const entry = isIndex ? array[index] : undefined;
+  return argumentSelection(isIndex ? array[index] : undefined);
+}
+
+/** A spread can shift later slots in a written list; native argument positions are exact. */
+function hasSpreadArgument(entries: readonly Argument[]): boolean {
+  return entries.some((entry) => typeof entry === 'object' && isSpreadElement(entry));
+}
+
+/** Preserve unknown native values through positional selection. */
+function argumentSelection(entry: Argument): Selection {
+  if (entry === 'unknown') return UNKNOWN;
   return {
     unknown: false,
     value: entry === undefined || isOmittedExpression(entry) ? undefined : entry,
@@ -310,8 +325,7 @@ function restSelection(actual: Selection, index: number, reading: Reading): Sele
   const entries =
     actual.entries ??
     (value !== undefined && isArrayLiteralExpression(value) ? value.elements : undefined);
-  return entries === undefined ||
-    entries.some((entry) => entry !== undefined && isSpreadElement(entry))
+  return entries === undefined || hasSpreadArgument(entries)
     ? UNKNOWN
     : {
         entries: entries.slice(index),
@@ -346,9 +360,4 @@ function defaultValue(node: Expression, { bindings, provesMembers }: Reading): S
     (isArrayLiteralExpression(value) || isObjectLiteralExpression(value)) &&
     !provesMembers(node, value);
   return { unknown: false, value, unknownMembers };
-}
-
-/** A binding member named without evaluating application code. */
-function propertyName(node: Node): string | undefined {
-  return isIdentifier(node) || isStringLiteral(node) ? node.text : undefined;
 }

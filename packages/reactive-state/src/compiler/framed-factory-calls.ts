@@ -24,6 +24,7 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 
 /** Native call/apply wrappers retain the local factory and proven argument positions. */
@@ -33,9 +34,10 @@ type Factory = (callee: Expression) => Answering | undefined;
 type CallableBinding = FunctionDeclaration | VariableDeclaration;
 const REFLECT_ARGUMENTS = 3;
 
-interface Invocation {
+export interface FactoryInvocation {
   readonly fn: Answering;
   readonly given: readonly Expression[] | null;
+  readonly binding?: CallExpression;
 }
 
 /** Only unchanged native invokers normalize; ordinary calls keep their existing argument syntax. */
@@ -44,53 +46,80 @@ export function framedFactoryCall(
   factory: Factory,
   resolve: Resolve,
   retainRest = false,
-): Invocation | undefined {
+): FactoryInvocation | undefined {
   const callee = unwrapped(call.expression);
-  if (isCallExpression(callee))
-    return boundInvocation(call, callee, { factory, resolve, retainRest });
+  const targetOf = (value: Expression) => factoryTarget(value, factory, resolve);
   if (globalPathOf(callee)?.join('.') === 'Reflect.apply') {
     const prefix = framedArgumentPrefix(call, call.arguments, REFLECT_ARGUMENTS);
     const target = prefix.values[0];
     if (target === undefined || prefix.alternatives !== undefined) return undefined;
-    const fn = factory(target);
-    if (fn === undefined) return undefined;
+    const resolved = targetOf(target);
+    if (resolved === undefined) return undefined;
     const list = prefix.values[2];
     const given =
       list === undefined || prefix.unknown ? null : (framedAppliedArguments(call, list) ?? null);
-    return { fn, given };
+    return invocationOf(resolved, given, retainRest);
   }
   if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
     const method = frameMemberName(callee);
     if (method === 'call' || method === 'apply') {
-      const fn = factory(callee.expression);
-      if (fn === undefined || !nativeInvokers(callee.expression, resolve)) return undefined;
-      return { fn, given: methodArguments(call, method, fn.parameters, retainRest) };
+      const resolved = targetOf(callee.expression);
+      if (resolved === undefined || !nativeInvokers(callee.expression, resolve)) return undefined;
+      const given = methodArguments(call, method, resolved.fn.parameters, retainRest);
+      return invocationOf(resolved, given, retainRest);
     }
   }
-  const fn = factory(call.expression);
-  return fn === undefined ? undefined : { fn, given: call.arguments };
+  const resolved = targetOf(call.expression);
+  if (resolved === undefined || (isCallExpression(callee) && resolved.bindings.length === 0))
+    return undefined;
+  return invocationOf(resolved, call.arguments, retainRest);
 }
 
-/** Immediate native bind invocations prepend captured arguments without executing the factory. */
-function boundInvocation(
-  call: CallExpression,
-  bound: CallExpression,
-  {
-    factory,
-    resolve,
-    retainRest,
-  }: { readonly factory: Factory; readonly resolve: Resolve; readonly retainRest: boolean },
-): Invocation | undefined {
-  const member = unwrapped(bound.expression);
-  if (
-    (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
-    frameMemberName(member) !== 'bind'
-  )
-    return undefined;
-  const fn = factory(member.expression);
-  if (fn === undefined || !nativeInvokers(member.expression, resolve)) return undefined;
-  const captured = wrapperArguments(bound, fn.parameters, retainRest);
-  return { fn, given: captured === null ? null : [...captured, ...call.arguments] };
+interface FactoryTarget {
+  readonly fn: Answering;
+  readonly bindings: readonly CallExpression[];
+}
+
+/** Each native bind prepends its own argument prefix, including when a constant holds the result. */
+function factoryTarget(
+  target: Expression,
+  factory: Factory,
+  resolve: Resolve,
+): FactoryTarget | undefined {
+  const bindings = new Set<CallExpression>();
+  let callable = target;
+  for (;;) {
+    const bound = constantOrigin(callable);
+    if (bound === undefined || !isCallExpression(bound)) break;
+    const member = unwrapped(bound.expression);
+    if (
+      (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
+      frameMemberName(member) !== 'bind'
+    )
+      break;
+    if (bindings.has(bound) || !nativeInvokers(member.expression, resolve)) return undefined;
+    bindings.add(bound);
+    callable = member.expression;
+  }
+  const fn = factory(callable);
+  return fn === undefined ? undefined : { fn, bindings: [...bindings].toReversed() };
+}
+
+/** The first bind establishes this. Bound arguments precede later binds and invocation arguments. */
+function invocationOf(
+  { fn, bindings }: FactoryTarget,
+  given: readonly Expression[] | null,
+  retainRest: boolean,
+): FactoryInvocation {
+  const [binding] = bindings;
+  if (binding === undefined) return { fn, given };
+  const captured: Expression[] = [];
+  for (const each of bindings) {
+    const prefix = wrapperArguments(each, fn.parameters, retainRest);
+    if (prefix === null) return { fn, given: null, binding };
+    captured.push(...prefix);
+  }
+  return { fn, given: given === null ? null : [...captured, ...given], binding };
 }
 
 /** Drop the wrapper receiver, keeping the full written tail when a consumer can read rest. */
