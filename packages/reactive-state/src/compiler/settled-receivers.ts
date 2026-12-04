@@ -38,7 +38,12 @@ import {
 } from 'typescript/ast';
 
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
-import { type HeldMethods, methodsOf, writesThis } from './held-methods.ts';
+import {
+  type HeldMethods,
+  methodsOf,
+  returnedInstanceMethods,
+  writesThis,
+} from './held-methods.ts';
 import { answersOf, runsPerCall } from './kept-code.ts';
 import { isKept } from './kept.ts';
 import { constantValue } from './numbers.ts';
@@ -403,7 +408,10 @@ function inlineObjectMethods(object: ObjectLiteralExpression): MethodTable {
 /** Collects instance methods and arrow/function fields across `declared`'s lineage. */
 function inlineClassMethods(declared: ClassLikeDeclaration): MethodTable {
   const methods = new Map<string, readonly Node[]>();
-  for (const cls of declaredLineage(declared)) {
+  const classes = declaredLineage(declared);
+  const returned = returnedInstanceMethods(classes, true);
+  if (returned !== undefined) return returned;
+  for (const cls of classes) {
     for (const member of cls.members) {
       recordClassInstanceMethod(member, methods);
     }

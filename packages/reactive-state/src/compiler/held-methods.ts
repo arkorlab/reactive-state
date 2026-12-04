@@ -180,10 +180,32 @@ export function madeMethods(
   if (declaredClass === undefined) {
     return new Map();
   }
-  const replacement = returnedObject(declaredClass);
-  return replacement === undefined
-    ? receiverMethods(declaredClass, false, base)
-    : objectMethods(replacement);
+  const classes = baseClasses(declaredClass, base);
+  return returnedInstanceMethods(classes) ?? methodsForClasses(classes, false);
+}
+
+/** The effective returned object after derived fields and constructor-installed methods run. */
+export function returnedInstanceMethods(
+  classes: readonly ClassLikeDeclaration[],
+  inheritedOnly = false,
+): HeldMethods | undefined {
+  const derivedFirst = [...classes.entries()].toReversed();
+  for (const [index, declaring] of derivedFirst) {
+    const replacement = returnedObject(declaring);
+    if (replacement === undefined) continue;
+    const source = objectMethods(replacement);
+    if (index === classes.length - 1) return inheritedOnly ? undefined : source;
+    const methods = new Map(source);
+    combinedUncertainty(methods, [source]);
+    // Descendant instance fields and constructor installs run on the object returned by super().
+    const descendants = classes.slice(index + 1);
+    for (const child of descendants) {
+      memberEntries(child, methods, { statics: false, fields: true });
+      constructorCallables(child, methods);
+    }
+    return methods;
+  }
+  return undefined;
 }
 
 /**
@@ -378,7 +400,9 @@ function writesReceiver(
 ): boolean {
   const written = writtenBy(node);
   const targets =
-    written === undefined ? [] : targetsOf(written).filter((each) => receiverWrite(each, node));
+    written === undefined
+      ? []
+      : targetsOf(written).filter((each) => receiverWrite(each, node, context.includeAwaited));
   for (const each of targets) context.onWrite?.(each, node, context.projection);
   return targets.length > 0;
 }
@@ -418,6 +442,7 @@ export function ownReceiverMethods(declared: ClassLikeDeclaration, statics: bool
   const methods = new Map<string, Node | readonly Node[]>();
   memberEntries(declared, methods, { statics, fields: false });
   memberEntries(declared, methods, { statics, fields: true });
+  if (!statics) constructorCallables(declared, methods);
   return methods;
 }
 
@@ -440,8 +465,14 @@ export function receiverMethods(
   statics: boolean,
   base?: BaseReading,
 ): HeldMethods {
+  return methodsForClasses(baseClasses(declared, base), statics);
+}
+
+function methodsForClasses(
+  classes: readonly ClassLikeDeclaration[],
+  statics: boolean,
+): HeldMethods {
   const methods = new Map<string, Node | readonly Node[]>();
-  const classes = baseClasses(declared, base);
   for (const each of classes) {
     rememberSuperMethods(methods, each);
     memberEntries(each, methods, { statics, fields: false });

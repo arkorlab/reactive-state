@@ -1,5 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import {
+  isCallExpression,
+  isClassDeclaration,
+  isExpressionStatement,
+  isPropertyAccessExpression,
+} from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { methodsWithBases } from '../src/compiler/cross-inheritance.ts';
+import { methodsAt } from '../src/compiler/cross-methods.ts';
+import { madeMethods, methodsOf, writesThis } from '../src/compiler/held-methods.ts';
+import { methodWritePaths } from '../src/compiler/method-write-paths.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { writtenBy } from '../src/compiler/written.ts';
 import { application, type Application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
@@ -69,6 +81,226 @@ describe('shared retained inherited methods', () => {
     apps.push(app);
 
     expect(compile(app).refusals).toStrictEqual([]);
+  });
+});
+
+describe('retained method selection and explicit receivers', () => {
+  const { apps, compile } = compilerApplications();
+  const retained = 'keeps between calls';
+
+  it.each([
+    {
+      name: 'fresh scratch receiver',
+      members: 'n = 0; bump() { return ++this.n; } read() { return this.bump.call({ n: 0 }); }',
+      changes: false,
+    },
+    {
+      name: 'fresh bound scratch receiver',
+      members: 'n = 0; bump() { return ++this.n; } read() { return this.bump.bind({ n: 0 })(); }',
+      changes: false,
+    },
+    {
+      name: 'method-local scratch alias',
+      members:
+        'n = 0; bump() { return ++this.n; } read() { const scratch = { n: 0 }; return this.bump.call(scratch); }',
+      changes: false,
+    },
+    {
+      name: 'scratch containing a retained child',
+      members:
+        'child = { n: 0 }; bump() { return ++this.child.n; } read() { return this.bump.call({ child: this.child }); }',
+      changes: true,
+    },
+    {
+      name: 'applied fresh scratch',
+      members:
+        'n = 0; bump() { return ++this.n; } read() { return Reflect.apply(this.bump, { n: 0 }, []); }',
+      changes: false,
+    },
+    {
+      name: 'lexical arrow ignores borrowed scratch',
+      members: 'n = 0; bump = () => ++this.n; read() { return this.bump.call({ n: 0 }); }',
+      changes: true,
+    },
+    {
+      name: 'static scratch persists across calls',
+      members:
+        'static scratch = {n: 0}; n = 0; bump() { return ++this.n; } read() { return this.bump.call(Counter.scratch); }',
+      changes: true,
+    },
+    {
+      name: 'original borrowed receiver',
+      members: 'n = 0; bump() { return ++this.n; } read() { return this.bump.call(this); }',
+      changes: true,
+    },
+    {
+      name: 'borrowed retained member',
+      members:
+        'n = 0; child = { n: 0 }; bump() { return ++this.n; } read() { return this.bump.call(this.child); }',
+      changes: true,
+    },
+    {
+      name: 'pure numeric method',
+      members: '0() { return 1; } read() { return this[0](); }',
+      changes: false,
+    },
+    {
+      name: 'writing numeric method',
+      members: 'n = 0; [0]() { return ++this.n; } read() { return this[0](); }',
+      changes: true,
+    },
+  ])('$name in a retained helper', async ({ members, changes }) => {
+    const app = await fixture(
+      `class Counter { ${members} } const counter = new Counter(); export function label(value: string) { return value + counter.read(); }`,
+    );
+    apps.push(app);
+
+    expect(compile(app).refusals.map(({ reason }) => reason.includes(retained))).toStrictEqual(
+      changes ? [true] : [],
+    );
+  });
+
+  it.each([
+    {
+      name: 'base construction returns a writer',
+      base: 'constructor() { return { n: 0, read() { return ++this.n; } }; }',
+      child: 'read() { return 1; }',
+      changes: true,
+    },
+    {
+      name: 'base construction returns a reader',
+      base: 'constructor() { return { read() { return 1; } }; }',
+      child: 'n = 0; read() { return ++this.n; }',
+      changes: false,
+    },
+    {
+      name: 'derived field replaces the inherited returned method',
+      base: 'constructor() { return { n: 0, read() { return ++this.n; } }; }',
+      child: 'read = () => 1;',
+      changes: false,
+    },
+    {
+      name: 'derived field installs a writer on the replacement',
+      base: 'constructor() { return { read() { return 1; } }; }',
+      child: 'n = 0; read = () => ++this.n;',
+      changes: true,
+    },
+    {
+      name: 'derived constructor returns its own replacement',
+      base: 'constructor() { return { n: 0, read() { return ++this.n; } }; }',
+      child: 'constructor() { super(); return { read() { return 1; } }; }',
+      changes: false,
+    },
+  ])('$name', async ({ base, child, changes }) => {
+    const app = await fixture(
+      `class Base { ${base} } class Middle extends Base {} class Child extends Middle { ${child} } const counter = new Child(); export function label(value: string) { return value + counter.read(); }`,
+    );
+    apps.push(app);
+
+    expect(compile(app).refusals.map(({ reason }) => reason.includes(retained))).toStrictEqual(
+      changes ? [true] : [],
+    );
+  });
+
+  it.each([
+    { own: 'read() { return 1; }', setup: '', expected: false },
+    { own: 'other() { return 1; }', setup: '', expected: true },
+    { own: 'read() { return 1; }', setup: 'delete counter.read;', expected: true },
+    {
+      own: 'read() { return 1; }',
+      setup: "Reflect.deleteProperty(counter, 'read');",
+      expected: true,
+    },
+    { own: 'read() { return 1; }', setup: 'expose(counter);', expected: true },
+    {
+      own: 'other() { return 1; }',
+      setup: 'if (flag) counter.read = function () {};',
+      expected: true,
+    },
+    { own: 'other() { return 1; }', setup: 'counter.read = function () {};', expected: false },
+    {
+      own: 'other() { return 1; }',
+      setup: "Object.defineProperty(counter, 'read', { value: function () {} });",
+      expected: false,
+    },
+  ])(
+    'selects the own property before the installed prototype in $own, $setup',
+    ({ own, setup, expected }) => {
+      using api = openTypeScript();
+      const source = `const counter = { n: 0, ${own} }; Object.setPrototypeOf(counter, { read() { return ++this.n; } }); ${setup} counter.read();`;
+      using parsed = parseModule(api, 'own.ts', source);
+      const statement = parsed.sourceFile.statements.at(-1);
+      assert(
+        statement && isExpressionStatement(statement) && isCallExpression(statement.expression),
+      );
+      const call = statement.expression;
+      assert(isPropertyAccessExpression(call.expression));
+      const methods = methodsAt(call.expression.expression, [], {
+        classes: () => [],
+        bases: () => [],
+      });
+
+      expect(writesThis(methods, 'read', writtenBy, { call, seen: new Set() })).toBe(expected);
+    },
+  );
+
+  it('retains constructor-installed instance methods after inheritance alternatives exceed the budget', () => {
+    using api = openTypeScript();
+    const classes = Array.from(
+      { length: 130 },
+      (_, index) =>
+        `class B${String(index)} { ${index === 129 ? 'constructor() { this.installed = function () { this.n++; }; }' : ''} }`,
+    );
+    using parsed = parseModule(
+      api,
+      'graph.ts',
+      [...classes, 'class Child extends Imported { run() { this.installed(); } }'].join('\n'),
+    );
+    const declared = parsed.sourceFile.statements.filter(isClassDeclaration);
+    const child = declared.at(-1);
+    assert(child);
+    const choices = methodsWithBases(
+      (base) => [madeMethods(child, base)],
+      () => declared.slice(0, -1),
+    );
+    const installed = choices.flatMap((methods) => [...methods.keys()]);
+
+    expect(installed).toContain('installed');
+  });
+
+  it('reports the explicit scratch receiver to detailed write-path consumers', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'scratch.ts',
+      'const counter = { change() { this.n++; }, run() { this.change.call({ n: 0 }); } }; counter.run();',
+    );
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(statement && isExpressionStatement(statement) && isCallExpression(statement.expression));
+    const call = statement.expression;
+    assert(isPropertyAccessExpression(call.expression));
+    const writes = methodWritePaths(methodsOf(call.expression.expression), 'run', call);
+
+    expect(writes.map(({ receiver }) => receiver?.getText())).toContain('{ n: 0 }');
+  });
+
+  it('keeps an awaited member offset relative to its projected invocation receiver', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'projected.ts',
+      'const counter = { async change() { (await this.pending).n++; }, run() { this.change.call(this.child); } }; counter.run();',
+    );
+    const statement = parsed.sourceFile.statements.at(-1);
+    assert(statement && isExpressionStatement(statement) && isCallExpression(statement.expression));
+    const call = statement.expression;
+    assert(isPropertyAccessExpression(call.expression));
+    const writes = methodWritePaths(methodsOf(call.expression.expression), 'run', call);
+
+    expect(writes.map(({ path, awaitedAt }) => ({ path, awaitedAt }))).toContainEqual({
+      path: ['child', 'pending'],
+      awaitedAt: [2],
+    });
   });
 });
 

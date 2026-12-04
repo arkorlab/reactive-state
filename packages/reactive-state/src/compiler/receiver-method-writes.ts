@@ -1,4 +1,5 @@
 import {
+  type Expression,
   isArrowFunction,
   isCallExpression,
   isElementAccessExpression,
@@ -9,6 +10,9 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { ownCallerBefore } from './cross-calls.ts';
+import { executionOwner } from './framed-array-mutations.ts';
+import { framedLiteralObject } from './framed-literal-data.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import type { HeldMethods } from './held-methods.ts';
 import { methodBodies } from './method-bodies.ts';
 import { calleeOf, type Invocation } from './method-invocations.ts';
@@ -29,6 +33,7 @@ export interface ThisWriting {
   readonly receiver?: HeldMethods;
   readonly call: Invocation | undefined;
   readonly projection?: ReceiverProjection;
+  readonly includeAwaited?: true;
   readonly onWrite?: (target: Node, operation: Node, projection?: ReceiverProjection) => void;
 }
 
@@ -169,20 +174,31 @@ function borrowedCandidateWrites(
   const selected = isArrowFunction(candidate)
     ? context.projection
     : projectReceiver(borrowed, context.projection);
+  const scratch = scratchReceiver(selected?.receiver, borrowed.call);
   if (context.seen.has(walking.methodKey(candidate))) {
     if (selected?.foreign !== true) return false;
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, selected);
-    return true;
+    return !scratch;
   }
   const unknownReceiver = borrowed.keys.includes(undefined) && !isArrowFunction(candidate);
   if (unknownReceiver) {
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, context.projection);
   }
+  const changed = walking.methodWritesThis(methods, candidate, writtenBy, {
+    ...context,
+    call: borrowed.call,
+    ...(selected !== undefined && { projection: selected }),
+  });
+  return !scratch && (changed || unknownReceiver);
+}
+
+/** Only an unexposed plain scratch object created afresh in this invocation owns these writes. */
+function scratchReceiver(value: Expression | undefined, call: Node): boolean {
+  if (value === undefined) return false;
+  const source = framedQuietSource(value, true);
   return (
-    walking.methodWritesThis(methods, candidate, writtenBy, {
-      ...context,
-      call: borrowed.call,
-      ...(selected !== undefined && { projection: selected }),
-    }) || unknownReceiver
+    source !== undefined &&
+    executionOwner(source) === executionOwner(call) &&
+    framedLiteralObject(source)
   );
 }

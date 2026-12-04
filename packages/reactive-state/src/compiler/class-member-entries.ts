@@ -13,6 +13,7 @@ import {
   isIdentifier,
   isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
+  isNumericLiteral,
   isPrivateIdentifier,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
@@ -165,13 +166,10 @@ export function keyOf(name: PropertyName | undefined): string | undefined {
   if (isPrivateIdentifier(name)) {
     return privateName(name);
   }
-  if (isComputedPropertyName(name)) {
-    const value = unwrapped(name.expression);
-    return isStringLiteral(value) || isNoSubstitutionTemplateLiteral(value)
-      ? value.text
-      : undefined;
-  }
-  return isIdentifier(name) || isStringLiteral(name) ? name.text : undefined;
+  const value = isComputedPropertyName(name) ? unwrapped(name.expression) : name;
+  if (isNumericLiteral(value)) return String(Number(value.text));
+  if (isStringLiteral(value) || isNoSubstitutionTemplateLiteral(value)) return value.text;
+  return isIdentifier(name) ? name.text : undefined;
 }
 
 /** Private names belong to their declaring class rather than shadowing a base's same spelling. */
