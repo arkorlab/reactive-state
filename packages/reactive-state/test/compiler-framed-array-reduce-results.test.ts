@@ -1,6 +1,14 @@
-import type { Node } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import {
+  isCallExpression,
+  isFunctionDeclaration,
+  isIdentifier,
+  isPropertyAccessExpression,
+  isReturnStatement,
+  type Node,
+} from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { framedArrayReduction } from '../src/compiler/framed-array-reductions.ts';
 import { framedRead } from '../src/compiler/framed.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { application } from './fixtures/application.ts';
@@ -133,5 +141,72 @@ describe('native array reduce shared', () => {
     const expected = refused ? [shared] : [];
 
     expect(reasons).toStrictEqual(expected);
+  });
+});
+
+function reductionOf(reader: Node | undefined) {
+  assert(reader !== undefined && isFunctionDeclaration(reader));
+  const read = reader.body?.statements.at(-1);
+  assert(read !== undefined && isReturnStatement(read));
+  const { expression } = read;
+  assert(expression !== undefined && isPropertyAccessExpression(expression));
+  assert(
+    isCallExpression(expression.expression),
+    'Expected an immediate read of a reduction result.',
+  );
+  return expression.expression;
+}
+
+describe('source-known native reduction proofs', () => {
+  it('follows an accumulator alias in a source-resolved declaration', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'reducer.ts',
+      `function keep(accumulator: { label: string }) {
+        const alias = accumulator;
+        return alias;
+      }
+      function read(initial: { label: string }) { return [0].reduce(keep, initial).label; }`,
+    );
+    const [fn, reader] = parsed.sourceFile.statements;
+    assert(
+      fn !== undefined && isFunctionDeclaration(fn),
+      'Expected the source declaration of the reducer.',
+    );
+
+    const result = framedArrayReduction(
+      reductionOf(reader),
+      { error: (value) => isIdentifier(value) && value.text === 'initial', typed: () => false },
+      () => [fn],
+    );
+
+    expect(result).toBe(true);
+  });
+
+  it('requires the quiet proof before tracking a projected parameter default', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'reducer.ts',
+      `function observe() { return undefined; }
+      function read() {
+        const sample = { label: 'fixed' };
+        const prior = observe();
+        return [0].reduce((accumulator = { item: sample }) => accumulator.item, prior).label;
+      }`,
+    );
+    const result = framedArrayReduction(
+      reductionOf(parsed.sourceFile.statements.at(-1)),
+      {
+        error: (value, keys) =>
+          value.getText(parsed.sourceFile) === '{ item: sample }' && keys?.join('.') === 'item',
+        typed: () => false,
+      },
+      undefined,
+      { projectMembers: true },
+    );
+
+    expect(result).toBe(false);
   });
 });

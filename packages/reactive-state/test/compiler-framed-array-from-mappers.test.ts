@@ -1,6 +1,7 @@
-import type { Node } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import { isCallExpression, isExpressionStatement, type Node } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { framedArrayFromHeld } from '../src/compiler/framed-array-from-results.ts';
 import { framedRead } from '../src/compiler/framed.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { application } from './fixtures/application.ts';
@@ -321,5 +322,27 @@ describe('shared native Array.from mapper admissions', () => {
     const expected = refused ? [shared] : [];
 
     expect(reasons).toStrictEqual(expected);
+  });
+});
+
+describe('native Array.from mapper writer origins', () => {
+  it('keeps the resolved mapper input after awaiting it (pin)', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'native-array-from-mappers.ts',
+      `const item = { label: 'fixed' }; Array.from([item], (value) => Promise.resolve(value));`,
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last));
+    assert(isCallExpression(last.expression), 'Expected an Array.from call.');
+    const origins: { source: string; requiresAwait: boolean }[] = [];
+
+    const found = framedArrayFromHeld(last.expression, 0, (value, _keys, requiresAwait) => {
+      origins.push({ source: value.getText(parsed.sourceFile), requiresAwait });
+    });
+
+    expect(found).toBe(true);
+    expect(origins).toStrictEqual([{ source: 'item', requiresAwait: true }]);
   });
 });

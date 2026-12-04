@@ -1,6 +1,7 @@
-import type { Node } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import { isCallExpression, isExpressionStatement, isIdentifier, type Node } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { selectedError } from '../src/compiler/framed-array-selections.ts';
 import { framedRead } from '../src/compiler/framed.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { application } from './fixtures/application.ts';
@@ -124,5 +125,33 @@ describe('native array mutator shared', () => {
     const expected = refused ? [shared] : [];
 
     expect(reasons).toStrictEqual(expected);
+  });
+});
+
+describe('writer origins of a native copyWithin result', () => {
+  const outside = 3;
+
+  it.each([
+    { index: outside, hasOrigin: false },
+    { index: -outside, hasOrigin: false },
+    { index: 0, hasOrigin: true },
+  ])('has the selected origin at $index: $hasOrigin', ({ index, hasOrigin }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'copy-within.ts',
+      `const item = { label: 'fixed' }; [{ label: 'other' }, item].copyWithin(0, 1);`,
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last));
+    assert(isCallExpression(last.expression), 'Expected a copyWithin call.');
+
+    expect(
+      selectedError(last.expression, index, {
+        writerOrigins: true,
+        error: (value) => isIdentifier(value) && value.text === 'item',
+        typed: () => false,
+      }),
+    ).toBe(hasOrigin);
   });
 });

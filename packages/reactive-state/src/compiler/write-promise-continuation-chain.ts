@@ -17,7 +17,11 @@ const RESOLVE = new Set(['Promise.resolve']);
 const REJECT = new Set(['Promise.reject']);
 const MAX_CHAIN = 2048;
 
-/** A finite native continuation chain keeps the original awaited receiver as its input. */
+/**
+ * Whether the receiver is a finite native continuation chain rooted at a settlement. A handler
+ * can replace the fulfilled value or recover from rejection. Consumers examine its return values
+ * separately before attributing an origin to the value that the chain fulfills with.
+ */
 export function nativeContinuationChain(
   source: CallExpression,
   point: CallExpression,

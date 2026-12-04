@@ -24,7 +24,6 @@ import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bi
 import { framedDeclaredResult } from './framed-copied-inputs.ts';
 import { framedMemberAdmitted } from './framed-error-admission.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
-import { parameterDefaults } from './framed-mapper-defaults.ts';
 import { quietMapperFunction } from './framed-mapper-quiet.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
 import { framedOriginCoowned } from './framed-origin-ownership.ts';
@@ -63,7 +62,9 @@ export function framedArrayReduction(
   if (carried === undefined) return undefined;
   const initial = selected.given[1];
   const slots = literalArraySlots(selected.receiver);
-  const first = selected.method === 'reduceRight' ? slots?.at(-1) : slots?.[0];
+  const reverse = selected.method === 'reduceRight';
+  const widen = proof.writerOrigins === true;
+  const first = endpoint(slots, reverse, widen);
   const accumulator = () => {
     return initial === undefined
       ? selectedError(selected.receiver, first, carried, call)
@@ -83,10 +84,21 @@ export function framedArrayReduction(
     carried,
     initial,
     first,
-    slots,
+    last: endpoint(slots, !reverse, widen),
     projectMembers: options.projectMembers ?? false,
     awaited: options.awaited ?? false,
   });
+}
+
+/** The original reader keeps the directional endpoint even when the array is named. */
+function endpoint(
+  slots: readonly number[] | undefined,
+  last: boolean,
+  widen: boolean,
+): number | undefined {
+  const position = last ? slots?.at(-1) : slots?.[0];
+  if (position !== undefined || widen) return position;
+  return last ? -1 : 0;
 }
 
 type Reducer = ArrowFunction | FunctionExpression | FunctionDeclaration;
@@ -105,7 +117,7 @@ interface ReductionContext {
   readonly carried: ElementProof;
   readonly initial: Expression | undefined;
   readonly first: number | undefined;
-  readonly slots: ReturnType<typeof literalArraySlots>;
+  readonly last: number | undefined;
   readonly projectMembers: boolean;
   readonly awaited: boolean;
 }
@@ -115,13 +127,11 @@ function reductionResults(
   functions: readonly Reducer[],
   context: ReductionContext,
 ): boolean | undefined {
-  const { selected, call, carried, initial, first, slots, projectMembers, awaited } = context;
+  const { selected, call, carried, initial, first, last, projectMembers, awaited } = context;
   const results = new Set(
     functions.map((fn) => {
       const parameters = runtimeParameters(fn);
-      const aliases =
-        (isArrowFunction(fn) || isFunctionExpression(fn)) &&
-        framedReductionAliasesQuiet(fn, call, selected.receiver);
+      const aliases = framedReductionAliasesQuiet(fn, call, selected.receiver);
       return framedAtMethod(
         fn,
         (answer) => {
@@ -137,19 +147,19 @@ function reductionResults(
             const { name } = selection;
             const declaration = frameBindingOf(name)?.binding;
             if (declaration === undefined || !isParameterDeclaration(declaration)) return false;
-            const read = { call, receiver: selected.receiver, incoming };
+            const read = {
+              call,
+              receiver: selected.receiver,
+              incoming: projectMembers && selection.keys.length > 0 ? undefined : incoming,
+            };
             const replaced = mapperReplacementViews(
               name,
               declaration,
               { receiver: selected.receiver, capture: call },
               true,
             );
-            const possible =
-              projectMembers && selection.keys.length > 0
-                ? parameterDefaults(name, declaration, ['unknown'])
-                : [];
-            return [...reductionDefaults(name, declaration, read), ...replaced, ...possible].some(
-              (each) => carried.error(each.value, [...(each.keys ?? []), ...selection.keys]),
+            return [...reductionDefaults(name, declaration, read), ...replaced].some((each) =>
+              carried.error(each.value, [...(each.keys ?? []), ...selection.keys]),
             );
           };
           return callbackError(outputs, {
@@ -174,7 +184,6 @@ function reductionResults(
                   defaulted(candidate, incomingAccumulators(selected, first, outputs, fn))
                 );
               if (declaration !== parameters[1]) return;
-              const last = selected.method === 'reduceRight' ? slots?.[0] : slots?.at(-1);
               return (
                 selectedError(selected.receiver, carries ? undefined : last, projected, call) ||
                 defaulted(

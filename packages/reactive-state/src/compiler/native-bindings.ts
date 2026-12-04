@@ -51,6 +51,7 @@ import { isTypeOnly } from './scope.ts';
 import { declaringOf, type Keys } from './write-declarations.ts';
 import { memberName } from './write-member-names.ts';
 import { staticMembersGiven } from './write-members.ts';
+import { nativePairArguments } from './write-prototype-arguments.ts';
 
 /**
  * Whether a `.bind` a construction's target is made by is the native `Function.prototype.bind`
@@ -122,10 +123,21 @@ function takesApart(node: Node): boolean {
  * Whether a native read of a member by a key, `Reflect.get(value, key)`, may read `constructor`.
  */
 function keyReads(call: CallExpression): boolean {
-  const path = globalPathOf(unwrapped(call.expression))?.join('.');
-  if (path === undefined || !KEY_READERS.has(path)) return false;
-  const [, key] = call.arguments;
-  return key === undefined || isSpreadElement(key) || constructorKey(key);
+  const callee = unwrapped(call.expression);
+  const path = globalPathOf(callee)?.join('.');
+  if (path === undefined) return false;
+  if (KEY_READERS.has(path)) {
+    const [, key] = call.arguments;
+    return key === undefined || isSpreadElement(key) || constructorKey(key);
+  }
+  const target = path === 'Reflect.apply' ? call.arguments[0] : undefined;
+  const name =
+    target === undefined
+      ? path.replace(/\.(?:call|apply)$/u, '')
+      : globalPathOf(unwrapped(target))?.join('.');
+  if (name === undefined || !KEY_READERS.has(name)) return false;
+  const key = nativePairArguments(call, KEY_READERS)?.[1];
+  return key === undefined || constructorKey(key);
 }
 
 /**
@@ -149,8 +161,11 @@ function readingOf(sourceFile: SourceFile): Reading {
   const names = new Map<string, Identifier[]>();
   let reached = false;
   const visit = (node: Node): void => {
-    if (isIdentifier(node)) names.set(node.text, [...(names.get(node.text) ?? []), node]);
-    else if (!reached && reaches(node)) reached = true;
+    if (isIdentifier(node)) {
+      const prior = names.get(node.text);
+      if (prior === undefined) names.set(node.text, [node]);
+      else prior.push(node);
+    } else if (!reached && reaches(node)) reached = true;
     node.forEachChild(visit);
   };
   visit(sourceFile);

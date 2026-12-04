@@ -135,6 +135,7 @@ function arrayFromResult(
   if (literal === undefined || !isArrayLiteralExpression(literal)) return false;
   const values = framedAppliedArguments(call, literal);
   const slots = values === undefined ? [] : mappedSlots(values, selected.index);
+  if (slots.length === 0 || (original && !originalPrefixQuiet(node, call))) return false;
   const promise = !original && promisedInput(fn, returned, call);
   const read: SlotRead = {
     original,
@@ -184,7 +185,7 @@ function slotError(value: Expression, read: SlotRead): boolean {
   return (
     !isOmittedExpression(unwrapped(result)) &&
     sparseConstructionQuiet(value, call, node) &&
-    originalProof(original, result, node, call) &&
+    (!original || originalError(result, node)) &&
     error(result, selected.keys, promise)
   );
 }
@@ -220,18 +221,11 @@ function projectedInputs(input: {
     if (inputReturn(fn, selected.value)) error(input.input, selected.keys);
 }
 
-/** The Error-specific origin and prefix checks remain unchanged for the original caller. */
-function originalProof(
-  original: boolean,
-  result: Expression,
-  node: Expression,
-  call: CallExpression,
-): boolean {
+/** The original reader proves the shared execution prefixes once, before trying any slot. */
+function originalPrefixQuiet(node: Expression, call: CallExpression): boolean {
   return (
-    !original ||
-    (framedQuietTextPrefix(call, NATIVES) &&
-      framedQuietTextPrefix(node, NATIVES, (prior) => prior === call) &&
-      originalError(result, node))
+    framedQuietTextPrefix(call, NATIVES) &&
+    framedQuietTextPrefix(node, NATIVES, (prior) => prior === call)
   );
 }
 

@@ -6586,6 +6586,48 @@ describe('omitted Map set replacement', () => {
   });
 });
 
+describe('shared helpers reading array results', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each([
+    {
+      what: 'an Array.from spread after earlier work',
+      body: 'const prefix = "x".trim(); return prefix + Array.from([...[{ stack: "fixed" }]], (item) => item)[0]!.stack;',
+    },
+    {
+      what: 'a plain object method called reverse',
+      body: 'const formatter = { reverse: () => [{ stack: "fixed" }] }; return formatter.reverse().at(0)!.stack;',
+    },
+    {
+      what: 'the last reduce input',
+      body: 'const rows = [error, { stack: "fixed" }]; return rows.reduce((_acc, row) => row, { stack: "initial" }).stack;',
+    },
+    {
+      what: 'the last reduceRight input',
+      body: 'const rows = [{ stack: "fixed" }, error]; return rows.reduceRight((_acc, row) => row, { stack: "initial" }).stack;',
+    },
+    {
+      what: 'the initial reduce accumulator',
+      body: 'const rows = [{ stack: "fixed" }, error]; return rows.reduce((acc) => acc).stack;',
+    },
+    {
+      what: 'the initial reduceRight accumulator',
+      body: 'const rows = [error, { stack: "fixed" }]; return rows.reduceRight((acc) => acc).stack;',
+    },
+  ])('keeps $what', async ({ body }) => {
+    const app = await application({
+      'domain/todo-filter.ts': file(
+        "import type { TodoFilter } from '@/navigation';",
+        `function label(error: Error) { ${body} }`,
+        'export function normalizeFilter(value: string): TodoFilter { return label(new Error("sample")) === "" ? "all" : value === "active" || value === "done" ? value : "all"; }',
+      ),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+});
+
 describe('typed native Error initializer words', () => {
   const { apps, compile } = compilerApplications();
 
