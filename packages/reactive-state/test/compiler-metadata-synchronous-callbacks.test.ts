@@ -39,6 +39,7 @@ describe('metadata through synchronous native executions', () => {
     "new Promise(function* (resolve = (items[0]='changed')) {});",
     "new Promise(async () => { await 0; try { items[0]='changed'; } catch {} });",
     'new Promise(async () => { items.length; await 0; });',
+    'new Promise(async () => { items.length; await -1; });',
     'new Promise(1 as never);',
     "Promise(() => { items[0]='changed'; });",
     "JSON.parse('0', () => items.length);",

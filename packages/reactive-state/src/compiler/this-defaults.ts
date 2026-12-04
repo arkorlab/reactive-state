@@ -38,7 +38,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { initializerOf } from './framed.ts';
-import { runsPerCall } from './kept.ts';
+import { runsPerCall } from './kept-code.ts';
 import { changedThroughReads } from './receiver-changes.ts';
 import {
   advanceRestStep,

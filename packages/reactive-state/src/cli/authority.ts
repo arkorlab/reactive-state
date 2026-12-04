@@ -3,19 +3,22 @@ import { pathToFileURL } from 'node:url';
 
 import { registerPaths, startAuthority } from '../authority/index.ts';
 import type { Authority, AuthorityOptions } from '../authority/start.ts';
+import { link } from './authority-link.ts';
+import { optionsOf, startOf } from './authority-start.ts';
 import { prepare } from './prepare.ts';
 import { STOP_MS } from './supervisor.ts';
 
 /**
- * The authority's process of `reactive dev`, in the application's root: what the compile wrote in
- * the directory it is given, the application's migrations and first records, then the authority.
- * `dev.ts` runs it, and runs it again once the components or the modules they import change.
+ * The authority in a process of its own, in the application's root: what the compile wrote in the
+ * directory it is given, the application's migrations and first records, then the authority.
+ * `dev.ts` runs it for `reactive dev`, and runs it again once the components or the modules they
+ * import change. A test harness runs it for each stack and each build, with what it says beside
+ * (`authority-start.ts`), and tells it of the stack's site once that has started
+ * (`authority-link.ts`). Each start is a process, so a database that serves one authority
+ * (`reactiveDb`) is opened anew with each.
  */
 
-const [outDir = '', srcDir = ''] = process.argv.slice(2);
-const token = process.env['REACTIVE_ENGINE_TOKEN'];
-if (token === undefined || token === '') throw new Error('REACTIVE_ENGINE_TOKEN is required.');
-const port = Number(process.env['REACTIVE_ENGINE_PORT']);
+const start = startOf(process.argv.slice(2), process.env);
 
 /**
  * What a signal asks of the process, from the first: left to its default, one that came as the
@@ -53,13 +56,21 @@ function asked(): void {
 
 process.on('SIGINT', asked);
 process.on('SIGTERM', asked);
+// The end of a process that held a channel to this one, which may send no signal as it goes:
+// nothing would stop the authority after it.
+process.on('disconnect', asked);
 
 registerPaths(path.resolve('tsconfig.json'));
-const compiled = pathToFileURL(path.join(outDir, 'authority.mts')).href;
+const compiled = pathToFileURL(path.join(start.outDir, 'authority.mts')).href;
 const application = (await import(compiled)) as AuthorityOptions;
-await prepare(application.database, process.cwd(), srcDir);
-const stateDir = '.data/authority';
-const authority = await startAuthority({ ...application, port, stateDir, token });
+await prepare(application.database, process.cwd(), start.srcDir);
+// The operations beside the application's are loaded after the migrations, as the seed's module
+// is: a module may read what they made as it loads.
+const authority = await startAuthority(await optionsOf(application, start));
 process.stdout.write(`authority ${authority.url}\n`);
-if (running.stopping === undefined) running.authority = authority;
-else await stop(authority);
+if (running.stopping === undefined) {
+  running.authority = authority;
+  link(authority);
+} else {
+  await stop(authority);
+}

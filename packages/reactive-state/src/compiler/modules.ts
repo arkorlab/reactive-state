@@ -162,9 +162,10 @@ export class Modules implements Disposable {
   readonly #checked = new Set<string>();
   readonly #kinds = new Map<string, ModuleKind>();
   readonly #aliases = new Map<string, Aliases>();
+  readonly #resolved = new Map<string, string | null>();
+  /** Stable target classification; shared diagnostics use the revision-aware cache below. */
+  readonly #targets = new Map<string, Omit<ModuleClass, 'unsettled'>>();
   readonly #resolutions = new Map<string, ModuleResolution>();
-  /** Resolved application files after generated-output filtering, keyed by importer and specifier. */
-  readonly #resolvedTargets = new Map<string, string | undefined>();
   /** What each specifier names on each side, from each directory (`identities`). */
   readonly #identities = new Map<string, readonly string[]>();
   /** The manifests the compile's lookups read through `packages.ts`, each read once. */
@@ -318,9 +319,7 @@ export class Modules implements Disposable {
   /** The application's shared modules `file` imports as it runs, not as types alone. */
   #sharedImports(file: string, sourceFile: SourceFile): readonly string[] {
     const known = this.#sharedEdges.get(file);
-    if (known !== undefined) {
-      return known;
-    }
+    if (known !== undefined) return known;
     const edges = dependenciesOf(sourceFile).flatMap((dependency) => {
       const target = dependency.typeOnly ? undefined : this.resolve(dependency.specifier, file);
       return target !== undefined && this.kindOf(target) === 'shared' ? [target] : [];
@@ -391,13 +390,17 @@ export class Modules implements Disposable {
 
   /** What `specifier`, imported by `importer`, is. */
   targetOf(specifier: string, importer: string): ModuleClass {
-    const file = this.resolve(specifier, importer);
-    if (file === undefined) {
-      return { file: undefined, id: undefined, kind: packageKind(specifier) };
+    const key = `${importer}\0${specifier}`;
+    let target = this.#targets.get(key);
+    if (target === undefined) {
+      const file = this.resolve(specifier, importer);
+      const kind = file === undefined ? packageKind(specifier) : this.kindOf(file);
+      target = { file, id: file === undefined ? undefined : this.idOf(file, kind), kind };
+      if (this.#reading.size === 0) this.#targets.set(key, target);
     }
-    const kind = this.kindOf(file);
-    const unsettled = kind === 'shared' ? this.unsettledOf(file) : undefined;
-    return { file, id: this.idOf(file, kind), kind, unsettled };
+    return target.kind === 'shared' && target.file !== undefined
+      ? { ...target, unsettled: this.unsettledOf(target.file) }
+      : target;
   }
 
   /**
@@ -448,16 +451,15 @@ export class Modules implements Disposable {
    * resolution choice and skipped as an application's input.
    */
   resolve(specifier: string, importer: string): string | undefined {
-    const key = JSON.stringify([importer, specifier]);
-    if (this.#resolvedTargets.has(key)) {
-      return this.#resolvedTargets.get(key);
-    }
+    const key = `${importer}\0${specifier}`;
+    const cached = this.#resolved.get(key);
+    if (cached !== undefined) return cached ?? undefined;
     const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
     const resolution = { importer, specifier, file: file ?? null };
-    this.#resolutions.set(key, resolution);
-    const target = file !== undefined && this.#operationOutput(file) ? undefined : file;
-    this.#resolvedTargets.set(key, target);
-    return target;
+    this.#resolutions.set(JSON.stringify(resolution), resolution);
+    const input = file !== undefined && this.#operationOutput(file) ? undefined : file;
+    this.#resolved.set(key, input ?? null);
+    return input;
   }
 
   /**

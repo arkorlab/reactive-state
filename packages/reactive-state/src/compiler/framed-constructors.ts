@@ -143,6 +143,28 @@ export function framedSubclassChain(
   return undefined;
 }
 
+/** A possible native subclass origin without assuming its constructor is transparent. */
+export function framedPossibleSubclassChain(
+  node: Expression,
+  names: ReadonlySet<string>,
+): SubclassChain | undefined {
+  const classes: LocalClass[] = [];
+  let reference = constructorReference(node);
+  while (reference !== undefined) {
+    if (reference.builtin !== undefined)
+      return names.has(reference.builtin) && classes.length > 0
+        ? { base: reference.builtin, classes }
+        : undefined;
+    const declared = reference.binding;
+    if (declared === undefined || declared === null || classes.includes(declared)) return undefined;
+    classes.push(declared);
+    const base = baseExpression(declared);
+    if (base === undefined) return undefined;
+    reference = constructorReference(base);
+  }
+  return undefined;
+}
+
 /** Every source constructor must retain an ordinary receiver before field initializers are trusted. */
 function ordinaryConstruction(
   declared: LocalClass,

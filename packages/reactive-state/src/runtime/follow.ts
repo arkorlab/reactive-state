@@ -1,10 +1,11 @@
 /**
  * Follows a root's event stream (`EventSource`): each `frame` event says the revision of a newer
  * render of the root that shows something else, and `revoked` that the stream will say no more —
- * the session ended, the page's build is not the authority's, the application refused the root's
- * render with a code of its own — after which the stream ends, and the follower stops. The stream
- * says no more than that: the page renders the root again itself, through the router, so a tree is
- * never shown with values of another revision than its own.
+ * the session ended (at the authority's revision then, where it says one), the page's build is not
+ * the authority's, the application refused the root's render with a code of its own — after which
+ * the stream ends, and the follower stops. The stream says no more than that: the page renders the
+ * root again itself, through the router, so a tree is never shown with values of another revision
+ * than its own.
  *
  * A stream that fails is opened again by the follower rather than the browser, after a wait that
  * doubles with each failure in a row — with the newest subscription the root has, which carries
@@ -21,9 +22,14 @@ interface FollowerOptions {
   readonly onFrame: (revision: number) => void;
   /**
    * The stream will say no more — the session ended, or what it followed is refused to it, as a
-   * page of another build is — and the follower has stopped: why, and the authority's code for it.
+   * page of another build is — and the follower has stopped: why, the authority's code for it, and
+   * the revision the authority was at as it refused the stream, where it says one.
    */
-  readonly onRevoked: (message: string | undefined, code: string | undefined) => void;
+  readonly onRevoked: (
+    message: string | undefined,
+    code: string | undefined,
+    revision: number | undefined,
+  ) => void;
   /** The first wait before a failed stream is opened again. */
   readonly retryDelay?: number;
   /** What each other event of the stream is handed to, by its name: the event's data. */
@@ -43,14 +49,20 @@ function parse(data: unknown): unknown {
   }
 }
 
-/** The revision a `frame` event names, as the authority writes it: `{ frame: { revision } }`. */
-export function revisionOf(data: unknown): number | undefined {
-  const event = parse(data) as
-    | { readonly frame?: { readonly revision?: unknown } }
-    | null
-    | undefined;
-  const revision = event?.frame?.revision;
+/**
+ * The revision an event names, as the authority writes it — `{ frame: { revision } }` — of what the
+ * event's data parsed to: a `frame`'s, or a `denied`'s.
+ */
+export function revisionIn(event: unknown): number | undefined {
+  const revision = (
+    event as { readonly frame?: { readonly revision?: unknown } } | null | undefined
+  )?.frame?.revision;
   return typeof revision === 'number' && Number.isSafeInteger(revision) ? revision : undefined;
+}
+
+/** The revision a `frame` event names, of its data as the stream sent it. */
+export function revisionOf(data: unknown): number | undefined {
+  return revisionIn(parse(data));
 }
 
 function messageOf(data: unknown): string | undefined {
@@ -61,6 +73,12 @@ function messageOf(data: unknown): string | undefined {
 function codeOf(data: unknown): string | undefined {
   const code = (parse(data) as { readonly code?: unknown } | null | undefined)?.code;
   return typeof code === 'string' && code !== '' ? code : undefined;
+}
+
+/** The revision a `revoked` event names: the authority's as it refused the stream. */
+function refusedAt(data: unknown): number | undefined {
+  const revision = (parse(data) as { readonly revision?: unknown } | null | undefined)?.revision;
+  return typeof revision === 'number' && Number.isSafeInteger(revision) ? revision : undefined;
 }
 
 export class Follower {
@@ -117,7 +135,7 @@ export class Follower {
     source.addEventListener('revoked', (event: MessageEvent) => {
       if (own()) {
         this.stop();
-        this.#options.onRevoked(messageOf(event.data), codeOf(event.data));
+        this.#options.onRevoked(messageOf(event.data), codeOf(event.data), refusedAt(event.data));
       }
     });
     source.addEventListener('error', () => {

@@ -281,8 +281,12 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
       );
     try {
       using modules = new Modules(api, dir);
-      expect(modules.unsettledOf(entry)).toMatch(/^`helper\.ts`, which it imports,/u);
+      const importer = path.join(dir, 'consumer.ts');
+      expect(modules.targetOf('./entry.ts', importer).unsettled).toMatch(
+        /^`helper\.ts`, which it imports,/u,
+      );
       modules.parse(wrapper, false);
+      expect(modules.targetOf('./entry.ts', importer).unsettled).toBeUndefined();
       expect(modules.unsettledOf(entry)).toBeUndefined();
       const helperProgram = resultsFor(helper)[0];
       expect(helperProgram).toBeDefined();
@@ -291,7 +295,6 @@ describe('per-compile caching of shared module edges and own diagnostics', () =>
       expect(wrapperReason).toBeUndefined();
       expect(resultsFor(helper).some((program) => program !== helperProgram)).toBe(true);
       expect(modules.unsettledOf(helper)).toBeUndefined();
-      expect(modules.unsettledOf(entry)).toBeUndefined();
     } finally {
       checked.mockRestore();
     }

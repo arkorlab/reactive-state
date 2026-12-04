@@ -24,9 +24,9 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
+import { initializerOf } from './framed-declarations.ts';
 import { framedVariableWritesOf } from './framed-member-writes.ts';
 import { isConstantDeclaration } from './framed-source-changes.ts';
-import { initializerOf } from './framed.ts';
 import { constantValue } from './numbers.ts';
 import {
   constFollowedValue,

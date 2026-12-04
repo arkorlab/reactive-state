@@ -130,3 +130,27 @@ export interface AuthorityClient {
    */
   sharedEvents: (view: string, head?: true) => Promise<Result<ReadableStream<Uint8Array>>>;
 }
+
+/** The RPC shape of a render for a Durable Object that supports streaming render parts. */
+export type RenderWire = Omit<RenderResult, 'parts'> & {
+  /** The stream of parts when the Durable Object sends them separately. */
+  readonly partsStream?: ReadableStream<Uint8Array>;
+};
+
+/** An answer holding a render, as it crosses the RPC: its render as `RenderWire`. */
+type Wired<Answer> = Answer extends { readonly result: RenderResult }
+  ? Omit<Answer, 'result'> & { readonly result: RenderWire }
+  : never;
+
+/** A route's render as it crosses the RPC (`SharedRenderAnswer`). */
+export type SharedRenderWire = Wired<SharedRenderAnswer>;
+
+/** The Durable Object RPC contract for a host that supports streaming render parts. */
+export type AuthorityRpc = Omit<AuthorityClient, 'render' | 'renderShared'> & {
+  render: (session: SessionId, root: RootRequest, caller?: Caller) => Promise<Result<RenderWire>>;
+  renderShared: (
+    session: SessionId,
+    request: SharedRenderRequest,
+    caller?: Caller,
+  ) => Promise<Result<SharedRenderWire>>;
+};

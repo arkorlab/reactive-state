@@ -404,7 +404,7 @@ function readsConstructor(node: Node): boolean {
 }
 
 /** The functions of globals that read a member of what they are given by the key given next. */
-const KEY_READERS: ReadonlySet<string> = new Set([
+export const KEY_READERS: ReadonlySet<string> = new Set([
   'Object.getOwnPropertyDescriptor',
   'Reflect.get',
   'Reflect.getOwnPropertyDescriptor',

@@ -13,6 +13,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { framedKeyNames } from './framed-keys.ts';
 
 /**
@@ -36,6 +37,32 @@ export function framedDescriptorEntries(
     for (const key of keys) {
       const kept = keys.length === 1 ? [] : (entries.get(key) ?? []);
       entries.set(key, entry === undefined ? kept : [...kept, entry]);
+    }
+  }
+  const values: Expression[] = [];
+  const selected = names ?? entries.keys();
+  for (const name of selected) values.push(...(entries.get(name) ?? []));
+  return values;
+}
+
+/** Possible own data payloads for positive write origins, never an exact descriptor-field quiet proof. */
+export function framedDescriptorDataCandidates(
+  node: Expression,
+  names: readonly string[] | undefined,
+): readonly Expression[] | undefined {
+  const value = unwrapped(node);
+  if (!isObjectLiteralExpression(value)) return undefined;
+  const entries = new Map<string, readonly Expression[]>();
+  const own = value.properties.filter((property): boolean => !isPrototypeEntry(property));
+  for (const property of own) {
+    if (isSpreadAssignment(property)) return undefined;
+    const keys = entryKeys(property.name);
+    if (keys === undefined) return undefined;
+    const entry = entryValue(property);
+    const selected = entry === undefined ? [] : [entry];
+    for (const key of keys) {
+      const values = keys.length === 1 ? selected : [...(entries.get(key) ?? []), ...selected];
+      entries.set(key, values);
     }
   }
   const values: Expression[] = [];

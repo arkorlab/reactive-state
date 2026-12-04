@@ -31,7 +31,7 @@ import { unreferencedLocalFunction } from './framed-function-references.ts';
 import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
-import { targetsOf } from './kept.ts';
+import { targetsOf } from './kept-code.ts';
 import {
   middlewareArrayCopiedOrigins,
   middlewareArraySlice,

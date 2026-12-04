@@ -260,8 +260,8 @@ export function framedNativeConstructor(node: Expression, names: ReadonlySet<str
   return false;
 }
 
-/** Only a whole const declaration proves a stable primitive or constructor alias. */
-function constantInitializer(name: Identifier): Expression | undefined {
+/** A plain const statement keeps the original value. Binding patterns select parts or copies. */
+export function constantInitializer(name: Identifier): Expression | undefined {
   const declared = frameDeclarationOf(name);
   if (declared === undefined || !isVariableDeclaration(declared) || !isIdentifier(declared.name))
     return undefined;
@@ -270,4 +270,21 @@ function constantInitializer(name: Identifier): Expression | undefined {
     /^const\s/u.test(statement.declarationList.getText(statement.getSourceFile()))
     ? declared.initializer
     : undefined;
+}
+
+/**
+ * What `value` is made as, through whole `const` aliases (`constantInitializer`): the expression a
+ * chain of them ends at; none where a link is no whole `const` — a parameter, a `let`, an import, a
+ * part a pattern takes — or the chain comes back to a link it passed.
+ */
+export function constantOrigin(value: Expression): Expression | undefined {
+  const passed = new Set<Node>();
+  let at = unwrapped(value);
+  while (isIdentifier(at)) {
+    const held = constantInitializer(at);
+    if (held === undefined || passed.has(held)) return undefined;
+    passed.add(held);
+    at = unwrapped(held);
+  }
+  return at;
 }

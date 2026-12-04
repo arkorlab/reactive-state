@@ -39,6 +39,7 @@ import {
   type Node,
   type ParameterDeclaration,
   type SetAccessorDeclaration,
+  type VariableDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -51,9 +52,11 @@ export interface FramedOwnerPrefixProof {
   readonly parameter?: (value: ParameterDeclaration) => boolean;
   readonly primitive: (value: Expression) => boolean;
   readonly value?: (value: Expression) => boolean;
-  readonly call?: (node: CallExpression) => boolean;
+  readonly call?: ((node: CallExpression) => boolean) | undefined;
   readonly construct?: (node: NewExpression) => boolean;
   readonly spread?: (value: Expression) => boolean;
+  /** The consumer runs inside this initializer, before the pattern's property reads or defaults. */
+  readonly deferredBinding?: (declaration: VariableDeclaration) => boolean;
   /**
    * Whether work in what a destructuring pattern around the consumer destructures — which runs
    * first, though written after — is earlier work too: for a proof that reads written values.
@@ -82,24 +85,15 @@ export function framedQuietOwnerPrefix(
   proof: FramedOwnerPrefixProof,
 ): boolean {
   const owner = prefixOwner(consumer);
-  if (
-    owner?.body === undefined ||
-    isConstructorDeclaration(owner) ||
-    owner.parameters.some((parameter) => {
-      return (
-        (!isIdentifier(parameter.name) || parameter.initializer !== undefined) &&
-        proof.parameter?.(parameter) !== true
-      );
-    })
-  )
-    return false;
+  if (owner?.body === undefined || unprovedOwnerParameters(owner, proof)) return false;
   const pending: Node[] = [owner.body];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     const first = reachedFirst(node, consumer, proof);
     if (outsidePrefix(node, consumer, first)) continue;
-    if (callable(node)) {
-      const name = 'name' in node ? node.name : undefined;
-      if (name !== undefined && isComputedPropertyName(name)) pending.push(name);
+    if (deferCallable(node, pending)) continue;
+    const deferred = deferredBindingInitializer(node, proof);
+    if (deferred !== undefined) {
+      pending.push(deferred);
       continue;
     }
     if (!quietPrefixNode(node, consumer, proof, first)) return false;
@@ -108,6 +102,39 @@ export function framedQuietOwnerPrefix(
     });
   }
   return true;
+}
+
+/** A deferred callable still evaluates a computed name in its enclosing owner. */
+function deferCallable(node: Node, pending: Node[]): boolean {
+  if (!callable(node)) return false;
+  const name = 'name' in node ? node.name : undefined;
+  if (name !== undefined && isComputedPropertyName(name)) pending.push(name);
+  return true;
+}
+
+/** Constructors and unproved parameter bindings keep their existing opaque prefix. */
+function unprovedOwnerParameters(owner: PrefixOwner, proof: FramedOwnerPrefixProof): boolean {
+  return (
+    isConstructorDeclaration(owner) ||
+    owner.parameters.some((parameter) => {
+      return (
+        (!isIdentifier(parameter.name) || parameter.initializer !== undefined) &&
+        proof.parameter?.(parameter) !== true
+      );
+    })
+  );
+}
+
+/** A proved binding pattern evaluates only after its initializer has completed. */
+function deferredBindingInitializer(
+  node: Node,
+  proof: FramedOwnerPrefixProof,
+): Expression | undefined {
+  return isVariableDeclaration(node) &&
+    !isIdentifier(node.name) &&
+    proof.deferredBinding?.(node) === true
+    ? node.initializer
+    : undefined;
 }
 
 /** Work in what a pattern around the consumer destructures, where the proof counts it as earlier. */

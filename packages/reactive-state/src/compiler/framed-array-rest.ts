@@ -58,6 +58,25 @@ interface CopiedElements {
   readonly array?: boolean;
 }
 
+/** A source view retains the original remaining member path. */
+export function keyedArrayView(
+  view: ArrayElementView,
+  reading: ArrayElementView,
+): ArrayElementView {
+  return { ...view, keys: [...(view.keys ?? []), ...(reading.keys ?? [])] };
+}
+
+/** An empty slice or an out-of-range known slot contributes no array element. */
+export function insideView(reading: ArrayElementView): boolean {
+  const start = reading.start ?? 0;
+  if (reading.end !== undefined && reading.end <= start) return false;
+  if (reading.index === undefined || reading.index < 0) return true;
+  return (
+    (reading.start === undefined || reading.index >= start) &&
+    (reading.end === undefined || reading.index < reading.end)
+  );
+}
+
 /**
  * A flat array-rest binding of a variable copies the remaining elements of its original
  * initializer — none of a parameter, whose default is no source where the call gives an argument.

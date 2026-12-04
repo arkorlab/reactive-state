@@ -34,6 +34,7 @@ import { computedBindingContainer, framedMemberNames } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { methodsOf } from './held-methods.ts';
 import { LOCAL_METHODS } from './local-reads.ts';
+import { methodBodies } from './method-bodies.ts';
 import { constantValue } from './numbers.ts';
 import {
   isIdentifierForParam,
@@ -312,7 +313,9 @@ function memberMethodCallCoerces(
 function sourceOwnMethod(method: string, unpacked: UnwrappedCall): boolean {
   if (sourceArrayFunction(unwrapped(unpacked.target))) return true;
   const holder = unpacked.receiver === undefined ? undefined : unwrapped(unpacked.receiver);
-  return holder !== undefined && isIdentifier(holder) && methodsOf(holder).has(method);
+  const held =
+    holder !== undefined && isIdentifier(holder) ? methodsOf(holder).get(method) : undefined;
+  return held !== undefined && methodBodies(held).length > 0;
 }
 
 function nativeMethodCoerces(
