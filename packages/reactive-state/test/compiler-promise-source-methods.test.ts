@@ -5,6 +5,54 @@ import { continuationOrigins } from './support/source-origin-callees.ts';
 describe('awaited continuations with native and source methods', () => {
   it.each([
     [
+      'callable adoption of an unresolved constructor',
+      'const task=flag?Promise.resolve(1):{async then(){return new External()}};return await task.then(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'callable adoption from an unresolved alias',
+      'const Item=External;const task=flag?Promise.resolve(1):{async then(){return new Item()}};return await task.then(()=>({}));',
+      true,
+      true,
+    ],
+    [
+      'a fresh native timestamp stays definite',
+      'const task=flag?Promise.resolve(1):{async then(){return new Date()}};return await task.then(()=>({}));',
+      false,
+      false,
+    ],
+    [
+      'a source callback throwing a captured reason',
+      'const task=flag?Promise.reject(1):{async then(cb){return cb()}};return await task.then(()=>{throw original}).catch(r=>r);',
+      true,
+      true,
+    ],
+    [
+      'a source callback throwing a boxed reason',
+      'const task=flag?Promise.reject(1):{async then(cb){return cb()}};return await task.then(()=>{throw {item:original}}).catch(r=>r);',
+      false,
+      true,
+    ],
+    [
+      'a source callback throwing a supplied value',
+      'const task=flag?Promise.reject(1):{async then(cb){return cb(original)}};return await task.then(x=>{throw x}).catch(r=>r);',
+      true,
+      true,
+    ],
+    [
+      'a source callback throwing a fresh reason',
+      'const task=flag?Promise.reject(1):{async then(cb){return cb()}};return await task.then(()=>{throw 1}).catch(r=>r);',
+      false,
+      false,
+    ],
+    [
+      'a synchronous method never wraps its immediate callback throw',
+      'const task=flag?Promise.reject(1):{then(cb){return cb()}};return await task.then(()=>{throw original}).catch(r=>r);',
+      false,
+      false,
+    ],
+    [
       'method return a local class then method',
       'class Cached{then(resolve){resolve(original)}};const task=flag?Promise.resolve(1):{async then(){return new Cached()}};return await task.then(()=>({}));',
       true,

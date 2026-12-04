@@ -45,6 +45,7 @@ interface MethodSettlement extends Settlement {
 }
 interface MethodRead {
   readonly call: CallExpression;
+  readonly catchesSync?: boolean;
   readonly input: (value: Expression, awaited: boolean) => Origin;
   readonly generator: (fn: Answering) => 'own' | 'formal' | 'none';
   readonly direct: boolean;
@@ -220,7 +221,7 @@ function returnedDefault(
 }
 
 function methodResult(fn: Answering, read: MethodRead): MethodSettlement {
-  if (!asyncNonGenerator(fn)) return initializedMethodResult(fn, read);
+  if (!asyncNonGenerator(fn) && read.catchesSync !== true) return initializedMethodResult(fn, read);
   const binding = asyncMethodBindingFailure(fn, read.call);
   if (binding.invalid) return { rejected: UNKNOWN };
   const state = initializedMethodResult(fn, read);
@@ -233,7 +234,7 @@ function initializedMethodResult(fn: Answering, read: MethodRead): MethodSettlem
   let fulfilled: Origin | undefined = failures.returnsUndefined ? FRESH : undefined;
   let rejected: Origin | undefined;
   let raw: Origin | undefined;
-  if (asyncNonGenerator(fn)) {
+  if (asyncNonGenerator(fn) || read.catchesSync === true) {
     if (failures.precedingMayThrow) rejected = UNKNOWN;
     for (const reason of failures.reasons) {
       const rawReason = read.origin(fn, reason, false);
@@ -244,7 +245,8 @@ function initializedMethodResult(fn: Answering, read: MethodRead): MethodSettlem
     }
   }
   const guardFailure = (guard: Expression) => {
-    if (asyncNonGenerator(fn) && promiseReturnMayThrow([guard])) rejected = UNKNOWN;
+    if ((asyncNonGenerator(fn) || read.catchesSync === true) && promiseReturnMayThrow([guard]))
+      rejected = UNKNOWN;
   };
   if (failures.returnsValue) {
     for (const answer of answersOf(fn)) {
@@ -295,6 +297,7 @@ function returnedCallback(
   const nested: MethodRead = {
     ...read,
     call: value,
+    catchesSync: asyncNonGenerator(owner) || read.catchesSync === true,
     input: (argument, awaited) => read.origin(owner, argument, awaited),
   };
   let raw: Origin | undefined;
@@ -305,7 +308,7 @@ function returnedCallback(
     const targets = callbackTargets(source, read);
     if (targets === undefined) return UNKNOWN_METHOD;
     if (targets.length === 0) {
-      if (asyncNonGenerator(owner)) rejected = UNKNOWN;
+      if (nested.catchesSync === true) rejected = UNKNOWN;
       continue;
     }
     for (const target of targets) {

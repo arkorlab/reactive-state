@@ -24,8 +24,10 @@ import {
 
 import { accessorTargetMayThrow } from './array-accessor-control.ts';
 import { unwrapped } from './bounded.ts';
+import { BUILT_INS } from './built-ins.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { keyOf } from './class-member-entries.ts';
+import { globalPathOf } from './code-globals.ts';
 import { framedQuietData, framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { instanceMethods } from './held-class-methods.ts';
@@ -99,8 +101,19 @@ function selectedThen(value: Expression): boolean {
 /** A source instance can inherit a method, install an own callback, or supply one through a getter. */
 function constructedThen(value: NewExpression): boolean {
   if (instanceMethods(value, 'public')?.has('then') === true) return true;
-  return candidatesOf(value.expression).values.some((candidate) => {
-    if (!isClassDeclaration(candidate) && !isClassExpression(candidate)) return false;
+  const candidates = candidatesOf(value.expression);
+  if (candidates.unresolved) return true;
+  return candidates.values.some((candidate) => {
+    if (!isClassDeclaration(candidate) && !isClassExpression(candidate)) {
+      const name = globalPathOf(candidate)?.join('.');
+      return (
+        name === undefined ||
+        !BUILT_INS.has(name) ||
+        name === 'Promise' ||
+        name === 'Proxy' ||
+        (name === 'Object' && (value.arguments?.length ?? 0) > 0)
+      );
+    }
     const lookup = prototypeGetters(candidate, 'then');
     return (
       lookup.unread ||
