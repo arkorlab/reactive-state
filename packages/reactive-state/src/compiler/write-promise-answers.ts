@@ -4,16 +4,14 @@ import {
   type Node,
   SyntaxKind,
   isArrowFunction,
-  isBinaryExpression,
   isBlock,
   isReturnStatement,
   isThrowStatement,
-  isVoidExpression,
   isAwaitExpression,
   isCallExpression,
-  isConditionalExpression,
   isIdentifier,
   isNewExpression,
+  isObjectLiteralExpression,
 } from 'typescript/ast';
 
 import { type Answering, isAnswering } from './answers.ts';
@@ -21,15 +19,13 @@ import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { thisOwner } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
-import { frameDeclarationOf, frameTypeOf } from './framed-bindings.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { constantInitializer, constantOrigin, framedSourceValues } from './framed-sources.ts';
-import { isNullishExpression } from './framed-template-argument-receivers.ts';
+import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { type MetadataArgument, metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { answersOf } from './kept-code.ts';
-import { onlyNamedReceiverTypes } from './local-type-member-arguments.ts';
 import { nonCallableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import type { Source } from './write-origin-values.ts';
@@ -38,12 +34,12 @@ import { promiseBindingFailure, promiseHandlerFailures } from './write-promise-f
 import { forwardedPromiseInput } from './write-promise-inputs.ts';
 import { ordinaryMethodSettlement, type Settlement } from './write-promise-method-settlements.ts';
 import { type Origin, FRESH, UNKNOWN, alternative, combined } from './write-promise-origins.ts';
+import { receiverBranches, type ReceiverBranch } from './write-promise-receivers.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { provenPromise } from './write-traced-native-calls.ts';
 
 const REJECT = 'Promise.reject';
 const RESOLVE = 'Promise.resolve';
-const PROMISE_TYPES = new Set(['Promise', 'PromiseLike']);
 const FACTORIES = new Set([
   'Promise.all',
   'Promise.allSettled',
@@ -206,31 +202,28 @@ function adoptedFactory(
   return name === RESOLVE || name === REJECT ? { root, links: [] } : undefined;
 }
 
-interface ReceiverBranch {
-  readonly value: Expression;
-  readonly typed: boolean;
-}
-
-/** A binding's written Promise type also describes its reachable initializer alternatives. */
-function typedPromise(value: Expression): boolean {
-  const typed = frameTypeOf(value);
-  return typed !== undefined && onlyNamedReceiverTypes(typed.type, typed.keys, PROMISE_TYPES);
-}
-
 function nativePath(callee: Expression, callees: Callees): string | undefined {
   return callees.nativePathOf(callee) ?? globalPathOf(callee)?.join('.');
 }
 
 /** Each possible receiver keeps its own fulfillment or rejection before the next handler runs. */
 function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
-  const branches = receiverBranches(value);
+  const branches = receiverBranches(value, MAX_RECEIVERS);
   if (branches === undefined) return {};
   let state: Settlement | undefined;
   const ordinary: Expression[] = [];
   for (const receiver of branches) {
-    const native = promiseRoot(receiver.value, read) ?? unknownReceiver(receiver);
-    if (native === undefined) ordinary.push(receiver.value);
-    else
+    let native = promiseRoot(receiver.value, read) ?? unknownReceiver(receiver);
+    if (native === undefined) {
+      ordinary.push(receiver.value);
+      if (
+        receiver.type === 'mixed' &&
+        !isObjectLiteralExpression(receiver.value) &&
+        !framedQuietData(receiver.value)
+      )
+        native = UNKNOWN_SETTLEMENT;
+    }
+    if (native !== undefined)
       state = {
         fulfilled: alternative(state?.fulfilled, native.fulfilled),
         rejected: alternative(state?.rejected, native.rejected),
@@ -239,34 +232,8 @@ function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
   return { ordinary, state };
 }
 
-/** Follow each branch with its own type evidence, keeping precise native settlements available. */
-function receiverBranches(value: Expression): readonly ReceiverBranch[] | undefined {
-  const pending = [{ value, typed: false }];
-  const known = new Set<Expression>();
-  const untyped = new Set<Expression>();
-  const found: ReceiverBranch[] = [];
-  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
-    const typed = item.typed || typedPromise(item.value);
-    const at = constantOrigin(item.value) ?? unwrapped(item.value);
-    const visited = typed ? known : untyped;
-    if (visited.has(at)) continue;
-    if (known.size + untyped.size >= MAX_RECEIVERS) return undefined;
-    visited.add(at);
-    const branches =
-      isConditionalExpression(at) || isBinaryExpression(at) ? framedSourceValues(at) : undefined;
-    if (branches === undefined) found.push({ value: at, typed });
-    else for (const branch of branches) pending.push({ value: branch, typed });
-  }
-  return found.filter((branch) => canReceive(branch));
-}
-
-/** A definitely absent receiver cannot invoke a continuation handler. */
-function canReceive({ value }: ReceiverBranch): boolean {
-  return !isNullishExpression(value) && !isVoidExpression(value);
-}
-
 function unknownReceiver(branch: ReceiverBranch): Settlement | undefined {
-  return branch.typed ||
+  return branch.type === 'native' ||
     provenPromise(branch.value, (leaf) => [constantOrigin(leaf) ?? unwrapped(leaf)], new Set())
     ? UNKNOWN_SETTLEMENT
     : undefined;

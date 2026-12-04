@@ -3,6 +3,8 @@ import {
   type CallExpression,
   isCallExpression,
   isArrowFunction,
+  isIdentifier,
+  isParameterDeclaration,
   isPropertyAssignment,
   SyntaxKind,
   isNewExpression,
@@ -14,8 +16,11 @@ import {
 import { type Answering, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { keyOf } from './class-member-entries.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
+import { definedArgument, metadataParameters, omittedArgument } from './input-bindings.ts';
 import { answersOf } from './kept-code.ts';
 import { nonCallableWritten } from './throw-collections.ts';
 import { getterReturnBranches } from './write-getter-return-branches.ts';
@@ -117,6 +122,8 @@ function invocationOrigin(receiver: Expression, read: MethodRead): MethodRead['o
     const value = constantOrigin(answer) ?? unwrapped(answer);
     if (value.kind === SyntaxKind.ThisKeyword && !isArrowFunction(owner))
       return read.input(receiver, awaited);
+    const withDefault = returnedDefault(owner, value, read, awaited);
+    if (withDefault !== undefined) return withDefault;
     const args = returnedArguments(owner, value, { call: read.call, borrowed: false });
     let bound: Origin | undefined;
     for (const actual of args) {
@@ -127,6 +134,44 @@ function invocationOrigin(receiver: Expression, read: MethodRead): MethodRead['o
     if (bound !== undefined) return bound;
     return read.origin(owner, answer, awaited);
   };
+}
+
+/** Bind a returned formal through the initializers selected for this invocation. */
+function returnedDefault(
+  fn: Answering,
+  value: Expression,
+  read: MethodRead,
+  awaited: boolean,
+): Origin | undefined {
+  const parameterOf = (expression: Expression) => {
+    const name = constantOrigin(expression) ?? unwrapped(expression);
+    const declared = isIdentifier(name) ? frameDeclarationOf(name) : undefined;
+    return declared !== undefined && isParameterDeclaration(declared) && declared.parent === fn
+      ? declared
+      : undefined;
+  };
+  let parameter = parameterOf(value);
+  if (parameter?.initializer === undefined) return undefined;
+  const parameters = metadataParameters(fn);
+  const prefix = framedArgumentPrefix(read.call, read.call.arguments, parameters.length);
+  const seen = new Set<typeof parameter>();
+  let origin: Origin | undefined;
+  while (!seen.has(parameter)) {
+    seen.add(parameter);
+    const index = parameters.indexOf(parameter);
+    if (index === -1 || (prefix.unknown && index >= (prefix.knownLength ?? prefix.values.length)))
+      return UNKNOWN;
+    const actual = prefix.values[index];
+    const bindings = new Map();
+    if (actual !== undefined && !omittedArgument(actual, bindings))
+      origin = alternative(origin, read.input(actual, awaited));
+    if (definedArgument(actual, bindings) || parameter.initializer === undefined)
+      return origin ?? FRESH;
+    const fallback = parameter.initializer;
+    parameter = parameterOf(fallback);
+    if (parameter === undefined) return alternative(origin, read.origin(fn, fallback, awaited));
+  }
+  return UNKNOWN;
 }
 
 function methodResult(fn: Answering, read: MethodRead): MethodSettlement {
@@ -153,9 +198,12 @@ function initializedMethodResult(fn: Answering, read: MethodRead): MethodSettlem
       rejected = alternative(rejected, { ...rawReason, adopted });
     }
   }
+  const guardFailure = (guard: Expression) => {
+    if (asyncNonGenerator(fn) && promiseReturnMayThrow([guard])) rejected = UNKNOWN;
+  };
   if (failures.returnsValue) {
     for (const answer of answersOf(fn)) {
-      const branches = getterReturnBranches(answer);
+      const branches = getterReturnBranches(answer, guardFailure);
       if (branches === undefined) {
         read.next?.add(read.call);
         const fallback = read.fallback();
@@ -215,10 +263,24 @@ function factoryArgumentsMayThrow(value: Expression): boolean {
 /** A written callable then can settle its enclosing await with either channel. */
 function writtenThenable(value: Expression): boolean {
   if (!isObjectLiteralExpression(value)) return false;
-  return value.properties.some((property) => {
-    if (isSpreadAssignment(property) || keyOf(property.name) !== 'then') return false;
-    return (
-      !isPropertyAssignment(property) || !nonCallableWritten(property.initializer, constantOrigin)
-    );
-  });
+  const pending = [...value.properties];
+  const seen = new Set<Expression>();
+  for (let property = pending.pop(); property !== undefined; property = pending.pop()) {
+    if (isSpreadAssignment(property)) {
+      const source = constantOrigin(property.expression) ?? unwrapped(property.expression);
+      if (!isObjectLiteralExpression(source)) return !framedQuietData(source);
+      if (!seen.has(source)) {
+        seen.add(source);
+        pending.push(...source.properties);
+      }
+      continue;
+    }
+    const key = keyOf(property.name);
+    if (key === undefined) return true;
+    if (key === 'then')
+      return (
+        !isPropertyAssignment(property) || !nonCallableWritten(property.initializer, constantOrigin)
+      );
+  }
+  return false;
 }
