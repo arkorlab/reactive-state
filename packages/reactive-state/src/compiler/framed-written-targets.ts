@@ -37,7 +37,7 @@ export function framedWrittenTargets(node: Node): readonly Expression[] {
 }
 
 /** Each element, entry value, rest and default target of an assignment pattern, at any depth. */
-function patternTargets(target: Expression): readonly Expression[] {
+export function patternTargets(target: Expression): readonly Expression[] {
   const found: Expression[] = [];
   const pending = [target];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {

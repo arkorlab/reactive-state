@@ -57,6 +57,7 @@ const SIDE_EFFECT_FREE_UNARY_NATIVES = new Set([
   'Number.isNaN',
   'Number.isSafeInteger',
   'Object',
+  'Object.create',
   'Object.getOwnPropertyDescriptors',
   'Object.getOwnPropertyNames',
   'Object.getOwnPropertySymbols',

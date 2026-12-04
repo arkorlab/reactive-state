@@ -237,7 +237,7 @@ export function restAssignedSelections(
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeNode(node)) continue;
     if (isIdentifier(node) && node.text === name.text && frameDeclarationOf(node) === declared)
-      results.push(...traceRestTarget(node, keys));
+      results.push(...assignedTargetSelections(node, keys));
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -245,18 +245,23 @@ export function restAssignedSelections(
   return results;
 }
 
-function traceRestTarget(
-  targetId: Identifier,
+/** Trace a written leaf back to its selected input, or collect only rest assignments of a binding. */
+export function assignedTargetSelections(
+  target: Expression,
   initialKeys: readonly (string | undefined)[],
+  source?: Expression,
 ): readonly ExpressionSelection[] {
-  let at: Node = targetId;
+  let at: Node = target;
   let projected = initialKeys;
   let sawRest = false;
   const selections: ExpressionSelection[] = [];
   for (;;) {
     const step = advanceRestTarget(at, projected, selections);
     if (step.rest) sawRest = true;
-    if (step.next === undefined) return sawRest ? selections : [];
+    if (step.next === undefined) {
+      if (source !== undefined) return selections.filter((selection) => selection.value === source);
+      return sawRest ? selections : [];
+    }
     at = step.next.at;
     projected = step.next.keys;
   }
