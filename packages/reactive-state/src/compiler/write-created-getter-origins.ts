@@ -1,10 +1,21 @@
-import { type CallExpression, type Expression, isCallExpression } from 'typescript/ast';
+import {
+  type CallExpression,
+  type Expression,
+  isCallExpression,
+  isSpreadElement,
+} from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { receiverPath } from './this-aliases.ts';
 import { knownKeys } from './write-binding-paths.ts';
-import { containedContext, returnedContext, shiftedContext } from './write-call-returns.ts';
+import {
+  containedContext,
+  elementContext,
+  returnedContext,
+  shiftedContext,
+} from './write-call-returns.ts';
 import { createdMembers } from './write-created-members.ts';
 import { getterReturnBranches } from './write-getter-return-branches.ts';
 import { fromCreatedGetter, type HeldImport } from './write-import-origins.ts';
@@ -17,7 +28,7 @@ const RESOLVES: ReadonlySet<string> = new Set(['Promise.resolve']);
 const CREATES: ReadonlySet<string> = new Set(['Object.create']);
 
 /** An installed getter keeps the original created receiver and each source-written result. */
-function heldByCreatedGetter(
+export function heldByCreatedGetter(
   input: {
     readonly answer: Expression;
     readonly receiver: Expression;
@@ -89,12 +100,23 @@ export function heldByCreatedObject(
   held: Hold,
 ): readonly HeldImport[] | undefined {
   const given = nativePairArguments(call, CREATES);
-  if (
-    given === undefined &&
-    globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.create'
-  )
-    return undefined;
-  const [prototype, descriptors] = given ?? call.arguments;
+  if (given === undefined) {
+    if (globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.create') return undefined;
+    const spreads = new Set(call.arguments.filter(isSpreadElement).map((each) => each.expression));
+    const contained = containedContext(scene);
+    const elements = elementContext(contained, true);
+    const prototypes = nativeArgumentAt(call, call.arguments, 0).flatMap((value) =>
+      held(value, path, spreads.has(value) ? elements : contained),
+    );
+    const context = shiftedContext(contained, 1);
+    const own = nativeArgumentAt(call, call.arguments, 1).flatMap((value) => {
+      return spreads.has(value)
+        ? held(value, [], elements)
+        : heldByCreatedMembers({ receiver: call, descriptors: value, path, scene: context }, held);
+    });
+    return [...prototypes, ...own];
+  }
+  const [prototype, descriptors] = given;
   const inherited = prototype === undefined ? [] : held(prototype, path, containedContext(scene));
   if (descriptors === undefined) return inherited;
   const context = shiftedContext(containedContext(scene), 1);

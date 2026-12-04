@@ -74,7 +74,9 @@ function assignedResultValues(
       const copied = { value, ...(returned === true && { returned: true as const }) };
       const own =
         key === undefined || key === named ? [{ ...copied, path: rest, consumed: 1 as const }] : [];
-      return named === '__proto__' ? [...own, { ...copied, path, consumed: 0 as const }] : own;
+      return named === '__proto__' && key !== named
+        ? [...own, { ...copied, path, consumed: 0 as const }]
+        : own;
     }),
   ];
 }

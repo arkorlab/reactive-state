@@ -7,13 +7,13 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
-  isSpreadElement,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { callableAnswers } from './write-call-returns.ts';
 import { nativeContinuationChain } from './write-promise-continuation-chain.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
@@ -28,10 +28,12 @@ export function promiseContinuationAnswers(call: CallExpression): readonly Expre
   if (name !== 'then' && name !== 'catch') return [];
   const count = name === 'then' ? 2 : 1;
   if (!continuationReceiver(method.expression, call, count)) return [];
-  return call.arguments.slice(0, count).flatMap((argument) => {
-    if (isSpreadElement(argument)) return [];
-    return functionSources(argument).functions.flatMap((fn) => callableAnswers(fn, true));
-  });
+  const callbacks = nativeArgumentAt(call, call.arguments, 0);
+  const handlers =
+    name === 'then' ? [...callbacks, ...nativeArgumentAt(call, call.arguments, 1)] : callbacks;
+  return handlers.flatMap((argument) =>
+    functionSources(argument).functions.flatMap((fn) => callableAnswers(fn, true)),
+  );
 }
 
 /** Existing direct settlements and finite original native chains can supply callback answers. */

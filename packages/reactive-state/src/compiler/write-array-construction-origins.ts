@@ -50,7 +50,12 @@ export function heldByArrayConstruction(
   if (unknown !== undefined)
     return [...prior, ...heldUnknownArguments(args.values, unknown, scene, held)];
   const key = path[0];
-  if (key === undefined || !/^(?:0|[1-9]\d*)$/u.test(key)) return prior;
+  if (key === undefined)
+    return [
+      ...prior,
+      ...heldUnknownArguments(args.values, { keys: [], elements: false }, scene, held),
+    ];
+  if (!/^(?:0|[1-9]\d*)$/u.test(key)) return prior;
   const selected = args.values[Number(key)];
   if (
     selected === undefined ||

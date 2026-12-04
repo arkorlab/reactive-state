@@ -58,7 +58,7 @@ export function heldByBackingView(
   const prior = heldByProxyConstruction(call, path, scene, held);
   if (stopped) return prior;
   const by = scene.get(call)?.has(originQuery([], scene)) === true ? [] : path;
-  if (by.length > 0) return prior;
+  if (by.length > 0 && by[0] !== 'buffer') return prior;
   const context = returnedContext(containedContext(scene));
   const retained = nativeArgumentAt(call, call.arguments ?? [], 0).flatMap((input) => {
     const receiver = bufferReceiver(input);

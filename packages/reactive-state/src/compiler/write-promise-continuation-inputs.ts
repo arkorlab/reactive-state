@@ -16,6 +16,7 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
 import {
+  awaitedContext,
   callableAnswers,
   containedContext,
   returnedContext,
@@ -52,10 +53,11 @@ export function heldByNativeContinuationInput(
     ...constructedRejections(method.expression),
   ];
   const inputs = settlement === undefined ? [] : [settlement];
-  for (const input of extra) inputs.push({ input, index: name === 'then' ? 1 : 0 });
+  for (const input of extra)
+    inputs.push({ input, index: name === 'then' ? 1 : 0, fulfilled: false });
   const origins: HeldImport[] = [];
-  for (const { input, index } of inputs)
-    origins.push(...projectedHandler({ call, path, scene, held, input, index }));
+  for (const { input, index, fulfilled } of inputs)
+    origins.push(...projectedHandler({ call, path, scene, held, input, index, fulfilled }));
   return origins;
 }
 
@@ -67,8 +69,9 @@ function projectedHandler(selection: {
   readonly held: Hold;
   readonly input: Expression;
   readonly index: number;
+  readonly fulfilled: boolean;
 }): readonly HeldImport[] {
-  const { call, path, scene, held, input, index } = selection;
+  const { call, path, scene, held, input, index, fulfilled } = selection;
   const prefix = framedArgumentPrefix(call, call.arguments, index + 1);
   if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return [];
   const handler = prefix.values[index];
@@ -84,7 +87,11 @@ function projectedHandler(selection: {
       ).flatMap(({ value, path: selected, consumed = 0, contained }) => {
         const shifted = shiftedContext(scene, consumed, selected.length);
         const context = returnedContext(contained === true ? containedContext(shifted) : shifted);
-        return held(value, [...selected, ...path.slice(consumed)], context);
+        const adopted =
+          fulfilled && value === input
+            ? awaitedContext(context, [...new Set([0, ...(context.awaitedAt ?? [])])])
+            : context;
+        return held(value, [...selected, ...path.slice(consumed)], adopted);
       });
     });
   });
@@ -104,7 +111,7 @@ function continuationInput(
   expression: Expression,
   call: CallExpression,
   name: 'then' | 'catch',
-): { readonly input: Expression; readonly index: number } | undefined {
+): { readonly input: Expression; readonly index: number; readonly fulfilled: boolean } | undefined {
   const source = framedQuietSource(expression, undefined, call.end);
   if (source === undefined || !isCallExpression(source)) return undefined;
   const chain = nativeContinuationChain(source, call);
@@ -115,7 +122,11 @@ function continuationInput(
     (chain ? forwardedRejection(source) : undefined);
   const input = resolved ?? rejected ?? (chain ? source : undefined);
   if (input === undefined || (name === 'catch' && rejected === undefined)) return undefined;
-  return { input, index: name === 'then' && rejected !== undefined ? 1 : 0 };
+  return {
+    input,
+    index: name === 'then' && rejected !== undefined ? 1 : 0,
+    fulfilled: rejected === undefined,
+  };
 }
 
 /** A quiet omitted rejection handler retains the root rejection through finite native chains. */
