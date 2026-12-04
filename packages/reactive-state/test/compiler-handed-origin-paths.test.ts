@@ -1464,6 +1464,41 @@ describe('writes through an invoked static setter', () => {
 
   it.each([
     {
+      what: 'present data skips setter fallback',
+      body: `${passed} ({ x: Box.item = original } = { x: {} }); return Box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'missing data selects setter fallback',
+      body: `${passed} ({ x: Box.item = original } = {}); return Box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'explicit undefined selects setter fallback',
+      body: `${passed} ({ x: Box.item = original } = { x: undefined }); return Box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'null skips setter fallback',
+      body: `${passed} ({ x: Box.item = original } = { x: null }); return Box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'unknown data keeps setter fallback',
+      body: `${passed} ({ x: Box.item = original } = external); return Box.payload;`,
+      expected: true,
+    },
+    {
+      what: 'present array element skips setter fallback',
+      body: `${passed} ([Box.item = original] = [{}]); return Box.payload;`,
+      expected: false,
+    },
+    {
+      what: 'missing array element selects setter fallback',
+      body: `${passed} ([Box.item = original] = []); return Box.payload;`,
+      expected: true,
+    },
+    {
       what: 'retains a captured write from a direct assignment',
       body: `${captured} Box.item = {}; return Box.payload;`,
     },
