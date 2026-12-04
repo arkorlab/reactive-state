@@ -33,7 +33,7 @@ catalog:
   eslint-plugin-redos: 4.6.2
   eslint-plugin-regexp: 3.3.2
   eslint-plugin-security: 4.2.0
-  eslint-plugin-sonarjs: 4.2.2
+  eslint-plugin-sonarjs: 4.2.3
   eslint-plugin-unicorn: 79.0.0
   globals: 17.13.0
   # ESLint reads `eslint.config.ts` through it.
