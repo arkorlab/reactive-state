@@ -29,6 +29,7 @@ import { frameDeclarationOf } from './framed-bindings.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import {
   framedQuietData,
+  framedQuietCopyInputs,
   framedQuietInputs,
   framedQuietSource,
 } from './framed-native-evaluation.ts';
@@ -79,7 +80,7 @@ export function discardingAssignTarget(
 ): ObjectLiteralExpression | undefined {
   const literal = framedQuietSource(target, true);
   if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
-  if (unwrapped(target) !== literal && sources.some((source) => !framedQuietData(source)))
+  if (unwrapped(target) !== literal && !framedQuietCopyInputs(sources, emptyNativeFormData))
     return undefined;
   let drops = false;
   for (const member of literal.properties) {
@@ -99,6 +100,16 @@ export function discardingAssignTarget(
     }
   }
   return drops ? literal : undefined;
+}
+
+/** Constructing an empty native FormData has no caller-supplied evaluation that can change the target. */
+function emptyNativeFormData(value: Expression): boolean {
+  return (
+    isNewExpression(value) &&
+    (value.arguments?.length ?? 0) === 0 &&
+    framedNativeConstructor(value.expression, FORM_DATA) &&
+    unchangedNativeBind(value.expression, value, FORM_DATA)
+  );
 }
 
 /** Only a stable native Object.assign can install the body's data. */

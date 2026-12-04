@@ -17,6 +17,26 @@ const MULTIPART_REASON =
 
 const CASES = [
   {
+    id: 'discarded-native-body-source-getter',
+    body: "const target={get body(){return 'fixed'},set body(value){}};return new Request('https://example.com/',Object.assign(target,{get body(){return new FormData()}}));",
+    expected: undefined,
+  },
+  {
+    id: 'discarded-native-body-data-property',
+    body: "const target={get body(){return 'fixed'},set body(value){}};return new Request('https://example.com/',Object.assign(target,{body:new FormData()}));",
+    expected: undefined,
+  },
+  {
+    id: 'discarded-native-body-constant-native-alias',
+    body: "const Data=FormData;const target={get body(){return 'fixed'},set body(value){}};return new Request('https://example.com/',Object.assign(target,{get body(){return new Data()}}));",
+    expected: undefined,
+  },
+  {
+    id: 'discarded-native-body-constant-source-alias',
+    body: "const source={get body(){return new FormData()}};const target={get body(){return 'fixed'},set body(value){}};return new Request('https://example.com/',Object.assign(target,source));",
+    expected: undefined,
+  },
+  {
     id: 'assigned-getter-only-form-data',
     body: 'return new Request("https://example.com/", Object.assign({method: "POST", body: "fixed"}, Object.assign({}, {get body() {const data = new FormData(); return data;}})));',
     expected: MULTIPART_REASON,
@@ -212,6 +232,21 @@ describe('multipart body and options tracking across assignments and mutations',
   }
 
   it.each([
+    [
+      'a source getter allocating verified native data',
+      "const target={get body(){return 'fixed'},set body(value){}};Object.assign(target,{get body(){return new FormData()}})",
+      ["'fixed'"],
+    ],
+    [
+      'a source getter constructing a local same-named class',
+      "const target={get body(){return 'fixed'},set body(value){}};class FormData{constructor(){delete target.body}}Object.assign(target,{get body(){return new FormData()}})",
+      ["'fixed'", 'new FormData()'],
+    ],
+    [
+      'a native constructor with an evaluated argument',
+      "const target={get body(){return 'fixed'},set body(value){}};Object.assign(target,{get body(){return new FormData((delete target.body,form))}})",
+      ["'fixed'", 'new FormData((delete target.body,form))'],
+    ],
     [
       'an assignment after removing an aliased setter',
       "const target={set body(value){}};Object.assign(target,(Reflect.deleteProperty(target,'body'),{body:'incoming'}))",
