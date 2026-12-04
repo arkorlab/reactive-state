@@ -16,7 +16,7 @@ import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { framedOrdinaryObject, framedReplacesMember } from './framed-held-members.ts';
-import { definiteBefore } from './framed-map-order.ts';
+import { definiteBefore, enclosingEagerExpression } from './framed-map-order.ts';
 import {
   framedHeldVariable,
   framedMemberWritesOf,
@@ -58,7 +58,10 @@ export function copiedMemberRead(
   const members = framedMemberWritesOf(file, holder);
   const variables = framedVariableWritesOf(file, holder);
   const relevant = members.filter((write) => write.path[0]?.includes(keys[0] ?? '') !== false);
-  const changes = [...variables, ...relevant].toSorted((a, b) => a.node.pos - b.node.pos);
+  const changes = [...variables, ...relevant].toSorted(
+    (a, b) =>
+      sharingPoint(a) - sharingPoint(b) || a.node.end - b.node.end || b.node.pos - a.node.pos,
+  );
   const choices = copiedWrites(changes, { beforeCopy, holder, keys, point });
   return {
     beforeCopy,
@@ -78,6 +81,12 @@ interface CopyRead {
   readonly point: Node;
 }
 
+/** A nested write selects the object it will mutate while evaluating its receiver.
+ * A replacement detaches that object only after evaluating its operands. */
+function sharingPoint(write: MemberWrite | VariableWrite): number {
+  return 'path' in write && write.path.length > 1 ? write.node.pos : write.node.end;
+}
+
 /** A later source may restore the copied object. Ordered entries of a single native call
  * affect the same reference in their source order, just like consecutive writes. */
 function copiedWrites(changes: readonly (MemberWrite | VariableWrite)[], read: CopyRead) {
@@ -93,7 +102,7 @@ function copiedWrites(changes: readonly (MemberWrite | VariableWrite)[], read: C
     } else {
       const separate =
         freshReplacement(change, read) &&
-        (state === 'detached' || definiteBefore(node, read.point, owner));
+        (state === 'detached' || definiteBefore(enclosingEagerExpression(node), read.point, owner));
       state = separate ? 'detached' : 'uncertain';
     }
   }

@@ -29,6 +29,7 @@ import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
 import type { CopiedMemberRead } from './framed-copied-member-reads.ts';
 import { framedLoopSources } from './framed-loop-variables.ts';
+import { enclosingEagerExpression } from './framed-map-order.ts';
 import { framedAccessorTakes, framedLiteralAccessor } from './framed-member-accessors.ts';
 import {
   framedHeldVariable,
@@ -416,7 +417,9 @@ function lastDefinite(search: DefiniteSearch): Change | undefined {
   let last: Change | undefined;
   const candidates: readonly Change[] = [...reassignments(search), ...overwrites(search)];
   for (const candidate of candidates) {
-    if (!definitelyBefore(candidate.node, search.point)) continue;
+    const operation =
+      search.copied === undefined ? candidate.node : enclosingEagerExpression(candidate.node);
+    if (!definitelyBefore(operation, search.point)) continue;
     if (last === undefined || stands(candidate, last)) last = candidate;
   }
   return last;

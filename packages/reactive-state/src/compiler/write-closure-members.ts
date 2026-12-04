@@ -116,7 +116,9 @@ function projectEntry(
   values: Set<Expression>,
   unread: Set<Expression>,
 ): void {
-  const value = constantOrigin(entry.value) ?? unwrapped(entry.value);
+  let value = constantOrigin(entry.value) ?? unwrapped(entry.value);
+  while (isBinaryExpression(value) && value.operatorToken.kind === SyntaxKind.CommaToken)
+    value = constantOrigin(value.right) ?? unwrapped(value.right);
   if (entry.keys.length === 0) {
     values.add(value);
     return;

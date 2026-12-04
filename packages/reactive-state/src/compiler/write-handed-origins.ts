@@ -180,12 +180,13 @@ function traced(
 /** Read each scoped source once in each mode. */
 function tracedValues({ owner, sources }: ScopedSources, trace: Trace): Reached {
   let reached: Reached = 'none';
-  const shallow: SourceVisits = new Map();
-  const deep: SourceVisits = new Map();
+  const raw: readonly [SourceVisits, SourceVisits] = [new Map(), new Map()];
+  const settled: readonly [SourceVisits, SourceVisits] = [new Map(), new Map()];
   const pending = [...sources];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     const at = unwrapped(each.node);
-    const seen = each.deep ? deep : shallow;
+    const modes = each.awaited === true ? settled : raw;
+    const seen = each.deep ? modes[1] : modes[0];
     if (visitedSource(seen, each, at)) continue;
     const step = stepOf(at, each, owner, trace);
     if (step.reached === 'formal') return step.reached;
@@ -209,9 +210,15 @@ function stepOf(at: Expression, source: Source, field: Node | undefined, trace: 
     getterOrigins(lookup, deep, trace) ??
     mapperAnswerSources(at, deep, trace.proof.callees) ??
     returnedClosureOrigins(at, source, trace.proof.callees) ??
-    nativeCallbackAnswers(at, source, trace.proof.callees, (fn, context) =>
-      answered(fn, deep, trace, context),
-    );
+    nativeCallbackAnswers(at, source, trace.proof.callees, (fn, context, value) => {
+      if (value === undefined) return answered(fn, deep, trace, context);
+      const selected = {
+        node: value,
+        deep,
+        ...(context.receiver !== undefined && { receiver: context.receiver }),
+      };
+      return traced([selected], fn, trace.proof, context.defaults);
+    });
   if (result !== undefined) return result;
   const instance = getterReceiverSources(at, deep, receiver, trace.answer);
   if (instance !== undefined) return onTo(instance);
@@ -219,9 +226,9 @@ function stepOf(at: Expression, source: Source, field: Node | undefined, trace: 
   if (statics !== undefined) return onTo(statics);
   if (at.kind === SyntaxKind.ThisKeyword || at.kind === SyntaxKind.SuperKeyword)
     return scopedStep(thisOwner(at), field, trace.answer);
-  if (isCallExpression(at) || isNewExpression(at)) return callStep(at, deep, trace, receiver);
+  if (isCallExpression(at) || isNewExpression(at)) return callStep(at, source, trace);
   if (isTaggedTemplateExpression(at)) return tagStep(at, deep, trace, receiver);
-  return composedStep(at, deep, trace);
+  return composedStep(at, source, trace);
 }
 
 function getterOrigins(
@@ -249,14 +256,14 @@ function scopedStep(
 }
 
 /** What `at`, a condition, an operation, an `await`, a `yield` or another expression, is or holds next. */
-function composedStep(at: Expression, deep: boolean, trace: Trace): Step {
+function composedStep(at: Expression, { deep, awaited }: Source, trace: Trace): Step {
   if (isConditionalExpression(at))
     return onTo([
-      { node: at.whenTrue, deep },
-      { node: at.whenFalse, deep },
+      { node: at.whenTrue, deep, awaited },
+      { node: at.whenFalse, deep, awaited },
     ]);
-  if (isBinaryExpression(at)) return onTo(operandSources(at, deep));
-  if (isAwaitExpression(at)) return onTo([{ node: at.expression, deep }]);
+  if (isBinaryExpression(at)) return onTo(operandSources(at, deep, awaited));
+  if (isAwaitExpression(at)) return onTo([{ node: at.expression, deep, awaited: true }]);
   // What a generator is sent is what code that runs it hands it.
   if (isYieldExpression(at)) return FORMAL;
   if (!deep) return NONE;
@@ -361,7 +368,7 @@ function variableStep(
   });
   const getter = getterOrigins(lookup, deep, trace);
   if (getter?.reached === 'formal') return getter;
-  return withMemberSources(at, source, variableSources(declaration, at, deep, getter?.sources));
+  return withMemberSources(at, source, variableSources(declaration, at, source, getter?.sources));
 }
 
 /**
@@ -373,9 +380,8 @@ function variableStep(
  */
 function callStep(
   call: CallExpression | NewExpression,
-  deep: boolean,
+  { deep, receiver, awaited }: Source,
   trace: Trace,
-  receiver: Source['receiver'],
 ): Step {
   if (call.expression.kind === SyntaxKind.ImportKeyword) return NONE;
   const { callees } = trace.proof;
@@ -384,7 +390,8 @@ function callStep(
   if (path !== undefined && (!deep || !reflected))
     return nativeHands(call, path, deep) ? onTo(handedSources(call)) : NONE;
   const bound = !reflected && isCallExpression(call) ? boundAnswerInputs(call, callees) : undefined;
-  if (bound !== undefined) return callAnswerStep(call, { ...bound, receiver }, deep, trace);
+  if (bound !== undefined)
+    return callAnswerStep(call, { ...bound, receiver, awaited }, deep, trace);
   const construction =
     deep && (reflected || isNewExpression(call)) ? invocationsOf(call, callees)[0] : undefined;
   if (construction !== undefined) addConstructedFields(call, construction, trace);
@@ -393,6 +400,7 @@ function callStep(
     call,
     {
       ...resolved,
+      awaited,
       unread: resolved.unread || construction !== undefined,
       handed: handedSources(call, construction, reflected),
       inputs: construction === undefined ? undefined : () => constructionInputs(call, construction),
@@ -412,7 +420,9 @@ function callAnswerStep(
     handed,
     inputs,
     receiver,
+    awaited,
   }: Resolved & {
+    readonly awaited?: boolean | undefined;
     readonly handed: readonly Source[];
     readonly inputs?: (() => ConstructorInputs) | undefined;
     readonly receiver?: Source['receiver'];
@@ -428,7 +438,7 @@ function callAnswerStep(
       receiver !== undefined && isArrowFunction(fn) && thisOwner(fn) === thisOwner(call)
         ? receiver
         : undefined;
-    const reached = answered(fn, deep, trace, { self, defaults, receiver: lexical });
+    const reached = answered(fn, deep, trace, { self, defaults, receiver: lexical, awaited });
     if (reached === 'formal') return FORMAL;
     hands ||= reached === 'own';
   }

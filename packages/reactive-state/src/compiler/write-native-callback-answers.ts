@@ -24,6 +24,7 @@ import { constantValue } from './numbers.ts';
 import { groupingCallbackThrows, nonIterableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { elementSource, type Source } from './write-origin-values.ts';
+import { promiseContinuationAnswers } from './write-promise-answers.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { reducerAnswers } from './write-reducer-answers.ts';
 import { reviverKeepsFormal } from './write-reviver-answers.ts';
@@ -34,7 +35,7 @@ const GROUP_BY = new Set(['Map.groupBy']);
 const FRESH = { reached: 'none', sources: [] } as const;
 const UNREAD = { reached: 'formal', sources: [] } as const;
 
-type Capture = (fn: Node, context: AnswerContext) => Reached;
+type Capture = (fn: Node, context: AnswerContext, value?: Expression) => Reached;
 interface Answer {
   readonly reached: 'formal' | 'none';
   readonly sources: readonly Source[];
@@ -53,6 +54,8 @@ export function nativeCallbackAnswers(
   captures: Capture,
 ): Answer | undefined {
   const { deep, receiver } = source;
+  const continued = promiseContinuationAnswers(node, source, callees, captures);
+  if (continued !== undefined) return continued;
   const parsed = reviverKeepsFormal(
     node,
     source,

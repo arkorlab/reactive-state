@@ -457,8 +457,454 @@ describe('keys and members retained by native Map.groupBy', () => {
   });
 });
 
+describe('awaited answers of Promise continuations', () => {
+  it.each([
+    ['raw Promise identity', 'return Promise.resolve().then(() => original);', false, true],
+    [
+      'saved Promise awaited',
+      'const task = Promise.resolve().then(() => original); return await task;',
+      true,
+      true,
+    ],
+    [
+      'callback returns an adopted fulfillment',
+      'return await Promise.resolve(0).then(() => Promise.resolve(original));',
+      true,
+      true,
+    ],
+    [
+      'directly adopted rejection',
+      'return await Promise.resolve(Promise.reject(0)).then(() => original, () => ({}));',
+      false,
+      false,
+    ],
+    [
+      'thrown rejection from a fulfillment handler',
+      'return await Promise.resolve(0).then(() => {throw original;}).catch(value => value);',
+      true,
+      true,
+    ],
+    [
+      'caught fresh explicit rejection',
+      'return await Promise.resolve(0).then(() => Promise.reject(0)).catch(reason => reason);',
+      false,
+      false,
+    ],
+    [
+      'caught rejected cleanup',
+      'return await Promise.resolve(0).finally(() => Promise.reject(original)).catch(reason => reason);',
+      true,
+      true,
+    ],
+    [
+      'only the successful cleanup result is discarded',
+      'return await Promise.resolve(0).finally(() => Promise.resolve(original));',
+      false,
+      false,
+    ],
+    [
+      'a native promise stored before changing its then method',
+      'const p = Promise.resolve(0); p.then = () => ({}); return await p.then(() => original);',
+      false,
+      false,
+    ],
+    [
+      'defaulted missing settlement parameter',
+      'return await Promise.resolve().then((value = original) => value);',
+      true,
+      true,
+    ],
+    [
+      'defined settlement parameter',
+      'return await Promise.resolve(1).then((value = original) => value);',
+      false,
+      false,
+    ],
+    [
+      'awaiting a typed promise',
+      'const task: Promise<number> = pending; return await task.then(() => original);',
+      true,
+      true,
+    ],
+    [
+      'an async function produces the callback receiver',
+      'async function load(){return 0} return await load().then(() => original);',
+      true,
+      true,
+    ],
+    [
+      'a rejected boxed input remains shallowly fresh',
+      'return await Promise.reject(original).catch(v=>{throw {v};}).catch(reason=>reason);',
+      false,
+      true,
+    ],
+    [
+      'a rejected callback forwards its supplied reason',
+      'return await Promise.reject(original).catch(v=>Promise.reject(v)).catch(value=>value);',
+      true,
+      true,
+    ],
+    [
+      'awaited helper returning a typed continuation',
+      'function read(task: Promise<number>){return task.then(() => original)} return await read(pending);',
+      true,
+      true,
+    ],
+    [
+      'raw helper returning a continuation',
+      'function read(){return Promise.resolve().then(() => original)} return read();',
+      false,
+      true,
+    ],
+    [
+      'a helper returning a boxed fulfillment',
+      'function read(){return Promise.resolve().then(() => ({ original }))} return await read();',
+      false,
+      true,
+    ],
+    [
+      'a raw or awaited call of the same source helper',
+      'function read(){return Promise.resolve().then(() => original)} return flag ? read() : await read();',
+      true,
+      true,
+    ],
+    [
+      'awaited call across two source helpers',
+      'function read(){return Promise.resolve().then(() => original)} function forward(){return read()} return await forward();',
+      true,
+      true,
+    ],
+    [
+      'a saved continuation returned from a helper',
+      'function read(){const task=Promise.resolve().then(()=>original); return task} return await read();',
+      true,
+      true,
+    ],
+    [
+      'an awaited helper branches to a continuation',
+      'function read(){return flag? Promise.resolve().then(()=>original) : 0} return await read();',
+      true,
+      true,
+    ],
+    [
+      'a helper selects a continuation with nullish coalescing',
+      'function read(task){return task ?? Promise.resolve().then(()=>original)} return await read(undefined);',
+      true,
+      true,
+    ],
+    [
+      'a helper sequences a continuation as its result',
+      'function read(){return (0, Promise.resolve().then(()=>original))} return await read();',
+      true,
+      true,
+    ],
+    [
+      'a helper supplies a fresh captured value',
+      'function read(value){return Promise.resolve().then(()=>value)} return await read({});',
+      false,
+      false,
+    ],
+    [
+      'a helper supplies a captured outer value',
+      'function read(value){return Promise.resolve().then(()=>value)} return await read(original);',
+      true,
+      true,
+    ],
+    [
+      'a promise callback uses its own receiver',
+      'return await Promise.resolve(original).then(function(){return this});',
+      false,
+      false,
+    ],
+    ['fulfilled capture', 'return await Promise.resolve().then(() => original);', true, true],
+    ['rejected capture', 'return await Promise.reject(0).catch(() => original);', true, true],
+    [
+      'second handler capture',
+      'return await Promise.reject(0).then(() => 0, () => original);',
+      true,
+      true,
+    ],
+    [
+      'uncalled fulfillment handler',
+      'return await Promise.reject(0).then(() => original, () => ({}));',
+      false,
+      false,
+    ],
+    [
+      'uncalled rejection handler',
+      'return await Promise.resolve(0).then(() => ({}), () => original);',
+      false,
+      false,
+    ],
+    [
+      'known fulfilled catch',
+      'return await Promise.resolve(0).catch(() => original);',
+      false,
+      false,
+    ],
+    [
+      'done handler with a fresh shell',
+      'return await Promise.resolve(0).then(() => ({ original }));',
+      false,
+      true,
+    ],
+    [
+      'transparent fulfilled handler',
+      'return await Promise.resolve(original).then(value => value);',
+      true,
+      true,
+    ],
+    [
+      'unused fulfillment input',
+      'return await Promise.resolve(original).then(() => ({}));',
+      false,
+      false,
+    ],
+    [
+      'handled rejection reason',
+      'return await Promise.reject(original).catch(reason => reason);',
+      true,
+      true,
+    ],
+    [
+      'unused rejection reason',
+      'return await Promise.reject(original).catch(() => ({}));',
+      false,
+      false,
+    ],
+    ['absent fulfillment handler', 'return await Promise.resolve(original).then();', true, true],
+    [
+      'noncallable fulfillment handler',
+      'return await Promise.resolve(original).then(null);',
+      true,
+      true,
+    ],
+    [
+      'absent rejection handler',
+      'return await Promise.reject(original).then().catch(reason => reason);',
+      true,
+      true,
+    ],
+    [
+      'cleanup return is ignored',
+      'return await Promise.resolve(0).finally(() => original);',
+      false,
+      false,
+    ],
+    [
+      'cleanup preserves fulfilled value',
+      'return await Promise.resolve(original).finally(() => ({}));',
+      true,
+      true,
+    ],
+    [
+      'cleanup preserves rejection reason',
+      'return await Promise.reject(original).finally(() => ({})).catch(reason => reason);',
+      true,
+      true,
+    ],
+    [
+      'named lexical capture',
+      'function pick() { return original; } return await Promise.resolve(0).then(pick);',
+      true,
+      true,
+    ],
+    [
+      'handler argument scope',
+      'function pick(original) { return original; } return await Promise.resolve(0).then(pick);',
+      false,
+      false,
+    ],
+    [
+      'forwarded captured answer',
+      'return await Promise.resolve(0).then(() => original).then(value => value);',
+      true,
+      true,
+    ],
+    [
+      'overwritten captured answer',
+      'return await Promise.resolve(0).then(() => original).then(() => ({}));',
+      false,
+      false,
+    ],
+    [
+      'shadowed global and method',
+      'const Promise = { resolve() { return { then() { return {}; } }; } }; return await Promise.resolve().then(() => original);',
+      false,
+      false,
+    ],
+    [
+      'own continuation',
+      'const task = { then() { return {}; } }; return await task.then(() => original);',
+      false,
+      false,
+    ],
+  ] as const)('traces %s', (_label, body, shallow, deep) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'continuation.ts',
+      `async function outer(original) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect([
+      formalBehind(answer, false, CALLEES),
+      formalBehind(answer, true, CALLEES),
+    ]).toStrictEqual([shallow, deep]);
+  });
+});
+
+describe('reducer entries spread from sparse arrays', () => {
+  it.each([
+    [
+      'materialized second entry',
+      'return [{ value: original }, ...[,]].reduce(acc => acc.value);',
+      true,
+      true,
+    ],
+    ['unspread hole', 'return [{ value: original }, ,].reduce(acc => acc.value);', false, true],
+    [
+      'materialized rightward entry',
+      'return [...[,], { value: original }].reduceRight(acc => acc.value);',
+      true,
+      true,
+    ],
+    [
+      'current argument default',
+      'return [...[,]].reduce((_acc, item = original) => item, {});',
+      true,
+      true,
+    ],
+    [
+      'materialized initial accumulator',
+      'return [...[,], 0].reduce((acc = original) => acc);',
+      true,
+      true,
+    ],
+    [
+      'nested array aliases',
+      'const sparse = [,]; const values = [...sparse]; return values.reduce(() => original, {});',
+      true,
+      true,
+    ],
+    [
+      'unspread holes in an alias',
+      'const sparse = [,]; return Array.prototype.reduce.call(sparse, () => original, {});',
+      false,
+      false,
+    ],
+    ['one present unseeded entry', 'return [...[,]].reduce(() => original);', false, false],
+    [
+      'materialized item returned',
+      'return [...[,]].reduce((_acc, item) => item, original);',
+      false,
+      false,
+    ],
+    [
+      'nested spread with unspread outer holes',
+      'return [, ...[...[,]], ,].reduce(() => original);',
+      false,
+      false,
+    ],
+  ] as const)('traces %s', (_label, body, shallow, deep) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'reducer.ts', `function outer(original) { ${body} }`);
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect([
+      formalBehind(answer, false, CALLEES),
+      formalBehind(answer, true, CALLEES),
+    ]).toStrictEqual([shallow, deep]);
+  });
+});
+
 describe('return origins of array reducers', () => {
   it.each([
+    [
+      'item default forwards seed',
+      'return [undefined].reduce((acc, item = acc) => item, original);',
+      true,
+      true,
+    ],
+    [
+      'rightward item default forwards seed',
+      'return [undefined].reduceRight((acc, item = acc) => item, original);',
+      true,
+      true,
+    ],
+    [
+      'missing item after captured item',
+      'return [original, undefined].reduce((acc, item = acc) => item, {});',
+      true,
+      true,
+    ],
+    [
+      'defined last item supersedes seed',
+      'return [undefined, {}].reduce((acc, item = acc) => item, original);',
+      false,
+      false,
+    ],
+    [
+      'defined middle item supersedes seed',
+      'return [{}, undefined].reduce((acc, item = acc) => item, original);',
+      false,
+      false,
+    ],
+    [
+      'unselected item default',
+      'return [{}].reduce((acc, item = acc) => item, original);',
+      false,
+      false,
+    ],
+    [
+      'unresolved item may use seed',
+      'return [input].reduce((acc, item = acc) => item, original);',
+      true,
+      true,
+    ],
+    [
+      'omitted parameter forwards seed',
+      'return [0].reduce((acc, _x, _i, _xs, other = acc) => other, original);',
+      true,
+      true,
+    ],
+    [
+      'omitted parameter forwards current',
+      'return [original].reduce((_a, current, _i, _xs, other = current) => other, {});',
+      true,
+      true,
+    ],
+    [
+      'omitted parameter forwards index',
+      'return [original].reduce((_a, _x, i, _xs, other = i) => other, {});',
+      false,
+      false,
+    ],
+    [
+      'omitted parameter forwards receiver',
+      'return [original].reduce((_a, _x, _i, xs, other = xs) => other, {});',
+      false,
+      true,
+    ],
+    [
+      'default forwards another default',
+      'return [undefined].reduce((acc, x = acc, _i, _xs, other = x) => other, original);',
+      true,
+      true,
+    ],
+    [
+      'fresh default containing accumulator',
+      'return [undefined].reduce((acc, x = { acc }) => x, original);',
+      false,
+      true,
+    ],
     ['local array alias', 'const xs = [0]; return xs.reduce(() => ({}), {});', false, false],
     [
       'same local array with capture',
@@ -1596,6 +2042,61 @@ describe('invoking a callable returned by a source factory', () => {
       'a callback after a definite data property replacement',
       'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; Object.defineProperty(src,"group",{value:{read:make({})}}); src.group.read=make(original); return copied.group.read();',
       [false, false],
+    ],
+    [
+      'a shared callback installed in an assign argument',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; Object.assign(src,{group:{read:(src.group.read=make(original),make({}))}}); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a shared callback cleared in an assign argument',
+      'function make(v) { return () => v; } const src={group:{read:make(original)}}; const copied={...src}; Object.assign(src,{group:{read:(src.group.read=make({}),make(original))}}); return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a shared callback installed in the last assign argument',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; Object.assign(src,{group:{read:make({})}},(src.group.read=make(original),{})); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a shared callback installed in a property descriptor argument',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; Object.defineProperty(src,"group",{value:{read:(src.group.read=make(original),make({}))}}); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a shared callback installed in a replacement initializer',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; src.group={read:(src.group.read=make(original),make({}))}; return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'the assignment receiver selected before its right operand',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; src.group.read=make((src.group={read:make({})},original)); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback chosen after replacing the source of its assignment receiver',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; src.group.read=(src.group={read:make({})}, make(original)); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback left intact when an assign argument can skip the nested write',
+      'function make(v) { return () => v; } const src={group:{read:make(original)}}; const copied={...src}; Object.assign(src,{group:{read:(flag && (src.group.read=make({})),make({}))}}); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback left intact when an optional call can skip its argument write',
+      'function make(v) { return () => v; } const src={group:{read:make(original)}}; const copied={...src}; sink?.record(src.group.read=make({})); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a detached group during a later assign argument',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; src.group={read:make({})}; Object.assign(src,{group:{read:(src.group.read=make(original),make({}))}}); return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a shared callback installed by a nested native call',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; Object.assign(src,{group:{read:(Object.assign(src.group,{read:make(original)}),make({}))}}); return copied.group.read();',
+      [true, true],
     ],
     [
       'a saved callback before a native source group replacement',

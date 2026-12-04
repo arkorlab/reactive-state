@@ -271,7 +271,11 @@ function promiseCallLeaf(at: CallExpression, leaves: LeafValues, seen: ReadonlyS
 }
 
 /** Whether `value` is a syntax-proven native Promise whose settlement inputs are traced. */
-function provenPromise(value: Expression, leaves: LeafValues, seen: ReadonlySet<Node>): boolean {
+export function provenPromise(
+  value: Expression,
+  leaves: LeafValues,
+  seen: ReadonlySet<Node>,
+): boolean {
   return everyLeaf(value, seen, leaves, (at, next) => {
     if (isNewExpression(at))
       return framedNativeConstructor(at.expression, PROMISES) && tracedCallback(at.arguments?.[0]);

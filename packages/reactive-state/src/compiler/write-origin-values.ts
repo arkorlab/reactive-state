@@ -109,6 +109,8 @@ export interface StaticReadReceiver {
 
 /** A value what is written may be — or, `deep`, may hold at a member. */
 export interface Source {
+  /** The consumer awaits this result, including through a source function returning it. */
+  readonly awaited?: boolean | undefined;
   readonly node: Expression;
   readonly deep: boolean;
   /** The class of a static read, or the observed instance on which a getter ran. */
@@ -302,11 +304,15 @@ const EITHER: ReadonlySet<SyntaxKind> = new Set([
 ]);
 
 /** The operands an expression of `at`'s operator may be: either of `||`, `&&`, `??`; the right of `=` and `,`. */
-export function operandSources(at: BinaryExpression, deep: boolean): readonly Source[] {
+export function operandSources(
+  at: BinaryExpression,
+  deep: boolean,
+  awaited?: boolean,
+): readonly Source[] {
   const operator = at.operatorToken.kind;
-  const right = { node: at.right, deep };
+  const right = { node: at.right, deep, awaited };
   if (operator === SyntaxKind.EqualsToken || operator === SyntaxKind.CommaToken) return [right];
-  return EITHER.has(operator) ? [{ node: at.left, deep }, right] : [];
+  return EITHER.has(operator) ? [{ node: at.left, deep, awaited }, right] : [];
 }
 
 /** What `each`, a value a call is handed or an array holds, holds: what it spreads, of a spread. */

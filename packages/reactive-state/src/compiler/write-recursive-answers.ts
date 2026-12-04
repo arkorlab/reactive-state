@@ -117,6 +117,7 @@ export interface AnswerProof {
 }
 
 export interface AnswerContext {
+  readonly awaited?: boolean | undefined;
   readonly self?: boolean;
   readonly defaults?: readonly Expression[];
   readonly receiver?: Source['receiver'];
@@ -129,6 +130,7 @@ export function readAnswer(
   {
     proof,
     self = false,
+    awaited = false,
     defaults = [],
     receiver,
   }: AnswerContext & {
@@ -146,7 +148,7 @@ export function readAnswer(
   }
   const receivers = complete.get(fn) ?? new Map<Source['receiver'], Map<string, Reached>>();
   const summaries = receivers.get(receiver) ?? new Map<string, Reached>();
-  const selected = defaults.map((value) => value.pos).join(',');
+  const selected = JSON.stringify([awaited, ...defaults.map((value) => value.pos)]);
   const cached = summaries.get(selected);
   if (cached !== undefined) return cached;
   const { recursiveFallbacks } = proof;
@@ -157,7 +159,7 @@ export function readAnswer(
     // A deep read can consume the iterator, including the adopted values of an async generator.
     const values = deep ? [...returned, ...yieldedAnswers(fn, true)] : returned;
     const answers = values.map((node) =>
-      receiver === undefined ? { node, deep } : { node, deep, receiver },
+      receiver === undefined ? { node, deep, awaited } : { node, deep, receiver, awaited },
     );
     const result = trace(answers, defaults);
     // A fallback anywhere below this answer may make its result depend on the active callers.

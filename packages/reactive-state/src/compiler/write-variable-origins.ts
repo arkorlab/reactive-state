@@ -131,16 +131,23 @@ function readPath(
 export function variableSources(
   declaration: VariableDeclaration,
   at: Identifier,
-  deep: boolean,
+  source: Source,
   getter: readonly Source[] | undefined,
 ): Source[] {
   const { initializer } = declaration;
-  const part = deep || !isIdentifier(declaration.name);
+  const { deep } = source;
+  const whole = isIdentifier(declaration.name);
+  const awaited = whole && source.awaited === true;
+  const part = deep || !whole;
   const sources: Source[] = [...(getter ?? [])];
   if (getter === undefined && initializer !== undefined)
-    sources.push({ node: initializer, deep: part });
+    sources.push({ node: initializer, deep: part, awaited });
   for (const given of assignedOrigins(declaration, at, deep))
-    sources.push({ node: given.value, deep: part || given.keys.length > 0 });
+    sources.push({
+      node: given.value,
+      deep: part || given.keys.length > 0,
+      awaited: awaited && given.keys.length === 0,
+    });
   if (!isIdentifier(declaration.name)) {
     for (const origin of bindingDefaultOrigins(declaration, at.text))
       if (deep || !origin.rest) sources.push(elementSource(origin.value, deep || origin.deep));
