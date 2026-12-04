@@ -1348,6 +1348,86 @@ describe('invoking a callable returned by a source factory', () => {
       [true, true],
     ],
     [
+      'a shared callback changed after copying its group',
+      'function make(v) { return () => v; } const src={ group:{ read:make({}) } }; const copied={...src}; src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a capturing shared callback replaced after copying its group',
+      'function make(v) { return () => v; } const src={ group:{ read:make(original) } }; const copied={...src}; src.group.read=make({}); return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a capturing callback in the replacement group of the spread source',
+      'function make(v) { return () => v; } const src={ group:{ read:make({}) } }; const copied={...src}; src.group={read:make(original)}; return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a fresh callback in the replacement group of the spread source',
+      'function make(v) { return () => v; } const src={ group:{ read:make(original) } }; const copied={...src}; src.group={read:make({})}; return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback replaced on a detached spread-source group',
+      'function make(v) { return () => v; } const src={ group:{read:make({})} }; const copied={...src}; src.group={read:make({})}; src.group.read=make(original); return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a shared callback changed before a later source-group replacement',
+      'function make(v) { return () => v; } const src={ group:{read:make({})} }; const copied={...src}; src.group.read=make(original); src.group={read:make({})}; return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a nested callback saved from a spread before replacement',
+      'function make(v) { return () => v; } const src={group:{read:make(original)}}; const copied={...src}; const read=copied.group.read; src.group.read=make({}); return read();',
+      [true, true],
+    ],
+    [
+      'a nested callback saved from a spread after replacement',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; src.group.read=make(original); const {read}=copied.group; src.group.read=make({}); return read();',
+      [true, true],
+    ],
+    [
+      'a capturing shared callback under a second nested path',
+      'function make(v) { return () => v; } const src={group:{nested:{read:make({})}}}; const copied={...src}; src.group.nested.read=make(original); return copied.group.nested.read();',
+      [true, true],
+    ],
+    [
+      'a conditionally changed nested callback under a copied member',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; if(flag)src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a copied callback sourced from a named group',
+      'function make(v) { return () => v; } const group={read:make({})}; const src={group}; const copied={...src}; group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a spread of a cast source with a replaced field',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...(src as typeof src)}; src.group={read:make(original)}; return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a shared callback after a possible source replacement',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; if (flag) src.group={read:make({})}; src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a copied callback preserved on a possible source replacement',
+      'function make(v) { return () => v; } const src={group:{read:make(original)}}; const copied={...src}; if (flag)src.group={read:make({})}; src.group.read=make({}); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a shallow assigned copy after its source group is replaced',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied=Object.assign({},src); src.group={read:make(original)}; return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a shallow assigned copy reading a shared callback',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied=Object.assign({},src); src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
       'a concise method beside a factory closure',
       'function make() { return () => ({}); } const holder = flag ? { read: make() } : { read() { return original; } }; return holder.read();',
       [true, true],

@@ -68,25 +68,6 @@ export function isIterationSite(node: Node): node is StaticExecutionSite {
   );
 }
 
-/** Delegation forwards a first next to a directly acquired, previously unadvanced iterator. */
-export function freshDelegation(site: Node, acquisition: Expression): boolean {
-  return (
-    isYieldExpression(site) &&
-    site.asteriskToken !== undefined &&
-    site.expression !== undefined &&
-    unwrapped(site.expression) === acquisition
-  );
-}
-
-/** A directly delegated iterator shares the first-next boundary of the generator resuming it. */
-export function delegatedPhase(
-  site: Node,
-  use: { readonly call: CallExpression; readonly phase: 'first' | 'resumed' },
-  outer: GeneratorPhase | undefined,
-): 'first' | 'resumed' {
-  return outer === 'first' && freshDelegation(site, use.call) ? 'first' : use.phase;
-}
-
 export function nextReceiver(target: Node): Expression | undefined {
   return (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
     frameMemberName(target) === 'next'

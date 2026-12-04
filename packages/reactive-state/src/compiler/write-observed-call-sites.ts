@@ -35,17 +35,24 @@ import { useOf } from './uses.ts';
 import { possibleCallbacks, runsOnCall } from './write-deletion-calls.ts';
 import {
   type GeneratorPhase,
-  freshDelegation,
   generatorAcquisitions,
   isIterationSite,
   nextReceiver,
 } from './write-generator-iteration.ts';
 import { referencesOf } from './write-handed-references.ts';
 import type { StaticExecutionSite } from './write-members.ts';
-import type { StaticExecution } from './write-statics.ts';
 
-const INVOCATIONS = new WeakMap<SourceFile, ReadonlyMap<Node, readonly Node[]>>();
-const FIRST_NEXT = new WeakMap<CallExpression, CallExpression | null>();
+interface SourceInvocations {
+  readonly calls: ReadonlyMap<Node, readonly Node[]>;
+  readonly consumers: ReadonlyMap<CallExpression, readonly ObservedConsumption[]>;
+}
+
+interface ObservedConsumption extends GeneratorConsumption {
+  readonly site: StaticExecutionSite;
+}
+
+const INVOCATIONS = new WeakMap<SourceFile, SourceInvocations>();
+const FIRST_ITERATOR_USE = new WeakMap<CallExpression, Node | null>();
 const FRESH_DELEGATIONS = new WeakMap<Node, Node>();
 const FIRST_RESUMES = new WeakMap<Node, Node>();
 const FIRST_YIELD = new WeakMap<Node, number>();
@@ -69,7 +76,7 @@ export function observedCallSites(
   const found = projectedCalls(
     { scope, afterYield },
     owner,
-    sourceInvocations(call.getSourceFile()),
+    sourceInvocations(call.getSourceFile()).calls,
   );
   scopes.set(scope, found);
   projected.set(owner, scopes);
@@ -173,23 +180,29 @@ function isConstInitializer(at: Node, parent: Node): boolean {
 }
 
 /** Index local invocations and other uses that can expose a callable, once per source. */
-function sourceInvocations(source: SourceFile): ReadonlyMap<Node, readonly Node[]> {
+function sourceInvocations(source: SourceFile): SourceInvocations {
   const known = INVOCATIONS.get(source);
   if (known !== undefined) return known;
   const found = new Map<Node, Node[]>();
+  const consumers = new Map<CallExpression, ObservedConsumption[]>();
   const browserOnly = browserOnlyIn(source);
   const pending: Node[] = [source];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (browserOnly(node) || isTypeOnly(node)) continue;
     if (isCallExpression(node)) recordInvoked(node, found);
-    if (isIterationSite(node)) recordIteration(node, found);
+    if (isIterationSite(node)) recordIteration(node, found, consumers);
     if (isIdentifier(node) && readsBinding(node)) recordEscape(node, found);
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
-  INVOCATIONS.set(source, found);
-  return found;
+  const invocations = { calls: found, consumers };
+  INVOCATIONS.set(source, invocations);
+  return invocations;
+}
+
+export function consumersOf(call: CallExpression): readonly ObservedConsumption[] {
+  return sourceInvocations(call.getSourceFile()).consumers.get(call) ?? [];
 }
 
 function recordInvoked(call: CallExpression, found: Map<Node, Node[]>): void {
@@ -200,9 +213,16 @@ function recordInvoked(call: CallExpression, found: Map<Node, Node[]>): void {
 }
 
 /** Resume the local generator at its actual consumer so unconsumed enclosing generators stay idle. */
-function recordIteration(site: StaticExecutionSite, found: Map<Node, Node[]>): void {
+function recordIteration(
+  site: StaticExecutionSite,
+  found: Map<Node, Node[]>,
+  consumers: Map<CallExpression, ObservedConsumption[]>,
+): void {
   if (!framedPossibleBranch(site)) return;
   for (const use of generatorConsumptions(site)) {
+    const sites = consumers.get(use.call) ?? [];
+    sites.push({ ...use, site });
+    consumers.set(use.call, sites);
     const fn = framedLocalCallable(use.call.expression, frameDeclarationOf);
     if (fn === undefined || runsOnCall(fn)) continue;
     if (!use.async && fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true)
@@ -213,7 +233,7 @@ function recordIteration(site: StaticExecutionSite, found: Map<Node, Node[]>): v
   }
 }
 
-interface GeneratorConsumption {
+export interface GeneratorConsumption {
   readonly call: CallExpression;
   readonly async: boolean;
   readonly phase: 'first' | 'resumed';
@@ -222,15 +242,33 @@ interface GeneratorConsumption {
 export function generatorConsumptions(site: StaticExecutionSite): GeneratorConsumption[] {
   return generatorAcquisitions(site).map(({ call, next, async }) => {
     const first =
-      next !== undefined && (unwrapped(next) === call || Object.is(firstResume(call), site));
+      next !== undefined && (unwrapped(next) === call || Object.is(firstIteratorUse(call), site));
     return { call, async, phase: first ? 'first' : 'resumed' };
   });
+}
+
+/** Delegating an iterator forwards the outer first next only before the iterator has been used. */
+export function freshDelegation(site: Node, acquisition: Expression): boolean {
+  if (!isYieldExpression(site) || site.asteriskToken === undefined || site.expression === undefined)
+    return false;
+  return (
+    unwrapped(site.expression) === acquisition ||
+    (isCallExpression(acquisition) && Object.is(firstIteratorUse(acquisition), site))
+  );
+}
+
+export function delegatedPhase(
+  site: Node,
+  use: { readonly call: CallExpression; readonly phase: 'first' | 'resumed' },
+  outer: GeneratorPhase | undefined,
+): 'first' | 'resumed' {
+  return outer === 'first' && freshDelegation(site, use.call) ? 'first' : use.phase;
 }
 
 /** Defaults execute at acquisition. A proven first next stops at the first unconditional yield. */
 export function generatorReaches(
   phase: GeneratorPhase | undefined,
-  method: StaticExecution,
+  method: Node,
   at: Node,
   inDefault: boolean,
 ): boolean {
@@ -256,26 +294,26 @@ function iteratorBinding(source: Expression): IteratorBinding | undefined {
     : undefined;
 }
 
-function firstResume(acquired: CallExpression): CallExpression | undefined {
-  const known = FIRST_NEXT.get(acquired);
+function firstIteratorUse(acquired: CallExpression): Node | undefined {
+  const known = FIRST_ITERATOR_USE.get(acquired);
   if (known !== undefined) return known ?? undefined;
   const binding = iteratorBinding(acquired);
-  const first = binding === undefined ? undefined : firstLocalResume(binding);
-  FIRST_NEXT.set(acquired, first ?? null);
+  const first = binding === undefined ? undefined : firstLocalUse(binding);
+  FIRST_ITERATOR_USE.set(acquired, first ?? null);
   return first;
 }
 
-/** Within one block, immutable aliases and direct next calls prove the first resume at most once. */
-function firstLocalResume(binding: IteratorBinding): CallExpression | undefined {
+/** Within one block, immutable aliases preserve an iterator up to its first resume or escape. */
+function firstLocalUse(binding: IteratorBinding): Node | undefined {
   const scope = binding.statement.parent;
   if (!isBlock(scope) && !isSourceFile(scope)) return undefined;
   const pending = [binding];
   const seen = new Set<VariableDeclaration>();
-  let first: CallExpression | undefined;
+  let first: Node | undefined;
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
     if (seen.has(each.declaration)) continue;
     seen.add(each.declaration);
-    const sites = localResumes(each, scope, pending);
+    const sites = localUses(each, scope, pending);
     if (sites === undefined) return undefined;
     for (const next of sites) {
       if (first === undefined || next.pos < first.pos) first = next;
@@ -284,12 +322,12 @@ function firstLocalResume(binding: IteratorBinding): CallExpression | undefined 
   return first;
 }
 
-function localResumes(
+function localUses(
   binding: IteratorBinding,
   scope: Node,
   aliases: IteratorBinding[],
-): readonly CallExpression[] | undefined {
-  const sites: CallExpression[] = [];
+): readonly Node[] | undefined {
+  const sites: Node[] = [];
   const reads = referencesOf({ ...binding, scope });
   for (const read of reads) {
     const alias = iteratorBinding(read);
@@ -298,22 +336,28 @@ function localResumes(
       aliases.push(alias);
       continue;
     }
-    const next = localNext(read, scope);
-    if (next === undefined || next.pos < binding.statement.end) return undefined;
-    sites.push(next);
+    if (read.pos < binding.statement.end || executionOwner(read) !== executionOwner(binding.name))
+      return undefined;
+    sites.push(localResume(read, scope) ?? read);
   }
   return sites;
 }
 
-function localNext(reference: Identifier, scope: Node): CallExpression | undefined {
+function localResume(reference: Identifier, scope: Node): Node | undefined {
   const { at, parent: member } = useOf(reference);
+  if (
+    isYieldExpression(member) &&
+    member.asteriskToken !== undefined &&
+    Object.is(member.expression, at)
+  )
+    return resumeStatement(member)?.parent === scope ? member : undefined;
   if (!Object.is(nextReceiver(member), at)) return undefined;
   const { at: callee, parent: call } = useOf(member);
   if (!isCallExpression(call) || call.expression !== callee) return undefined;
   return resumeStatement(call)?.parent === scope ? call : undefined;
 }
 
-function resumeStatement(call: CallExpression): Node | undefined {
+function resumeStatement(call: Node): Node | undefined {
   const { at, parent } = useOf(call);
   if (isExpressionStatement(parent)) return parent;
   if (!isVariableDeclaration(parent) || !Object.is(parent.initializer, at)) return undefined;

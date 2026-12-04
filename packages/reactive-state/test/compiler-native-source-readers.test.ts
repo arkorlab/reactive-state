@@ -210,12 +210,35 @@ describe('pipeThrough writable destination alternatives', () => {
 
 describe('externally supplied pipe pair declarations', () => {
   it.each([
-    'declare let pair: TransformStream; source.pipeThrough(pair);',
-    'for (const pair of pairs) { source.pipeThrough(pair); }',
-    'try { throw value; } catch (pair) { source.pipeThrough(pair); }',
-    'export function run(pair = fallback) { source.pipeThrough(pair); }',
-    'import { pair } from "./pair.ts"; source.pipeThrough(pair);',
-  ])('retains the holder in %s', (body) => {
+    ['declare let pair: TransformStream; source.pipeThrough(pair);', ['pair']],
+    ['for (const pair of pairs) { source.pipeThrough(pair); }', ['pair']],
+    ['try { throw value; } catch (pair) { source.pipeThrough(pair); }', ['pair']],
+    ['export function run(pair = fallback) { source.pipeThrough(pair); }', ['pair']],
+    ['import { pair } from "./pair.ts"; source.pipeThrough(pair);', ['pair']],
+    ['export function run({pair}) { source.pipeThrough(pair); }', ['pair']],
+    ['export function run({destination: pair}) { source.pipeThrough(pair); }', ['pair']],
+    ['export function run({nested: {pair}}) { source.pipeThrough(pair); }', ['pair']],
+    ['export function run([pair]) { source.pipeThrough(pair); }', ['pair']],
+    ['export function run(...[pair]) { source.pipeThrough(pair); }', ['pair']],
+    [
+      'export function run({pair = { writable: local }}) { source.pipeThrough(pair); }',
+      ['pair', 'local'],
+    ],
+    [
+      'export function run({pair} = {pair: {writable: local}}) { source.pipeThrough(pair); }',
+      ['pair', 'local'],
+    ],
+    [
+      'export function run({pair}, flag) { if(flag) pair = {writable: local}; source.pipeThrough(pair); }',
+      ['pair', 'local'],
+    ],
+    ['export function run({foo, ...pair}) { source.pipeThrough(pair); }', ['pair']],
+    ['export function run({writable, ...pair}) { source.pipeThrough(pair); }', []],
+    ['export function run([first, ...pair]) { source.pipeThrough(pair); }', []],
+    ['for (var {pair} of pairs) { source.pipeThrough(pair); }', ['pair']],
+    ['try { throw value; } catch ({pair}) { source.pipeThrough(pair); }', ['pair']],
+    ['const {pair} = {pair: {writable: local}}; source.pipeThrough(pair);', ['local']],
+  ] as const)('retains the selected holders in %s', (body, expected) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
@@ -231,7 +254,7 @@ describe('externally supplied pipe pair declarations', () => {
     }
     visit(parsed.sourceFile);
 
-    expect(targets).toStrictEqual(['pair']);
+    expect(new Set(targets)).toStrictEqual(new Set(expected));
   });
 });
 

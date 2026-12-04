@@ -44,6 +44,7 @@ import { literalPropertyName } from './input-selections.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
 import { assignedTo } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
+import { type GeneratorConsumption, generatorReaches } from './write-observed-call-sites.ts';
 
 type Helper =
   | ArrowFunction
@@ -73,6 +74,7 @@ export interface InstanceHelper {
   /** A separate source helper may receive the instance as an argument, with an unrelated this. */
   readonly foreignThis?: boolean;
   readonly roots: readonly Node[];
+  readonly resume?: GeneratorConsumption['phase'] | undefined;
   readonly inputs: Pick<ConstructorInputs, 'given' | 'unknownFrom'>;
   readonly bindings: MetadataSource['bindings'];
   readonly possibleReceiver?: PossibleHelperReceiver;
@@ -102,11 +104,31 @@ function usableHelper(fn: Node): fn is Helper {
 }
 
 const ASYNC_ROOTS = new WeakMap<Node, readonly Node[]>();
+const FIRST_ROOTS = new WeakMap<Node, readonly Node[]>();
+
+export function isGeneratorHelper(fn: Node): boolean {
+  return (
+    (isFunctionDeclaration(fn) || isFunctionExpression(fn) || isMethodDeclaration(fn)) &&
+    fn.asteriskToken !== undefined
+  );
+}
 
 /** Async helpers contribute their synchronous prefix. Generator bodies start at iteration. */
-function helperRoots(fn: Helper, body: Node): readonly Node[] {
-  if (!isArrowFunction(fn) && !isSetAccessorDeclaration(fn) && fn.asteriskToken !== undefined)
-    return [];
+function helperRoots(
+  fn: Helper,
+  body: Node,
+  resume?: GeneratorConsumption['phase'],
+): readonly Node[] {
+  if (resume === undefined && isGeneratorHelper(fn)) return [];
+  if (resume === 'first') {
+    const known = FIRST_ROOTS.get(body);
+    if (known !== undefined) return known;
+    const roots = immediateBody(body, 'possible').filter((root) =>
+      generatorReaches(resume, fn, root, false),
+    );
+    FIRST_ROOTS.set(body, roots);
+    return roots;
+  }
   const asynchronous = fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true;
   if (!asynchronous) return [body];
   const known = ASYNC_ROOTS.get(body);
@@ -116,12 +138,21 @@ function helperRoots(fn: Helper, body: Node): readonly Node[] {
   return roots;
 }
 
+function canResume(fn: Helper, use: GeneratorConsumption | undefined): boolean {
+  if (use === undefined) return true;
+  return (
+    isGeneratorHelper(fn) &&
+    (use.async || fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) !== true)
+  );
+}
+
 export function helperAt(
   fn: Node,
   call: CallExpression,
   seen: Set<Node>,
   context?: {
     readonly caller: InstanceHelper | undefined;
+    readonly resume?: GeneratorConsumption | undefined;
     readonly invocation?:
       | {
           readonly inputs: ConstructorInputs;
@@ -132,6 +163,8 @@ export function helperAt(
   },
 ): readonly InstanceHelper[] {
   if (seen.has(fn) || !usableHelper(fn) || fn.body === undefined) return [];
+  const resume = context?.resume;
+  if (!canResume(fn, resume)) return [];
   const caller = context?.caller;
   if (activeHelper(caller, call, fn)) return [];
   seen.add(fn);
@@ -139,7 +172,12 @@ export function helperAt(
   const outer = caller?.setter;
   const inputs = invocation?.inputs ?? writtenInputs(call);
   const helper = {
-    ...helperWork(fn, fn.body, { site: call, inputs, caller }),
+    ...helperWork(fn, fn.body, {
+      site: call,
+      inputs,
+      caller,
+      resume: resume?.phase,
+    }),
     ...(invocation !== undefined && { foreignThis: invocation.foreignThis }),
   };
   if (outer === undefined && invocation === undefined) return [helper];
@@ -238,7 +276,7 @@ function setterCaller(
 function helperWork(
   fn: Helper,
   body: Node,
-  context: Pick<InstanceHelper, 'site' | 'inputs' | 'caller'>,
+  context: Pick<InstanceHelper, 'site' | 'inputs' | 'caller' | 'resume'>,
 ): InstanceHelper {
   const { inputs, caller } = context;
   const bindings = metadataArguments(fn, inputs.given, caller?.bindings ?? EMPTY_BINDINGS);
@@ -249,7 +287,7 @@ function helperWork(
   return {
     ...context,
     fn,
-    roots: helperRoots(fn, body),
+    roots: helperRoots(fn, body, context.resume),
     defaults,
     bindings: carriedBindings(fn, bindings, inputs.unknownFrom),
   };

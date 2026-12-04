@@ -25,6 +25,7 @@ import { definedExpressions } from './held-class-methods.ts';
 import { metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { writtenInputs } from './write-constructor-inputs.ts';
+import { isIterationSite } from './write-generator-iteration.ts';
 import type { InstanceHelper } from './write-instance-helper-inputs.ts';
 
 interface Visit {
@@ -42,8 +43,12 @@ export function ownHelperRoots(
   frameArrows: boolean,
 ): void {
   for (const helper of helpers)
-    for (const roots of [helper.defaults, helper.roots])
-      for (const root of roots) ownNodes(root, visit, helper, frameArrows);
+    for (const root of executionRoots(helper)) ownNodes(root, visit, helper, frameArrows);
+}
+
+/** Parameter defaults already ran when a generator iterator was acquired. */
+function executionRoots(helper: InstanceHelper): readonly Node[] {
+  return helper.resume === undefined ? [...helper.defaults, ...helper.roots] : helper.roots;
 }
 
 /** Calls and writes run after their operands, including any synchronous arrow body on the way. */
@@ -71,7 +76,7 @@ export function ownNodes(
     }
     for (const fallback of unusedAssignmentDefaults(node, framedQuietData))
       unusedDefaults.add(fallback);
-    if (isBinaryExpression(node) || isCallExpression(node) || isDeleteExpression(node))
+    if (isBinaryExpression(node) || isIterationSite(node) || isDeleteExpression(node))
       pending.push({ ...step, after: true });
     ownChildren(node, children, frameArrows);
     for (let child = children.pop(); child !== undefined; child = children.pop())
@@ -102,7 +107,7 @@ function completeVisit(
   const helpers = visit(node, helper)?.toReversed();
   if (helpers === undefined) return;
   for (const next of helpers) {
-    const roots = [...next.defaults, ...next.roots].toReversed();
+    const roots = executionRoots(next).toReversed();
     for (const root of roots) queueRoot(root, next, pending, walk);
   }
 }

@@ -29,16 +29,22 @@ export type ClosureCreation =
 
 /** Read the factory that supplied a member at the original property access, including a saved read. */
 export function memberCreations(at: Expression): readonly ClosureCreation[] | undefined {
-  let holder = at;
+  const member = writtenPath(at, []);
+  if (member === undefined || member.keys.length === 0) return undefined;
+  return projectedCreations([member], at);
+}
+
+/** Include the written path of a destructuring source such as `const { read } = copy.group`. */
+function writtenPath(at: Expression, rest: readonly string[]): Held | undefined {
+  let value = unwrapped(at);
   const keys: string[] = [];
-  while (isPropertyAccessExpression(holder) || isElementAccessExpression(holder)) {
-    const key = frameMemberName(holder);
+  while (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+    const key = frameMemberName(value);
     if (key === undefined) return undefined;
     keys.push(key);
-    holder = unwrapped(holder.expression);
+    value = unwrapped(value.expression);
   }
-  if (keys.length === 0) return undefined;
-  return projectedCreations([{ value: holder, keys: keys.toReversed() }], at);
+  return { value, keys: [...keys.toReversed(), ...rest] };
 }
 
 /** The extraction copies the callback, and a later definite assignment to its binding replaces it. */
@@ -70,7 +76,10 @@ function projectedCreations(
   entries: readonly Held[],
   point?: Expression,
 ): readonly ClosureCreation[] | undefined {
-  const pending = entries.map((entry) => ({ ...entry, point: point ?? entry.value }));
+  const pending = entries.map((entry) => {
+    const selection = entry.keys.length === 0 ? entry : writtenPath(entry.value, entry.keys);
+    return { ...(selection ?? entry), point: point ?? entry.value };
+  });
   const seen = new Map<Expression, Set<string>>();
   const values = new Set<Expression>();
   const unread = new Set<Expression>();

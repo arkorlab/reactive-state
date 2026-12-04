@@ -51,6 +51,7 @@ import {
   type FactoryFieldPath,
 } from './write-factory-field-values.ts';
 import { propertyEffectReceivers } from './write-instance-data-definitions.ts';
+import { isGeneratorHelper } from './write-instance-helper-inputs.ts';
 import { instanceHelperSites } from './write-instance-helpers.ts';
 import { receiverPath } from './write-instance-receiver-paths.ts';
 import {
@@ -63,7 +64,12 @@ import {
 } from './write-instance-receivers.ts';
 import { ownHelperRoots } from './write-instance-walk.ts';
 import { observationPrecedesWrite } from './write-observation-order.ts';
-import { observedCallSites } from './write-observed-call-sites.ts';
+import {
+  consumersOf,
+  delegatedCallSites,
+  freshDelegation,
+  type GeneratorConsumption,
+} from './write-observed-call-sites.ts';
 import {
   elementSource,
   isInstanceRead,
@@ -393,24 +399,48 @@ function directMethodFields(allocation: ObservedAllocation): readonly ObservedFi
   const receiver =
     writes === undefined && invoked.length === 0 ? undefined : methodReceiver(allocation.site);
   const dataKeys = receiver === undefined ? undefined : observedOwnData(receiver);
-  const found: ObservedField[] = [];
-  for (const { call, methods, inputs } of invoked) {
-    const sites = observationSites(call, allocation);
-    if (sites.length === 0) continue;
-    const fields = selectedMethodFields(call, methods, { receiver, dataKeys, inputs });
-    for (const field of fields) found.push({ sites, field });
-  }
+  const found = invoked.flatMap((entry) =>
+    observedInvocationFields(allocation, entry, { receiver, dataKeys }),
+  );
   if (writes !== undefined && receiver !== undefined)
     observedSetterFields(allocation, writes, { receiver, dataKeys }, found);
   DIRECT.set(allocation, found);
   return found;
 }
 
+function observedInvocationFields(
+  allocation: ObservedAllocation,
+  { call, methods, inputs }: ReceiverCall,
+  options: Pick<NonNullable<Parameters<typeof invokedMethodFields>[3]>, 'receiver' | 'dataKeys'>,
+): readonly ObservedField[] {
+  const found: ObservedField[] = [];
+  function observe(
+    site: Node,
+    resume?: GeneratorConsumption,
+    segment?: GeneratorConsumption['phase'],
+  ): void {
+    const sites = observationSites(site, allocation, segment);
+    if (sites.length === 0) return;
+    const fields = selectedMethodFields(call, methods, { ...options, inputs, resume });
+    for (const field of fields) found.push({ sites, field });
+  }
+  observe(call);
+  if (methods.every((method) => !isGeneratorHelper(method))) return found;
+  for (const use of consumersOf(call)) {
+    if (use.phase === 'resumed' && freshDelegation(use.site, call)) {
+      observe(use.site, { ...use, phase: 'first' }, 'first');
+      observe(use.site, use, 'resumed');
+    } else observe(use.site, use);
+  }
+  return found;
+}
+
 function observationSites(
   operation: Node,
   allocation: ObservedAllocation,
+  segment?: GeneratorConsumption['phase'],
 ): readonly ObservedSite[] {
-  return observedCallSites(operation, allocation.result).map((site) => {
+  return delegatedCallSites(operation, allocation.result, segment).map((site) => {
     const order = statementSequencePoint(site) ?? null;
     return { site, order };
   });

@@ -3,6 +3,7 @@ import {
   type ClassLikeDeclaration,
   type ElementAccessExpression,
   type Expression,
+  isCallExpression,
   isComputedPropertyName,
   isElementAccessExpression,
   isPrivateIdentifier,
@@ -50,6 +51,12 @@ import {
   type SetterLookup,
 } from './write-instance-prototype-entries.ts';
 import { passedInstanceCall } from './write-instance-receiver-paths.ts';
+import type { StaticExecutionSite } from './write-members.ts';
+import {
+  delegatedPhase,
+  type GeneratorConsumption,
+  generatorConsumptions,
+} from './write-observed-call-sites.ts';
 import type { ReflectedSetterSite } from './write-reflect-members.ts';
 import { reflectedLookupSetters } from './write-reflected-setters.ts';
 
@@ -396,7 +403,7 @@ interface SelectedSetters {
 export interface InstanceHelperSites {
   observe(node: Node, current: InstanceHelper | undefined): void;
   writes(target: InstanceSetterSite, current: InstanceHelper | undefined): void;
-  calls(call: CallExpression, current: InstanceHelper | undefined): readonly InstanceHelper[];
+  calls(site: StaticExecutionSite, current: InstanceHelper | undefined): readonly InstanceHelper[];
   setters(
     target: InstanceSetterSite,
     source: HelperFieldSource,
@@ -420,6 +427,32 @@ export function instanceHelperSites(
   const repeats = repeatedInstanceCalls(options?.receiver ?? declared, ownReceiver);
   const definitions = instanceDataDefinitions(ownReceiver, options);
   const context = { root: options?.receiver ?? declared, phase: declared, before: beforeField };
+  function calledHelpers(
+    call: CallExpression,
+    current: InstanceHelper | undefined,
+    resume?: GeneratorConsumption,
+  ): readonly InstanceHelper[] {
+    const target = unwrapped(call.expression);
+    const methods =
+      isPropertyAccessExpression(target) || isElementAccessExpression(target)
+        ? targetMethods(target, { call, current }, ownReceiver, context)
+        : [];
+    const passed = methods.length === 0 ? passedInstanceCall(call, current) : undefined;
+    const values = passed === undefined ? methods : [passed.fn];
+    if (
+      resume === undefined &&
+      repeats.entered(call, values.length === 1 ? values[0] : undefined, current)
+    )
+      return [];
+    if (values.length === 0) return [];
+    const scope = current?.setter ?? current;
+    const frames = seen.get(call) ?? new Map<SetterInput | InstanceHelper | undefined, Set<Node>>();
+    const followed = (resume === undefined ? frames.get(scope) : undefined) ?? new Set<Node>();
+    if (resume === undefined) seen.set(call, frames.set(scope, followed));
+    return values.flatMap((fn) =>
+      helperAt(fn, call, followed, { caller: current, invocation: passed, resume }),
+    );
+  }
   return {
     observe(node, current) {
       repeats.observe(node, current);
@@ -428,24 +461,15 @@ export function instanceHelperSites(
     writes(target, current) {
       definitions.write(target, current);
     },
-    calls(call, current) {
-      const target = unwrapped(call.expression);
-      const methods =
-        isPropertyAccessExpression(target) || isElementAccessExpression(target)
-          ? targetMethods(target, { call, current }, ownReceiver, context)
-          : [];
-      const passed = methods.length === 0 ? passedInstanceCall(call, current) : undefined;
-      const values = passed === undefined ? methods : [passed.fn];
-      if (repeats.entered(call, values.length === 1 ? values[0] : undefined, current)) return [];
-      if (values.length === 0) return [];
-      const scope = current?.setter ?? current;
-      const frames =
-        seen.get(call) ?? new Map<SetterInput | InstanceHelper | undefined, Set<Node>>();
-      const followed = frames.get(scope) ?? new Set<Node>();
-      seen.set(call, frames.set(scope, followed));
-      return values.flatMap((fn) =>
-        helperAt(fn, call, followed, { caller: current, invocation: passed }),
-      );
+    calls(site, current) {
+      const invoked = isCallExpression(site) ? calledHelpers(site, current) : [];
+      const resumed = generatorConsumptions(site).flatMap((use) => {
+        return calledHelpers(use.call, current, {
+          ...use,
+          phase: delegatedPhase(site, use, current?.resume),
+        });
+      });
+      return [...invoked, ...resumed];
     },
     setters(target, source, caller) {
       function priorData(site: Expression): PriorData {

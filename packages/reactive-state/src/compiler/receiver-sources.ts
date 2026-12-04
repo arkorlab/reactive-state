@@ -1,7 +1,9 @@
 import {
+  type BindingName,
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
+  isBindingElement,
   isBinaryExpression,
   isClassDeclaration,
   isClassExpression,
@@ -9,7 +11,9 @@ import {
   isExpression,
   isFunctionDeclaration,
   isIdentifier,
+  isObjectBindingPattern,
   isObjectLiteralExpression,
+  isParameterDeclaration,
   isPropertyAssignment,
   isPropertyDeclaration,
   isShorthandPropertyAssignment,
@@ -23,7 +27,9 @@ import { unwrapped } from './bounded.ts';
 import { framedOwnObjectSources } from './framed-object-members.ts';
 import { initializerOf } from './framed.ts';
 import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
-import { takenApart } from './write-binding-paths.ts';
+import { arrayIndex } from './proxy-arrays.ts';
+import { bindingIdentifiers } from './scope.ts';
+import { excludedObjectKeys, takenApart } from './write-binding-paths.ts';
 import {
   assignedTo,
   declaringOf,
@@ -176,7 +182,7 @@ function branchedReceivers(name: Identifier, path: Keys, walk: ReceiverWalk): re
   return receiverBranches(value) === undefined ? [] : receiversOf(value, path, walk);
 }
 
-/** A pattern binding retains its written source selection and defaults, never caller values. */
+/** A pattern selects written inputs and defaults; a supplied binding may also hold an unread member. */
 function bindingReceivers(
   name: Identifier,
   path: Keys,
@@ -184,12 +190,35 @@ function bindingReceivers(
 ): readonly Node[] | undefined {
   const declared = declaringOf(name)?.variable;
   if (declared === undefined || isIdentifier(declared.name)) return undefined;
+  if (walk.opaqueHolders && absentRestMember(declared.name, name, path[0])) return [];
   const { keys, defaults } = takenApart(declared.name, name.text);
   const initial = declared.initializer === undefined ? [] : [{ keys, value: declared.initializer }];
   const selected = [...initial, ...defaults].flatMap((given) =>
     receiversOf(given.value, [...given.keys, ...path], walk),
   );
-  return path.length === 0 ? [name, ...selected] : selected;
+  const supplied =
+    walk.opaqueHolders &&
+    (isParameterDeclaration(declared) ||
+      (declared.initializer === undefined && !initiallyUndefinedLocal(name)));
+  return supplied || path.length === 0 ? [name, ...selected] : selected;
+}
+
+/** Object rest omits earlier keys, and a fresh array rest has only its indexed and built-in members. */
+function absentRestMember(
+  binding: BindingName,
+  name: Identifier,
+  key: string | undefined,
+): boolean {
+  if (key === undefined) return false;
+  const element = bindingIdentifiers(binding).find((each) => each.text === name.text)?.parent;
+  if (element === undefined || !isBindingElement(element) || element.dotDotDotToken === undefined)
+    return false;
+  if (isObjectBindingPattern(element.parent)) return excludedObjectKeys(element)?.has(key) === true;
+  return (
+    arrayIndex(key) === undefined &&
+    !Object.hasOwn(Array.prototype, key) &&
+    !Object.hasOwn(Object.prototype, key)
+  );
 }
 
 /** Source-written receiver values at a selected path, with lexical cycles and calls left opaque. */

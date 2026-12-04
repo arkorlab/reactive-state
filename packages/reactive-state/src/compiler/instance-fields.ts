@@ -46,6 +46,7 @@ import { patternSourceValues, selectedValues } from './framed-selected-sources.t
 import { metadataDefaults } from './input-defaults.ts';
 import { mutatorCallInputs } from './write-collection-mutators.ts';
 import { type ConstructorInputs, writtenInputs } from './write-constructor-inputs.ts';
+import { isIterationSite } from './write-generator-iteration.ts';
 import {
   helperAt,
   helperFieldValues,
@@ -61,6 +62,7 @@ import { receiverPath } from './write-instance-receiver-paths.ts';
 import { ownHelperRoots, ownNodes } from './write-instance-walk.ts';
 import { memberName } from './write-member-names.ts';
 import { nativeMemberDefinitions } from './write-members.ts';
+import type { GeneratorConsumption } from './write-observed-call-sites.ts';
 import { quietInstanceMutator } from './write-quiet-instance-methods.ts';
 import { reflectedInstanceFieldWrites } from './write-reflect-members.ts';
 import { spreadElements } from './write-spread-elements.ts';
@@ -309,6 +311,7 @@ export function invokedMethodFields(
     readonly receiver?: ClassLikeDeclaration | undefined;
     readonly dataKeys?: ReadonlySet<string | undefined> | undefined;
     readonly inputs?: ConstructorInputs | undefined;
+    readonly resume?: GeneratorConsumption | undefined;
   },
 ): readonly InstanceField[] {
   const { receiver, dataKeys, inputs = writtenInputs(call) } = options ?? {};
@@ -325,7 +328,11 @@ export function invokedMethodFields(
   const visit = (node: Node, current?: InstanceHelper): readonly InstanceHelper[] | undefined =>
     framedPossibleBranch(node) ? visitFieldOperation(node, current, context) : undefined;
   const invocation = { inputs, foreignThis: false };
-  const helpers = helperAt(method, call, seen, { caller: undefined, invocation });
+  const helpers = helperAt(method, call, seen, {
+    caller: undefined,
+    invocation,
+    resume: options?.resume,
+  });
   ownHelperRoots(helpers, visit, following !== undefined);
   return context.fields;
 }
@@ -343,7 +350,7 @@ export function visitFieldOperation(
     ...directFieldWrites(node, owner, pathOf).flatMap((field) =>
       followField(field, helper, context),
     ),
-    ...(isCallExpression(node) ? (following?.calls(node, helper) ?? []) : []),
+    ...(isIterationSite(node) ? (following?.calls(node, helper) ?? []) : []),
   ];
 }
 

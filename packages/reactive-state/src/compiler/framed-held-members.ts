@@ -15,7 +15,6 @@ import {
   isSourceFile,
   isSpreadAssignment,
   isVariableDeclaration,
-  isVariableDeclarationList,
   type Node,
   type ObjectLiteralExpression,
   SyntaxKind,
@@ -28,6 +27,7 @@ import { destructuredFirst } from './destructuring-order.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
+import type { CopiedMemberRead } from './framed-copied-member-reads.ts';
 import { framedLoopSources } from './framed-loop-variables.ts';
 import { framedAccessorTakes, framedLiteralAccessor } from './framed-member-accessors.ts';
 import {
@@ -46,6 +46,7 @@ import {
 } from './framed-object-members.ts';
 import { framedProxyValues } from './framed-receivers.ts';
 import { framedReflectedObjectValues } from './framed-reflected-objects.ts';
+import { isConstantAlias } from './framed-source-changes.ts';
 import { framedSourceValues } from './framed-sources.ts';
 import { framedAssignedSources, framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
 
@@ -93,6 +94,7 @@ interface DefiniteSearch {
   readonly point: Node;
   readonly direct: boolean;
   readonly assigned: number;
+  readonly copied: CopiedMemberRead | undefined;
 }
 
 /**
@@ -150,6 +152,7 @@ export function framedHeldValues(
   name: Identifier,
   path: readonly string[],
   point: Node,
+  copied?: CopiedMemberRead,
 ): HeldValues | undefined {
   const selected = frameBindingOf(name);
   if (selected === undefined || !isVariableDeclaration(selected.binding)) return undefined;
@@ -171,7 +174,9 @@ export function framedHeldValues(
     };
   }
   const holder = framedHeldVariable(selected.binding);
-  const changes = [...assigned, ...memberChanges(name, holder, path, point)];
+  const direct = holder === selected.binding;
+  const search = { holder, path, point, copied, direct, assigned: assigned.length };
+  const changes = [...assigned, ...memberChanges(name, search)];
   const made = capturedFrom(selected.binding, holder);
   const captured = made === undefined ? undefined : framedHeldValues(made, path, made);
   if (captured !== undefined) {
@@ -180,11 +185,7 @@ export function framedHeldValues(
       held: [...captured.held, ...changes.map((each) => each.held)],
     };
   }
-  const direct = holder === selected.binding;
-  const cut =
-    direct || constantVariable(holder)
-      ? lastDefinite({ holder, path, point, direct, assigned: assigned.length })
-      : undefined;
+  const cut = direct || isConstantAlias(holder) ? lastDefinite(search) : undefined;
   if (cut === undefined) {
     const initial =
       holder.initializer === undefined ? undefined : { value: holder.initializer, keys: path };
@@ -276,7 +277,7 @@ function capturedFrom(
   alias: VariableDeclaration,
   holder: VariableDeclaration,
 ): Identifier | undefined {
-  if (alias === holder || alias.initializer === undefined || constantVariable(holder))
+  if (alias === holder || alias.initializer === undefined || isConstantAlias(holder))
     return undefined;
   const made = unwrapped(alias.initializer);
   return isIdentifier(made) ? made : undefined;
@@ -383,16 +384,14 @@ function assignedFieldNames(name: Identifier): Set<string> {
 /** The member writes on the path that reach the read, with the keys each leaves. */
 function memberChanges(
   name: Identifier,
-  holder: VariableDeclaration,
-  path: readonly string[],
-  point: Node,
+  { holder, path, point, copied }: DefiniteSearch,
 ): readonly Change[] {
   if (path.length === 0) return [];
   const reached: Change[] = [];
   for (const [order, write] of framedMemberWritesOf(name.getSourceFile(), holder).entries()) {
     if (write.path.length > path.length) continue;
     if (write.path.some((names, index) => names?.includes(path[index] ?? '') === false)) continue;
-    if (!reaches(write.node, name, point)) continue;
+    if (!reaches(write.node, name, point) || copied?.allows(write, false) === false) continue;
     reached.push({
       node: write.node,
       held: { value: write.value, keys: path.slice(write.path.length) },
@@ -424,19 +423,31 @@ function lastDefinite(search: DefiniteSearch): Change | undefined {
 }
 
 /** Plain assignments of the variable read directly, each replacing the object it holds. */
-function reassignments({ holder, path, point, direct }: DefiniteSearch): readonly Change[] {
+function reassignments({ holder, path, point, direct, copied }: DefiniteSearch): readonly Change[] {
   if (!direct) return [];
   const writes = framedVariableWritesOf(point.getSourceFile(), holder);
-  return writes.map(({ node, value }) => ({ node, held: { value, keys: path }, order: 0 }));
+  return writes
+    .filter(({ node }) => copied?.beforeCopy(node) !== false)
+    .map(({ node, value }) => ({ node, held: { value, keys: path }, order: 0 }));
 }
 
 /** Member writes on the path into the fresh ordinary object a variable assigned nothing anew holds. */
-function overwrites({ holder, path, point, assigned }: DefiniteSearch): readonly Change[] {
+function overwrites({ holder, path, point, assigned, copied }: DefiniteSearch): readonly Change[] {
   const { initializer } = holder;
   if (initializer === undefined || assigned > 0 || !ordinaryObject(initializer)) return [];
   const writes = framedMemberWritesOf(point.getSourceFile(), holder);
+  const relevant =
+    copied === undefined
+      ? writes
+      : writes.filter((each) => each.path.length > 1 || copied.beforeCopy(each.node));
   return [...writes.entries()]
-    .filter(([, write]) => exactPrefix(write, path) && replacesMember(initializer, write, writes))
+    .filter(([, write]) => {
+      return (
+        copied?.allows(write, true) !== false &&
+        exactPrefix(write, path) &&
+        replacesMember(initializer, write, relevant)
+      );
+    })
     .map(([order, write]) => {
       return {
         node: write.node,
@@ -604,13 +615,4 @@ function stands(change: Change, other: Change): boolean {
 function replacedBy(change: Change, cut: Change, point: Node): boolean {
   if (change.node === cut.node) return change.order <= cut.order;
   return change.node.pos < cut.node.pos && executionOwner(change.node) === executionOwner(point);
-}
-
-/** Whether a variable is declared whole with `const`, which nothing assigns anew. */
-function constantVariable(declared: VariableDeclaration): boolean {
-  return (
-    isIdentifier(declared.name) &&
-    isVariableDeclarationList(declared.parent) &&
-    /^const\s/u.test(declared.parent.getText(declared.getSourceFile()))
-  );
 }

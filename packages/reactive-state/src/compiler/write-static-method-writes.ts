@@ -41,8 +41,6 @@ import { type ConstructorInputs, writtenInputs } from './write-constructor-input
 import { possibleCallbacks, staticOrPrototypeMethods } from './write-deletion-calls.ts';
 import {
   type GeneratorPhase,
-  delegatedPhase,
-  freshDelegation,
   iterableMethod,
   staticGenerator,
 } from './write-generator-iteration.ts';
@@ -52,6 +50,8 @@ import { helperBases } from './write-instance-prototype-entries.ts';
 import { type MemberGiven, type StaticExecutionSite, staticMethodWrites } from './write-members.ts';
 import {
   delegatedCallSites,
+  delegatedPhase,
+  freshDelegation,
   generatorConsumptions,
   generatorReaches,
   observedCallSites,
