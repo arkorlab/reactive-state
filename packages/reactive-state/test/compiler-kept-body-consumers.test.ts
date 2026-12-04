@@ -37,6 +37,14 @@ describe('consuming a retained native body', () => {
   });
 
   it.each([
+    {
+      made: "new (class extends Response { constructor() { super('ok'); } get bodyUsed() { return false; } })()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { constructor() { super('ok'); } text() { return Promise.resolve('fixed'); } })()",
+      consumes: false,
+    },
     { made: 'new Response()', consumes: false },
     { made: 'new Response(undefined)', consumes: false },
     { made: 'new Request("https://example.test/", { body: null })', consumes: false },
@@ -58,6 +66,39 @@ describe('consuming a retained native body', () => {
     assert(isPropertyAccessExpression(call.expression));
 
     expect(changesKept('text', call, call.expression.expression)).toBe(consumes);
+  });
+});
+
+describe('owners of a constructed Request body', () => {
+  it.each([
+    [
+      'reassigned stream',
+      'let body = fresh.body; if (flag) body = null;',
+      'body',
+      ['fresh', 'input'],
+    ],
+    ['conditional stream', '', "flag ? other.body : 'fallback'", ['other']],
+    ['logical stream', '', "other.body || 'fallback'", ['other']],
+    ['fixed stream', 'const body = fresh.body;', 'body', ['fresh']],
+  ] as const)('tracks a %s', async (_name, before, body, expected) => {
+    const { handedBodies } = await import('../src/compiler/body-streams.ts');
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'sources.ts',
+      [
+        "const input = new Request('https://example.test', {method:'POST', body:'input'});",
+        "const fresh = new Response('fresh'); const other = new Response('other');",
+        before,
+        `new Request(input, {body: ${body}, duplex:'half'});`,
+      ].join('\n'),
+    );
+    const call = parsed.sourceFile.statements.at(-1);
+    assert(call !== undefined && isExpressionStatement(call));
+
+    expect(new Set(handedBodies(call.expression).map((owner) => owner.getText()))).toStrictEqual(
+      new Set(expected),
+    );
   });
 });
 
@@ -122,6 +163,51 @@ describe('readers and writers on source-defined native instances', () => {
     {
       source:
         'class Local extends TransformStream { get writable() { return custom; } } new Local().writable.getWriter();',
+      native: false,
+    },
+    {
+      source:
+        'class Local extends WritableStream { constructor() { super(); } } new Local().getWriter();',
+      native: true,
+    },
+    {
+      source:
+        'class Base extends WritableStream { constructor() { super(); } } class Local extends Base {} new Local().getWriter();',
+      native: true,
+    },
+    {
+      source:
+        'class Local extends TransformStream { constructor() { super(); } } new Local().writable.getWriter();',
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream { constructor() { super(); } getWriter() { return {}; } } new Local().getWriter();',
+      native: false,
+    },
+    {
+      source:
+        'class Local extends WritableStream { constructor() { super(); return { getWriter() {} }; } } new Local().getWriter();',
+      native: false,
+    },
+    {
+      source:
+        'class Sink extends WritableStream { constructor() { super({ write() {} }); } } new Sink().getWriter();',
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream {} const owner = new Local(makeSink()); inspect(owner); owner.getWriter();',
+      native: true,
+    },
+    {
+      source:
+        'class Local extends TransformStream {} const owner = new Local(); inspect(owner); owner.writable.getWriter();',
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream {} const owner = new Local(); owner.getWriter = custom; inspect(owner); owner.getWriter();',
       native: false,
     },
     { source: 'class Local extends WritableStream {} new Local().getWriter();', native: true },

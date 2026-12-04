@@ -119,6 +119,7 @@ function binaryBodyInputs(value: BinaryExpression): readonly Expression[] | unde
 }
 
 function streamInputs(value: Expression): readonly Expression[] | undefined {
+  if (isIdentifier(value)) return undefined;
   const owner = bodyOwner(value);
   const made = owner === undefined ? undefined : constantOrigin(owner);
   if (owner === undefined || made === undefined || !quietWriterOwner(owner, made)) return undefined;

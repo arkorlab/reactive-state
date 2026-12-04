@@ -5,6 +5,7 @@ import {
   isBinaryExpression,
   isClassDeclaration,
   isElementAccessExpression,
+  isExpressionStatement,
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isIdentifier,
@@ -19,6 +20,7 @@ import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import type { SubclassChain } from './framed-constructors.ts';
+import { framedMemberWritesOf } from './framed-member-writes.ts';
 import { readsBinding } from './scope.ts';
 
 /** Written subclass identities keep no opaque class or prototype exposure. */
@@ -158,6 +160,29 @@ function safeHolderReference(
     use.parent.right.pos <= root.pos &&
     root.end <= use.parent.right.end
   );
+}
+
+/** A prior straight-line assignment can replace the inherited member on this particular instance. */
+export function writerMemberReplaced(owner: Expression, member: string): boolean {
+  const path = streamPath(owner);
+  if (path === undefined) return false;
+  const declaration = frameDeclarationOf(path.root);
+  if (declaration === undefined || !isVariableDeclaration(declaration)) return false;
+  const keys = [...path.keys, member];
+  return framedMemberWritesOf(owner.getSourceFile(), declaration).some((write) => {
+    const statement = write.node.parent;
+    if (!isExpressionStatement(statement) || statement.end > owner.pos || write.reopened)
+      return false;
+    if (
+      write.path.length !== keys.length ||
+      write.path.some((slot, i) => !(slot?.length === 1 && slot[0] === keys[i]))
+    )
+      return false;
+    for (let at: Node = owner; at !== owner.getSourceFile(); at = at.parent) {
+      if (at.parent === statement.parent) return true;
+    }
+    return false;
+  });
 }
 
 /** A known fixed path preserves its lexical holder identity. */

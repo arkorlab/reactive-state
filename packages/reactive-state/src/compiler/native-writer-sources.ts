@@ -4,7 +4,6 @@ import {
   isArrayLiteralExpression,
   isCallExpression,
   isClassStaticBlockDeclaration,
-  isConstructorDeclaration,
   isGetAccessorDeclaration,
   isMethodDeclaration,
   isPropertyDeclaration,
@@ -13,7 +12,6 @@ import {
   type Node,
   SyntaxKind,
   isExpression,
-  isExpressionWithTypeArguments,
   isIdentifier,
   isElementAccessExpression,
   isNewExpression,
@@ -22,14 +20,17 @@ import {
 
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
-import { useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedSubclassChain } from './framed-constructors.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietInputs, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { quietWriterClasses, quietWriterOwner } from './native-writer-subclass-history.ts';
+import {
+  quietWriterClasses,
+  quietWriterOwner,
+  writerMemberReplaced,
+} from './native-writer-subclass-history.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { memberName } from './write-member-names.ts';
 import { nativePairArguments, nativePrefixArguments } from './write-prototype-arguments.ts';
@@ -149,13 +150,11 @@ function nativeWritableTarget(
   const chain = framedSubclassChain(target, names);
   return (
     chain !== undefined &&
-    quietStreamCreation(context.created) &&
-    quietWriterClasses(target, chain) &&
-    quietWriterOwner(context.owner, context.created) &&
+    ((quietWriterClasses(target, chain) && quietWriterOwner(context.owner, context.created)) ||
+      !writerMemberReplaced(context.owner, member)) &&
     chain.classes.every((declared) =>
       declared.members.every((value) => ordinaryMember(value, member)),
-    ) &&
-    unchangedNativeBind(target, context.at, new Set([chain.base, 'WritableStream']), quietHeritage)
+    )
   );
 }
 
@@ -212,15 +211,9 @@ function quietStreamCreation(created: Expression): boolean {
   );
 }
 
-/** A class heritage read does not expose the native constructor. */
-function quietHeritage(value: Identifier): boolean {
-  const { at, parent } = useOf(value);
-  return isExpressionWithTypeArguments(parent) && parent.expression === at && isIdentifier(at);
-}
-
 /** An instance override or explicit constructor may replace native stream semantics. */
 function ordinaryMember(value: Node, selected: string): boolean {
-  if (isConstructorDeclaration(value) || isClassStaticBlockDeclaration(value)) return false;
+  if (isClassStaticBlockDeclaration(value)) return false;
   if (
     !isPropertyDeclaration(value) &&
     !isMethodDeclaration(value) &&

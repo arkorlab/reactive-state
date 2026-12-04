@@ -5,6 +5,7 @@ import {
   isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
+  isConditionalExpression,
   isElementAccessExpression,
   isExportSpecifier,
   isExpression,
@@ -37,7 +38,8 @@ import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
-import { framedNativeConstructor } from './framed-sources.ts';
+import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
+import { framedAssignedValues } from './framed-writes.ts';
 import { importedFetchArguments } from './imported-fetch-inputs.ts';
 import { runsPerCall } from './kept-code.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
@@ -162,10 +164,24 @@ function selectedValues(
 
 /** Source-known body stream expressions retain the native body that owns their state. */
 function streamOwners(streams: readonly (Expression | undefined)[]): readonly Expression[] {
-  return streams.flatMap((stream) => {
-    const owner = stream === undefined || isSpreadElement(stream) ? undefined : bodyOwner(stream);
-    return owner === undefined ? [] : [owner];
-  });
+  const owners = new Set<Expression>();
+  const seen = new Set<Expression>();
+  const pending = streams.filter((value): value is Expression => value !== undefined);
+  for (let stream = pending.pop(); stream !== undefined; stream = pending.pop()) {
+    const value = unwrapped(stream);
+    if (isSpreadElement(value) || seen.has(value)) continue;
+    seen.add(value);
+    const owner = bodyOwner(value);
+    if (owner !== undefined) owners.add(owner);
+    if (isIdentifier(value)) {
+      const initial = initializerOf(value);
+      if (initial !== undefined) pending.push(initial);
+      pending.push(...framedAssignedValues(value));
+    } else if (isConditionalExpression(value) || isBinaryExpression(value)) {
+      pending.push(...(framedSourceValues(value) ?? []));
+    }
+  }
+  return [...owners];
 }
 
 /** Existing stream handoffs and a Request input whose native body may be transferred immediately. */

@@ -90,7 +90,7 @@ export function nativeMethodSources(
         method === 'decode' &&
         possibleDecoderSubclass(receiver.expression) &&
         (mayStream(call) || !pristineDecoder(receiver));
-      changes ||= CONSUMERS.has(method) && nativeBodyOwner(receiver);
+      changes ||= CONSUMERS.has(method) && nativeBodyOwner(receiver, method);
       changes ||= nativeBodyStreamReceiver(receiver, method);
       changes ||= nativeBorrowedReader(receiver, method);
       changes ||= nativeWriterInvocation(receiver, method);
@@ -105,7 +105,7 @@ export function nativeMethodSources(
  * flushes where only the module's own whole decodes are shown to reach it (`pristineDecoder`).
  */
 export function changesKept(method: string, call: Invocation, receiver: Expression): boolean {
-  if (CONSUMERS.has(method) && nativeBodyOwner(receiver)) return true;
+  if (CONSUMERS.has(method) && nativeBodyOwner(receiver, method)) return true;
   const held = heldNative(receiver);
   if (held === undefined) return false;
   if (method === 'clone') return clonedBodyStream(held);

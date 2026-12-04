@@ -114,14 +114,14 @@ export function nativeBodyStreamReceiver(receiver: Expression, method: string): 
 }
 
 /** Whole constants and selected own receiver values keep the native body's original lexical source. */
-export function nativeBodyOwner(expression: Expression): boolean {
+export function nativeBodyOwner(expression: Expression, method?: string): boolean {
   const pending = [expression];
   const seen = new Set<Expression>();
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const value = nativeCallableSource(next).source;
     if (seen.has(value)) continue;
     seen.add(value);
-    if (nativeBodyCreation(value)) return true;
+    if (nativeBodyCreation(value, method)) return true;
     if (isCallExpression(value)) {
       pending.push(...cloneReceivers(value));
       continue;
@@ -192,22 +192,24 @@ function wrappedBoundTarget(value: CallExpression): Expression | undefined {
 }
 
 /** A native construction and factory keep their separate original source-path membership checks. */
-function nativeBodyCreation(value: Expression): boolean {
+function nativeBodyCreation(value: Expression, method?: string): boolean {
   if (isNewExpression(value))
-    return nativeBodyTarget(value.expression, value.arguments ?? [], value);
+    return nativeBodyTarget(value.expression, value.arguments ?? [], value, method);
   return (
     isCallExpression(value) &&
     (bodyFactory(value, (source) => nativeCallableSource(source).path?.join('.')) ||
-      reflectedBodyCreation(value))
+      reflectedBodyCreation(value, method))
   );
 }
 
 /** Fixed native reflected construction retains its original possible body-owner target. */
-function reflectedBodyCreation(call: CallExpression): boolean {
+function reflectedBodyCreation(call: CallExpression, method?: string): boolean {
   const argumentsOf = nativePairArguments(call, CONSTRUCTS);
   const target = argumentsOf?.[0];
   const list = argumentsOf?.[1];
-  return target !== undefined && list !== undefined && nativeBodyTarget(target, [list], call);
+  return (
+    target !== undefined && list !== undefined && nativeBodyTarget(target, [list], call, method)
+  );
 }
 
 /** A default local derived constructor retains its original native body owner and observations. */
@@ -215,6 +217,7 @@ function nativeBodyTarget(
   target: Expression,
   inputs: readonly Expression[],
   creation: Expression,
+  method?: string,
 ): boolean {
   if (BODIES.has(nativeCallableSource(target).path?.join('.') ?? ''))
     return !isNewExpression(creation) || constructedBodyMayChange(creation);
@@ -223,9 +226,10 @@ function nativeBodyTarget(
   return (
     chain?.classes.every((declared) => {
       return declared.members.every(
-        (member) => !isConstructorDeclaration(member) && ordinaryBodyMember(member),
+        (member) => !isConstructorDeclaration(member) && ordinaryBodyMember(member, method),
       );
-    }) === true || explicitNativeReaderOwner(framedPossibleSubclassChain(target, BODIES), creation)
+    }) === true ||
+    explicitNativeReaderOwner(framedPossibleSubclassChain(target, BODIES), creation, method)
   );
 }
 
