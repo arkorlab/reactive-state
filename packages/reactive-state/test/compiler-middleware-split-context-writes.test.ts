@@ -27,7 +27,9 @@ function file(...lines: readonly string[]): string {
 function middleware(parameters: string, ...body: readonly string[]): string {
   return file(
     "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-    "import { stamp } from '@/stamps';",
+    ...(body.some((line) => line.startsWith('stamp('))
+      ? ["import { stamp } from '@/stamps';"]
+      : []),
     '',
     `export default (async (${parameters}, next) => {`,
     ...body.map((line) => `  ${line}`),

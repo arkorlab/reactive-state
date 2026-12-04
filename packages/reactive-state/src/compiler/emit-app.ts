@@ -1,30 +1,22 @@
 import path from 'node:path';
 
-import { isTypeLiteralNode } from 'typescript/ast';
-
 import { PROTOCOL_VERSION } from '../program.ts';
 import type { Component } from './analyze.ts';
 import { header } from './emit-authority.ts';
-import {
-  type HostOptions,
-  type PrefetchLife,
-  prefetchParts,
-  REQUEST_SESSION,
-} from './emit-host.ts';
-import { EXPIRE_FUNCTION, KEPT_IMPORTS, keptBody } from './emit-kept.ts';
+import { type HostOptions, REQUEST_SESSION } from './emit-host.ts';
+import { EXPIRE_FUNCTION } from './emit-kept.ts';
 import { operationCallableType } from './emit-operation-types.ts';
 import { registryExports, registryImports, routingManifest } from './emit-routes.ts';
 import type { SiteInput } from './frames.ts';
 import type { HookModule } from './hooks.ts';
-import { importDeclarations } from './imports.ts';
-import type { ComponentManifest, Manifest } from './manifest.ts';
+import type { ChildJudgement, ComponentManifest, Manifest } from './manifest.ts';
 import type { OperationModule } from './operations.ts';
 import { OPERATION_STUB_PROLOGUE } from './output-paths.ts';
 import { NO_ROUTING, type Routing } from './routes.ts';
+import { SHARED_CHILD } from './shared-child.ts';
 import type { Ref, Sides } from './sides.ts';
 import type { Site } from './sites.ts';
 import { byCodeUnits, literal, specifierLiteral, unusedName } from './splice.ts';
-import { typeNames } from './type-names.ts';
 import type { Writes } from './updaters.ts';
 
 /**
@@ -47,6 +39,8 @@ export interface CompiledComponent {
 
 export interface AppInput {
   readonly components: readonly CompiledComponent[];
+  /** Each component's judgement as a shared child (`judgeChild`), by id. */
+  readonly children: ReadonlyMap<string, ChildJudgement>;
   readonly hooks: readonly HookModule[];
   readonly operations: readonly OperationModule[];
   /** The application's database: the module and the export the authority is given it by. */
@@ -60,7 +54,7 @@ export interface AppInput {
   readonly host?: HostOptions | undefined;
 }
 
-const NEXT = '@arkorlab/reactive-state/next';
+export const NEXT = '@arkorlab/reactive-state/next';
 
 const APPLICATION = "the application's components";
 
@@ -97,109 +91,6 @@ function localNames(keys: readonly string[], prefix: string): ReadonlyMap<string
 /** An export's name as an import names it: as it is, or quoted where it is no identifier. */
 function exportName(name: string): string {
   return /^[$A-Z_a-z][\w$]*$/u.test(name) ? name : literal(name);
-}
-
-/**
- * The type of the props a page renders a component's root with, of a component of a parameter: the
- * type literal its parameter writes without the props it types as nodes, or the type its parameter
- * names without those TypeScript types as nodes, nor those the compile read as nodes (`RootProps`).
- */
-function rootPropsType(component: Component, named: boolean): string {
-  const annotation =
-    component.propsType?.getText(component.sourceFile) ?? 'Readonly<Record<string, unknown>>';
-  const nodes = component.props.filter((prop) => prop.node).map((prop) => literal(prop.name));
-  if (named) {
-    const read = nodes.length === 0 ? '' : `, ${nodes.join(' | ')}`;
-    return `RootProps<${annotation}${read}>`;
-  }
-  return nodes.length === 0 ? annotation : `Omit<${annotation}, ${nodes.join(' | ')}>`;
-}
-
-/** What a root's entry imports of this package's `./next`. */
-function rootImports(named: boolean, kept: boolean): string {
-  const imported = [
-    ...(kept ? ['keptRootTag', 'keptSessionOf', 'keptUserTag'] : []),
-    'renderRoot',
-    ...(kept ? ['requestSession'] : []),
-    ...(named ? ['type RootProps'] : []),
-  ];
-  return `import { ${imported.join(', ')} } from '${NEXT}';`;
-}
-
-/** What a root's entry is told of the caches it is kept in. */
-interface RootCaches {
-  /** The route the root is registered by, whose guards are run wherever it renders. */
-  readonly route?: string | undefined;
-  /** The private cache the root renders inside, for a link's prefetch to carry it, where it does. */
-  readonly prefetch?: PrefetchLife | undefined;
-  /**
-   * Of a build whose roots the deployment's cache keeps (`--prefetch-cache remote`), whether it
-   * keeps this one (`rootRemote`): either way, the root hands its page the build's `expire`.
-   */
-  readonly remote?: { readonly kept: boolean } | undefined;
-}
-
-/**
- * A component's root entry (`<id>.root.tsx`): what a page renders it as, through the authority. A
- * page renders a root with its JSON props alone: the props that hold nodes are none of its own —
- * those its parameter's type literal types as nodes, or, where its parameter names the type of its
- * props, which the compile does not read, those TypeScript types as nodes (`RootProps`). A root
- * the deployment's cache keeps renders inside a function of its entry's own (`emit-kept.ts`).
- */
-export function emitRoot(
-  compiled: CompiledComponent,
-  file: string,
-  outDir: string,
-  { prefetch, remote, route }: RootCaches = {},
-): string {
-  const { component } = compiled;
-  const types = typeNames(component.propsType);
-  const lines = component.modules.flatMap((module) => {
-    const typed = module.bindings.filter((binding) => types.has(binding.name.text));
-    return typed.map((binding) => ({ binding, from: module.written, typeOnly: true }));
-  });
-  const named = component.propsType !== undefined && !isTypeLiteralNode(component.propsType);
-  const typed = component.parameter === undefined ? undefined : rootPropsType(component, named);
-  const life = remote?.kept === true ? prefetch : undefined;
-  const elements = relativeSpecifier(file, path.join(outDir, 'elements'));
-  const serverFunctions = relativeSpecifier(file, path.join(outDir, 'server-functions'));
-  const expiring = remote === undefined ? '' : 'expire, ';
-  const cached = prefetchParts(life === undefined ? prefetch : undefined);
-  const head = [
-    header(`${component.id}.reactive.tsx`),
-    ...(life === undefined ? cached.imports : KEPT_IMPORTS),
-    rootImports(named, life !== undefined),
-    ...importDeclarations(lines),
-    `import { elements } from ${elements};`,
-    `import { ${expiring}update, view } from ${serverFunctions};`,
-    '',
-  ];
-  if (life !== undefined) {
-    const taken = (name: string): boolean => name === component.name || types.has(name);
-    const kept = unusedName('kept', taken);
-    const asks = unusedName('keptSession', (name) => taken(name) || name === kept);
-    const root = {
-      asks,
-      id: literal(component.id),
-      kept,
-      life,
-      name: component.name,
-      props: typed,
-    };
-    return [...head, ...keptBody(root)].join('\n');
-  }
-  const parameter = typed === undefined ? '' : `props: ${typed}`;
-  const props = typed === undefined ? 'props: {}' : 'props';
-  // The route a root is registered by, whose guards are run wherever it renders.
-  const routed = route === undefined ? '' : `route: ${literal(route)}, `;
-  return [
-    ...head,
-    `export default async function ${component.name}(${parameter}) {`,
-    ...cached.body,
-    `  return renderRoot({ component: ${literal(component.id)}, elements, ${props}, ${routed}${cached.field}${expiring}update, view });`,
-    '}',
-    '',
-  ].join('\n');
 }
 
 /**
@@ -292,11 +183,38 @@ export function emitElements(input: AppInput): string {
 }
 
 /**
- * The Server Functions a page writes a field with, and has a root rendered again with for the
- * dynamic sites it shows (`server-functions.ts`) — and, of a build whose roots the deployment's cache
- * keeps (`kept`), the one it expires its session's kept roots by (`expire`).
+ * The cached component a shared child's rendering renders through (`shared-child.tsx`): Next.js
+ * keeps its rendering (`'use cache'`) for every request, viewer and route of the deployment — of
+ * the child and its rendering's digest alone, which never name another rendering, so no tag
+ * invalidates it. Rendered once again a day on, of the tree the render that names it keeps, and let
+ * go of a week on — `expire` past `revalidate`, as Next.js holds them to — once no render names it.
+ * A browser keeps it no longer than any request's answer (`stale`).
  */
-export function emitServerFunctions(sessions = false, kept = false): string {
+export function emitSharedChild(): string {
+  return [
+    header(APPLICATION, 'components'),
+    "import { cacheLife } from 'next/cache';",
+    '',
+    `import { renderSharedChild } from '${NEXT}';`,
+    "import { elements } from './elements';",
+    '',
+    'export async function SharedChild({ child, digest }: { readonly child: string; readonly digest: string }) {',
+    "  'use cache';",
+    '  cacheLife({ expire: 604_800, revalidate: 86_400, stale: 30 });',
+    '  return renderSharedChild(child, digest, elements);',
+    '}',
+    '',
+  ].join('\n');
+}
+
+/**
+ * The Server Functions a page writes a field with, and has a root rendered again with for the
+ * dynamic sites it shows (`server-functions.ts`): with the cached component of the shared children,
+ * where any component of the build is shared (`shares`), the application's session source, where it
+ * signs its users in itself (`sessions`) — and, of a build whose roots the deployment's cache keeps
+ * (`kept`), the one it expires its session's kept roots by (`expire`).
+ */
+export function emitServerFunctions(shares: boolean, sessions = false, kept = false): string {
   return [
     header(APPLICATION, 'components'),
     "'use server';",
@@ -305,6 +223,7 @@ export function emitServerFunctions(sessions = false, kept = false): string {
     `import { ${kept ? 'expireKeptRoots, ' : ''}updateField, viewRoot, type ViewAnswer } from '${NEXT}';`,
     "import type { FieldReceipt, Result } from '@arkorlab/reactive-state/program';",
     "import { elements } from './elements';",
+    ...(shares ? [`import { SharedChild } from './${SHARED_CHILD}';`] : []),
     '',
     '/** A write to a field a page holds: the authority checks the binding it names, and runs it. */',
     'export async function update(input: unknown): Promise<Result<FieldReceipt>> {',
@@ -313,7 +232,7 @@ export function emitServerFunctions(sessions = false, kept = false): string {
     '',
     '/** A root rendered again for what a page shows of it: the inputs of each dynamic site it shows. */',
     'export async function view(input: unknown): Promise<Result<ViewAnswer>> {',
-    '  return viewRoot(input, elements);',
+    `  return viewRoot(input, ${shares ? '{ ...elements, sharedChild: SharedChild }' : 'elements'});`,
     '}',
     '',
     ...(kept ? EXPIRE_FUNCTION : []),
@@ -543,17 +462,22 @@ function siteEntry(site: Site): readonly [string, ComponentManifest['sites'][str
   ];
 }
 
-function componentManifest(compiled: CompiledComponent): ComponentManifest {
+function componentManifest(
+  compiled: CompiledComponent,
+  judged: ChildJudgement | undefined,
+): ComponentManifest {
   const { component, sides, updaters, writable } = compiled;
   return {
     client: component.returned !== undefined,
     name: component.name,
     nodes: component.props.filter((prop) => prop.node).map((prop) => prop.name),
     renders: [...new Set(sides.refs.components.values())].toSorted(byCodeUnits),
+    shareable: judged?.shareable === true,
     sites: Object.fromEntries(sides.sites.map((site) => siteEntry(site))),
     slots: sides.slots.map((slot) => slot.name),
     source: `${component.id}.reactive.tsx`,
     states: sides.evaluated.map((state) => state.key),
+    ...(judged?.shareable === false && { unshared: judged.reason }),
     updaters: Object.fromEntries(
       [...updaters].map(([id, { keys, site }]) => [id, { keys: [...keys], kind: site.kind }]),
     ),
@@ -573,7 +497,10 @@ function operationEntry(
 
 export function manifestOf(input: AppInput): Manifest {
   const components = input.components
-    .map((compiled) => [compiled.component.id, componentManifest(compiled)] as const)
+    .map((compiled) => {
+      const { id } = compiled.component;
+      return [id, componentManifest(compiled, input.children.get(id))] as const;
+    })
     .toSorted(([a], [b]) => byCodeUnits(a, b));
   const elements = input.components.flatMap(({ sides }) =>
     [...sides.refs.modules.values()].map((ref) => `${ref.module}#${ref.name}`),

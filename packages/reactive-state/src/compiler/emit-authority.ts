@@ -14,6 +14,7 @@ import { type ImportBinding, importDeclarations, type ImportLine } from './impor
 import { isJsx, type Rendering, rendered, typeOfTag } from './jsx.ts';
 import type { ModuleKind } from './modules.ts';
 import { freeReads, readsBinding } from './scope.ts';
+import { shareableFlag } from './shared-child.ts';
 import { reads, type Sides } from './sides.ts';
 import { accessed, guardOf, operand, type Site, type SiteList } from './sites.ts';
 import {
@@ -72,6 +73,8 @@ export interface AuthorityInput {
   readonly writable: readonly string[];
   /** The names the props' annotation reads, which each output that copies it imports. */
   readonly propTypes: ReadonlySet<string>;
+  /** Whether the component is a shared child (`judgeChild`). */
+  readonly shareable: boolean;
 }
 
 /** The modules the authority renders, or binds, by reference, which a program imports none of. */
@@ -184,6 +187,11 @@ class ImportPlan {
     return this.#require(binding, true);
   }
 
+  /** `wanted`, or a name of it that none of the program's own and none of its imports takes. */
+  free(wanted: string): string {
+    return unusedName(wanted, (name) => this.#taken.has(name));
+  }
+
   declarations(): readonly string[] {
     return importDeclarations(this.#lines);
   }
@@ -243,6 +251,7 @@ export function emitAuthority(input: AuthorityInput): string {
           ...updaterLines.map((line) => `  ${line}`),
           '} satisfies Readonly<Record<string, ProgramUpdater>>);',
         ].join('\n'),
+    ...(input.shareable ? shareableFlag(lines.free('shareable')) : []),
     '',
   ].join('\n');
 }

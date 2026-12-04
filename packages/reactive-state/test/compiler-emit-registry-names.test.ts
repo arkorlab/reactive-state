@@ -76,6 +76,7 @@ function richInputOf(name: string): AppInput {
 function inputOf(name: string): AppInput {
   return {
     buildId: 'b',
+    children: new Map(),
     classes: new Map(),
     components: [],
     database: { name, specifier: '@/db' },

@@ -226,7 +226,7 @@ describe('where the roots a prefetch carries are kept', () => {
 
     expect(entry).toContain("'use cache: private';");
     expect(entry).toContain(
-      'route: "/projects/[projectId]", prefetchable: true, expire, update, view });',
+      'route: "/projects/[projectId]", sharedRoute: false, prefetchable: true, expire, update, view });',
     );
     expect(entry).not.toContain('use cache: remote');
   });
@@ -258,7 +258,7 @@ describe('where the roots a prefetch carries are kept', () => {
     expect(output(unsaid.result, unsaid.app, 'server-functions.ts')).not.toContain('expire');
     expect(actionOf(unsaid)).not.toContain('kept');
     expect(output(unsaid.result, unsaid.app, 'components/project-summary.root.tsx')).toContain(
-      '  \'use cache: private\';\n  cacheLife("status");\n  return renderRoot({ component: "components/project-summary", elements, props, prefetchable: true, update, view });',
+      '  \'use cache: private\';\n  cacheLife("status");\n  return renderRoot({ component: "components/project-summary", elements: { ...elements, sharedChild: SharedChild }, props, prefetchable: true, update, view });',
     );
   });
 

@@ -48,6 +48,7 @@ function operationOf(id: string): OperationModule {
 function inputOf(id: string): AppInput {
   return {
     buildId: 'b',
+    children: new Map(),
     classes: new Map(),
     components: [componentOf(id)],
     database: { name: 'db', specifier: '@/db' },

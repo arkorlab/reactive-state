@@ -12,7 +12,7 @@ import { type Application, checkOf, cleanUp } from './support/shared-imports.ts'
 
 const STATE =
   'let count = 0;\nexport function bump(): number { return ++count; }\nexport function current(): number { return count; }\n';
-const REFUSED = 'is read by both the guard and the envelope';
+const REFUSED = 'reaches a dependency evaluated by both the guard and the envelope';
 
 /** The helper `lib/<file>.ts`, which exports `name`, with `body` as the text of the file. */
 const MIDDLEWARE = [

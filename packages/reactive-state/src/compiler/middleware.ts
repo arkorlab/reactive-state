@@ -29,6 +29,7 @@ import {
 
 import { type Fail, failIn } from './errors.ts';
 import { readImports } from './imports.ts';
+import { checkImportEvaluation } from './middleware-import-evaluation.ts';
 import { assembleParts, type MiddlewareParts } from './middleware-parts.ts';
 import {
   contextOf,
@@ -366,11 +367,13 @@ export function readMiddleware(reading: MiddlewareReading): MiddlewareSplit {
     ? splitOf(statements, reads, { fn, names })
     : { index: -1, response: undefined };
   const parts = assembleParts({ names, reads, split, statements });
-  checkSharedImports(parts, names, modules);
   checkContextElision(names, unionOf(parts.guard?.context, parts.before?.context));
+  const contextType = contextTypeOf(satisfied, context, names);
+  checkSharedImports(parts, names, { contextTypes: contextType?.reads, modules });
+  checkImportEvaluation(parts, names, contextType?.reads);
   return {
     ...parts,
-    contextType: contextTypeOf(satisfied, context, names),
+    contextType,
     file,
     fileName: parsed.name,
     id,
