@@ -18,7 +18,7 @@ import { memberName } from './write-member-names.ts';
 export function explicitNativeReaderOwner(
   chain: SubclassChain | undefined,
   creation: Expression,
-  method?: string,
+  method?: string | null,
 ): boolean {
   return (
     chain !== undefined &&
@@ -33,7 +33,7 @@ export function explicitNativeReaderOwner(
 }
 
 /** Instance overrides may replace the native stream or the flag that records its consumption. */
-export function ordinaryBodyMember(member: Node, method?: string): boolean {
+export function ordinaryBodyMember(member: Node, method?: string | null): boolean {
   if (
     !isPropertyDeclaration(member) &&
     !isMethodDeclaration(member) &&
@@ -43,9 +43,17 @@ export function ordinaryBodyMember(member: Node, method?: string): boolean {
     return true;
   if (member.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true)
     return true;
+  if (method === null) return true;
   const key = memberName(member.name);
-  return (
-    key !== undefined &&
-    (method === undefined ? key !== 'body' && key !== 'bodyUsed' : key !== method)
-  );
+  if (key === undefined) return false;
+  if (method === undefined) return key !== 'body' && key !== 'bodyUsed';
+  if (key !== method) return true;
+  const pending: Node[] = [member];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (node.kind === SyntaxKind.ThisKeyword || node.kind === SyntaxKind.SuperKeyword) return true;
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
 }

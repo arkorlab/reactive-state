@@ -1,6 +1,7 @@
 import {
   type BinaryExpression,
   type Expression,
+  type Identifier,
   isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
@@ -12,6 +13,7 @@ import {
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isTemplateExpression,
+  isVariableDeclaration,
   isVoidExpression,
   SyntaxKind,
 } from 'typescript/ast';
@@ -21,7 +23,9 @@ import { bodyOwner } from './body-owners.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
+import { frameBindingOf } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { isConstantDeclaration } from './framed-source-changes.ts';
 import { constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { quietWriterOwner } from './native-writer-subclass-history.ts';
@@ -119,8 +123,7 @@ function binaryBodyInputs(value: BinaryExpression): readonly Expression[] | unde
 }
 
 function streamInputs(value: Expression): readonly Expression[] | undefined {
-  if (isIdentifier(value)) return undefined;
-  const owner = bodyOwner(value);
+  const owner = isIdentifier(value) ? destructuredConstantBody(value) : bodyOwner(value);
   const made = owner === undefined ? undefined : constantOrigin(owner);
   if (owner === undefined || made === undefined || !quietWriterOwner(owner, made)) return undefined;
   if (
@@ -130,6 +133,18 @@ function streamInputs(value: Expression): readonly Expression[] | undefined {
     return [];
   const body = constructedBody(made);
   return body === undefined ? undefined : [body];
+}
+
+function destructuredConstantBody(name: Identifier): Expression | undefined {
+  const selected = frameBindingOf(name);
+  if (
+    selected?.keys.length !== 1 ||
+    selected.keys[0] !== 'body' ||
+    !isVariableDeclaration(selected.binding) ||
+    !isConstantDeclaration(selected.binding)
+  )
+    return undefined;
+  return selected.binding.initializer;
 }
 
 /** The source-written body of a native Response or the explicit body of a native Request. */

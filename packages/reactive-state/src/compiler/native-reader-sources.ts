@@ -115,19 +115,22 @@ export function nativeBodyStreamReceiver(receiver: Expression, method: string): 
 
 /** Whole constants and selected own receiver values keep the native body's original lexical source. */
 export function nativeBodyOwner(expression: Expression, method?: string): boolean {
-  const pending = [expression];
-  const seen = new Set<Expression>();
+  const pending: { value: Expression; selection: string | null | undefined }[] = [
+    { value: expression, selection: method },
+  ];
+  const seen = new Map<Expression, Set<string | null | undefined>>();
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const value = nativeCallableSource(next).source;
-    if (seen.has(value)) continue;
-    seen.add(value);
-    if (nativeBodyCreation(value, method)) return true;
-    if (isCallExpression(value)) {
-      pending.push(...cloneReceivers(value));
-      continue;
+    const value = nativeCallableSource(next.value).source;
+    const observations = seen.get(value) ?? new Set<string | null | undefined>();
+    if (observations.has(next.selection)) continue;
+    observations.add(next.selection);
+    seen.set(value, observations);
+    if (nativeBodyCreation(value, next.selection)) return true;
+    if (isCallExpression(value)) pending.push(...cloneReceivers(value));
+    else if (!isNewExpression(value)) {
+      for (const source of selectedBodySources(value))
+        pending.push({ value: source, selection: next.selection });
     }
-    if (isNewExpression(value)) continue;
-    pending.push(...selectedBodySources(value));
   }
   return false;
 }
@@ -141,11 +144,13 @@ function selectedBodySources(value: Expression): readonly Expression[] {
 }
 
 /** Original receivers of a direct or borrowed body clone remain possible native owners. */
-function cloneReceivers(value: CallExpression): readonly Expression[] {
-  const values: Expression[] = [];
+function cloneReceivers(
+  value: CallExpression,
+): readonly { value: Expression; selection: string | null }[] {
+  const values: { value: Expression; selection: string | null }[] = [];
   const borrowed = borrowedTextCall(value);
   if (borrowed !== undefined && BODY_CLONES.has(borrowed.path.join('.')))
-    values.push(borrowed.receiver);
+    values.push({ value: borrowed.receiver, selection: null });
   const bound = boundCallOf({ expression: wrappedBoundTarget(value) ?? value.expression });
   const receiver = bound?.binding.arguments[0];
   if (
@@ -154,13 +159,18 @@ function cloneReceivers(value: CallExpression): readonly Expression[] {
     !isSpreadElement(receiver) &&
     nativeCloneMethod(bound.source)
   )
-    values.push(receiver);
+    values.push({
+      value: receiver,
+      selection: BODY_CLONES.has(nativeCallableSource(bound.source).path?.join('.') ?? '')
+        ? null
+        : 'clone',
+    });
   const callee = unwrapped(value.expression);
   if (
     (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) &&
     frameMemberName(callee) === 'clone'
   )
-    values.push(callee.expression);
+    values.push({ value: callee.expression, selection: 'clone' });
   return values;
 }
 
@@ -192,7 +202,7 @@ function wrappedBoundTarget(value: CallExpression): Expression | undefined {
 }
 
 /** A native construction and factory keep their separate original source-path membership checks. */
-function nativeBodyCreation(value: Expression, method?: string): boolean {
+function nativeBodyCreation(value: Expression, method?: string | null): boolean {
   if (isNewExpression(value))
     return nativeBodyTarget(value.expression, value.arguments ?? [], value, method);
   return (
@@ -203,7 +213,7 @@ function nativeBodyCreation(value: Expression, method?: string): boolean {
 }
 
 /** Fixed native reflected construction retains its original possible body-owner target. */
-function reflectedBodyCreation(call: CallExpression, method?: string): boolean {
+function reflectedBodyCreation(call: CallExpression, method?: string | null): boolean {
   const argumentsOf = nativePairArguments(call, CONSTRUCTS);
   const target = argumentsOf?.[0];
   const list = argumentsOf?.[1];
@@ -217,7 +227,7 @@ function nativeBodyTarget(
   target: Expression,
   inputs: readonly Expression[],
   creation: Expression,
-  method?: string,
+  method?: string | null,
 ): boolean {
   if (BODIES.has(nativeCallableSource(target).path?.join('.') ?? ''))
     return !isNewExpression(creation) || constructedBodyMayChange(creation);

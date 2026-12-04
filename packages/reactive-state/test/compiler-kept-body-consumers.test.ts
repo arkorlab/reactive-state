@@ -45,6 +45,26 @@ describe('consuming a retained native body', () => {
       made: "new (class extends Response { constructor() { super('ok'); } text() { return Promise.resolve('fixed'); } })()",
       consumes: false,
     },
+    {
+      made: "new (class extends Response { text() { return Promise.resolve('fixed'); } })('payload').clone()",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { text() { return super.text(); } })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { text() { return super.arrayBuffer(); } })('payload')",
+      consumes: true,
+    },
+    {
+      made: "new (class extends Response { text() { return Promise.resolve('fixed'); } })('payload')",
+      consumes: false,
+    },
+    {
+      made: "new (class extends Response { clone() { return {text() { return 'fixed'; }}; } })('payload').clone()",
+      consumes: false,
+    },
     { made: 'new Response()', consumes: false },
     { made: 'new Response(undefined)', consumes: false },
     { made: 'new Request("https://example.test/", { body: null })', consumes: false },
@@ -74,6 +94,24 @@ describe('owners of a constructed Request body', () => {
     [
       'reassigned stream',
       'let body = fresh.body; if (flag) body = null;',
+      'body',
+      ['fresh', 'input'],
+    ],
+    [
+      'destructured const stream',
+      "const {body} = new Response('fixed');",
+      'body',
+      ["new Response('fixed')"],
+    ],
+    [
+      'destructured renamed stream',
+      "const {body: kept} = new Response('fixed');",
+      'kept',
+      ["new Response('fixed')"],
+    ],
+    [
+      'destructured reassigned stream',
+      'let {body} = fresh; body = null;',
       'body',
       ['fresh', 'input'],
     ],
