@@ -13,12 +13,19 @@ import {
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
   isSpreadElement,
+  isJsxSpreadAttribute,
+  isSpreadAssignment,
+  isPropertyAccessExpression,
+  isElementAccessExpression,
   isTaggedTemplateExpression,
   type Node,
   SyntaxKind,
@@ -32,8 +39,13 @@ import {
   type NativeInvocation,
   tagArguments,
 } from './argument-native-calls.ts';
+import { implicitOperandMayInvoke, wellKnownCoercionKey } from './binary-coercions.ts';
 import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
+import { writtenArrayKey } from './framed-array-functions.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { framedQuietSource, framedQuietData } from './framed-native-evaluation.ts';
+import { forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 import { writtenBy } from './written.ts';
 
 interface Execution {
@@ -66,7 +78,11 @@ const DEFINED: ReadonlySet<SyntaxKind> = new Set([
  * body is walked once however many calls reach it: a second visit finds what the first did, and a
  * recursion is still found, by the trail, before a body is taken for walked.
  */
-export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): boolean {
+export function argumentChanges(
+  argument: Expression,
+  calleeOf: CalleeLookup,
+  checksReads = false,
+): boolean {
   const pending: Execution[] = [{ root: argument, fn: undefined, trail: new Set(), calleeOf }];
   const walked = new Set<Node>();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
@@ -88,6 +104,14 @@ export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): b
         definedClass(node, visit);
         return;
       }
+      if (isDeferredMember(node)) {
+        forEachHeaderNode(node, visit);
+        return;
+      }
+      if (checksReads && (opaqueOperandRead(node) || implicitOperandMayInvoke(node))) {
+        status.changed = true;
+        return;
+      }
       status.changed = allWrittenTargets(node).some(
         (target) => !localWrite(target, node, context.fn),
       );
@@ -96,7 +120,7 @@ export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): b
         const local = written !== undefined && localArrayCall(node, written, context.fn);
         status.changed = !local && !queueInvocation(node, { ...context, trail }, pending);
       }
-      if (!status.changed && !isAnswering(node) && !isConstructorDeclaration(node)) {
+      if (!status.changed && !isAnswering(node)) {
         node.forEachChild(visit);
       }
     };
@@ -106,6 +130,26 @@ export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): b
     }
   }
   return false;
+}
+
+/** Reading a known own data slot runs no getter between two constructor arguments. */
+export function opaqueOperandRead(node: Node): boolean {
+  if (isSpreadAssignment(node)) return true;
+  if (isJsxSpreadAttribute(node)) return !framedQuietData(node.expression);
+  if (!isPropertyAccessExpression(node) && !isElementAccessExpression(node)) return false;
+  if (wellKnownCoercionKey(node)) return false;
+  const literal = framedQuietSource(node.expression, true);
+  const key = frameMemberName(node);
+  if (key === undefined || literal === undefined || !isObjectLiteralExpression(literal))
+    return true;
+  for (const property of literal.properties.toReversed()) {
+    if (isSpreadAssignment(property)) return true;
+    const name = writtenArrayKey(property.name);
+    if (name === undefined) return true;
+    if (name === key)
+      return !isPropertyAssignment(property) && !isShorthandPropertyAssignment(property);
+  }
+  return true;
 }
 
 /** Calls, constructions and tags execute source code; a function merely passed as a value does not. */
@@ -246,7 +290,7 @@ function queuePatternElement(
     return undefined;
   }
   if (element.propertyName !== undefined && isComputedPropertyName(element.propertyName)) {
-    pending.push({ ...current, root: element.propertyName.expression, fn });
+    pending.push({ ...current, root: element.propertyName, fn });
   }
   if (element.initializer !== undefined) {
     pending.push({ ...current, root: element.initializer, fn });
@@ -288,7 +332,7 @@ function definedClass(node: ClassLikeDeclaration, visit: (node: Node) => void): 
       isGetAccessorDeclaration(member) ||
       isSetAccessorDeclaration(member);
     if (named && isComputedPropertyName(member.name)) {
-      visit(member.name.expression);
+      visit(member.name);
     }
     if (isPropertyDeclaration(member) && member.initializer !== undefined && isStatic(member)) {
       visit(member.initializer);

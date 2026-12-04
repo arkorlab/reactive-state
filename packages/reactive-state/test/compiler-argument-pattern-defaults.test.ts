@@ -18,6 +18,41 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 /** Destructured parameter patterns execute nested defaults and computed keys during binding. */
 const CASES = [
   {
+    id: 'computed ordinary method name',
+    expression: "({[(selected.value=2,'x')](){},label:'ready'}).label",
+    changed: true,
+  },
+  {
+    id: 'computed getter name',
+    expression: "({get [(selected.value=2,'x')](){return 1},label:'ready'}).label",
+    changed: true,
+  },
+  {
+    id: 'computed setter name',
+    expression: "({set [(selected.value=2,'x')](v){},label:'ready'}).label",
+    changed: true,
+  },
+  {
+    id: 'nested computed method name',
+    expression: "({inner:{[(selected.value=2,'x')](){}},label:'ready'}).label",
+    changed: true,
+  },
+  {
+    id: 'deferred ordinary method body',
+    expression: "({x(){selected.value=2},label:'ready'}).label",
+    changed: false,
+  },
+  {
+    id: 'deferred getter body for another field',
+    expression: "({get x(){selected.value=2;return 1},label:'ready'}).label",
+    changed: false,
+  },
+  {
+    id: 'stable computed key',
+    expression: "({['x'](){selected.value=2},label:'ready'}).label",
+    changed: false,
+  },
+  {
     id: 'object-pattern-default-write',
     expression: 'changeObject({})',
     changed: true,
@@ -109,6 +144,40 @@ function testedArgument(file: SourceFile): Expression | undefined {
 }
 
 describe('argument effects of parameter binding pattern defaults', () => {
+  it.each([
+    [
+      'const item={valueOf(){return 2}};function tag(strings,x){return 0}',
+      `tag\`\${item}\``,
+      false,
+    ],
+    ['const item=["ok"];item[0]={toString(){return "x"}}', `\`\${item}\``, true],
+    ['const item=["ok"];const alias=item;alias[0]={toString(){return "x"}}', `\`\${item}\``, true],
+    ['const item=["ok"]', `\`\${item}\``, false],
+    ['const item={}', 'item instanceof Date', false],
+    [
+      'const item={};class Date{static [Symbol.hasInstance](){return false}}',
+      'item instanceof Date',
+      true,
+    ],
+    ['const item={};let target=unknown', 'target instanceof Date', true],
+    ['const item={toString(){return "x"}}', 'class { [item] = 0 }', true],
+    ['const item={valueOf(){return 1}}', 'item+1', true],
+    ['const item={toString(){return "label"}}', 'item in {}', true],
+    ['const item={valueOf(){return 2}}', 'item * 2', true],
+    ['const item={[Symbol.hasInstance](){return true}}', '({}) instanceof item', true],
+    ['const item={valueOf(){return 2}}', 'item === 2', false],
+    ['const item=2', 'item+2', false],
+    ['const item="label"', 'item in {}', false],
+  ] as const)('tracks conversion in the argument %s %s', (setup, expression, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'conversions.ts', `${setup};take(${expression});`);
+    const argument = testedArgument(parsed.sourceFile);
+
+    expect(argument === undefined ? undefined : argumentChanges(argument, calleeOf, true)).toBe(
+      expected,
+    );
+  });
+
   it.each(CASES)('$id', ({ expression, changed }) => {
     const source = [
       'const selected = { value: 1 };',
