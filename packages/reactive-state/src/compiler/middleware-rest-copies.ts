@@ -28,6 +28,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
 import { argumentArrayExposed } from './framed-array-exposure.ts';
+import { inlineArrayElements } from './framed-array-slots.ts';
 import { frameDeclarationOf, type FrameBinding } from './framed-bindings.ts';
 import { constantInitializer } from './framed-native-calls.ts';
 import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
@@ -187,7 +188,7 @@ function inlineLiteralAt(value: Expression, root: Expression): boolean {
 }
 
 /** Computed keys and defaults may run after evaluating the source but before making the copy. */
-function quietRestPattern(rest: BindingElement): boolean {
+export function quietRestPattern(rest: BindingElement): boolean {
   for (let at: Node = rest; isBindingElement(at); at = at.parent.parent) {
     const pattern = at.parent;
     if (!isArrayBindingPattern(pattern) && !isObjectBindingPattern(pattern)) return false;
@@ -255,12 +256,42 @@ function restKeyPosition(rest: RestMemberRead | undefined, remaining: number): R
   return rest.element === undefined ? 'ambiguous' : 'prefix';
 }
 
+/** Later data properties take precedence; an unread entry can replace any preceding key. */
+const ORDINARY_MEMBERS = new WeakMap<ObjectLiteralExpression, ReadonlyMap<string, Expression>>();
+const HAS_SPREAD = new WeakMap<ArrayLiteralExpression, boolean>();
+
+function ordinaryMember(value: ObjectLiteralExpression, name: string): Expression | undefined {
+  let known = ORDINARY_MEMBERS.get(value);
+  if (known === undefined) {
+    const entries = new Map<string, Expression>();
+    for (const property of value.properties) {
+      if (isPrototypeEntry(property)) continue;
+      const entry = literalProperty(property, 'ordinary');
+      if (entry?.name === undefined || isUnreadRest(entry.value)) entries.clear();
+      else entries.set(entry.name, entry.value);
+    }
+    known = entries;
+    ORDINARY_MEMBERS.set(value, known);
+  }
+  return known.get(name);
+}
+
+function arrayHasSpread(value: ArrayLiteralExpression): boolean {
+  let spread = HAS_SPREAD.get(value);
+  if (spread === undefined) {
+    spread = value.elements.some((each) => isSpreadElement(each));
+    HAS_SPREAD.set(value, spread);
+  }
+  return spread;
+}
+
 function literalObjectMember(
   value: ObjectLiteralExpression,
   name: string,
   position: RestKeyPosition,
   rest: BindingElement | undefined,
 ): LiteralMemberSelection {
+  if (position === 'ordinary') return ordinaryMember(value, name);
   const prototypePrefix =
     name === '__proto__' && (position === 'prefix' || position === 'ambiguous');
   let fallback: LiteralMemberSelection;
@@ -348,29 +379,9 @@ function restArrayMember(
   if (rest !== undefined && (rest.element === undefined || !fixedRestArray(value, rest.element)))
     return UNREAD_REST;
   const element = value.elements[index];
-  if (
-    element === undefined ||
-    isOmittedExpression(element) ||
-    value.elements.some((each) => isSpreadElement(each))
-  )
+  if (element === undefined || isOmittedExpression(element) || arrayHasSpread(value))
     return undefined;
   return element;
-}
-
-/** Fresh nested literals expand in order; aliased sources keep their unknown positions. */
-function* inlineArrayElements(array: ArrayLiteralExpression): Iterable<Expression> {
-  const pending = [array.elements[Symbol.iterator]()];
-  for (let at = pending.at(-1); at !== undefined; at = pending.at(-1)) {
-    const next = at.next();
-    if (next.done === true) pending.pop();
-    else {
-      const element = next.value;
-      const spread = isSpreadElement(element) ? unwrapped(element.expression) : undefined;
-      if (spread !== undefined && isArrayLiteralExpression(spread))
-        pending.push(spread.elements[Symbol.iterator]());
-      else yield element;
-    }
-  }
 }
 
 type HeldArrayMember =
