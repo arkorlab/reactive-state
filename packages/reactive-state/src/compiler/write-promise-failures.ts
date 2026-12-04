@@ -26,7 +26,8 @@ import { parameterInitialization } from './throw-parameters.ts';
 interface Failures {
   readonly reasons: readonly Expression[];
   readonly unread: boolean;
-  readonly mayReturn: boolean;
+  readonly returnsValue: boolean;
+  readonly returnsUndefined: boolean;
 }
 const FAILURES = new WeakMap<Answering, Failures>();
 
@@ -100,7 +101,12 @@ export function promiseHandlerFailures(fn: Answering): Failures {
 
 function handlerFailures({ body }: Answering): Failures {
   if (body === undefined || !isBlock(body))
-    return { reasons: [], unread: body === undefined || !framedQuietData(body), mayReturn: true };
+    return {
+      reasons: [],
+      unread: body === undefined || !framedQuietData(body),
+      returnsValue: true,
+      returnsUndefined: false,
+    };
   const reasons: Expression[] = [];
   const pending: Statement[] = [];
   let unread = false;
@@ -118,5 +124,10 @@ function handlerFailures({ body }: Answering): Failures {
       unread ||= each.expression !== undefined && !framedQuietData(each.expression);
     } else unread ||= accessorStatements([each], true).throws;
   }
-  return { reasons, unread, mayReturn: completion.normal || completion.returns };
+  return {
+    reasons,
+    unread,
+    returnsValue: completion.returnsValue,
+    returnsUndefined: completion.normal || completion.returnsBare,
+  };
 }

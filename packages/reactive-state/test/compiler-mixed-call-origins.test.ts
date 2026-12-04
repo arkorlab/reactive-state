@@ -457,6 +457,125 @@ describe('keys and members retained by native Map.groupBy', () => {
   });
 });
 
+describe('mutated shells returned from Promise continuations', () => {
+  it.each([
+    [
+      'direct fresh successful binding',
+      'return { item: {} };',
+      '({item: {}}) => original',
+      true,
+      true,
+    ],
+    [
+      'unchanged successful direct capture',
+      'const box = { item: {} }; return box;',
+      '() => original',
+      true,
+      true,
+    ],
+    [
+      'changed to an object',
+      'const box = { item: null }; box.item = {}; return box;',
+      '({item: {}}) => original',
+      true,
+      true,
+    ],
+    [
+      'conditionally changed to an object',
+      'const box = { item: null }; if (flag) box.item = {}; return box;',
+      '({item: {}}) => original',
+      true,
+      true,
+    ],
+    [
+      'mutation through a local alias',
+      'const box = { item: null }; const alias = box; alias.item = {}; return box;',
+      '({item: {}}) => original',
+      true,
+      true,
+    ],
+    [
+      'returning the alias',
+      'const box = { item: null }; const alias = box; box.item = {}; return alias;',
+      '({item: {}}) => original',
+      true,
+      true,
+    ],
+    [
+      'mutated array entry',
+      'const list = [null]; list[0] = {}; return list;',
+      '([{}]) => original',
+      true,
+      true,
+    ],
+    [
+      'unchanged failing binding',
+      'const box = { item: null }; return box;',
+      '({item: {}}) => original',
+      false,
+      false,
+    ],
+    [
+      'unchanged successful binding',
+      'const box = { item: {} }; return box;',
+      '({item: {}}) => original',
+      true,
+      true,
+    ],
+    [
+      'handler returns fresh data',
+      'const box = { item: null }; box.item = {}; return box;',
+      '({item: {}}) => ({})',
+      false,
+      false,
+    ],
+    [
+      'later assignment supplies the selected input',
+      'const box = { item: {} }; box.item = original; return box;',
+      'box => box.item',
+      true,
+      true,
+    ],
+    [
+      'assignment to sibling leaves selected field fresh',
+      'const box = { item: {}, other: {} }; box.other = original; return box;',
+      'box => box.item',
+      false,
+      false,
+    ],
+    [
+      'whole returned allocation stays fresh',
+      'const box = { item: {} }; box.item = original; return box;',
+      'box => box',
+      false,
+      true,
+    ],
+    [
+      'opaque caller may replace the selected field',
+      'const box = { item: null }; adjust(box); return box;',
+      '({item: {}}) => original',
+      true,
+      true,
+    ],
+  ] as const)('%s', (...[, make, handler, shallow, deep]) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'changed-promise.ts',
+      `async function read(original, flag) { return await Promise.resolve(0).then(() => { ${make} }).then(${handler}); }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect([
+      formalBehind(answer, false, CALLEES),
+      formalBehind(answer, true, CALLEES),
+    ]).toStrictEqual([shallow, deep]);
+  });
+});
+
 describe('awaited answers of Promise continuations', () => {
   it.each([
     [
@@ -1230,6 +1349,96 @@ describe('awaited answers of Promise continuations', () => {
       'const task = { then() { return {}; } }; return await task.then(() => original);',
       false,
       false,
+    ],
+    [
+      'conditional fallthrough',
+      'return await Promise.resolve(0).then(() => {if(flag)return null;}).then(({} = {}) => original);',
+      true,
+      true,
+    ],
+    [
+      'conditional bare return',
+      'return await Promise.resolve(0).then(() => {if(flag)return;return null;}).then(({} = {}) => original);',
+      true,
+      true,
+    ],
+    [
+      'nested block fallthrough',
+      'return await Promise.resolve(0).then(() => {if(flag){if(ready)return null;}}).then(({} = {}) => original);',
+      true,
+      true,
+    ],
+    [
+      'switch bare return',
+      'return await Promise.resolve(0).then(() => {switch(kind){case 1:return;default:return null;}}).then(({} = {}) => original);',
+      true,
+      true,
+    ],
+    [
+      'finally returning undefined',
+      'return await Promise.resolve(0).then(() => {try{return null;}finally{if(flag)return;}}).then(({} = {}) => original);',
+      true,
+      true,
+    ],
+    [
+      'empty body',
+      'return await Promise.resolve(0).then(() => {}).then(({} = {}) => original);',
+      true,
+      true,
+    ],
+    [
+      'explicit always null',
+      'return await Promise.resolve(0).then(() => {return null;}).then(({} = {}) => original);',
+      false,
+      false,
+    ],
+    [
+      'unreachable bare return',
+      'return await Promise.resolve(0).then(() => {return null;return;}).then(({} = {}) => original);',
+      false,
+      false,
+    ],
+    [
+      'unreached branch without value',
+      'return await Promise.resolve(0).then(() => {if(false)return;return null;}).then(({} = {}) => original);',
+      false,
+      false,
+    ],
+    [
+      'finally always null',
+      'return await Promise.resolve(0).then(() => {try{return;}finally{return null;}}).then(({} = {}) => original);',
+      false,
+      false,
+    ],
+    [
+      'only null or throw',
+      'return await Promise.resolve(0).then(() => {if(flag)throw 0;return null;}).then(({} = {}) => original);',
+      false,
+      false,
+    ],
+    [
+      'conditional deep shell',
+      'return await Promise.resolve(0).then(() => {if(flag)return null;}).then(({} = {}) => ({item:original}));',
+      false,
+      true,
+    ],
+    [
+      'return value discarded by a bare finally',
+      'return await Promise.resolve(0).then(() => {try{return original;}finally{return;}});',
+      false,
+      false,
+    ],
+    [
+      'bare return before a captured value',
+      'return await Promise.resolve(0).then(() => {return;return original;});',
+      false,
+      false,
+    ],
+    [
+      'recovering handler falls through',
+      'return await Promise.reject(0).catch(() => {if(flag)return null;}).then(({} = {}) => original);',
+      true,
+      true,
     ],
   ] as const)('traces %s', (_label, body, shallow, deep) => {
     using api = openTypeScript();

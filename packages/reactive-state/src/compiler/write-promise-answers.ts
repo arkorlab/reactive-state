@@ -237,14 +237,15 @@ function callbackValue(
   call: CallExpression,
   read: Read,
 ): Settlement {
-  const bindings = metadataArguments(fn, [origin.argument], new Map());
+  const bindingInput = origin.changedShell === undefined ? origin.argument : 'unknown';
+  const bindings = metadataArguments(fn, [bindingInput], new Map());
   const defaults = metadataDefaults(fn, bindings, {
     provesMembers: (actual, literal) => actual === literal || accessorLiteralArgument(actual),
   });
   const receiver =
     isArrowFunction(fn) && thisOwner(fn) === thisOwner(call) ? read.source.receiver : undefined;
   const context = { receiver, defaults };
-  const binding = promiseBindingFailure(fn, origin.argument, defaults);
+  const binding = promiseBindingFailure(fn, bindingInput, defaults);
   if (binding.invalid) return { rejected: binding.unread ? UNKNOWN : FRESH };
   const rawReasons = new Map<Expression, Origin>();
   const settledReasons = new Map<Expression, Origin>();
@@ -255,13 +256,13 @@ function callbackValue(
     if (value === undefined) return { rejected: FRESH };
     return { rejected: thrown(value) };
   }
-  const returns = answersOf(fn);
   const failures = promiseHandlerFailures(fn);
   let failure: Origin | undefined = binding.unread || failures.unread ? UNKNOWN : undefined;
   for (const value of failures.reasons) failure = alternative(failure, thrown(value));
-  const fulfilled = failures.mayReturn
-    ? forwarded(read.captures(fn, { ...context, awaited: true }), returns, true)
+  const returned = failures.returnsValue
+    ? forwarded(read.captures(fn, { ...context, awaited: true }), answersOf(fn), true)
     : undefined;
+  const fulfilled = failures.returnsUndefined ? alternative(returned, FRESH) : returned;
   return { fulfilled, rejected: failure };
 
   function thrown(value: Expression): Origin {

@@ -794,6 +794,56 @@ describe('writes from static generator iteration', () => {
     ],
     [box, 'const slots = [, ...[Box.values(original)]]; [...slots[index]]; return Box.item;', true],
     [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; slots.reverse(); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; const same = slots; same.sort(compare); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; Array.prototype.reverse.call(slots); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const holder = { slots: [Box.values(original), Box.values({})] }; holder.slots.reverse(); holder.slots[0] = Box.values({}); [...holder.slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original)]; slots.unshift(Box.values({})); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values({}), Box.values({})]; slots[0] = Box.values(original); slots.reverse(); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; slots[0] = Box.values({}); slots.reverse(); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; const other = []; other.reverse(); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; slots[0] = Box.values({}); [...slots[index]]; slots.reverse(); return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'const slots = [Box.values(original), Box.values({})]; if (false) slots.reverse(); slots[0] = Box.values({}); [...slots[index]]; return Box.item;',
+      false,
+    ],
+    [
       afterYield,
       "const holder = { it: Box.values(original), label: 0 }; const key = 'label'; use(holder[key]); holder.it.next(); return Box.item;",
       false,

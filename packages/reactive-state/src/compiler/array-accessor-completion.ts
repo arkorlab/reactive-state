@@ -63,7 +63,8 @@ import { isConstant } from './statements.ts';
 
 interface Completion {
   readonly normal: boolean;
-  readonly returns: boolean;
+  readonly returnsValue: boolean;
+  readonly returnsBare: boolean;
   readonly throws: boolean;
   readonly breaks: ReadonlySet<Node>;
   readonly continues: ReadonlySet<Node>;
@@ -72,7 +73,8 @@ export type AccessorVisit = (child: Node, certain: boolean, afterPossibleThrow?:
 const NO_JUMPS: ReadonlySet<Node> = new Set();
 const NORMAL: Completion = {
   normal: true,
-  returns: false,
+  returnsValue: false,
+  returnsBare: false,
   throws: false,
   breaks: NO_JUMPS,
   continues: NO_JUMPS,
@@ -130,7 +132,8 @@ function literalFields(record: ObjectLiteralExpression, pending: Expression[]): 
 function alternatives(left: Completion, right: Completion): Completion {
   return {
     normal: left.normal || right.normal,
-    returns: left.returns || right.returns,
+    returnsValue: left.returnsValue || right.returnsValue,
+    returnsBare: left.returnsBare || right.returnsBare,
     throws: left.throws || right.throws,
     breaks: combinedJumps(left.breaks, right.breaks),
     continues: combinedJumps(left.continues, right.continues),
@@ -225,8 +228,13 @@ function hasCompletion(flow: Completion): boolean {
   return flow.normal || hasAbruptCompletion(flow);
 }
 
-function hasAbruptCompletion({ returns, throws, breaks, continues }: Completion): boolean {
-  return returns || throws || breaks.size > 0 || continues.size > 0;
+function hasAbruptCompletion(flow: Completion): boolean {
+  return accessorReturns(flow) || flow.throws || flow.breaks.size > 0 || flow.continues.size > 0;
+}
+
+/** Either kind of return exits a called body before its later operations. */
+export function accessorReturns(flow: Completion): boolean {
+  return flow.returnsBare || flow.returnsValue;
 }
 
 function catchFlow(catchClause: CatchClause, protectedCode: boolean): Completion {
@@ -409,7 +417,8 @@ function flowOf(node: Statement, protectedCode: boolean): Completion {
   if (isReturnStatement(node))
     return {
       ...ABRUPT,
-      returns: true,
+      returnsValue: node.expression !== undefined,
+      returnsBare: node.expression === undefined,
       throws: protectedCode && accessorExpressionMayThrow(node.expression),
     };
   if (isThrowStatement(node)) return THROWN;
@@ -442,7 +451,8 @@ export function accessorStatements(
   visit?: AccessorVisit,
 ): Completion {
   let normal = true;
-  let returns = false;
+  let returnsValue = false;
+  let returnsBare = false;
   let throws = false;
   let afterPossibleThrow = false;
   const breaks = new Set<Node>();
@@ -450,19 +460,20 @@ export function accessorStatements(
   for (const statement of statements) {
     visit?.(
       statement,
-      !returns && !throws && breaks.size === 0 && continues.size === 0,
+      !returnsValue && !returnsBare && !throws && breaks.size === 0 && continues.size === 0,
       afterPossibleThrow,
     );
     const next = statementFlow(statement, protectedCode);
     normal = next.normal;
-    returns ||= next.returns;
+    returnsValue ||= next.returnsValue;
+    returnsBare ||= next.returnsBare;
     throws ||= next.throws;
     for (const each of next.breaks) breaks.add(each);
     for (const each of next.continues) continues.add(each);
     if (!normal) break;
     afterPossibleThrow ||= visit !== undefined && statementFlow(statement, true).throws;
   }
-  return { normal, returns, throws, breaks, continues };
+  return { normal, returnsValue, returnsBare, throws, breaks, continues };
 }
 
 /** A do test follows normal body completion and continues to this loop. */
@@ -471,7 +482,7 @@ export function accessorDoChildren(node: DoStatement, visit: AccessorVisit): voi
   const flow = statementFlow(node.statement, false);
   if (!reachesLoopTest(flow, node)) return;
   const certain =
-    !flow.returns &&
+    !accessorReturns(flow) &&
     !flow.throws &&
     flow.breaks.size === 0 &&
     withoutJump(flow.continues, node).size === 0;
@@ -502,7 +513,10 @@ export function accessorTryChildren(node: TryStatement, visit: AccessorVisit): v
     if (flow.throws)
       visit(
         node.catchClause,
-        !flow.normal && !flow.returns && flow.breaks.size === 0 && flow.continues.size === 0,
+        !flow.normal &&
+          !accessorReturns(flow) &&
+          flow.breaks.size === 0 &&
+          flow.continues.size === 0,
       );
   }
   if (node.finallyBlock !== undefined && hasCompletion(tryBodyFlow(node, true)))

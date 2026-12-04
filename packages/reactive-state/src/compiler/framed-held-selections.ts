@@ -3,6 +3,7 @@ import {
   type ArrayLiteralExpression,
   type ObjectLiteralExpression,
   type Identifier,
+  type Node,
   isArrayLiteralExpression,
   isIdentifier,
   isObjectLiteralExpression,
@@ -12,11 +13,14 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { priorArrayMovements } from './framed-array-elements.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { inlineArrayElements } from './framed-array-slots.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
-import { framedHeldFields, framedHeldValues } from './framed-held-members.ts';
+import { framedHeldFields, framedHeldMember, framedHeldValues } from './framed-held-members.ts';
+import { possibleKey } from './framed-mutator-keys.ts';
 import { framedObjectSources } from './framed-object-members.ts';
+import { constantOrigin } from './framed-sources.ts';
 
 export interface MemberSelection {
   readonly value: Expression;
@@ -78,8 +82,34 @@ function unknownHolder(
     framedSelectedValues(source.value, source.keys, value),
   );
   if (!appendProjected(projected, rest, names, result)) return undefined;
-  if (!appendNamed(value, { prefix, rest, names }, result)) return undefined;
+  if (!appendNamed(value, { prefix, rest, names }, value, result)) return undefined;
+  const arrays = new Set(
+    projected.flatMap((entry) => {
+      const array = unwrapped(entry.value);
+      return entry.keys.length === 0 && isArrayLiteralExpression(array) ? [array] : [];
+    }),
+  );
+  if (arrays.size === 0) return result;
+  const indices = new Set([...names].filter((name) => possibleKey(name, undefined)));
+  if (indices.size === 0) return result;
+  const movements = priorArrayMovements(value, (receiver) => selectsArray(receiver, arrays));
+  for (const point of movements) {
+    if (!appendNamed(value, { prefix, rest, names: indices }, point, result)) return undefined;
+  }
   return result;
+}
+
+/** Resolve the mutator's receiver in its own frame, including arrays selected from a holder. */
+function selectsArray(receiver: Expression, arrays: ReadonlySet<Expression>): boolean {
+  const value = constantOrigin(receiver) ?? unwrapped(receiver);
+  if (arrays.has(value)) return true;
+  return framedHeldMember(value, [], (source, keys) => {
+    return framedSelectedValues(source, keys, receiver).some((entry) => {
+      return (
+        entry.keys.length === 0 && arrays.has(constantOrigin(entry.value) ?? unwrapped(entry.value))
+      );
+    });
+  });
 }
 
 /** An original field value keeps the path remaining after its selected member. */
@@ -138,11 +168,12 @@ function appendNamed(
     readonly rest: MemberSelection['keys'];
     readonly names: ReadonlySet<string>;
   },
+  point: Node,
   result: MemberSelection[],
 ): boolean {
   const { prefix, rest, names } = selection;
   for (const name of names) {
-    const selected = framedHeldValues(value, [...prefix, name], value);
+    const selected = framedHeldValues(value, [...prefix, name], point);
     const sources = [
       ...(selected?.initial === undefined ? [] : [selected.initial]),
       ...(selected?.held ?? []),

@@ -6,7 +6,7 @@ import {
   type TryStatement,
 } from 'typescript/ast';
 
-import { accessorHandlerFlow } from './array-accessor-completion.ts';
+import { accessorHandlerFlow, accessorReturns } from './array-accessor-completion.ts';
 
 /** An uncaught exception follows the caller; a local handler may resume before dispatch. */
 export type Handler =
@@ -128,7 +128,7 @@ function localRecovery(
   if (where !== undefined && where !== handler.statement.tryBlock) return true;
   const { exits } = handler;
   if (exits.normal || exits.breaks.size > 0 || exits.continues.size > 0) return true;
-  if (exits.returns && handlerOwner(handler.statement) !== operationOwner) return true;
+  if (accessorReturns(exits) && handlerOwner(handler.statement) !== operationOwner) return true;
   return exits.throws ? undefined : false;
 }
 

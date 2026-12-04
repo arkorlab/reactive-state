@@ -3,6 +3,7 @@ import {
   type Expression,
   isArrayLiteralExpression,
   isElementAccessExpression,
+  isIdentifier,
   isObjectLiteralExpression,
 } from 'typescript/ast';
 
@@ -10,7 +11,8 @@ import type { Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedSelectedMembers, framedSelectedValues } from './framed-forwarded-selections.ts';
-import { framedQuietData } from './framed-native-evaluation.ts';
+import { framedHeldFields } from './framed-held-members.ts';
+import { framedQuietData, framedQuietSource } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { getterReturnBranches } from './write-getter-return-branches.ts';
 import type { Source } from './write-origin-values.ts';
@@ -56,8 +58,11 @@ export function forwardedPromiseInput(read: Forward): Origin | undefined {
 function forwardedArm(value: Expression, read: Forward): Origin | undefined {
   const { fn, call, input, source, reached } = read;
   const shape = constantOrigin(value) ?? unwrapped(value);
-  if (isArrayLiteralExpression(shape) || isObjectLiteralExpression(shape))
+  if (isArrayLiteralExpression(shape) || isObjectLiteralExpression(shape)) {
+    if (unwrapped(value) !== shape && framedQuietSource(value, true) !== shape)
+      return changedShell(value, read);
     return shell(shape, read);
+  }
   if (framedQuietData(shape)) return { ...FRESH, argument: shape };
   if (reached === 'formal' || typeof input.argument !== 'object') return undefined;
   const frame = { call, borrowed: false, given: [input.argument] };
@@ -83,6 +88,39 @@ function forwardedArm(value: Expression, read: Forward): Origin | undefined {
   return result;
 }
 
+/** A mutated literal still has fresh identity; its members are read from the binding at return. */
+function changedShell(value: Expression, read: Forward): Origin {
+  let kept: Origin = FRESH;
+  if (read.source.deep) {
+    if (read.reached === 'formal') kept = UNKNOWN;
+    else if (read.reached === 'own') kept = read.input;
+    for (const field of changedValues(value)) {
+      kept = combined(kept, read.field(field, false, read.level + 1)) ?? kept;
+    }
+  }
+  return {
+    ...kept,
+    argument: value,
+    changedShell: value,
+    field: read.field,
+    adopted: undefined,
+    alternatives: undefined,
+  };
+}
+
+/** The reaching values of a shell's written members, including writes under an unknown name. */
+function* changedValues(value: Expression): Generator<Expression> {
+  const alias = unwrapped(value);
+  if (!isIdentifier(alias)) return;
+  const fields = framedHeldFields(alias, alias);
+  if (fields === undefined) return;
+  for (const key of fields.names) {
+    const entries = framedSelectedValues(value, [key], value);
+    for (const entry of entries) yield entry.value;
+  }
+  for (const field of fields.unknown) yield field.value;
+}
+
 /** A returned shell retains its members as they were evaluated in the creation callback's frame. */
 function shell(shape: Expression, read: Forward): Origin {
   let kept: Origin | undefined;
@@ -104,7 +142,8 @@ function shell(shape: Expression, read: Forward): Origin {
 
 function member(value: Expression, keys: readonly string[], read: Forward): Origin {
   let result: Origin | undefined;
-  for (const selected of framedSelectedValues(value, keys, read.call)) {
+  const selections = framedSelectedValues(value, keys, read.input.changedShell ?? read.call);
+  for (const selected of selections) {
     const deferred = read.input.field;
     const part =
       deferred !== undefined && selected.keys.length === 0

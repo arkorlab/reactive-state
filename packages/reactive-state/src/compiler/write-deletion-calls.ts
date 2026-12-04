@@ -30,7 +30,7 @@ import {
 } from 'typescript/ast';
 
 import { type Answering, answersLater } from './answers.ts';
-import { accessorStatements } from './array-accessor-completion.ts';
+import { accessorReturns, accessorStatements } from './array-accessor-completion.ts';
 import { unwrapped } from './bounded.ts';
 import { BUILT_INS } from './built-ins.ts';
 import { candidatesOf } from './class-candidates.ts';
@@ -342,8 +342,8 @@ function defaultAlwaysThrows(call: Expression): boolean {
   if (!isCallExpression(call) || call.questionDotToken !== undefined) return false;
   const fn = framedLocalCallable(call.expression, frameDeclarationOf);
   if (fn?.body === undefined || answersLater(fn) || !isBlock(fn.body)) return false;
-  const { normal, returns, throws } = accessorStatements(fn.body.statements, true);
-  return throws && !normal && !returns;
+  const flow = accessorStatements(fn.body.statements, true);
+  return flow.throws && !flow.normal && !accessorReturns(flow);
 }
 
 function retainElementDeletions(

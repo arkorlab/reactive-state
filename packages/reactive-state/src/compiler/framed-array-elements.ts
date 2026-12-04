@@ -2,6 +2,7 @@ import {
   type BinaryExpression,
   type Expression,
   type CallExpression,
+  type Identifier,
   type Node,
   type VariableDeclaration,
   type ArrayLiteralExpression,
@@ -384,17 +385,40 @@ export function mayBeArrayOf(receiver: Expression, root: FrameBinding): boolean 
 /** A possible position-moving mutator leaves every assigned numeric entry reachable. */
 export function positionsMove(node: Node, root: FrameBinding, methods = MOVING): boolean {
   if (!isCallExpression(node)) return false;
+  const receiver = movementReceiver(node, methods);
+  return receiver !== undefined && mayBeArrayOf(receiver, root);
+}
+
+/** Calls that may have moved a selected array's indices before the holder was read. */
+export function priorArrayMovements(
+  holder: Identifier,
+  selected: (receiver: Expression) => boolean,
+): readonly CallExpression[] {
+  const binding = frameBindingOf(holder);
+  if (binding === undefined) return [];
+  const result: CallExpression[] = [];
+  for (const node of candidatesOf(binding.binding, holder)) {
+    if (!isCallExpression(node)) continue;
+    const receiver = movementReceiver(node, MOVING);
+    if (receiver !== undefined && selected(receiver)) result.push(node);
+  }
+  return result;
+}
+
+function movementReceiver(
+  node: CallExpression,
+  methods: ReadonlySet<string>,
+): Expression | undefined {
   const borrowed = borrowedArrayMutation(node);
-  if (borrowed !== undefined)
-    return mayBeArrayOf(borrowed.receiver, root) && methods.has(borrowed.method);
+  if (borrowed !== undefined) return methods.has(borrowed.method) ? borrowed.receiver : undefined;
   const member = unwrapped(node.expression);
   if (
     (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
-    !mayBeArrayOf(member.expression, root) ||
+    !methods.has(frameMemberName(member) ?? '') ||
     sourceArrayFunction(member)
   )
-    return false;
-  return methods.has(frameMemberName(member) ?? '');
+    return undefined;
+  return member.expression;
 }
 
 /**

@@ -10,6 +10,8 @@ export interface Origin {
   readonly sources: readonly Source[];
   readonly alternatives?: readonly Origin[] | undefined;
   readonly argument: MetadataArgument;
+  /** A returned local shell is selected at the return site; its initializer no longer proves its pattern. */
+  readonly changedShell?: Expression | undefined;
   readonly adopted?: Origin | undefined;
   readonly field?: ((value: Expression, awaited: boolean, level: number) => Origin) | undefined;
 }
@@ -49,5 +51,6 @@ function merged(first: Origin, second: Origin): Origin {
     reached: 'none',
     sources,
     argument: first.argument === second.argument ? first.argument : 'unknown',
+    changedShell: first.changedShell === second.changedShell ? first.changedShell : undefined,
   };
 }
