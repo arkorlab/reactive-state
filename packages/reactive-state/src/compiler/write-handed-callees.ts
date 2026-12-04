@@ -219,7 +219,7 @@ function resolvedSources(callee: Expression, keys: Keys, callees: HandedCallees)
   const found = new Set<Node>(sources.functions);
   for (const each of imported) for (const fn of each.functions) found.add(fn);
   for (const fn of methods.functions) found.add(fn);
-  const passed = passedOn(callee, callees, whole && found.size === 0);
+  const passed = passedOn(callee, callees, whole);
   for (const fn of passed.functions) found.add(fn);
   const functions = [...found];
   const overflow = imported.some((each) => each.overflow);

@@ -65,7 +65,7 @@ import {
   writesAt,
 } from './write-handed-formals.ts';
 import { getterPath, ownSelves } from './write-handed-getters.ts';
-import { isWild, spreadPath } from './write-handed-keys.ts';
+import { isWild, SPREAD_KEY, spreadPath } from './write-handed-keys.ts';
 import {
   boundMethodUse,
   callbackWrites,
@@ -330,7 +330,7 @@ function containerStep(climb: Climb, parent: Node): Node | undefined {
     (isShorthandPropertyAssignment(parent) && sameNode(parent.name, at))
   ) {
     holder = parent.parent;
-    climb.path = [memberName(parent.name), ...path];
+    climb.path = [memberName(parent.name) ?? SPREAD_KEY, ...path];
   } else if (isSpreadAssignment(parent)) {
     holder = parent.parent;
     climb.path = spreadPath(path);

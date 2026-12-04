@@ -106,6 +106,29 @@ describe('callable writes and discarded return values', () => {
       'function choose(flag) { if (flag) return x => {}; return 0; } const fn = choose(flag); fn(box);',
       false,
     ],
+    ...(
+      [
+        ['{ run: update }', true],
+        ['{ run }', true],
+        ['{ ...{ run: update } }', true],
+        ['{ run: look }', false],
+        ['{ ...{ run: look } }', false],
+        ['{ run: libraryMethod }', true],
+        ['{ ...unknownSettings }', true],
+        ['{ run: 0 }', false],
+        ['{}', false],
+      ] as const
+    ).map(([alternative, expected]) => {
+      return [
+        `function update(x){x.label=1;} function look(x){} const run=update;
+        function choose(flag){if(flag)return {run(x){}}; return ${alternative};} choose(flag).run(box);`,
+        expected,
+      ] as const;
+    }),
+    [
+      'const run=x=>{x.count++;}; function choose(flag){if(flag)return {run:x=>{}}; return {run};} const selected=choose(flag); selected.run(box);',
+      true,
+    ],
   ] as const)('reads the implementation called by %s', (source, expected) => {
     const values = inspect({ 'app.ts': `const box = {}; ${source}` }, (reading) => {
       return handedValues(lastCall(reading.parse('app.ts')), handedCallees(reading)).map(
@@ -166,6 +189,18 @@ describe('callable writes and discarded return values', () => {
   });
 
   it.each([
+    ['export function run(rows) { return rows.map(row => row.id); }', false],
+    ['export function run(params) { return params.rows.filter(row => row); }', false],
+    ['export function run(rows) { return rows.filter(Boolean).map(row => row.id); }', false],
+    ['export function run(rows) { rows.forEach(row => row.id++); }', true],
+    [
+      'export function run(rows) { rows.map = function() { this.x = 1; }; rows.map(() => 0); }',
+      true,
+    ],
+    [
+      'function run(params) { params.rows.map(() => 0); } run({ rows: { map(){this.x=1;} } });',
+      true,
+    ],
     ['function run(target) { target.map(() => 0); } run(custom);', true],
     ['function run(target) { target.filter(() => true); } run(custom);', true],
     ['function run(target) { target.reduce(() => 0, 0); } run(custom);', true],

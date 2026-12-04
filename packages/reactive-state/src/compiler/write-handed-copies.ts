@@ -7,6 +7,8 @@ import {
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
   isObjectLiteralExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isSetAccessorDeclaration,
   isSpreadAssignment,
   isSpreadElement,
@@ -226,9 +228,6 @@ const MAPPING: ReadonlySet<string> = new Set(['Array.from', 'Array.fromAsync']);
 
 /** The language's functions whose answer holds what they are handed elsewhere than it lies, by their global paths. */
 const ANSWERING: ReadonlyMap<string, Answering> = new Map<string, Answering>([
-  // An element, at its own index where it names one.
-  ['Array.from', (path) => [indexOf(path[0]), ...path.slice(1)]],
-  ['Array.fromAsync', (path) => [indexOf(path[0]), ...path.slice(1)]],
   // An entry's second element.
   ['Object.entries', (path) => [undefined, '1', ...path.slice(1)]],
   // What an entry's second element holds, at a key this cannot read; its first, a key, is text.
@@ -299,16 +298,42 @@ export function answeredPath(
   if (native === 'Reflect.construct') return constructedPath(call, path, callees);
   if (TELLING.has(native)) return undefined;
   if (native === 'Object.create' && at === 1) return describedEach(path) ?? path;
+  if (MAPPING.has(native)) return copiedArrayPath(call, value, path, callees);
   const answering = ANSWERING.get(native);
   if (answering === undefined) return copiedInto(call, value, path, callees)?.path ?? path;
+  return at === 0 ? answering(path, keyOf(call.arguments[1])) : undefined;
+}
+
+/** The source entry or mapper receiver kept in an array copied by Array.from or Array.fromAsync. */
+function copiedArrayPath(
+  call: CallExpression,
+  value: Node,
+  path: Keys,
+  callees: Callees,
+): Keys | undefined {
+  if (!sameNode(call.arguments[0], value))
+    return mappedThis(call, value, callees) ? [undefined, ...path] : undefined;
+  if (absentArrayLikeIndex(call, path, callees)) return undefined;
   const [, mapper] = call.arguments;
-  if (at === 0 && MAPPING.has(native) && maps(mapper)) {
-    // What the mapper answers is the element, which holds what the walk reads as it selects it.
-    const rest = mappedPath(mapper, path.slice(1), callees);
-    return rest === undefined ? undefined : [indexOf(path[0]), ...rest];
-  }
-  if (at === 0) return answering(path, keyOf(call.arguments[1]));
-  return mappedThis(call, native, value, callees) ? [undefined, ...path] : undefined;
+  const rest = maps(mapper) ? mappedPath(mapper, path.slice(1), callees) : path.slice(1);
+  return rest === undefined ? undefined : [indexOf(path[0]), ...rest];
+}
+
+/** A plain array-like literal supplies only its indexed entries to the native copying methods. */
+function absentArrayLikeIndex(call: CallExpression, path: Keys, callees: Callees): boolean {
+  const [key] = path;
+  const first = call.arguments[0];
+  if (first === undefined || key === undefined || isWild(key) || isIndex(key)) return false;
+  const source = unwrapped(first);
+  return (
+    isObjectLiteralExpression(source) &&
+    !callees.nativeOpen('Object') &&
+    source.properties.every((property) => {
+      if (!isPropertyAssignment(property) && !isShorthandPropertyAssignment(property)) return false;
+      const name = memberName(property.name);
+      return name !== undefined && name !== '__proto__';
+    })
+  );
 }
 
 /** Where `Reflect.construct` puts what its argument list holds inside the instance it makes. */
@@ -324,8 +349,7 @@ function constructedPath(call: CallExpression, path: Keys, callees: Callees): Ke
  * Whether `value`, what a call of the language's `native` is handed, is the `thisArg` it runs its
  * mapper with, which may answer it, or a part of it, into an element (`answersReceiver`).
  */
-function mappedThis(call: Node, native: string, value: Node, callees: Callees): boolean {
-  if (!MAPPING.has(native) || !isCallExpression(call)) return false;
+function mappedThis(call: CallExpression, value: Node, callees: Callees): boolean {
   const [, mapper, thisArg] = call.arguments;
   if (mapper === undefined || !sameNode(thisArg, value)) return false;
   return answersReceiver(callees.functionsOf(mapper, []));

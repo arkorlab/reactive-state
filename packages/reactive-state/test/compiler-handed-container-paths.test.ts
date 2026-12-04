@@ -17,13 +17,16 @@ function inspect<T>(source: string, read: (value: Expression, callees: HandedCal
   const file = parsed.sourceFile;
   const at = file.statements.at(-1);
   assert.ok(at !== undefined && isExpressionStatement(at));
-  const callees = handedCallees({
-    parse: () => file,
-    targetOf: () => {
-      /* This fixture contains one module without imports. */
+  const callees = handedCallees(
+    {
+      parse: () => file,
+      targetOf: () => {
+        /* This fixture contains one module without imports. */
+      },
+      commits: () => false,
     },
-    commits: () => false,
-  });
+    [file.fileName],
+  );
   return read(at.expression, callees);
 }
 
@@ -55,6 +58,15 @@ describe('paths through mapped container elements', () => {
     ['const map = new Map(); map.set(0, item); map.get(0).label = 1;', true],
     ['const array = []; array.push({}, item); array[1].label = 1;', true],
     ['const array = []; array.splice(0, 0, item); array[0].label = 1;', true],
+    ['const bag = { [key]: item }; bag.size.count++;', true],
+    ['const bag = { [key]: item }; bag.sort.count++;', true],
+    ['const bag = { size: item }; bag.sort.count++;', false],
+    ['const bag = { value: item }; bag.value.count++;', true],
+    ['Array.from({ 0: {}, "01": item, length: 1 })[0].label = 1;', false],
+    ['Array.from({ 0: {}, 1: item, length: 1 })[0].label = 1;', false],
+    ['Array.from({ 0: item, length: 1 })[0].label = 1;', true],
+    ['Array.from({ 0: {}, "01": item, length: 1 }, x=>x)[0].label = 1;', false],
+    ['Array.from({ "01": item, *[Symbol.iterator](){yield this["01"];} })[0].label = 1;', true],
   ] as const)('tracks writes to the actual when %s', (body, written) => {
     expect(
       inspect(`item => { ${body} }`, (value, callees) =>

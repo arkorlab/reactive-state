@@ -1,7 +1,7 @@
 import type { Keys } from './write-declarations.ts';
 
 /**
- * The key a path the walk reads by names for any member an object spread copied — `{ ...target }`
+ * A path uses this key for an unknown computed object property or any member an object spread copied. `{ ...target }`
  * holds what `target` holds at every name it has, among them `length` and the names of the
  * language's methods — carried in the path itself, which every copy of it keeps, for
  * `write-handed-climb.ts`, `write-handed-copies.ts` and `write-handed-getters.ts`.
