@@ -20,6 +20,7 @@ import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedLiteralAccessor } from './framed-member-accessors.ts';
 import { framedHeldVariable, framedMemberWrites } from './framed-member-writes.ts';
+import { discardsAssignedBody, originalOptionsAssign } from './multipart-assigned-options.ts';
 import { variableMayHideBody } from './multipart-descriptors.ts';
 import { isUnrepeatedSelfWrite } from './multipart-held-bindings.ts';
 import { selectedValues, uniqueExpressions } from './multipart-held-paths.ts';
@@ -84,6 +85,8 @@ function objectAssignArgumentsBodies(
   const targetReading = isSpreadElement(first)
     ? spreadArgumentBodies(call, first.expression, context)
     : context.readOptions(first, context.point, context.state);
+  if (!isSpreadElement(first) && discardsAssignedBody(first) && originalOptionsAssign(call))
+    return targetReading;
   return mergeSpread(targetReading, objectAssignSourcesBodies(call, rest, context));
 }
 

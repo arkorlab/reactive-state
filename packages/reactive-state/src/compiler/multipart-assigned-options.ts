@@ -12,6 +12,9 @@ import {
   isObjectLiteralExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
+  isSetAccessorDeclaration,
+  isGetAccessorDeclaration,
+  isSpreadAssignment,
   isShorthandPropertyAssignment,
   isStringLiteral,
   isVariableDeclaration,
@@ -20,6 +23,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { readsCodeGlobal, useOf } from './code-globals.ts';
+import { writtenArrayKey } from './framed-array-functions.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import {
@@ -65,6 +69,30 @@ export function literalAssignedBody(options: Expression): Expression | undefined
     for (const entry of entries) if (entry.name === 'body') body = entry.value;
   }
   return body;
+}
+
+/** An empty own setter keeps the current getter when a native assignment copies a new body. */
+export function discardsAssignedBody(target: Expression): boolean {
+  const literal = framedQuietSource(target, true);
+  if (literal === undefined || !isObjectLiteralExpression(literal)) return false;
+  let drops = false;
+  for (const member of literal.properties) {
+    const key = isSpreadAssignment(member) ? undefined : writtenArrayKey(member.name);
+    if (key === undefined) drops = false;
+    else if (key === 'body' && !isGetAccessorDeclaration(member)) {
+      drops =
+        isSetAccessorDeclaration(member) &&
+        member.body?.statements.length === 0 &&
+        member.parameters.every((parameter) => {
+          return (
+            isIdentifier(parameter.name) &&
+            parameter.initializer === undefined &&
+            parameter.dotDotDotToken === undefined
+          );
+        });
+    }
+  }
+  return drops;
 }
 
 /** Only a stable native Object.assign can install the body's data. */

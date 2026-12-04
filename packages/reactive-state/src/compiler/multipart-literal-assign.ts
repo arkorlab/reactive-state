@@ -8,7 +8,11 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { literalAssignedBody, originalOptionsAssign } from './multipart-assigned-options.ts';
+import {
+  discardsAssignedBody,
+  literalAssignedBody,
+  originalOptionsAssign,
+} from './multipart-assigned-options.ts';
 import type { BodyReading } from './multipart-readings.ts';
 
 /**
@@ -39,9 +43,10 @@ export function literalAssignReading(call: CallExpression): BodyReading | undefi
     target !== undefined &&
     isObjectLiteralExpression(target) &&
     originalOptionsAssign(call) &&
-    target.properties.every(
-      (entry) => isPropertyAssignment(entry) || isShorthandPropertyAssignment(entry),
-    )
+    (discardsAssignedBody(target) ||
+      target.properties.every(
+        (entry) => isPropertyAssignment(entry) || isShorthandPropertyAssignment(entry),
+      ))
   )
     return undefined;
   return { bodies: [], overwrites: false };

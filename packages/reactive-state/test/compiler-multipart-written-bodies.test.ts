@@ -1,7 +1,15 @@
-import { isIdentifier, isNewExpression, type NewExpression, type Node } from 'typescript/ast';
+import {
+  isExpressionStatement,
+  isIdentifier,
+  isNewExpression,
+  type NewExpression,
+  type Node,
+} from 'typescript/ast';
 import { API } from 'typescript/sync';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, assert, beforeAll, describe, expect, it } from 'vitest';
 
+import { bodiesOf } from '../src/compiler/multipart-bodies.ts';
+import { startAnalysis } from '../src/compiler/multipart-readings.ts';
 import { multipartMaking } from '../src/compiler/multipart.ts';
 
 const MULTIPART_REASON =
@@ -202,6 +210,86 @@ describe('multipart body and options tracking across assignments and mutations',
     }
     return multipartMaking(target.node, target.kind);
   }
+
+  it.each([
+    [
+      'a getter before its setter',
+      "({get body(){return 'source'},set body(value){}})",
+      ["'source'"],
+    ],
+    [
+      'a setter before its getter',
+      "({set body(value){},get body(){return 'source'}})",
+      ["'source'"],
+    ],
+    [
+      'two setters beside an existing getter',
+      "({get body(){return 'source'},set body(value){},set body(next){}})",
+      ["'source'"],
+    ],
+    [
+      'an own data replacement breaks the accessor pair',
+      "({get body(){return 'first'},body:'data',set body(value){}})",
+      [],
+    ],
+    [
+      'an unrelated data key preserves the accessor pair',
+      "({get body(){return 'source'},other:1,set body(value){}})",
+      ["'source'"],
+    ],
+    [
+      'a spread replacement breaks the accessor pair',
+      "({get body(){return 'first'},...{body:'data'},set body(value){}})",
+      [],
+    ],
+    [
+      'a nested source copied into an empty setter',
+      "Object.assign({get body(){return 'fixed'},set body(value){}},Object.assign({},{body:'incoming'}))",
+      ["'fixed'"],
+    ],
+    [
+      'an empty setter declared before the target getter',
+      "Object.assign({set body(value){},get body(){return 'fixed'}},Object.assign({},{body:'incoming'}))",
+      ["'fixed'"],
+    ],
+    [
+      'a setter-only target receiving a nested source',
+      "Object.assign({set body(value){}},Object.assign({},{body:'incoming'}))",
+      [],
+    ],
+    [
+      'a normal target accepts the nested source',
+      "Object.assign({body:'fixed'},Object.assign({},{body:'incoming'}))",
+      ["'incoming'"],
+    ],
+    [
+      'an assignment inside a source getter displaces the old target',
+      "Object.assign({body:'old'},{get body(){let value=read();value='fixed';return value}})",
+      ['value'],
+    ],
+    [
+      'unreachable literal getter branch',
+      "Object.assign({body:'old'},{get body(){if(false)return 'dead';return 'live'}})",
+      ["'live'"],
+    ],
+    [
+      'unreachable getter branch with a constant flag',
+      "Object.assign({body:'old'},{get body(){const enabled=false;if(enabled)return 'dead';return 'live'}})",
+      ["'live'"],
+    ],
+    [
+      'a conditional getter preserves its live alternatives',
+      "Object.assign({body:'old'},{get body(){if(flag)return 'one';return 'two'}})",
+      ["'one'", "'two'"],
+    ],
+  ] as const)('reads %s', (_name, source, expected) => {
+    using parsed = api.createSourceFile('accessors.ts', `${source};`);
+    const statement = parsed.sourceFile.statements[0];
+    assert(statement !== undefined && isExpressionStatement(statement));
+    const reading = bodiesOf(statement.expression, statement, startAnalysis());
+
+    expect(reading.bodies.map((body) => body.getText(parsed.sourceFile))).toStrictEqual(expected);
+  });
 
   it.each(CASES)('$id', ({ body, expected }) => {
     expect(multipartOf(body)).toBe(expected);

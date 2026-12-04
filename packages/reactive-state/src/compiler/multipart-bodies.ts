@@ -5,6 +5,7 @@ import {
   isCallExpression,
   isIdentifier,
   isGetAccessorDeclaration,
+  isSetAccessorDeclaration,
   isNewExpression,
   isObjectLiteralExpression,
   isParameterDeclaration,
@@ -20,6 +21,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameBindingOf } from './framed-bindings.ts';
+import { framedPossibleBranch } from './framed-branches.ts';
 import { framedHeldValues, type Held } from './framed-held-members.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedHeldVariable } from './framed-member-writes.ts';
@@ -216,10 +218,17 @@ function objectCreateBodies(
 /** Surviving body candidates across the properties and spreads of a written options literal. */
 function literalBodies(value: ObjectLiteralExpression, following: AnalysisState): BodyReading {
   let current = PLAIN_EMPTY_BODIES;
+  let keepsGetter = false;
   for (const property of value.properties) {
     if (isSpreadAssignment(property)) {
-      current = mergeSpread(current, bodiesOf(property.expression, property, following));
+      const spread = bodiesOf(property.expression, property, following);
+      current = mergeSpread(current, spread);
+      if (spread.overwrites) keepsGetter = false;
       continue;
+    }
+    if (optionPropertyKey(property.name) === BODY_KEY) {
+      if (keepsGetter && isSetAccessorDeclaration(property)) continue;
+      keepsGetter = isGetAccessorDeclaration(property);
     }
     current = propertyBodies(property, current, following);
   }
@@ -463,8 +472,8 @@ function propertyBodies(
   const held = optionPropertyValue(property);
   if (key === BODY_KEY) {
     if (isGetAccessorDeclaration(property)) {
-      const bodies = answersOf(property);
-      return { bodies, overwrites: bodies.every((body) => !opaqueBodyLeaf(body, property)) };
+      const bodies = answersOf(property).filter((body) => framedPossibleBranch(body));
+      return { bodies, overwrites: bodies.every((body) => !opaqueBodyLeaf(body, body)) };
     }
     return { bodies: held === undefined ? [] : [held], overwrites: true };
   }
