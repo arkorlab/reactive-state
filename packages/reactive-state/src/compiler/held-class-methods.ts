@@ -2,7 +2,6 @@ import {
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
   type Expression,
-  type GetAccessorDeclaration,
   isArrowFunction,
   isBinaryExpression,
   isClassDeclaration,
@@ -10,26 +9,22 @@ import {
   isComputedPropertyName,
   isConstructorDeclaration,
   isElementAccessExpression,
+  isDecorator,
   isExpressionWithTypeArguments,
   isFunctionExpression,
-  isGetAccessorDeclaration,
-  isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
   isPropertyAccessExpression,
   isPropertyDeclaration,
-  isSetAccessorDeclaration,
   isStringLiteral,
-  type MethodDeclaration,
   type Node,
-  type PropertyDeclaration,
-  type SetAccessorDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { keyOf, ownsThis } from './class-member-entries.ts';
 import { methodBodies } from './method-bodies.ts';
+import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 
 /**
  * What a class defines or installs beside its members, which a receiver's methods are read of
@@ -99,11 +94,16 @@ export function definedExpressions(node: Node): readonly Expression[] {
   if (isClassDeclaration(node) || isClassExpression(node)) {
     return heritageExpressions(node);
   }
-  const name =
-    isMethodDeclaration(node) || isGetAccessorDeclaration(node) || isSetAccessorDeclaration(node)
-      ? node.name
-      : undefined;
-  return name !== undefined && isComputedPropertyName(name) ? [name.expression] : [];
+  const found: Expression[] = [];
+  const header = (child: Node): void => {
+    if (isDecorator(child) || isComputedPropertyName(child)) found.push(child.expression);
+  };
+  if (isDeferredMember(node)) forEachHeaderNode(node, header);
+  else if (isPropertyDeclaration(node)) {
+    forEachDecorator(node.modifiers, header);
+    header(node.name);
+  }
+  return found;
 }
 
 /** A class's `extends` expression, then the computed names of its members. */
@@ -120,33 +120,9 @@ function heritageExpressions(declared: ClassLikeDeclaration): readonly Expressio
       }
     }
   }
-  return [...found, ...memberNameExpressions(declared)];
-}
-
-/** The expressions of the computed names of a class's methods, fields and accessors. */
-function memberNameExpressions(declared: ClassLikeDeclaration): readonly Expression[] {
-  const found: Expression[] = [];
-  for (const member of declared.members) {
-    const name = isNamedMember(member) ? member.name : undefined;
-    if (name !== undefined && isComputedPropertyName(name)) {
-      found.push(name.expression);
-    }
-  }
+  forEachDecorator(declared.modifiers, (child) => {
+    if (isDecorator(child)) found.push(child.expression);
+  });
+  for (const member of declared.members) found.push(...definedExpressions(member));
   return found;
-}
-
-/** Whether `member` is a method, a field or an accessor, which a computed name may name. */
-function isNamedMember(
-  member: Node,
-): member is
-  | GetAccessorDeclaration
-  | MethodDeclaration
-  | PropertyDeclaration
-  | SetAccessorDeclaration {
-  return (
-    isMethodDeclaration(member) ||
-    isPropertyDeclaration(member) ||
-    isGetAccessorDeclaration(member) ||
-    isSetAccessorDeclaration(member)
-  );
 }

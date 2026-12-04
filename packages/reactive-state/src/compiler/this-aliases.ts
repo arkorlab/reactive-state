@@ -56,21 +56,26 @@ export function receiverWrite(target: Node, operation: Node): boolean {
 
 /** Whether a value retains this or one of its members; whole excludes member projections. */
 export function receiverOf(node: Node, whole = false): boolean {
+  return receiverRoot(node, whole) !== undefined;
+}
+
+/** The lexical this expression at the origin of a receiver alias. */
+export function receiverRoot(node: Node, whole = false): Node | undefined {
   const seen = new Set<Node>();
   const state: WalkState = { path: [], selected: false, whole };
   let value = node;
   while (!seen.has(value)) {
     seen.add(value);
     if (value.kind === SyntaxKind.ThisKeyword) {
-      return true;
+      return value;
     }
     const next = nextValue(value, state);
     if (next === undefined) {
-      return false;
+      return undefined;
     }
     value = next;
   }
-  return false;
+  return undefined;
 }
 
 /** The selected receiver members a reference retains, with unknown keys left conservative. */

@@ -1,0 +1,192 @@
+import {
+  type Expression,
+  type PropertyAccessExpression,
+  type ElementAccessExpression,
+  type NewExpression,
+  type ObjectLiteralExpression,
+  isObjectLiteralExpression,
+  isArrowFunction,
+  type Node,
+  SyntaxKind,
+  isClassDeclaration,
+  isClassExpression,
+  isConstructorDeclaration,
+  isElementAccessExpression,
+  isFunctionDeclaration,
+  isNewExpression,
+  isPropertyAccessExpression,
+} from 'typescript/ast';
+
+import { candidatesOf, extendedValues } from './class-candidates.ts';
+import { keyOf, thisOwner } from './class-member-entries.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { framedNativeConstructor } from './framed-sources.ts';
+import { methodsOf } from './held-methods.ts';
+import { answersOf, isInstanceField } from './kept-code.ts';
+import { methodBodies } from './method-bodies.ts';
+import { unknownMethod } from './method-uncertainty.ts';
+import { superMethodsOf } from './super-methods.ts';
+import { receiverRoot } from './this-aliases.ts';
+
+type Instance = NewExpression | ObjectLiteralExpression;
+type Receiver = Instance | 'unknown';
+
+export interface DispatchContext {
+  readonly receiver?: Receiver | undefined;
+  readonly owner?: Node | undefined;
+  readonly home?: Instance | undefined;
+  readonly building?: NewExpression | undefined;
+}
+
+export interface DispatchStep extends DispatchContext {
+  readonly node: Node;
+}
+
+export function constructionStep(node: Node, receiver: NewExpression): DispatchStep {
+  return {
+    node,
+    receiver,
+    building: receiver,
+    home: receiver,
+    owner: isInstanceField(node) ? node.parent : node,
+  };
+}
+
+const COLLECTIONS = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
+
+/** Construction runs instance initializers and constructor code along the possible heritage chains. */
+export function constructedDispatch(call: NewExpression): readonly Node[] | undefined {
+  if ((call.arguments?.length ?? 0) === 0 && framedNativeConstructor(call.expression, COLLECTIONS))
+    return [];
+  const choices = candidatesOf(call.expression);
+  if (choices.unresolved || choices.values.length === 0) return undefined;
+  const pending = [...choices.values];
+  const seen = new Set<Node>();
+  const found: Node[] = [];
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (isFunctionDeclaration(value)) {
+      found.push(value);
+      continue;
+    }
+    if (!isClassExpression(value) && !isClassDeclaration(value)) return undefined;
+    found.push(
+      ...value.members.filter((member) => {
+        return (
+          (isConstructorDeclaration(member) && member.body !== undefined) || isInstanceField(member)
+        );
+      }),
+    );
+    pending.push(...extendedValues(value));
+  }
+  return found;
+}
+
+/** Select the objects named by a source expression under the active lexical this binding. */
+function receivers(value: Node, context: DispatchContext): readonly Receiver[] {
+  const alias = receiverRoot(value, true);
+  if (alias !== undefined && context.owner === thisOwner(alias))
+    return context.receiver === undefined ? [] : [context.receiver];
+  const choices = candidatesOf(value);
+  const known = choices.values.filter(
+    (each): each is Instance => isNewExpression(each) || isObjectLiteralExpression(each),
+  );
+  if (known.length === 0) return [];
+  return choices.unresolved || known.length !== choices.values.length
+    ? [...known, 'unknown']
+    : known;
+}
+
+/** A supplied receiver is observed by ordinary functions; arrow methods retain their installed receiver. */
+export function forwardedSteps(
+  steps: readonly DispatchStep[],
+  explicit: Node | undefined,
+  context: DispatchContext,
+): DispatchStep[] {
+  const possible = explicit === undefined ? [] : receivers(explicit, context);
+  const actual: readonly Receiver[] = possible.length > 0 ? possible : ['unknown'];
+  return steps.flatMap((step) => {
+    if (isArrowFunction(step.node)) return [step];
+    return actual.map((receiver) => {
+      return {
+        ...step,
+        receiver,
+        owner: step.node,
+        building: context.building,
+      };
+    });
+  });
+}
+
+function constructionCanReplace(instance: NewExpression, key: string): boolean {
+  const roots = constructedDispatch(instance);
+  return (
+    roots === undefined ||
+    roots.some((root) => {
+      if (isInstanceField(root)) {
+        const name = keyOf(root.name);
+        return name === undefined || name === key;
+      }
+      return answersOf(root).some((answer) => answer.kind !== SyntaxKind.ThisKeyword);
+    })
+  );
+}
+
+/** A source receiver's own or inherited method, including object methods and instance fields. */
+export function constructedMemberDispatch(
+  callee: Expression,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined | null {
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return null;
+  const inherited = callee.expression.kind === SyntaxKind.SuperKeyword;
+  const values = inherited
+    ? [context.home ?? ('unknown' as const)]
+    : receivers(callee.expression, context);
+  if (values.length === 0) return null;
+  const key = isPropertyAccessExpression(callee) ? keyOf(callee.name) : frameMemberName(callee);
+  if (key === undefined) return undefined;
+  const found: DispatchStep[] = [];
+  for (const value of values) {
+    if (value === 'unknown') return undefined;
+    const steps = selectedSteps(value, key, callee, {
+      ...context,
+      receiver: inherited ? context.receiver : value,
+    });
+    if (steps === undefined) return undefined;
+    found.push(...steps);
+  }
+  return found;
+}
+
+function selectedSteps(
+  home: Instance,
+  key: string,
+  callee: PropertyAccessExpression | ElementAccessExpression,
+  context: DispatchContext,
+): DispatchStep[] | undefined {
+  const early = context.building;
+  if (
+    early !== undefined &&
+    Object.is(early, home) &&
+    callee.expression.kind !== SyntaxKind.SuperKeyword &&
+    constructionCanReplace(early, key)
+  )
+    return undefined;
+  const methods = methodsOf(home);
+  const found: DispatchStep[] = [];
+  const lookups = superMethodsOf(methods, callee) ?? [methods];
+  for (const lookup of lookups) {
+    const method = lookup.get(key);
+    if (method === undefined || unknownMethod(lookup, key)) return undefined;
+    for (const node of methodBodies(method))
+      found.push({
+        node,
+        receiver: context.receiver,
+        home,
+        building: context.building,
+        owner: isArrowFunction(node) ? thisOwner(node) : node,
+      });
+  }
+  return found;
+}

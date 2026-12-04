@@ -20,7 +20,6 @@ import {
   isPropertyAccessExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
-  isSourceFile,
   isSpreadAssignment,
   isSpreadElement,
   isVariableDeclaration,
@@ -33,7 +32,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { ownsThis } from './class-member-entries.ts';
+import { thisOwner } from './class-member-entries.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { answersOf } from './kept-code.ts';
 import { assignedTo } from './write-declarations.ts';
@@ -154,13 +153,6 @@ function composedStep(at: Expression, deep: boolean, callees: Callees): Step {
   // What a generator is sent is what code that runs it hands it.
   if (isYieldExpression(at)) return FORMAL;
   return deep ? heldStep(at, callees) : NONE;
-}
-
-/** The function whose `this` `at` reads: the one around it, but an arrow, or a class. */
-function thisOwner(at: Node): Node | undefined {
-  for (let each = at.parent; !isSourceFile(each); each = each.parent)
-    if (ownsThis(each)) return each;
-  return undefined;
 }
 
 /** What a name is or holds next: a formal's, `arguments`', or the values a variable may hold. */
