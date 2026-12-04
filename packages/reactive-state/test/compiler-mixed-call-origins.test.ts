@@ -1218,6 +1218,71 @@ describe('invoking a callable returned by a source factory', () => {
       [false, false],
     ],
     [
+      'a destructured fresh closure saved before a capturing member overwrite',
+      'function make(value) { return () => value; } const holder = { read: make({}) }; const { read } = holder; holder.read = make(original); return read();',
+      [false, false],
+    ],
+    [
+      'a destructured capture saved before a fresh member overwrite',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; const { read } = holder; holder.read = make({}); return read();',
+      [true, true],
+    ],
+    [
+      'a member changed before the destructured closure is saved',
+      'function make(value) { return () => value; } const holder = { read: make({}) }; holder.read = make(original); const { read } = holder; holder.read = make({}); return read();',
+      [true, true],
+    ],
+    [
+      'an alias of a destructured closure',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; const { read } = holder; const saved = read; holder.read = make({}); return saved();',
+      [true, true],
+    ],
+    [
+      'a nested destructured closure with a renamed binding',
+      'function make(value) { return () => value; } const holder = { inner: { pick: make({}) } }; const { inner: { pick: read } } = holder; holder.inner.pick = make(original); return read();',
+      [false, false],
+    ],
+    [
+      'a callback saved by destructuring assignment',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; let read; ({ read } = holder); holder.read = make({}); return read();',
+      [true, true],
+    ],
+    [
+      'a fresh callback saved by destructuring assignment',
+      'function make(value) { return () => value; } const holder = { read: make({}) }; let read; ({ read } = holder); holder.read = make(original); return read();',
+      [false, false],
+    ],
+    [
+      'two possible extraction times of one member',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; let { read } = holder; holder.read = make({}); if (flag) ({ read } = holder); return read();',
+      [true, true],
+    ],
+    [
+      'the callback replacing a destructured binding',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; let { read } = holder; read = make({}); return read();',
+      [false, false],
+    ],
+    [
+      'a second unconditional destructuring assignment replaces the first snapshot',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; let { read } = holder; holder.read = make({}); ({ read } = holder); return read();',
+      [false, false],
+    ],
+    [
+      'a different callback in the same destructuring declaration',
+      'function make(value) { return () => value; } const holder = { read: make(original), other: make({}) }; let { read, other } = holder; other = make({}); return read();',
+      [true, true],
+    ],
+    [
+      'an alias saved after a destructured callback is rebound',
+      'function make(value) { return () => value; } const holder = { read: make(original) }; let { read } = holder; read = make({}); const saved = read; read = make(original); return saved();',
+      [false, false],
+    ],
+    [
+      'a destructured closure invoked with an explicit argument',
+      'function makeReader(value) { return argument => argument; } const { read } = { read: makeReader({}) }; return read(original);',
+      [true, true],
+    ],
+    [
       'mutable binding holding the result',
       'function make() { return () => original; } let read = make(); return read();',
       [true, true],
@@ -1281,6 +1346,86 @@ describe('invoking a callable returned by a source factory', () => {
       'conditional initializer selecting a saved factory result',
       'function make(value) { return () => value; } let read = flag ? make(original) : () => ({}); return read();',
       [true, true],
+    ],
+    [
+      'a concise method beside a factory closure',
+      'function make() { return () => ({}); } const holder = flag ? { read: make() } : { read() { return original; } }; return holder.read();',
+      [true, true],
+    ],
+    [
+      'a fresh concise method beside a fresh factory closure',
+      'function make() { return () => ({}); } const holder = flag ? { read: make() } : { read() { return {}; } }; return holder.read();',
+      [false, false],
+    ],
+    [
+      'a concise method beside a capturing factory closure',
+      'function make(v) { return () => v; } const holder = flag ? { read: make(original) } : { read() { return {}; } }; return holder.read();',
+      [true, true],
+    ],
+    [
+      'a boxed input returned by a concise method',
+      'function make() { return () => ({}); } const holder = flag ? { read: make() } : { read() { return { value: original }; } }; return holder.read();',
+      [false, true],
+    ],
+    [
+      'a concise method using its supplied argument',
+      'function make() { return () => ({}); } const holder = flag ? { read: make() } : { read(value) { return value; } }; return holder.read(original);',
+      [true, true],
+    ],
+    [
+      'a concise method using its explicit receiver',
+      'function make() { return () => ({}); } const holder = flag ? { read: make() } : { read() { return this; } }; return holder.read.call(original);',
+      [true, true],
+    ],
+    [
+      'a nested concise method in a factory alternative',
+      'function make() { return () => ({}); } const holder = flag ? { group: { read: make() } } : { group: { read() { return original; } } }; return holder.group.read();',
+      [true, true],
+    ],
+    [
+      'a copied concise method in a factory alternative',
+      'function make() { return () => ({}); } const methods = { read() { return original; } }; const holder = flag ? { read: make() } : { ...methods }; return holder.read();',
+      [true, true],
+    ],
+    [
+      'a concise method hidden by a later literal field',
+      'function make() { return () => ({}); } const holder = flag ? { read: make() } : { read() { return original; }, read: () => ({}) }; return holder.read();',
+      [false, false],
+    ],
+    [
+      'a nested concise method replaced on its live holder',
+      'function make() { return () => ({}); } const methods = { read() { return original; } }; methods.read = () => ({}); const holder = flag ? { group: { read: make() } } : { group: methods }; return holder.group.read();',
+      [false, false],
+    ],
+    [
+      'a nested concise method saved before its holder changes',
+      'function make() { return () => ({}); } const methods = { read() { return original; } }; const holder = flag ? { group: { read: make() } } : { group: methods }; const saved = holder.group.read; methods.read = () => ({}); return saved();',
+      [true, true],
+    ],
+    [
+      'a copied concise method before a later capturing overwrite',
+      'function make() { return () => ({}); } const methods = { read() { return {}; } }; const copied = { ...methods }; methods.read = () => original; const holder = flag ? { read: make() } : copied; return holder.read();',
+      [false, false],
+    ],
+    [
+      'a copied concise method before a later fresh overwrite',
+      'function make() { return () => ({}); } const methods = { read() { return original; } }; const copied = { ...methods }; methods.read = () => ({}); const holder = flag ? { read: make() } : copied; return holder.read();',
+      [true, true],
+    ],
+    [
+      'a concise method copied by Object.assign',
+      'function make() { return () => ({}); } const holder = flag ? { read: make() } : Object.assign({}, { read() { return original; } }); return holder.read();',
+      [true, true],
+    ],
+    [
+      'a concise method overwritten by a later Object.assign source',
+      'function make() { return () => ({}); } const holder = flag ? { read: make() } : Object.assign({}, { read() { return original; } }, { read: () => ({}) }); return holder.read();',
+      [false, false],
+    ],
+    [
+      'a concise method replaced before the call',
+      'function make() { return () => ({}); } const holder = { read() { return original; } }; holder.read = make(); return holder.read();',
+      [false, false],
     ],
     [
       'conditionally saved closure returned by a curried factory',

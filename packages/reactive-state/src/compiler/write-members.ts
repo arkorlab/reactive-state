@@ -8,14 +8,12 @@ import {
   type NewExpression,
   type SpreadElement,
   type VariableDeclaration,
-  isArrayBindingPattern,
+  type YieldExpression,
   isArrowFunction,
   isBinaryExpression,
   isCallExpression,
   isElementAccessExpression,
-  isForOfStatement,
   isIdentifier,
-  isNewExpression,
   isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
@@ -47,6 +45,7 @@ import { ANY_FIELD } from './framed-pattern-members.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { assignedCopyMembers, copiedLiteralFields } from './write-assign-members.ts';
 import { declaringOf, type Given, type Keys, memberName } from './write-declarations.ts';
+import { isIterationSite } from './write-generator-iteration.ts';
 import { memberPatternTargets } from './write-member-patterns.ts';
 import { prototypeArguments } from './write-prototype-arguments.ts';
 import { reflectedSetMembers } from './write-reflect-members.ts';
@@ -83,7 +82,8 @@ export type StaticExecutionSite =
   | ForOfStatement
   | SpreadElement
   | VariableDeclaration
-  | NewExpression;
+  | NewExpression
+  | YieldExpression;
 
 interface MemberIndex {
   readonly named: ReadonlyMap<string, readonly Giving[]>;
@@ -216,6 +216,12 @@ function givesValue(kind: SyntaxKind): boolean {
   ].includes(kind);
 }
 
+function isStaticWorkSite(node: Node): node is StaticExecutionSite {
+  return isBinaryExpression(node)
+    ? givesValue(node.operatorToken.kind) && !assignmentPatternDefault(node)
+    : isIterationSite(node);
+}
+
 /** The server-visible member assignments in a file, grouped by root, read once. */
 function membersIn(sourceFile: SourceFile): MemberIndex {
   let members = MEMBERS.get(sourceFile);
@@ -227,17 +233,7 @@ function membersIn(sourceFile: SourceFile): MemberIndex {
     const skips = browserOnlyIn(sourceFile);
     const visit = (node: Node): void => {
       if (skips(node)) return;
-      if (
-        isCallExpression(node) ||
-        isForOfStatement(node) ||
-        isSpreadElement(node) ||
-        isNewExpression(node) ||
-        (isVariableDeclaration(node) && isArrayBindingPattern(node.name)) ||
-        (isBinaryExpression(node) &&
-          givesValue(node.operatorToken.kind) &&
-          !assignmentPatternDefault(node))
-      )
-        calls.push(node);
+      if (isStaticWorkSite(node)) calls.push(node);
       recordDefinedMembers(node, found, statics);
       const set = isCallExpression(node) ? prototypeSet(node) : undefined;
       if (set !== undefined)

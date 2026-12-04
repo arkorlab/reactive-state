@@ -1,4 +1,5 @@
 import {
+  type Node,
   type SourceFile,
   isCallExpression,
   isExpressionStatement,
@@ -40,6 +41,60 @@ describe('native readable stream declarations', () => {
 
 describe('pipeThrough writable destination alternatives', () => {
   it.each([
+    {
+      label: 'assigned uninitialized local',
+      setup: 'let pair; pair = { writable: local };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local'],
+    },
+    {
+      label: 'conditionally assigned uninitialized local',
+      setup: 'let pair; if (flag) pair = { writable: local };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local'],
+    },
+    {
+      label: 'uninitialized var assigned through a pattern',
+      setup: 'var pair; [pair] = [{ writable: local }];',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local'],
+    },
+    {
+      label: 'alias of an assigned local',
+      setup: 'let pair; pair = { writable: local }; const alias = pair;',
+      call: 'source.pipeThrough(alias)',
+      expected: ['local'],
+    },
+    {
+      label: 'mixed assignments to an uninitialized local',
+      setup: 'let pair; if (flag) pair = { writable: local }; else pair = external;',
+      call: 'source.pipeThrough(pair)',
+      expected: ['local', 'external'],
+    },
+    {
+      label: 'local without a supplied destination',
+      setup: 'let pair;',
+      call: 'source.pipeThrough(pair)',
+      expected: [],
+    },
+    {
+      label: 'alias of an unsupplied local',
+      setup: 'let pair; const alias = pair;',
+      call: 'source.pipeThrough(alias)',
+      expected: [],
+    },
+    {
+      label: 'parameter with a var redeclaration',
+      setup: 'var external; if(flag) external = { writable: local };',
+      call: 'source.pipeThrough(external)',
+      expected: ['external', 'local'],
+    },
+    {
+      label: 'implicitly supplied loop variable',
+      setup: 'for(var pair of external) {} if(flag) pair = { writable: local };',
+      call: 'source.pipeThrough(pair)',
+      expected: ['pair', 'local'],
+    },
     {
       label: 'mixed pair',
       setup: 'const pair = flag ? { writable: local } : external;',
@@ -150,6 +205,33 @@ describe('pipeThrough writable destination alternatives', () => {
     const targets = nativePipeWrites(lastValue(fn.body)).map((value) => value.getText());
 
     expect(new Set(targets)).toStrictEqual(new Set(expected));
+  });
+});
+
+describe('externally supplied pipe pair declarations', () => {
+  it.each([
+    'declare let pair: TransformStream; source.pipeThrough(pair);',
+    'for (const pair of pairs) { source.pipeThrough(pair); }',
+    'try { throw value; } catch (pair) { source.pipeThrough(pair); }',
+    'export function run(pair = fallback) { source.pipeThrough(pair); }',
+    'import { pair } from "./pair.ts"; source.pipeThrough(pair);',
+  ])('retains the holder in %s', (body) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'supplied-pipe.ts',
+      `const source = new ReadableStream(); ${body}`,
+    );
+    const targets: string[] = [];
+    function visit(node: Node): void {
+      if (isCallExpression(node)) {
+        for (const target of nativePipeWrites(node)) targets.push(target.getText());
+      }
+      node.forEachChild(visit);
+    }
+    visit(parsed.sourceFile);
+
+    expect(targets).toStrictEqual(['pair']);
   });
 });
 

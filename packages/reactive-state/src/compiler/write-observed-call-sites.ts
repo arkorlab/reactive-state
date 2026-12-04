@@ -1,20 +1,14 @@
 import {
   type CallExpression,
   type Expression,
-  type ForOfStatement,
   type Identifier,
   isArrowFunction,
-  isBinaryExpression,
-  isConditionalExpression,
   isBlock,
   isCallExpression,
-  isElementAccessExpression,
   isExpressionStatement,
-  isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
-  isPropertyAccessExpression,
   isSourceFile,
   isVariableDeclaration,
   isVariableDeclarationList,
@@ -27,33 +21,47 @@ import {
   type VariableStatement,
 } from 'typescript/ast';
 
-import { type Answering, isAnswering } from './answers.ts';
+import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { executionOwner } from './framed-array-mutations.ts';
-import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
-import { constantInitializer, constantOrigin, framedSourceValues } from './framed-sources.ts';
+import { constantInitializer } from './framed-sources.ts';
 import { framedLocalCallable } from './framed-values.ts';
 import { hasSeparateRuntimeExport } from './native-prototype-globals.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 import { useOf } from './uses.ts';
 import { possibleCallbacks, runsOnCall } from './write-deletion-calls.ts';
+import {
+  type GeneratorPhase,
+  freshDelegation,
+  generatorAcquisitions,
+  isIterationSite,
+  nextReceiver,
+} from './write-generator-iteration.ts';
 import { referencesOf } from './write-handed-references.ts';
+import type { StaticExecutionSite } from './write-members.ts';
+import type { StaticExecution } from './write-statics.ts';
 
 const INVOCATIONS = new WeakMap<SourceFile, ReadonlyMap<Node, readonly Node[]>>();
 const FIRST_NEXT = new WeakMap<CallExpression, CallExpression | null>();
+const FRESH_DELEGATIONS = new WeakMap<Node, Node>();
 const FIRST_RESUMES = new WeakMap<Node, Node>();
 const FIRST_YIELD = new WeakMap<Node, number>();
 const PROJECTED = new WeakMap<Node, WeakMap<Node, readonly Node[]>>();
 const PROJECTED_AFTER_YIELD = new WeakMap<Node, WeakMap<Node, readonly Node[]>>();
 
 /** A nested callback contributes at the sites that may run it, where those sites can be read. */
-export function observedCallSites(call: Node, allocation: Node): readonly Node[] {
+export function observedCallSites(
+  call: Node,
+  allocation: Node,
+  afterFirst = false,
+): readonly Node[] {
   const scope = executionOwner(call);
   const owner = executionOwner(allocation);
   if (scope === owner || !localCallableScope(scope)) return [call];
-  const afterYield = followsFirstYield(scope, call);
+  const afterYield = afterFirst || followsFirstYield(scope, call);
   const projected = afterYield ? PROJECTED_AFTER_YIELD : PROJECTED;
   const scopes = projected.get(owner) ?? new WeakMap<Node, readonly Node[]>();
   const known = scopes.get(scope);
@@ -66,6 +74,19 @@ export function observedCallSites(call: Node, allocation: Node): readonly Node[]
   scopes.set(scope, found);
   projected.set(owner, scopes);
   return found;
+}
+
+/** A fresh delegate stops at its own first yield on the outer generator's first next. */
+export function delegatedCallSites(
+  call: Node,
+  owner: Node,
+  segment: 'first' | 'resumed' | undefined,
+): readonly Node[] {
+  if (segment === undefined) return observedCallSites(call, owner);
+  const continued = observedCallSites(call, owner, true);
+  if (segment === 'resumed') return continued;
+  const later = new Set(continued);
+  return observedCallSites(call, owner).filter((site) => !later.has(site));
 }
 
 interface Execution {
@@ -94,7 +115,8 @@ function projectedCalls(
         found.add(site);
         continue;
       }
-      pending.push({ scope: caller, afterYield: followsFirstYield(caller, site) });
+      const delegated = each.afterYield && FRESH_DELEGATIONS.get(site) === each.scope;
+      pending.push({ scope: caller, afterYield: delegated || followsFirstYield(caller, site) });
     }
   }
   return [...found];
@@ -104,7 +126,7 @@ function followsFirstYield(scope: Node, at: Node): boolean {
   return at.pos >= firstYield(scope);
 }
 
-export function firstYield(scope: Node): number {
+function firstYield(scope: Node): number {
   const known = FIRST_YIELD.get(scope);
   if (known !== undefined) return known;
   const end = firstYieldEnd(scope);
@@ -160,7 +182,7 @@ function sourceInvocations(source: SourceFile): ReadonlyMap<Node, readonly Node[
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (browserOnly(node) || isTypeOnly(node)) continue;
     if (isCallExpression(node)) recordInvoked(node, found);
-    if (isForOfStatement(node)) recordIteration(node, found);
+    if (isIterationSite(node)) recordIteration(node, found);
     if (isIdentifier(node) && readsBinding(node)) recordEscape(node, found);
     node.forEachChild((child) => {
       pending.push(child);
@@ -174,62 +196,47 @@ function recordInvoked(call: CallExpression, found: Map<Node, Node[]>): void {
   if (!framedPossibleBranch(call)) return;
   const fn = framedLocalCallable(call.expression, frameDeclarationOf);
   if (fn !== undefined && runsOnCall(fn)) record(found, fn, call);
-  const resumed = resumedGenerator(call);
-  if (resumed !== undefined) record(found, resumed, call);
   for (const callback of possibleCallbacks(call)) record(found, callback, call);
 }
 
-/** An explicit `.next()` can prove that only a generator's first segment runs. */
-function resumedGenerator(call: CallExpression): Node | undefined {
-  const target = unwrapped(call.expression);
-  const receiver = nextReceiver(target);
-  if (receiver === undefined) return undefined;
-  const generator = knownGenerator(receiver);
-  if (generator === undefined) return undefined;
-  const { acquired, fn } = generator;
-  if (firstYield(fn) === Infinity) return fn;
-  if (unwrapped(receiver) === acquired || firstResume(acquired) === call)
-    FIRST_RESUMES.set(call, fn);
-  return fn;
-}
-
-/** Iteration resumes a known generator at the loop that advances it. */
-function recordIteration(loop: ForOfStatement, found: Map<Node, Node[]>): void {
-  if (!framedPossibleBranch(loop)) return;
-  const pending = [loop.expression];
-  const seen = new Set<Expression>();
-  for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
-    const value = constantOrigin(source);
-    if (value === undefined || seen.has(value)) continue;
-    seen.add(value);
-    if (isConditionalExpression(value) || isBinaryExpression(value)) {
-      pending.push(...(framedSourceValues(value) ?? []));
+/** Resume the local generator at its actual consumer so unconsumed enclosing generators stay idle. */
+function recordIteration(site: StaticExecutionSite, found: Map<Node, Node[]>): void {
+  if (!framedPossibleBranch(site)) return;
+  for (const use of generatorConsumptions(site)) {
+    const fn = framedLocalCallable(use.call.expression, frameDeclarationOf);
+    if (fn === undefined || runsOnCall(fn)) continue;
+    if (!use.async && fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true)
       continue;
-    }
-    const generator = knownGenerator(value);
-    if (generator === undefined) continue;
-    const { fn } = generator;
-    const asynchronous =
-      fn.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true;
-    if (!asynchronous || loop.awaitModifier !== undefined) record(found, fn, loop);
+    if (use.phase === 'first') FIRST_RESUMES.set(site, fn);
+    if (freshDelegation(site, use.call)) FRESH_DELEGATIONS.set(site, fn);
+    record(found, fn, site);
   }
 }
 
-function knownGenerator(
-  receiver: Expression,
-): { readonly acquired: CallExpression; readonly fn: Answering } | undefined {
-  const acquired = constantOrigin(receiver);
-  if (acquired === undefined || !isCallExpression(acquired)) return undefined;
-  const fn = framedLocalCallable(acquired.expression, frameDeclarationOf);
-  if (fn === undefined || runsOnCall(fn)) return undefined;
-  return { acquired, fn };
+interface GeneratorConsumption {
+  readonly call: CallExpression;
+  readonly async: boolean;
+  readonly phase: 'first' | 'resumed';
 }
 
-export function nextReceiver(target: Node): Expression | undefined {
-  return (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
-    frameMemberName(target) === 'next'
-    ? target.expression
-    : undefined;
+export function generatorConsumptions(site: StaticExecutionSite): GeneratorConsumption[] {
+  return generatorAcquisitions(site).map(({ call, next, async }) => {
+    const first =
+      next !== undefined && (unwrapped(next) === call || Object.is(firstResume(call), site));
+    return { call, async, phase: first ? 'first' : 'resumed' };
+  });
+}
+
+/** Defaults execute at acquisition. A proven first next stops at the first unconditional yield. */
+export function generatorReaches(
+  phase: GeneratorPhase | undefined,
+  method: StaticExecution,
+  at: Node,
+  inDefault: boolean,
+): boolean {
+  if (phase === undefined) return true;
+  if (phase === 'creation' || inDefault) return phase === 'creation' && inDefault;
+  return phase !== 'first' || at.pos < firstYield(method);
 }
 
 interface IteratorBinding {
@@ -249,7 +256,7 @@ function iteratorBinding(source: Expression): IteratorBinding | undefined {
     : undefined;
 }
 
-export function firstResume(acquired: CallExpression): CallExpression | undefined {
+function firstResume(acquired: CallExpression): CallExpression | undefined {
   const known = FIRST_NEXT.get(acquired);
   if (known !== undefined) return known ?? undefined;
   const binding = iteratorBinding(acquired);

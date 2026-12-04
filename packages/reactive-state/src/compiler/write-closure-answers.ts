@@ -17,6 +17,7 @@ import { borrowedCalleeOf } from './cross-calls.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedFactoryCall } from './framed-factory-calls.ts';
 import { framedFactoryReturns } from './framed-factory-returns.ts';
+import { heldValue } from './framed-held-member-writes.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { alternativesOf } from './framed-mutator-getters.ts';
 import { constantOrigin } from './framed-sources.ts';
@@ -27,8 +28,8 @@ import { type CallFrame, frameInto } from './write-call-frames.ts';
 import {
   type ClosureCreation,
   MAX_CLOSURE_TARGETS,
+  destructuredCreations,
   memberCreations,
-  projectedCreations,
 } from './write-closure-members.ts';
 import { factoryCallFrame } from './write-factory-field-values.ts';
 import type { Callees } from './write-handed-formals.ts';
@@ -135,6 +136,10 @@ function inspectCreation(
     for (const step of chain) sources.push(...handedSources(step.call));
     return { sources, reached: 'none' };
   }
+  if ('method' in value) {
+    const targets = { known: [{ fn: value.method, capture: outer }], unread: false, captured: [] };
+    return invokeSaved(current, targets, branched, tracing);
+  }
   const selected = savedCreation(value, chain, outer);
   if (selected === undefined && !branched) return undefined;
   if (selected !== undefined && 'values' in selected) return selected;
@@ -172,7 +177,7 @@ function savedCreation(
 }
 
 /** A variable can receive a closure in an assignment before the invocation reads it. */
-function creationValues({ call, target }: ClosureCall): readonly ClosureCreation[] | undefined {
+function creationValues({ target }: ClosureCall): readonly ClosureCreation[] | undefined {
   const constant = constantOrigin(target);
   if (constant !== undefined) {
     if (isPropertyAccessExpression(constant) || isElementAccessExpression(constant))
@@ -181,13 +186,13 @@ function creationValues({ call, target }: ClosureCall): readonly ClosureCreation
       ? [constant]
       : undefined;
   }
-  const name = unwrapped(target);
+  const name = heldValue(target);
   if (!isIdentifier(name)) return undefined;
-  const selected = framedHeldValues(name, [], call);
+  const selected = framedHeldValues(name, [], name);
   if (selected === undefined) return undefined;
   const entries =
     selected.initial === undefined ? selected.held : [selected.initial, ...selected.held];
-  if (entries.some((each) => each.keys.length > 0)) return projectedCreations(entries, name);
+  if (entries.some((each) => each.keys.length > 0)) return destructuredCreations(entries, name);
   const values = [...new Set(entries.map(({ value }) => constantOrigin(value) ?? value))];
   const [one] = values;
   return selected.held.length > 0 ||

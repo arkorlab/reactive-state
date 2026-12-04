@@ -34,6 +34,7 @@ import {
   isSetAccessorDeclaration,
   isSourceFile,
   isStringLiteral,
+  isVariableDeclaration,
   isVariableDeclarationList,
   isVariableStatement,
   type ModuleDeclaration,
@@ -489,6 +490,28 @@ function scopeOf(declaration: BindingDeclaration): Node {
   }
   const around = list.parent.parent;
   return isCaseClause(around) || isDefaultClause(around) ? around.parent : around;
+}
+
+/**
+ * A local declaration without a value starts as undefined. Parameters, ambient names and
+ * iteration/catch bindings receive their values from outside the declaration.
+ */
+export function initiallyUndefinedLocal(name: Identifier): boolean {
+  const variable = declaringOf(name)?.variable;
+  if (
+    variable === undefined ||
+    !isVariableDeclaration(variable) ||
+    variable.initializer !== undefined ||
+    isAmbient(variable) ||
+    !isVariableDeclarationList(variable.parent)
+  )
+    return false;
+  const owner = variable.parent.parent;
+  if (!isVariableStatement(owner) && !isForStatement(owner)) return false;
+  for (const binding of sharedBindings(variable, name.text)) {
+    if (isParameterDeclaration(binding) || isFunctionDeclaration(binding)) return false;
+  }
+  return true;
 }
 
 /** The value and binding defaults a declaration gives one selected name, loop heads included. */

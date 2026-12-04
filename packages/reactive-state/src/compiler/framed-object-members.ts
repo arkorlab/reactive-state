@@ -1,5 +1,7 @@
 import {
   type Expression,
+  type MethodDeclaration,
+  isMethodDeclaration,
   isComputedPropertyName,
   isCallExpression,
   isElementAccessExpression,
@@ -68,8 +70,9 @@ function unreadEntries(source: AssignedFrameSource): boolean {
 export function framedObjectSources(
   node: Expression,
   keys: readonly string[],
+  methods?: Set<MethodDeclaration>,
 ): readonly AssignedFrameSource[] | undefined {
-  return walkedSources(node, keys, undefined);
+  return walkedSources(node, keys, undefined, methods);
 }
 
 /**
@@ -91,6 +94,7 @@ function walkedSources(
   node: Expression,
   keys: readonly string[],
   typed: AssignedFrameSource[] | undefined,
+  methods?: Set<MethodDeclaration>,
 ): readonly AssignedFrameSource[] | undefined {
   const root = literalReceiver(node, keys);
   if (root === undefined) return undefined;
@@ -109,7 +113,7 @@ function walkedSources(
       found.push(at);
       continue;
     }
-    const entries = selectedEntries(value, key);
+    const entries = selectedEntries(value, key, at.keys.length === 1 ? methods : undefined);
     if (entries === undefined) {
       found.push(at);
       continue;
@@ -159,9 +163,11 @@ function literalReceiver(
 function selectedEntries(
   value: Expression,
   key: string,
+  methods: Set<MethodDeclaration> | undefined,
 ): readonly AssignedFrameSource[] | undefined {
   if (isObjectLiteralExpression(value)) {
-    const own = ownEntries(value, key);
+    const own = ownEntries(value, key, methods !== undefined);
+    retainMethods(methods, own.methods);
     return own.own ? own.values : [...own.values, ...inheritedEntries(value, key)];
   }
   const entries = framedEntryValues(value, key);
@@ -169,8 +175,8 @@ function selectedEntries(
   const sources = assignedSources(value);
   if (sources === undefined) return undefined;
   // What may be a source in no known order is copied on its own: it hides no other source's field.
-  const possible = sources.possible.flatMap((each) => framedAssignedMembers([each], key));
-  return [...framedAssignedMembers(sources.ordered, key), ...possible];
+  const possible = sources.possible.flatMap((each) => framedAssignedMembers([each], key, methods));
+  return [...framedAssignedMembers(sources.ordered, key, methods), ...possible];
 }
 
 /** The keys the setters of the prototypes installed so far answer, or that one cannot be read. */
@@ -186,7 +192,9 @@ interface InstalledSetters {
 export function framedAssignedMembers(
   sources: readonly Expression[],
   key: string,
+  methods?: Set<MethodDeclaration>,
 ): readonly AssignedFrameSource[] {
+  const copiedMethods = methods === undefined ? undefined : new Set<MethodDeclaration>();
   let values: AssignedFrameSource[] = [];
   const inherited: AssignedFrameSource[] = [];
   const setters: InstalledSetters = { keys: [], unreadable: false };
@@ -202,11 +210,24 @@ export function framedAssignedMembers(
     installSetters(object, setters);
     if (setters.unreadable || setters.keys.length > 0)
       inherited.push(...copiedValues(object, setters.keys, prototypeSetter));
-    const selected = ownEntries(object, key);
-    if (selected.own) values = selected.values;
-    else values.push(...selected.values);
+    const selected = ownEntries(object, key, methods !== undefined);
+    if (selected.own) {
+      values = selected.values;
+      copiedMethods?.clear();
+    } else values.push(...selected.values);
+    retainMethods(copiedMethods, selected.methods);
   }
+  retainMethods(methods, copiedMethods);
   return [...values, ...inherited];
+}
+
+/** Record only methods still selected after the literal or ordered copies finish. */
+function retainMethods(
+  target: Set<MethodDeclaration> | undefined,
+  values: Iterable<MethodDeclaration> | undefined,
+): void {
+  if (target === undefined || values === undefined) return;
+  for (const value of values) target.add(value);
 }
 
 /** The possible prototypes installed by enumerable own entries from the sources of Object.assign. */
@@ -380,6 +401,7 @@ interface AssignedSources {
 /** One literal's own descriptor state, before a spread copies its values as ordinary data. */
 interface EntryReading {
   readonly pending: ObjectLiteralExpression['properties'][number][];
+  methods: MethodDeclaration[] | undefined;
   values: AssignedFrameSource[];
   getter: readonly AssignedFrameSource[] | undefined;
   own: boolean;
@@ -397,8 +419,8 @@ export function framedOwnObjectSources(
  * Literal spreads copy data values; a setter pairs only with a getter on the same receiver. A written
  * `__proto__` sets the literal's prototype rather than an entry: it is no own field to read or copy.
  */
-function ownEntries(object: ObjectLiteralExpression, key: string): EntryReading {
-  const pending: EntryReading[] = [entryReading(object)];
+function ownEntries(object: ObjectLiteralExpression, key: string, methods = false): EntryReading {
+  const pending: EntryReading[] = [entryReading(object, methods)];
   while (pending.length > 0) {
     const at = pending.at(-1);
     if (at === undefined) break;
@@ -412,7 +434,7 @@ function ownEntries(object: ObjectLiteralExpression, key: string): EntryReading 
     if (isPropertyAssignment(property) && prototypeName(property.name)) continue;
     selectEntry(at, property, key);
   }
-  return entryReading(object);
+  return entryReading(object, methods);
 }
 
 /** A completed spread copies its value but cannot transfer its original getter/setter pair. */
@@ -423,9 +445,13 @@ function completeEntries(pending: EntryReading[]): EntryReading | undefined {
   if (parent === undefined) return completed;
   if (completed.own) {
     parent.values = completed.values;
+    parent.methods = completed.methods;
     parent.getter = undefined;
     parent.own = true;
-  } else parent.values.push(...completed.values);
+  } else {
+    parent.values.push(...completed.values);
+    if (completed.methods !== undefined) parent.methods?.push(...completed.methods);
+  }
   return undefined;
 }
 
@@ -438,14 +464,21 @@ function spreadEntry(
 ): boolean {
   if (!isSpreadAssignment(property)) return false;
   const spread = unwrapped(property.expression);
-  if (isObjectLiteralExpression(spread)) pending.push(entryReading(spread));
+  if (isObjectLiteralExpression(spread))
+    pending.push(entryReading(spread, at.methods !== undefined));
   else at.values.push({ value: property.expression, keys: [key] });
   return true;
 }
 
 /** Each nested literal starts with no selected property or accessor pair. */
-function entryReading(object: ObjectLiteralExpression): EntryReading {
-  return { pending: object.properties.toReversed(), values: [], getter: undefined, own: false };
+function entryReading(object: ObjectLiteralExpression, methods: boolean): EntryReading {
+  return {
+    pending: object.properties.toReversed(),
+    values: [],
+    methods: methods ? [] : undefined,
+    getter: undefined,
+    own: false,
+  };
 }
 
 /** A definite field replaces earlier candidates; opaque names retain all possible selected values. */
@@ -457,6 +490,8 @@ function selectEntry(
   if (isSpreadAssignment(property)) return;
   const names = memberNames(property.name);
   if (names !== undefined && !names.includes(key)) return;
+  if (names?.length === 1) at.methods?.splice(0);
+  if (isMethodDeclaration(property)) at.methods?.push(property);
   const values = entryValues(property).map((value) => ({ value, keys: [] }));
   if (names?.length === 1) {
     at.own = true;

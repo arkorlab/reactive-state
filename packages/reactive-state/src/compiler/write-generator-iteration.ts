@@ -13,18 +13,20 @@ import {
   isPropertyAccessExpression,
   isSpreadElement,
   isVariableDeclaration,
+  isYieldExpression,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
 
+import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { executionOwner } from './framed-array-mutations.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { constantOrigin, framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
 import type { StaticExecutionSite } from './write-members.ts';
-import { firstResume, firstYield, nextReceiver } from './write-observed-call-sites.ts';
 import type { StaticExecution } from './write-statics.ts';
 
 const ITERATING_CONSTRUCTORS = new Set([
@@ -45,10 +47,51 @@ const CONSUMERS = new Set([
   'Promise.race',
 ]);
 export type GeneratorPhase = 'creation' | 'first' | 'resumed';
-interface Consumption {
+interface Acquisition {
   readonly call: CallExpression;
-  readonly phase: 'first' | 'resumed';
+  readonly next: Expression | undefined;
   readonly async: boolean;
+}
+
+/** The syntax that may advance an iterator, including delegation from another generator. */
+export function isIterationSite(node: Node): node is StaticExecutionSite {
+  return (
+    isCallExpression(node) ||
+    isNewExpression(node) ||
+    isSpreadElement(node) ||
+    isForOfStatement(node) ||
+    (isYieldExpression(node) && node.asteriskToken !== undefined) ||
+    (isVariableDeclaration(node) && isArrayBindingPattern(node.name)) ||
+    (isBinaryExpression(node) &&
+      node.operatorToken.kind === SyntaxKind.EqualsToken &&
+      isArrayLiteralExpression(unwrapped(node.left)))
+  );
+}
+
+/** Delegation forwards a first next to a directly acquired, previously unadvanced iterator. */
+export function freshDelegation(site: Node, acquisition: Expression): boolean {
+  return (
+    isYieldExpression(site) &&
+    site.asteriskToken !== undefined &&
+    site.expression !== undefined &&
+    unwrapped(site.expression) === acquisition
+  );
+}
+
+/** A directly delegated iterator shares the first-next boundary of the generator resuming it. */
+export function delegatedPhase(
+  site: Node,
+  use: { readonly call: CallExpression; readonly phase: 'first' | 'resumed' },
+  outer: GeneratorPhase | undefined,
+): 'first' | 'resumed' {
+  return outer === 'first' && freshDelegation(site, use.call) ? 'first' : use.phase;
+}
+
+export function nextReceiver(target: Node): Expression | undefined {
+  return (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
+    frameMemberName(target) === 'next'
+    ? target.expression
+    : undefined;
 }
 
 /** TypedArray.from requires the constructor as its receiver. A detached method cannot iterate. */
@@ -64,6 +107,10 @@ function consumingCall(call: CallExpression): boolean {
 
 function iteratedInputs(site: StaticExecutionSite): readonly Expression[] {
   if (isForOfStatement(site) || isSpreadElement(site)) return [site.expression];
+  if (isYieldExpression(site))
+    return site.asteriskToken === undefined || site.expression === undefined
+      ? []
+      : [site.expression];
   if (isVariableDeclaration(site))
     return isArrayBindingPattern(site.name) &&
       site.name.elements.length > 0 &&
@@ -81,12 +128,12 @@ function iteratedInputs(site: StaticExecutionSite): readonly Expression[] {
 }
 
 /** Bind the receiver and arguments at acquisition, and place its body writes at iteration. */
-export function generatorConsumptions(site: StaticExecutionSite): Consumption[] {
+export function generatorAcquisitions(site: StaticExecutionSite): Acquisition[] {
   const next = isCallExpression(site) ? nextReceiver(unwrapped(site.expression)) : undefined;
   const pending = next === undefined ? [...iteratedInputs(site)] : [next];
   if (pending.length === 0) return [];
-  const async = next !== undefined || (isForOfStatement(site) && site.awaitModifier !== undefined);
-  const found: Consumption[] = [];
+  const async = next !== undefined || acceptsAsyncIterator(site);
+  const found: Acquisition[] = [];
   const seen = new Set<Expression>();
   for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
     const value = constantOrigin(source);
@@ -95,31 +142,31 @@ export function generatorConsumptions(site: StaticExecutionSite): Consumption[] 
     if (isConditionalExpression(value) || isBinaryExpression(value)) {
       pending.push(...(framedSourceValues(value) ?? []));
     } else if (isCallExpression(value)) {
-      const first =
-        next !== undefined && (unwrapped(next) === value || Object.is(firstResume(value), site));
-      found.push({ call: value, phase: first ? 'first' : 'resumed', async });
+      found.push({ call: value, next, async });
     }
   }
   return found;
+}
+
+/** An async generator delegates using the async iterator protocol, as does for-await-of. */
+function acceptsAsyncIterator(site: StaticExecutionSite): boolean {
+  if (isForOfStatement(site)) return site.awaitModifier !== undefined;
+  if (!isYieldExpression(site)) return false;
+  const owner = executionOwner(site);
+  return (
+    isAnswering(owner) &&
+    owner.modifiers?.some(({ kind }) => kind === SyntaxKind.AsyncKeyword) === true
+  );
 }
 
 export function staticGenerator(method: StaticExecution): boolean {
   return isMethodDeclaration(method) && method.asteriskToken !== undefined;
 }
 
-/** Defaults execute at acquisition. A proven first next stops at the first unconditional yield. */
-export function generatorReaches(
-  phase: GeneratorPhase | undefined,
+export function iterableMethod(
   method: StaticExecution,
-  at: Node,
-  inDefault: boolean,
+  consumption: { readonly async: boolean },
 ): boolean {
-  if (phase === undefined) return true;
-  if (phase === 'creation' || inDefault) return phase === 'creation' && inDefault;
-  return phase !== 'first' || at.pos < firstYield(method);
-}
-
-export function iterableMethod(method: StaticExecution, consumption: Consumption): boolean {
   return (
     staticGenerator(method) &&
     (consumption.async ||

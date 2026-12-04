@@ -24,12 +24,19 @@ import { framedOwnObjectSources } from './framed-object-members.ts';
 import { initializerOf } from './framed.ts';
 import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
 import { takenApart } from './write-binding-paths.ts';
-import { assignedTo, declaringOf, type Keys, memberName } from './write-declarations.ts';
+import {
+  assignedTo,
+  declaringOf,
+  initiallyUndefinedLocal,
+  type Keys,
+  memberName,
+} from './write-declarations.ts';
 import { type MemberGiven, membersGiven } from './write-members.ts';
 
 interface ReceiverWalk {
   readonly active: Map<Node, number[]>;
   readonly opaqueHolders: boolean;
+  sawValue: boolean;
   readonly seen: Set<string>;
 }
 
@@ -73,6 +80,7 @@ function selectedReceivers(at: Node, path: Keys, walk: ReceiverWalk): readonly N
   if (branches !== undefined) {
     return branches.flatMap((each) => receiversOf(each, path, walk));
   }
+  walk.sawValue = true;
   if (path.length === 0) {
     return [at];
   }
@@ -134,6 +142,7 @@ function namedReceivers(at: Identifier, path: Keys, walk: ReceiverWalk): readonl
     return [at, ...branchedReceivers(at, path, walk), ...assigned];
   }
   const initial = initializerOf(at);
+  if (initial === undefined && walk.opaqueHolders && initiallyUndefinedLocal(at)) return assigned;
   const values = initial === undefined ? opaqueHolder(at, walk) : receiversOf(initial, path, walk);
   return [...values, ...assigned];
 }
@@ -189,5 +198,8 @@ export function receiverSources(
   path: Keys,
   { opaqueHolders = false } = {},
 ): readonly Node[] {
-  return receiversOf(value, path, { active: new Map(), opaqueHolders, seen: new Set() });
+  const walk: ReceiverWalk = { active: new Map(), opaqueHolders, sawValue: false, seen: new Set() };
+  const found = receiversOf(value, path, walk);
+  // Preserve a supplied holder when none of its written members resolves the whole selection.
+  return opaqueHolders && found.length === 0 && walk.sawValue ? [value] : found;
 }

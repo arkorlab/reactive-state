@@ -1,6 +1,7 @@
 import {
   type ArrayLiteralExpression,
   type Expression,
+  type MethodDeclaration,
   isArrayLiteralExpression,
   isIdentifier,
   isObjectLiteralExpression,
@@ -31,6 +32,7 @@ export function framedSelectedValues(
   value: Expression,
   keys: readonly string[],
   point: Node,
+  methods?: Set<MethodDeclaration>,
 ): readonly AssignedFrameSource[] {
   const found: AssignedFrameSource[] = [];
   const seen = new Set<Node>();
@@ -42,7 +44,9 @@ export function framedSelectedValues(
       continue;
     }
     seen.add(node);
-    const next = selectedStep(node, at.keys, point);
+    // A spread copies the field at creation. Other aliases continue to read the live holder.
+    const observed = methods !== undefined && isSpreadAssignment(node.parent) ? node : point;
+    const next = selectedStep(node, at.keys, observed, methods);
     if (next === undefined) found.push(at);
     else pending.push(...next);
   }
@@ -54,9 +58,10 @@ function selectedStep(
   node: Expression,
   keys: readonly string[],
   point: Node,
+  methods: Set<MethodDeclaration> | undefined,
 ): readonly AssignedFrameSource[] | undefined {
   if (isArrayLiteralExpression(node)) return arrayElements(node, keys);
-  const sources = framedObjectSources(node, keys);
+  const sources = framedObjectSources(node, keys, methods);
   if (sources !== undefined) return sources;
   if (!isIdentifier(node)) return undefined;
   const held = framedHeldValues(node, keys, point);

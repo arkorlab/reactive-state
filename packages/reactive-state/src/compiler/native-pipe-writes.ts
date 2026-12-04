@@ -326,8 +326,7 @@ function pipeThroughInput(expression: Expression): Expression | undefined {
 
 /** A written own writable field selects its source; an unread pair stays a possible holder. */
 function writableTargets(pair: Expression): readonly Expression[] {
-  const selected = receiverSources(pair, ['writable'], { opaqueHolders: true }).filter(
+  return receiverSources(pair, ['writable'], { opaqueHolders: true }).filter(
     (value): value is Expression => isExpression(value),
   );
-  return selected.length > 0 ? selected : [pair];
 }

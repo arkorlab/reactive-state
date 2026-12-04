@@ -41,8 +41,8 @@ import { type ConstructorInputs, writtenInputs } from './write-constructor-input
 import { possibleCallbacks, staticOrPrototypeMethods } from './write-deletion-calls.ts';
 import {
   type GeneratorPhase,
-  generatorConsumptions,
-  generatorReaches,
+  delegatedPhase,
+  freshDelegation,
   iterableMethod,
   staticGenerator,
 } from './write-generator-iteration.ts';
@@ -50,7 +50,12 @@ import { isStatic } from './write-handed-classes.ts';
 import { helperAt, type InstanceHelper } from './write-instance-helper-inputs.ts';
 import { helperBases } from './write-instance-prototype-entries.ts';
 import { type MemberGiven, type StaticExecutionSite, staticMethodWrites } from './write-members.ts';
-import { observedCallSites } from './write-observed-call-sites.ts';
+import {
+  delegatedCallSites,
+  generatorConsumptions,
+  generatorReaches,
+  observedCallSites,
+} from './write-observed-call-sites.ts';
 import { type DeletionOrder, statementSequencePoint } from './write-property-deletions.ts';
 import { staticExpansions } from './write-static-expansions.ts';
 import { staticWriteInputs } from './write-static-inputs.ts';
@@ -231,21 +236,35 @@ function indexCall(
 ): void {
   const starts = workAt(call, indexed, resolver);
   for (const start of starts) {
-    indexInvocation({ call, start }, indexed, resolver, found);
+    if (start.phase === 'resumed' && freshDelegation(call, start.frame.site)) {
+      indexInvocation(
+        { call, start: { ...start, phase: 'first' }, segment: 'first' },
+        indexed,
+        resolver,
+        found,
+      );
+      indexInvocation({ call, start, segment: 'resumed' }, indexed, resolver, found);
+    } else indexInvocation({ call, start }, indexed, resolver, found);
   }
 }
 
+interface InvocationSite {
+  readonly call: StaticExecutionSite;
+  readonly start: StaticWork;
+  readonly segment?: 'first' | 'resumed';
+}
+
 function indexInvocation(
-  { call, start }: { readonly call: StaticExecutionSite; readonly start: StaticWork },
+  root: InvocationSite,
   indexed: MethodIndex,
   resolver: StaticCallResolver,
   found: Map<ClassLikeDeclaration, ClassWrites>,
 ): void {
-  const pending = [start];
+  const pending = [root.start];
   const expands = staticExpansions();
   for (let work = pending.pop(); work !== undefined; work = pending.pop()) {
     const { owner, method, frame } = work;
-    appendInvocationWrites({ node: call, target: start.patternTarget }, work, indexed, found);
+    appendInvocationWrites(root, work, indexed, found);
     const nested = indexed.nested.get(method);
     if (nested === undefined) continue;
     const relative = owner === undefined ? resolver : relativeResolver(indexed, owner, method);
@@ -293,9 +312,8 @@ function workAt(
         const methods = invocation.methods.filter(
           (method) => isMethodDeclaration(method) && iterableMethod(method, use),
         );
-        work.push(
-          ...invocationFrames({ ...invocation, methods }, use.call, parent?.frame, use.phase),
-        );
+        const phase = delegatedPhase(site, use, parent?.phase);
+        work.push(...invocationFrames({ ...invocation, methods }, use.call, parent?.frame, phase));
       }
     }
   }
@@ -463,7 +481,7 @@ function staticReceivers(target: Expression | undefined): readonly StaticReceive
 }
 
 function appendInvocationWrites(
-  root: { readonly node: StaticExecutionSite; readonly target: Expression | undefined },
+  root: InvocationSite,
   { owner, method, frame, phase }: StaticWork,
   { active }: MethodIndex,
   found: Map<ClassLikeDeclaration, ClassWrites>,
@@ -477,12 +495,13 @@ function appendInvocationWrites(
     return staticWriteInputs(write, frame, frame.site);
   });
   if (writes.length === 0) return;
-  const sites = observedCallSites(root.node, owner).map((node) => {
+  const target = root.start.patternTarget;
+  const sites = delegatedCallSites(root.call, owner, root.segment).map((node) => {
     const order = statementSequencePoint(node) ?? null;
     return {
       node,
       order,
-      ...(root.target !== undefined && node === root.node && { target: root.target }),
+      ...(target !== undefined && node === root.call && { target }),
     };
   });
   if (sites.length === 0) return;
