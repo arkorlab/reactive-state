@@ -8,23 +8,44 @@ import type { ParsedModule } from './modules.ts';
 import { DECLARATION_FILE } from './type-checker.ts';
 import { parseModuleSyntax } from './typescript.ts';
 
-/** A syntax-only import scan keeps unrelated files outside the build inputs and checker program.
- * Generated and declaration files have no application runtime sites. An unread file leaves them unknown.
+/** Syntax checked for imported clone options stays separate from emitted build inputs.
+ * A cached build must still validate sources outside its initial directory walk.
  */
-export function runtimeImportSource(
-  api: API,
-  stack: DisposableStack,
-  file: string,
-  known: ParsedModule | undefined,
-): SourceFile | null | undefined {
-  if (DECLARATION_FILE.test(file)) return null;
-  if (known !== undefined) return known.text.startsWith(GENERATED) ? null : known.sourceFile;
-  let text: string;
-  try {
-    text = readFileSync(file, 'utf8');
-  } catch {
-    return undefined;
+export class RuntimeImportSources {
+  readonly #validation = new Map<string, string>();
+  readonly #api: API;
+  readonly #stack: DisposableStack;
+  #covered: ReadonlySet<string> | undefined;
+  readonly roots: readonly string[] | undefined;
+
+  constructor(api: API, stack: DisposableStack, scripts: readonly string[] | undefined) {
+    this.#api = api;
+    this.#stack = stack;
+    this.roots = scripts;
   }
-  if (text.startsWith(GENERATED)) return null;
-  return stack.use(parseModuleSyntax(api, file, text)).sourceFile;
+
+  /** Add import-only files beyond the build's own source walk to the checker's validation inputs. */
+  *validationReads(
+    checkerReads: ReadonlyMap<string, string>,
+  ): IterableIterator<readonly [string, string]> {
+    yield* checkerReads;
+    yield* this.#validation;
+  }
+
+  /** Generated and declaration files have no application runtime sites. An unread file leaves them unknown. */
+  read(file: string, known: ParsedModule | undefined): SourceFile | null | undefined {
+    if (DECLARATION_FILE.test(file)) return null;
+    let text: string;
+    try {
+      text = known?.text ?? readFileSync(file, 'utf8');
+    } catch {
+      return undefined;
+    }
+    this.#covered ??= new Set(this.roots);
+    if (!this.#covered.has(file)) this.#validation.set(file, text);
+    if (text.startsWith(GENERATED)) return null;
+    return (
+      known?.sourceFile ?? this.#stack.use(parseModuleSyntax(this.#api, file, text)).sourceFile
+    );
+  }
 }

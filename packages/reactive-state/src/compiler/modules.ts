@@ -36,7 +36,7 @@ import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
 import { containsDirectory, directoryMatcher, OPERATION_STUB_PROLOGUE } from './output-paths.ts';
 import { browserMapped, ManifestStore, packageFiles, type Side } from './packages.ts';
-import { runtimeImportSource } from './runtime-import-source.ts';
+import { RuntimeImportSources } from './runtime-import-source.ts';
 import { unsettledIn } from './settled.ts';
 import { TypeSession } from './type-checker.ts';
 import { checkSyntax, isScript, parseModule } from './typescript.ts';
@@ -156,7 +156,7 @@ const RANK: Readonly<Record<DependedKind, number>> = {
  */
 export class Modules implements Disposable {
   /** Source files present at discovery, when the caller has inventoried the application. */
-  readonly #scripts: readonly string[] | undefined;
+  readonly #importSources: RuntimeImportSources;
   #runtimeImports: ReadonlyMap<string, readonly Node[]> | null | undefined;
   readonly #api: API;
   readonly #srcDir: string;
@@ -187,7 +187,7 @@ export class Modules implements Disposable {
 
   /** `outDir`, where given, is where the compile writes: none of it is an input of the checker's. */
   constructor(api: API, srcDir: string, outDir?: string, scripts?: readonly string[]) {
-    this.#scripts = scripts;
+    this.#importSources = new RuntimeImportSources(api, this.#stack, scripts);
     this.#api = api;
     this.#srcDir = srcDir;
     this.#isOutputDirectory = outDir === undefined ? undefined : directoryMatcher(realFile(outDir));
@@ -310,25 +310,24 @@ export class Modules implements Disposable {
   }
 
   /**
-   * Every file the checker's programs read that no module of the compile's is, by its path, with
-   * its text: none where the compile asked the checker nothing.
+   * Inputs used to validate a cached compile, including checker files and external import-scan sources.
    */
-  typeReads(): ReadonlyMap<string, string> {
-    return this.#types.reads();
+  validationReads(): Iterable<readonly [string, string]> {
+    return this.#importSources.validationReads(this.#types.reads());
   }
 
   /** Runtime import sites that may expose a shared value to another module in this application. */
   runtimeImportSites(): ReadonlyMap<string, readonly Node[]> | undefined {
-    if (this.#scripts === undefined || this.#runtimeImports !== undefined)
+    if (this.#importSources.roots === undefined || this.#runtimeImports !== undefined)
       return this.#runtimeImports ?? undefined;
     const imports = new Map<string, Node[]>();
     // A resolved local dependency may live outside the scanned directory, including through a link.
-    const scripts = [...this.#scripts];
+    const scripts = [...this.#importSources.roots];
     const visited = new Set<string>();
     for (let file = scripts.pop(); file !== undefined; file = scripts.pop()) {
       if (visited.has(file)) continue;
       visited.add(file);
-      const source = runtimeImportSource(this.#api, this.#stack, file, this.#parsed.get(file));
+      const source = this.#importSources.read(file, this.#parsed.get(file));
       if (source === null) continue;
       if (source === undefined) {
         this.#runtimeImports = null;

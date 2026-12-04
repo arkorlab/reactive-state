@@ -17,8 +17,11 @@ import { bodyOwner } from './body-owners.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { keyOf } from './decode-reads.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
+import { selectedMembers } from './framed-factory-members.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { constantOrigin } from './framed-sources.ts';
+import { framedCallReturns } from './framed-values.ts';
 import { initializerOf, takenApartOf } from './framed.ts';
 import { memberNameOf } from './written-arguments.ts';
 
@@ -68,15 +71,28 @@ function synchronousBody(
   return (
     selected.length > 0 &&
     selected.every((entry) => {
-      const value = constantOrigin(entry.value);
+      if (entry.keys.length === 0) return synchronousIterable(entry.value);
+      if (!isCallExpression(entry.value)) return false;
+      const members = framedCallReturns(entry.value, frameDeclarationOf, (returned) =>
+        selectedMembers(returned, entry.keys),
+      );
       return (
-        entry.keys.length === 0 &&
-        value !== undefined &&
-        (isArrayLiteralExpression(value) ||
-          isStringLiteral(value) ||
-          isNoSubstitutionTemplateLiteral(value))
+        members !== undefined &&
+        members.length > 0 &&
+        members.every((each) => synchronousIterable(each))
       );
     })
+  );
+}
+
+/** A local literal array or string can be iterated without consuming retained state. */
+function synchronousIterable(expression: Expression): boolean {
+  const value = constantOrigin(expression);
+  return (
+    value !== undefined &&
+    (isArrayLiteralExpression(value) ||
+      isStringLiteral(value) ||
+      isNoSubstitutionTemplateLiteral(value))
   );
 }
 

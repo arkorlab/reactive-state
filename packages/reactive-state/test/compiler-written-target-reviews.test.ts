@@ -18,6 +18,7 @@ import { Modules } from '../src/compiler/modules.ts';
 import { keptMethodWrite, keptWrite } from '../src/compiler/settled.ts';
 import { isWrittenAt } from '../src/compiler/shared-import-writes.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { compileProject } from '../src/next/compile-on-build.ts';
 import { application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
@@ -89,6 +90,102 @@ describe('shared targets of native writes', () => {
     }
 
     expect(found).toBe(written);
+  });
+
+  it.each([
+    [
+      'factory array',
+      "function make(){return {body:['fresh'],METHOD}} const reader=make()",
+      'reader.consume()',
+      false,
+    ],
+    [
+      'factory stream',
+      'function make(){return {body:new ReadableStream(),METHOD}} const reader=make()',
+      'reader.consume()',
+      true,
+    ],
+    [
+      'factory conditional arrays',
+      "function make(){if(flag)return {body:[],METHOD};return {body:'fresh',METHOD}} const reader=make()",
+      'reader.consume()',
+      false,
+    ],
+    [
+      'factory uncertain',
+      'function make(){if(flag)return {body:[],METHOD};return opaque} const reader=make()',
+      'reader.consume()',
+      true,
+    ],
+    [
+      'factory with supplied body',
+      "function make(body){return {body,METHOD}} const reader=make(['fresh'])",
+      'reader.consume()',
+      false,
+    ],
+    [
+      'factory, changed body',
+      'function make(){return {body:[],METHOD}} const reader=make();reader.body=new ReadableStream()',
+      'reader.consume()',
+      true,
+    ],
+    ['borrowed array', 'const reader={body:[],METHOD}', 'reader.consume.call(reader)', false],
+    [
+      'different explicit receiver',
+      "const reader={body:new ReadableStream(),METHOD};const actual={body:'fresh'}",
+      'reader.consume.call(actual)',
+      false,
+    ],
+    [
+      'borrowed stream',
+      'const reader={body:[],METHOD};const actual={body:new ReadableStream()}',
+      'reader.consume.call(actual)',
+      true,
+    ],
+    ['applied array', 'const reader={body:[],METHOD}', 'reader.consume.apply(reader,[])', false],
+    [
+      'reflected array',
+      'const reader={body:[],METHOD}',
+      'Reflect.apply(reader.consume,reader,[])',
+      false,
+    ],
+    ['bound array', 'const reader={body:[],METHOD}', 'reader.consume.bind(reader)()', false],
+    [
+      'borrowed stream, local target',
+      'const reader={body:new ReadableStream(),METHOD}',
+      'reader.consume.call(reader)',
+      true,
+    ],
+    [
+      'borrowed array, retained target',
+      'const reader={body:[],METHOD}',
+      'reader.consume.call(reader)',
+      true,
+    ],
+  ] as const)('resolves the lifetime of the body for %s', (label, setup, read, expected) => {
+    const loops = new Map([
+      ['borrowed array, retained target', 'for await(this.part of this.body){}'],
+      ['borrowed stream, local target', 'let part;for await(part of this.body){}'],
+    ]);
+    const loop = loops.get(label) ?? 'for await(const part of this.body){}';
+    const method = `async consume(){${loop}}`;
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'reader.ts',
+      `${setup.replaceAll('METHOD', () => method)};export function read(){${read}}`,
+    );
+    const pending: Node[] = [parsed.sourceFile];
+    let found = false;
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      if (isCallExpression(node) && node.getText() === read)
+        found = (keptWrite(node) ?? keptMethodWrite(node)) !== undefined;
+      node.forEachChild((child) => {
+        pending.push(child);
+      });
+    }
+
+    expect(found).toBe(expected);
   });
 
   it.each([
@@ -307,6 +404,34 @@ describe('shared options of a native clone', () => {
     apps.push(app);
 
     expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it('revalidates clone options when an external inventory input changes', async () => {
+    const app = await application({
+      'domain/copy-options.ts': 'export const options={transfer:[]};',
+      'components/todo-filter.reactive.tsx': consumer('@/domain/copy-options'),
+    });
+    const sibling = await application();
+    apps.push(app, sibling);
+    const external = path.join(sibling.root, 'setup.ts');
+    const fromApp = path.relative(app.src, external).split(path.sep).join('/');
+    const options = path
+      .relative(sibling.root, path.join(app.src, 'domain/copy-options.ts'))
+      .split(path.sep)
+      .join('/');
+    await writeFile(path.join(app.src, 'startup.ts'), `import ${JSON.stringify(fromApp)};`);
+    await writeFile(external, 'export const status="ready";');
+    const project = { projectDir: app.root };
+
+    await expect(compileProject(project)).resolves.toMatchObject({ compiled: true });
+    await expect(compileProject(project)).resolves.toMatchObject({ compiled: false });
+
+    await writeFile(
+      external,
+      `import { options } from ${JSON.stringify(options)};options.transfer.push(new ArrayBuffer(8));`,
+    );
+
+    await expect(compileProject(project)).rejects.toThrow(/written|writes|write/u);
   });
 
   it('keeps a build current after writing its generated route', async () => {

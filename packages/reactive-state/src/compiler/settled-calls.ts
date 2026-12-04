@@ -12,6 +12,7 @@ import {
   isConditionalExpression,
   isConstructorDeclaration,
   isElementAccessExpression,
+  isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
@@ -23,6 +24,7 @@ import {
   isSetAccessorDeclaration,
   isSpreadElement,
   isVariableDeclaration,
+  isVariableDeclarationList,
   isVoidExpression,
   type NewExpression,
   type Node,
@@ -44,7 +46,8 @@ import {
   receiverMemberPath,
   resolveLocalClass,
 } from './settled-receivers.ts';
-import { receiverWrite } from './this-aliases.ts';
+import { receiverOf, receiverWrite } from './this-aliases.ts';
+import { consumedStream, type StreamReceiver } from './written-streams.ts';
 import { writtenBy } from './written.ts';
 
 /** Callable or constructor declaration carrying parameters and an executable body. */
@@ -106,14 +109,21 @@ export function resolveInvocation(
 }
 
 /** Whether executing `callee` writes through `this` (or a local constant alias of `this`). */
-export function calleeMutatesThis(callee: LocalInvocable): boolean {
+export function calleeMutatesThis(callee: LocalInvocable, receiver: StreamReceiver): boolean {
   let mutated = false;
   const visit = (node: Node): void => {
     if (mutated || isTypeOnly(node) || (node !== callee && bindsOwnThis(node))) {
       return;
     }
-    const written = writtenBy(node);
-    if (written !== undefined && receiverWrite(written, node)) {
+    const stream = consumedStream(node, receiver);
+    const written =
+      isForOfStatement(node) && isVariableDeclarationList(node.initializer)
+        ? undefined
+        : writtenBy(node);
+    if (
+      (stream !== undefined && receiverOf(stream)) ||
+      (written !== undefined && receiverWrite(written, node))
+    ) {
       mutated = true;
       return;
     }

@@ -142,7 +142,7 @@ function readsOf(modules: Modules): ReadonlyMap<string, string> {
   for (const [file, text] of modules.configurations()) {
     reads.set(file, text);
   }
-  for (const [file, text] of modules.typeReads()) {
+  for (const [file, text] of modules.validationReads()) {
     if (!reads.has(file)) reads.set(file, text);
   }
   return rememberModuleResolutions(reads, modules.resolutions());
