@@ -8,9 +8,13 @@ import {
   isObjectBindingPattern,
   isArrayBindingPattern,
   isVariableDeclaration,
+  isBindingElement,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isBinaryExpression,
   type Node,
   type ParameterDeclaration,
+  type BindingName,
   SyntaxKind,
   isCallExpression,
   isClassDeclaration,
@@ -31,10 +35,15 @@ import {
 import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
-import { originalParameterDefaults } from './framed-mapper-defaults.ts';
+import { originalPackedDefaults, originalParameterDefaults } from './framed-mapper-defaults.ts';
 import { mapperSlotAbsent, mapperSlotValues, type MapperSlot } from './framed-mapper-slots.ts';
-import { framedQuietData } from './framed-native-evaluation.ts';
+import {
+  framedQuietData,
+  framedQuietPrimitive,
+  framedQuietSource,
+} from './framed-native-evaluation.ts';
 import { metadataCallee } from './input-callees.ts';
+import { literalPropertyName, selected } from './input-selections.ts';
 import { targetsOf } from './kept-code.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
@@ -121,13 +130,25 @@ function constructionDefaultsWrite(
   constructor: ConstructorDeclaration,
   writes: (at: Node) => boolean,
 ): boolean {
-  const prefix = framedArgumentPrefix(call, call.arguments ?? [], constructor.parameters.length);
+  const prefix = framedArgumentPrefix(call, call.arguments ?? [], Infinity);
+  const slotsAt = (index: number): MapperSlot[] => {
+    if (prefix.unknown && index >= (prefix.knownLength ?? prefix.values.length)) return ['unknown'];
+    const argument = prefix.values[index];
+    return argument === undefined ? ['absent'] : mapperSlotValues(argument);
+  };
   const mayWrite = (value: Expression) => executesWriter(value, writes);
   return constructor.parameters.some((parameter, index) => {
-    const argument = prefix.values[index];
-    const slots: MapperSlot[] = argument === undefined ? ['absent'] : mapperSlotValues(argument);
-    if (prefix.alternatives !== undefined || (argument === undefined && prefix.unknown))
-      slots.push('unknown');
+    if (parameter.dotDotDotToken !== undefined) {
+      const slotsForKey = (key: string): MapperSlot[] =>
+        key === 'length' ? ['defined'] : slotsAt(index + Number(key));
+      if (packedPatternReads(parameter.name, slotsForKey)) return true;
+      return bindingIdentifiers(parameter.name).some((bound) => {
+        return originalPackedDefaults(bound, parameter, slotsForKey).some(({ value }) =>
+          mayWrite(value),
+        );
+      });
+    }
+    const slots = slotsAt(index);
     if (
       parameter.initializer !== undefined &&
       slots.some((slot) => mapperSlotAbsent(slot)) &&
@@ -135,11 +156,55 @@ function constructionDefaultsWrite(
     )
       return true;
     if (isIdentifier(parameter.name)) return false;
-    const holder = argument ?? parameter.initializer;
-    if (holder !== undefined && !framedQuietData(holder)) return true;
+    const holder = prefix.values[index] ?? parameter.initializer;
+    if (holder !== undefined && patternMayInvoke(parameter.name, holder)) return true;
     return bindingIdentifiers(parameter.name).some((bound) =>
       originalParameterDefaults(bound, parameter, slots).some(({ value }) => mayWrite(value)),
     );
+  });
+}
+
+/** A nested rest binding destructures the corresponding actual, after the fresh outer array is created. */
+function packedPatternReads(
+  name: BindingName,
+  slots: (key: string) => readonly MapperSlot[],
+): boolean {
+  if (isIdentifier(name)) return false;
+  return name.elements.some((entry, index) => {
+    if (!isBindingElement(entry) || entry.name === undefined || isIdentifier(entry.name))
+      return false;
+    const key = isArrayBindingPattern(name)
+      ? String(index)
+      : literalPropertyName(entry.propertyName ?? entry.name);
+    if (key === undefined) return true;
+    const pattern = entry.name;
+    return slots(key).some((value) =>
+      typeof value === 'string' ? value === 'unknown' : patternMayInvoke(pattern, value),
+    );
+  });
+}
+
+/** A named object binding reads only its selected properties. */
+function patternMayInvoke(pattern: Node, holder: Expression): boolean {
+  if (framedQuietData(holder)) return false;
+  const source = framedQuietSource(holder, true);
+  if (source === undefined || !isObjectLiteralExpression(source)) return true;
+  if (!isObjectBindingPattern(pattern) && !isObjectLiteralExpression(pattern)) return true;
+  const fields = isObjectBindingPattern(pattern) ? pattern.elements : pattern.properties;
+  return fields.some((field) => {
+    if (isBindingElement(field)) {
+      if (
+        field.dotDotDotToken !== undefined ||
+        field.name === undefined ||
+        !isIdentifier(field.name)
+      )
+        return true;
+      const key = literalPropertyName(field.propertyName ?? field.name);
+      return selected(source, key).unknown;
+    }
+    if (!isShorthandPropertyAssignment(field) && !isPropertyAssignment(field)) return true;
+    if (isPropertyAssignment(field) && !isIdentifier(unwrapped(field.initializer))) return true;
+    return selected(source, literalPropertyName(field.name)).unknown;
   });
 }
 
@@ -149,13 +214,13 @@ function readsPattern(node: Node): boolean {
     return (
       (isArrayBindingPattern(node.name) || isObjectBindingPattern(node.name)) &&
       node.initializer !== undefined &&
-      !framedQuietData(node.initializer)
+      patternMayInvoke(node.name, node.initializer)
     );
   if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken) return false;
   const left = unwrapped(node.left);
   return (
     (isArrayLiteralExpression(left) || isObjectLiteralExpression(left)) &&
-    !framedQuietData(node.right)
+    patternMayInvoke(left, node.right)
   );
 }
 
@@ -164,8 +229,11 @@ function potentialInvocation(node: Node): boolean {
     isDecorator(node) ||
     evaluatesApplication(node) ||
     readsPattern(node) ||
-    isTemplateExpression(node) ||
-    (isPrefixUnaryExpression(node) && node.operator !== SyntaxKind.ExclamationToken)
+    (isTemplateExpression(node) &&
+      node.templateSpans.some((span) => !framedQuietPrimitive(span.expression))) ||
+    (isPrefixUnaryExpression(node) &&
+      node.operator !== SyntaxKind.ExclamationToken &&
+      !framedQuietPrimitive(node.operand))
   );
 }
 
@@ -174,7 +242,7 @@ function callableMayWrite(target: Node | undefined, writes: (at: Node) => boolea
 }
 
 function executesWriter(executed: Node, writes: (at: Node) => boolean): boolean {
-  return containsWrite(executed, (at) => writes(at) || potentialInvocation(at));
+  return containsWrite(executed, (at) => writes(at) || potentialInvocation(at), true);
 }
 
 /** An opaque call cannot change this lexical binding unless a nested callable can write it. */
@@ -201,9 +269,13 @@ function capturedWrite(
   return captured;
 }
 
-function containsWrite(node: Node, writes: (at: Node) => boolean): boolean {
+function containsWrite(node: Node, writes: (at: Node) => boolean, executing = false): boolean {
   const pending = [node];
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+    if (executing && at !== node && (isSignatureDeclaration(at) || deferredField(at))) {
+      appendHeader(at, pending);
+      continue;
+    }
     if (writes(at)) return true;
     at.forEachChild((child) => {
       pending.push(child);

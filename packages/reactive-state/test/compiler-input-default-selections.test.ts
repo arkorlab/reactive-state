@@ -21,6 +21,121 @@ const INNER = 'class Inner { constructor(value: unknown = []) { return value as 
 
 const CASES = [
   {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[{ ready }]:object[]){}}new Prep({get ready(){value=input;return 1}});return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a packed nested object runs its selected getter',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[{ ready }]:object[]){}}new Prep({ready:1,change(){value=input}});return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'a packed nested object ignores an unselected method',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function prepare(){const { ready }={ready:1,change(){value=input;}}}prepare();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'a helper can destructure data beside an uncalled method',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const tail=[undefined];class Prep{constructor(...[x=(value=input)]:unknown[]){}}new Prep(...tail);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a proven spread preserves its selected first rest default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const tail=[1];function seed(){tail[0]=undefined;return 0}class Prep{constructor(_,x=(value=input)){}}new Prep(seed(),...tail);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'a preceding writer can alter a constructor spread',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[x=(value=input)]:object[]){}}new Prep();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'packed empty rest executes the first default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[x=(value=input)]:unknown[]){}}new Prep(1);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed supplied rest slot skips its default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[x=(value=input)]:unknown[]){}}new Prep(undefined);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'packed explicit undefined selects its default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(_head:unknown,...[,x=(value=input)]:unknown[]){}}new Prep(0,1,2);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed later rest entry selects the right argument',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(_head:unknown,...[,x=(value=input)]:unknown[]){}}new Prep(0,1);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'packed later missing rest entry executes its default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[{x=(value=input)}]:object[]){}}new Prep({x:2});return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed nested rest entry reads its own field',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[{x=(value=input)}]:object[]){}}new Prep({});return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'packed nested rest entry can run its default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function seed(){return 0};const tail=[2];class Prep{constructor(x=(value=input),y?:number,...z:number[]){}}new Prep(1,seed(),...tail);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed fixed argument before reordered spread preserves its value',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[x=(value=input)]:unknown[]){}}new Prep(...items);return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'packed uncertain rest tail retains its selected default',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const { ready }={ready:true,onReady(){value=input}};return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed uncalled sibling method in direct destructuring',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({ ready }){}}new Prep({ready:true,onReady(){value=input}});return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed uncalled method in constructor pattern',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){let ready;({ ready }={ready:true,onReady(){value=input}});return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed unused method in assignment pattern',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const { ready }={ready:true,get other(){value=input;return 0}};return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed an unselected getter is unused',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const {ready,...fields}={ready:true,get other(){value=input;return 0}};return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'packed an included rest getter executes',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){const { ready }={get ready(){value=input;return 1},quiet(){}};return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'packed selected getter still executes',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input}function prepare(){return -1}prepare();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed quiet negative arithmetic helper',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input}function prepare(){return \`score \${2}\`}prepare();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: undefined,
+    id: 'packed quiet computed literal in a template',
+  },
+  {
+    body: `${INNER} class Outer{constructor(value?:object){function change(){value=input}function prepare(){return +item}prepare();return new Inner(value);}} return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+    id: 'packed opaque coercion still executes a method',
+  },
+  {
     body: `${INNER} class Outer{constructor(value?:object){const item={get ready(){value=input;return 1}};class Prep{constructor({ ready }){}}new Prep(item);return new Inner(value);}}return Object.isFrozen(new Outer());`,
     expected: FROZEN_REASON,
     id: 'a nested constructor parameter can read a capturing getter',
@@ -327,6 +442,10 @@ describe('metadata parameter and pattern default selections', () => {
   }
 
   it.each([
+    [
+      'function seed(){return 0};const tail=[2];class Prep{constructor(x=(value=input),y?:number,...z:number[]){}}new Prep(1,seed(),...tail)',
+      true,
+    ],
     ['new Preparation()', true],
     ['external()', true],
     ['function change(){value = input}; change`prepare`', false],

@@ -42,6 +42,7 @@ import { unwrapped } from './bounded.ts';
 import { calleeUncertain } from './callee-evaluation.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
+import { unchangedArgumentList } from './framed-keys.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { declarationOf } from './framed.ts';
 import {
@@ -258,14 +259,23 @@ function elementName(node: Expression, seen: ReadonlySet<Expression>): string | 
     : undefined;
 }
 
+/** Expand a local constructor's stable rest inputs only when the other operands cannot change them. */
+function constructionArguments(call: NewExpression): readonly Expression[] | undefined {
+  const given = call.arguments ?? [];
+  if (given.every((argument) => !isSpreadElement(argument))) return given;
+  if (given.some((argument) => argumentChanges(argument, metadataCallee))) return undefined;
+  return unchangedArgumentList(call, given);
+}
+
 /** A source invocation's target and positional arguments. */
 export function metadataInvocation(
   call: CallExpression | NewExpression,
 ): { readonly callee: Node; readonly given: readonly Expression[] } | undefined {
   const callee = metadataCallee(call.expression);
-  const given = call.arguments ?? [];
+  const given = isCallExpression(call) ? call.arguments : constructionArguments(call);
   if (
     callee === undefined ||
+    given === undefined ||
     given.some((argument) => isSpreadElement(argument) || argumentChanges(argument, metadataCallee))
   ) {
     return undefined;

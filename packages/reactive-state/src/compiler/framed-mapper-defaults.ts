@@ -111,13 +111,22 @@ export function packedParameterDefaults(
   parameter: ParameterDeclaration,
   slotsForKey: (key: string) => readonly MapperSlot[],
 ): readonly DefaultValue[] {
-  const levels = bindingLevels(name, parameter);
-  if (levels === undefined) return [];
-  const first = levels[0];
-  if (first?.key === undefined) return [];
-  return appliedDefaults(slotsForKey(first.key), levels.slice(1)).flatMap((each) =>
+  return originalPackedDefaults(name, parameter, slotsForKey).flatMap((each) =>
     resolvedDefault(each),
   );
+}
+
+/** Written defaults selected by a packed rest value, before following their returned fields. */
+export function originalPackedDefaults(
+  name: Identifier,
+  parameter: ParameterDeclaration,
+  slotsForKey: (key: string) => readonly MapperSlot[],
+): readonly DefaultValue[] {
+  const levels = bindingLevels(name, parameter);
+  const key = levels?.[0]?.key;
+  return levels === undefined || key === undefined
+    ? []
+    : appliedDefaults(slotsForKey(key), levels.slice(1));
 }
 
 /** A default stands as a written element read further by its remaining keys. */
