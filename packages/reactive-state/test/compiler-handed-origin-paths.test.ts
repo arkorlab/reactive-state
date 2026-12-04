@@ -82,6 +82,28 @@ describe('detached and replaced wrappers of static methods', () => {
       expected: false,
     },
     {
+      what: 'a non-callable own replacement never enters the original method',
+      body: `${writing} Box.install.call = {}; try { Box.install.call(Box); } catch {}
+        return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'an own call wrapper returning an empty object does not run the method',
+      body: `${writing} Box.install.call = () => ({}); Box.install.call(Box); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'an own apply wrapper returning nested literal data does not run the method',
+      body: `${writing} Box.install.apply = function () { return [{ item: 1 }]; };
+        Box.install.apply(Box, []); return Box.item;`,
+      expected: false,
+    },
+    {
+      what: 'an own wrapper evaluating a forwarding call in a literal may still run the method',
+      body: `${writing} Box.install.call = () => ({ item: Box.install() });
+        Box.install.call(Box); return Box.item;`,
+    },
+    {
       what: 'does not invoke a method through a proved own wrapper on an alias',
       body: `${writing} const install = Box.install; install.call = () => {}; install.call(Box); return Box.item;`,
       expected: false,
@@ -455,6 +477,94 @@ describe('writes reached through nested static methods', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('native JSON reviver results and reflected receiver descriptors', () => {
+  const native: Callees = { ...CALLEES, nativePathOf: (value) => globalPathOf(value)?.join('.') };
+  const lookup = 'class Lookup { static slot = {}; }';
+  const accessor = 'static get slot() { return {}; } static set slot(v) { this.saved = v; }';
+
+  it.each([
+    ['return JSON.parse(original);', false, false],
+    ['return JSON.parse(original, null);', false, false],
+    ['return JSON.parse(original, undefined);', false, false],
+    ['return JSON.parse("{}", () => original);', false, true],
+    ['const restore = () => original; return JSON.parse("{}", restore);', false, true],
+    ['return JSON.parse("{}", () => ({ child: original }));', false, false],
+    ['return JSON.parse("{}", () => ({ child: original }));', true, true],
+    ['return JSON.parse(original, (key, value) => value);', true, false],
+    ['return JSON.parse("{}", function() { return this; });', false, false],
+    ['return JSON.parse("{}", original);', false, true],
+    ['return JSON.parse("invalid", () => original);', false, false],
+    ['return JSON.parse(...["{}", () => original]);', false, true],
+    ['return JSON.parse(...original);', false, true],
+    ['return JSON.parse("{}", (_key, _value, _context, extra = original) => extra);', false, true],
+    ['return JSON.parse("0", (key = original) => key);', false, false],
+    ['return JSON.parse("{}", async () => original);', false, false],
+    [
+      `${lookup} class Box { ${accessor} } Reflect.set(Lookup, "slot", original, Box); return Box.slot;`,
+      false,
+      false,
+    ],
+    [
+      `${lookup} class Box { ${accessor} } Reflect.set(Lookup, "slot", original, Box); return Box.saved;`,
+      false,
+      false,
+    ],
+    [
+      `${lookup} class Box { static get slot() { return {}; } } Reflect.set(Lookup, "slot", original, Box); return Box.slot;`,
+      false,
+      false,
+    ],
+    [
+      `${lookup} class Box { static accessor slot = {}; } Reflect.set(Lookup, "slot", original, Box); return Box.slot;`,
+      false,
+      false,
+    ],
+    [
+      `${lookup} class ChildLookup extends Lookup {} class Box { ${accessor} } Reflect.set(ChildLookup, "slot", original, Box); return Box.slot;`,
+      false,
+      false,
+    ],
+    [
+      `class Empty {} class Box { ${accessor} } Reflect.set(Empty, "slot", original, Box); return Box.slot;`,
+      false,
+      false,
+    ],
+    [
+      `${lookup} class Base { ${accessor} } class Box extends Base {} Reflect.set(Lookup, "slot", original, Box); return Box.slot;`,
+      false,
+      true,
+    ],
+    [
+      `${lookup} class Box { static slot = {}; } Reflect.set(Lookup, "slot", original, Box); return Box.slot;`,
+      false,
+      true,
+    ],
+    [
+      'class Box { static accessor slot = {}; } const lookup = Box; Reflect.set(lookup, "slot", original, Box); return Box.slot;',
+      false,
+      true,
+    ],
+    [
+      `class Lookup { ${accessor} } class Box { ${accessor} } Reflect.set(Lookup, "slot", original, Box); return Box.saved;`,
+      false,
+      true,
+    ],
+  ] as const)('traces %s (deep %s)', (body, deep, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'native-origin.ts',
+      `export function outer(original) { ${body} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, deep, native)).toBe(expected);
   });
 });
 
@@ -878,6 +988,41 @@ describe('native collection mutations retained by direct origin reads', () => {
       body: 'function put(out, _ = out.push(original)) {} function relay(out, token) { put(out, token); } const items = []; relay(items); return items;',
       deep: true,
       expected: true,
+    },
+    {
+      body: 'function put(out, { v = out.push(original) }) {} function relay(out, token) { token = {}; put(out, token); } const items = []; relay(items, undefined); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, { v = out.push(original) }) {} function relay(out, token) { token = { v: 1 }; put(out, token); } const items = []; relay(items, undefined); return items;',
+      deep: true,
+      expected: false,
+    },
+    {
+      body: 'function put(out, { v = out.push(original) }) {} function relay(out, token) { token = { v: 1 }; token.v = undefined; put(out, token); } const items = []; relay(items); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, { v = out.push(original) }) {} function relay(out, token) { token = { v: 1 }; const alias = token; alias.v = undefined; put(out, token); } const items = []; relay(items); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, { v = out.push(original) }) {} function relay(out, token) { token = { v: 1 }; put(out, token, token.v = undefined); } const items = []; relay(items); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, { v = out.push(original) }) {} function relay(out, token) { if (flag) token = {}; put(out, token); } const items = []; relay(items, undefined); return items;',
+      deep: true,
+      expected: true,
+    },
+    {
+      body: 'function put(out, { v = out.push(original) }) {} function relay(out, token) { token = undefined; put(out, token); } const items = []; relay(items, {}); return items;',
+      deep: true,
+      expected: false,
     },
     {
       body: 'const items = []; opaque(items); items.fill({}, original); return items;',
@@ -6953,5 +7098,87 @@ describe('setter writes after instance construction', () => {
     assert(answer !== undefined);
 
     expect(formalBehind(answer, deep, CALLEES)).toBe(expected);
+  });
+});
+
+describe('field writes on the instance returned by a factory', () => {
+  const writer = 'class Box { item = {}; store(v) { this.item = v; } }';
+  const branches = `${writer} function build(flag) { const box = new Box();`;
+
+  it.each([
+    {
+      what: 'a write on an early exit that returns another instance',
+      source: `${branches}
+      if (flag) { box.store(original); return new Box(); } return box; } const result = build(flag); return result.item;`,
+      expected: false,
+    },
+    {
+      what: 'a write on the returning branch',
+      source: `${branches}
+      if (flag) { box.store(original); return box; } return new Box(); } const result = build(flag); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'a continuing alternative inside the writing branch',
+      source: `${branches}
+      if (flag) { box.store(original); if (other) return new Box(); } return box; } const result = build(flag); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'an exclusive else branch returning the written instance',
+      source: `${branches}
+      if (flag) { box.store(original); } else { return box; } return new Box(); } const result = build(flag); return result.item;`,
+      expected: false,
+    },
+    {
+      what: 'a compound value containing a fresh factory argument',
+      source: `${writer} function build(v) {
+      const box = new Box(); box.store({ data: v }); return box; } const result = build({}); return result.item;`,
+      expected: false,
+    },
+    {
+      what: 'a compound value containing its actual caller-owned argument',
+      source: `${writer} function build(v) {
+      const box = new Box(); box.store({ data: v }); return box; } const result = build(original); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'a nested factory returning a field with a fresh argument',
+      source: `${writer} function make(v) {
+      const box = new Box(); box.store([v]); return box; } function build(arg) { return make(arg); } const result = build({}); return result.item;`,
+      expected: false,
+    },
+    {
+      what: 'a nested factory returning a field with a caller-owned argument',
+      source: `${writer} function make(v) {
+      const box = new Box(); box.store([v]); return box; } function build(arg) { return make(arg); } const result = build(original); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'both returning invocation frames feeding one compound field',
+      source: `${writer} function make(v) {
+      const box = new Box(); box.store([v]); return box; } function build() {
+      return flag ? make(original) : make({}); } const result = build(); return result.item;`,
+      expected: true,
+    },
+    {
+      what: 'a default used inside the returned compound field',
+      source: `${writer} function build(v = original) {
+      const box = new Box(); box.store({ data: v }); return box; } const result = build(); return result.item;`,
+      expected: true,
+    },
+  ])('traces $what', ({ source, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'returned-fields.ts',
+      `export function outer(original) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, true, CALLEES)).toBe(expected);
   });
 });

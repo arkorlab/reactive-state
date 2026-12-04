@@ -21,7 +21,7 @@ import { executionOwner } from './framed-array-mutations.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { definiteBefore } from './framed-map-order.ts';
-import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { framedQuietData } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { assignedTo } from './write-declarations.ts';
 import { type MemberGiven, membersGiven } from './write-members.ts';
@@ -87,9 +87,9 @@ function latestWrapperWrite(
   return last;
 }
 
-/** A primitive or a source function with no work cannot forward to the original method. */
+/** Literal data or a source function with no work cannot forward to the original method. */
 function inertReplacement(value: Expression): boolean {
-  if (framedQuietPrimitive(value)) return true;
+  if (framedQuietData(value)) return true;
   if (!isArrowFunction(value) && !isFunctionExpression(value)) return false;
   if (
     value.parameters.some(
@@ -97,13 +97,13 @@ function inertReplacement(value: Expression): boolean {
     )
   )
     return false;
-  if (!isBlock(value.body)) return framedQuietPrimitive(value.body);
+  if (!isBlock(value.body)) return framedQuietData(value.body);
   const [only] = value.body.statements;
   return (
     only === undefined ||
     (value.body.statements.length === 1 &&
       isReturnStatement(only) &&
-      (only.expression === undefined || framedQuietPrimitive(only.expression)))
+      (only.expression === undefined || framedQuietData(only.expression)))
   );
 }
 

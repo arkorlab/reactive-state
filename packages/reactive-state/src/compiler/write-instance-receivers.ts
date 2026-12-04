@@ -26,10 +26,11 @@ import type { Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { candidatesOf } from './class-candidates.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
+import { framedFactoryArguments } from './framed-factory-arguments.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin, framedCondition, framedSourceValues } from './framed-sources.ts';
-import { framedCallSource, framedReturnArguments } from './framed-values.ts';
+import { framedCallSource } from './framed-values.ts';
 import { selectedValue } from './middleware-selections.ts';
 import { useOf } from './uses.ts';
 import type { Callees } from './write-handed-formals.ts';
@@ -52,7 +53,7 @@ const LOGICAL_RECEIVERS: ReadonlySet<SyntaxKind> = new Set([
 interface ReceiverFactory {
   readonly fn: Answering;
   readonly given: readonly Expression[] | null;
-  readonly returns: readonly Expression[];
+  readonly returns: ReadonlyMap<Expression, ReadonlySet<Expression>>;
 }
 
 const FACTORIES = new WeakMap<CallExpression, ReceiverFactory | null>();
@@ -69,6 +70,7 @@ interface AllocationChoices {
 }
 
 interface AllocationCaller {
+  readonly exits: ReadonlySet<Expression>;
   readonly call: CallExpression;
   readonly fn: Node;
   readonly receiver: AllocationNode;
@@ -82,7 +84,8 @@ interface AllocationNode {
 }
 
 const ALLOCATIONS = new WeakMap<Expression, AllocationChoices>();
-const RETURNED = new WeakMap<ObservedAllocation, Set<ObservedAllocation>>();
+type ReturnedSources = Map<ObservedAllocation, Set<Expression>>;
+const RETURNED = new WeakMap<ObservedAllocation, ReturnedSources>();
 const INSTANCES = new WeakMap<NewExpression, WeakMap<Expression, ObservedAllocation>>();
 
 /** Repeated getter answers at the same observation and construction share their recursion and result caches. */
@@ -196,13 +199,13 @@ function readAllocation(
       continue;
     }
     const factory = receiverFactory(site);
-    if (factory === undefined || factory.returns.length === 0) {
+    if (factory === undefined || factory.returns.size === 0) {
       node.other = true;
       continue;
     }
-    for (const answer of factory.returns) {
+    for (const [answer, exits] of factory.returns) {
       const returned = allocationNode(answer, nodes);
-      returned.callers.push({ call: site, fn: factory.fn, receiver: node });
+      returned.callers.push({ call: site, fn: factory.fn, receiver: node, exits });
       node.dependencies += 1;
     }
   }
@@ -243,14 +246,16 @@ function propagateAllocations(nodes: ReadonlyMap<Expression, AllocationNode>): v
 /** A result created in this invocation gets its own identity and inherits the source's earlier writes. */
 function returnToCaller(
   allocation: ObservedAllocation,
-  { fn, call }: AllocationCaller,
+  { fn, call, exits }: AllocationCaller,
 ): ObservedAllocation {
   const { site, result } = allocation;
   if (result.pos < fn.pos || result.end > fn.end) return allocation;
   const answer = instanceAt(site, call);
   if (answer !== allocation) {
-    const sources = RETURNED.get(answer) ?? new Set<ObservedAllocation>();
-    RETURNED.set(answer, sources.add(allocation));
+    const sources = RETURNED.get(answer) ?? new Map<ObservedAllocation, Set<Expression>>();
+    const paths = sources.get(allocation) ?? new Set<Expression>();
+    for (const exit of exits) paths.add(exit);
+    RETURNED.set(answer, sources.set(allocation, paths));
   }
   return answer;
 }
@@ -265,7 +270,7 @@ function instanceAt(site: NewExpression, result: Expression): ObservedAllocation
 }
 
 export interface FactoryResult extends ReceiverFactory {
-  readonly sources: ReadonlySet<ObservedAllocation>;
+  readonly sources: ReadonlyMap<ObservedAllocation, ReadonlySet<Expression>>;
   readonly call: CallExpression;
 }
 
@@ -342,7 +347,7 @@ function addFactoryCandidates(value: CallExpression, pending: Node[]): boolean {
   const answers = receiverFactory(value)?.returns;
   if (answers === undefined) return true;
   let unread = false;
-  for (const answer of answers) {
+  for (const answer of answers.keys()) {
     const candidates = candidatesOf(answer);
     unread ||= candidates.unresolved;
     pending.push(...candidates.values);
@@ -395,14 +400,24 @@ function receiverFactory(call: CallExpression): ReceiverFactory | undefined {
   const cached = FACTORIES.get(call);
   if (cached !== undefined) return cached ?? undefined;
   const invocation = framedCallSource(call, frameDeclarationOf, true);
-  const found =
-    invocation === undefined
-      ? undefined
-      : {
-          fn: invocation.fn,
-          given: invocation.given,
-          returns: [...new Set(framedReturnArguments(call, invocation, frameDeclarationOf))],
-        };
+  const found = invocation === undefined ? undefined : factoryReturns(call, invocation);
   FACTORIES.set(call, found ?? null);
   return found;
+}
+
+/** Each returned allocation keeps its originating return expression when parameters are projected. */
+function factoryReturns(
+  call: CallExpression,
+  invocation: NonNullable<ReturnType<typeof framedCallSource>>,
+): ReceiverFactory {
+  const { fn, given } = invocation;
+  const returns = new Map<Expression, Set<Expression>>();
+  for (const exit of invocation.returned) {
+    const values = framedFactoryArguments(exit, call, fn, { given, resolve: frameDeclarationOf });
+    for (const value of values) {
+      const paths = returns.get(value) ?? new Set<Expression>();
+      returns.set(value, paths.add(exit));
+    }
+  }
+  return { fn, given, returns };
 }

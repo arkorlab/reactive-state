@@ -3,6 +3,7 @@ import {
   type Expression,
   type Identifier,
   isArrowFunction,
+  isBinaryExpression,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -18,6 +19,7 @@ import {
   isVariableDeclaration,
   type Node,
   type ParameterDeclaration,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { isAnswering, parametersOf } from './answers.ts';
@@ -26,7 +28,7 @@ import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { functionSources } from './cross-functions.ts';
-import { argumentArrayReached } from './framed-array-exposure.ts';
+import { argumentArrayExposed, argumentArrayReached } from './framed-array-exposure.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { writtenAsWhole } from './framed-array-identity.ts';
 import {
@@ -47,6 +49,7 @@ import { sourceKeepsNativeBind } from './native-bind-sight.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { type CallFrame, frameInto } from './write-call-frames.ts';
 import { declaringOf, type Keys } from './write-declarations.ts';
+import { factoryFieldInputs } from './write-factory-field-values.ts';
 import {
   type CapturedInputs,
   capturedInputs,
@@ -375,12 +378,38 @@ export function runsCollectionDefault(
     defaults = new Set(
       metadataDefaults(frame.fn, bindings, {
         unknownFrom: info.unknown ? info.fixed.length : undefined,
-        provesMembers: accessorLiteralArgument,
+        provesMembers: collectionArgumentMembers,
       }),
     );
     FRAME_DEFAULTS.set(frame, defaults);
   }
   return defaults.has(initializer);
+}
+
+/** A literal assigned to a forwarded formal keeps its members until another use can alter them. */
+function collectionArgumentMembers(read: Expression, literal: Expression): boolean {
+  if (accessorLiteralArgument(read)) return true;
+  const value = unwrapped(read);
+  const write = literal.parent;
+  if (
+    !isIdentifier(value) ||
+    !isBinaryExpression(write) ||
+    write.right !== literal ||
+    write.operatorToken.kind !== SyntaxKind.EqualsToken ||
+    !isIdentifier(write.left) ||
+    !accessorLiteralArgument(literal)
+  )
+    return false;
+  const binding = frameBindingOf(value)?.binding;
+  const call = value.parent;
+  return (
+    binding !== undefined &&
+    write.left.text === value.text &&
+    frameBindingOf(write.left)?.binding === binding &&
+    isCallExpression(call) &&
+    call.arguments.every((arg) => isIdentifier(arg) || accessorLiteralArgument(arg)) &&
+    !argumentArrayExposed(value, new Set([binding]), (use) => use === write.left, true)
+  );
 }
 
 /** Direct named forwarding preserves a quiet array until a use can alter the receiver. */
@@ -489,7 +518,7 @@ export function framedFormalValues(name: Identifier, frames: CallFrame): readonl
   if (variable === undefined || !isParameterDeclaration(variable)) return [];
   const frame = frameInto(frames, variable.parent);
   if (frame === undefined) return [];
-  const helper = helperFormalValues(frame, variable);
+  const helper = factoryFieldInputs(frame, variable) ?? helperFormalValues(frame, variable);
   if (helper !== undefined) return helper;
   const actuals = formalArguments(variable.parent, { name, path: [], elements: false }, frame.call);
   return actuals.map((actual) => ({ value: actual.value, frames: frame.outer }));

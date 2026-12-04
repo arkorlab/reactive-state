@@ -18,6 +18,7 @@ import {
   framedQuietInputs,
   framedQuietPrimitive,
 } from './framed-native-evaluation.ts';
+import { yieldedAnswers } from './generator-yields.ts';
 import { answersOf } from './kept-code.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 import type { Source } from './write-origin-values.ts';
@@ -152,7 +153,10 @@ export function readAnswer(
   running.add(receiver);
   active.set(fn, running);
   try {
-    const answers = answersOf(fn).map((node) =>
+    const returned = answersOf(fn);
+    // A deep read can consume the iterator, including the adopted values of an async generator.
+    const values = deep ? [...returned, ...yieldedAnswers(fn, true)] : returned;
+    const answers = values.map((node) =>
       receiver === undefined ? { node, deep } : { node, deep, receiver },
     );
     const result = trace(answers, defaults);

@@ -21,14 +21,12 @@ import {
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
 import { candidatesOf } from './class-candidates.ts';
-import { executionOwner } from './framed-array-mutations.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { framedFactoryArguments } from './framed-factory-arguments.ts';
 import { framedMemberNames } from './framed-keys.ts';
 import { framedWrittenTargets } from './framed-written-targets.ts';
 import { instanceMethods, keyOf } from './held-class-methods.ts';
-import { immediateBody } from './immediate-body.ts';
 import {
   basesOf,
   type Constructible,
@@ -42,6 +40,16 @@ import { isTypeOnly } from './scope.ts';
 import { useOf } from './uses.ts';
 import { type BorrowedMethod, borrowedMethodReader } from './write-borrowed-methods.ts';
 import type { ConstructorInputs } from './write-constructor-inputs.ts';
+import {
+  excludesReturnedWrite,
+  reachesReturnedAllocation,
+  returnObservedAt,
+} from './write-factory-field-sites.ts';
+import {
+  alreadyProjected,
+  factoryFieldFrame,
+  type FactoryFieldPath,
+} from './write-factory-field-values.ts';
 import { propertyEffectReceivers } from './write-instance-data-definitions.ts';
 import { instanceHelperSites } from './write-instance-helpers.ts';
 import { receiverPath } from './write-instance-receiver-paths.ts';
@@ -82,6 +90,7 @@ interface SelectedMethod {
 }
 
 interface ObservedField {
+  readonly path?: FactoryFieldPath | undefined;
   readonly field: InstanceField;
   readonly sites: readonly ObservedSite[];
 }
@@ -97,7 +106,6 @@ interface ReceiverOperations {
   readonly properties: ReadonlyMap<ObservedAllocation, ReadonlySet<Node>>;
 }
 
-const FACTORY_ROOTS = new WeakMap<Node, ReadonlySet<Node>>();
 const OPERATIONS = new WeakMap<SourceFile, ReceiverOperations>();
 const DIRECT = new WeakMap<ObservedAllocation, readonly ObservedField[]>();
 const EFFECTS = new WeakMap<ObservedAllocation, readonly ObservedField[]>();
@@ -121,21 +129,28 @@ export function observedMethodFields(
       : observedAllocations(holder.holder).filter((allocation) => allocation.site === holder.site);
   if (allocations.length === 0) return [];
   const at = statementSequencePoint(read);
+  const returned = returnObservedAt(read);
   return allocations.flatMap((allocation) => {
     const sources: Source[] = [];
-    for (const { sites, field } of methodFields(allocation)) {
+    for (const { sites, field, path } of methodFields(allocation)) {
       const [first] = field.keys;
       if (key !== undefined && first !== undefined && first !== key) continue;
       if (!deep && field.keys.length > 1) continue;
       if (
         sites.every(({ site, order, target }) => {
           const canPrecede = deletionMayPrecede(order, at, allocation.result);
-          return !canPrecede || observationPrecedesWrite(read, site, allocation.result, target);
+          return (
+            !canPrecede ||
+            excludesReturnedWrite(site, returned) ||
+            observationPrecedesWrite(read, site, allocation.result, target)
+          );
         })
       )
         continue;
+      const frame = factoryFieldFrame(path);
       sources.push({
         ...elementSource(field.value, deep),
+        ...(frame !== undefined && { collectionFrame: frame }),
         ...(field.setter !== undefined && { setter: field.setter }),
       });
     }
@@ -278,6 +293,7 @@ function recordBorrowedCall(
 }
 
 interface FieldProjection {
+  readonly exits: ReadonlySet<Expression>;
   readonly result: ObservedAllocation;
   readonly factory: FactoryResult;
 }
@@ -296,45 +312,50 @@ function factoryTargets(
   for (let result = pending.pop(); result !== undefined; result = pending.pop()) {
     const factory = returnedAllocations(result);
     if (factory === undefined) continue;
-    for (const source of factory.sources) {
+    for (const [source, exits] of factory.sources) {
       if (!targets.has(source)) pending.push(source);
       const uses = targets.get(source) ?? [];
-      uses.push({ result, factory });
+      uses.push({ result, factory, exits });
       targets.set(source, uses);
     }
   }
   return targets;
 }
 
-type FieldVisits = Map<ObservedAllocation, Map<ObservedField, Set<Expression>>>;
-
-/** A returned allocation carries effects that ran before the factory exited. */
-function runsInFactory(site: Node, { fn }: FactoryResult): boolean {
-  if (executionOwner(site) !== fn || fn.body === undefined) return false;
-  const roots = FACTORY_ROOTS.get(fn) ?? new Set(immediateBody(fn.body, 'possible'));
-  FACTORY_ROOTS.set(fn, roots);
-  for (let at = site; at !== fn; at = at.parent) if (roots.has(at)) return true;
-  return false;
-}
+type ValueFrames = Map<Expression, Set<FactoryFieldPath | undefined>>;
+type FieldVisits = Map<ObservedAllocation, Map<ObservedField, ValueFrames>>;
 
 /** Project reachable field values in the argument frame of the exact returning invocation. */
 function projectedFields(
-  { result, factory }: FieldProjection,
+  { result, factory, exits }: FieldProjection,
   { original, current }: FactoryField,
   visited: FieldVisits,
 ): readonly ObservedField[] {
-  if (current.sites.every(({ site }) => !runsInFactory(site, factory))) return [];
+  if (
+    alreadyProjected(current.path, factory) ||
+    current.sites.every(({ site }) => !reachesReturnedAllocation(site, factory.fn, exits))
+  )
+    return [];
   const values = framedFactoryArguments(current.field.value, factory.call, factory.fn, {
     given: factory.given,
     resolve: frameDeclarationOf,
   });
-  const fields = visited.get(result) ?? new Map<ObservedField, Set<Expression>>();
-  const seen = fields.get(original) ?? new Set<Expression>();
+  const fields = visited.get(result) ?? new Map<ObservedField, ValueFrames>();
+  const seen = fields.get(original) ?? new Map<Expression, Set<FactoryFieldPath | undefined>>();
   visited.set(result, fields.set(original, seen));
   return values.flatMap((value) => {
-    if (seen.has(value)) return [];
-    seen.add(value);
-    return [{ field: { ...current.field, value }, sites: observationSites(factory.call, result) }];
+    const paths = seen.get(value) ?? new Set<FactoryFieldPath | undefined>();
+    if (paths.has(current.path)) return [];
+    seen.set(value, paths.add(current.path));
+    const scoped =
+      current.path !== undefined || (factory.fn.pos <= value.pos && value.end <= factory.fn.end);
+    return [
+      {
+        field: { ...current.field, value },
+        sites: observationSites(factory.call, result),
+        ...(scoped && { path: { factory, inner: current.path } }),
+      },
+    ];
   });
 }
 

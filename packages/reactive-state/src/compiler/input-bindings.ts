@@ -64,7 +64,7 @@ const PRESENT_ARRAYS = new WeakMap<
 const DEFINED_PROOFS = new WeakMap<MetadataSource['bindings'], Map<Expression, boolean>>();
 
 const DEFINING = new Set<Identifier>();
-const SELECTING_REST = new Set<Identifier>();
+const SELECTING_ARGUMENTS = new Set<Identifier>();
 
 const DEFINED_KINDS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.ArrayLiteralExpression,
@@ -248,29 +248,25 @@ export function omittedArgument(
 function argumentSource(name: Identifier, bindings: MetadataSource['bindings']): LiteralSelection {
   const parameter = parameterOf(name);
   if (parameter !== undefined && bindings.has(parameter)) {
-    return parameterArgument(name, parameter, bindings);
+    return parameterArgument(name, bindings);
   }
   const value = metadataInitializer(name);
   return value === undefined ? UNKNOWN_SELECTION : { unknown: false, value };
 }
 
-/** A rest identifier holds a present array unless a preceding assignment replaces it. */
+/** Resolve the parameter at this read, including its projection and any preceding assignment. */
 function parameterArgument(
   name: Identifier,
-  parameter: ParameterDeclaration,
   bindings: MetadataSource['bindings'],
 ): LiteralSelection {
-  if (parameter.dotDotDotToken === undefined) {
-    return { unknown: false, value: bindings.get(parameter) };
-  }
-  if (SELECTING_REST.has(name)) return UNKNOWN_SELECTION;
-  SELECTING_REST.add(name);
+  if (SELECTING_ARGUMENTS.has(name)) return UNKNOWN_SELECTION;
+  SELECTING_ARGUMENTS.add(name);
   try {
     const result = parameterSources(name, { value: name, bindings });
     if (result?.sources === undefined || result.present === true) return UNKNOWN_SELECTION;
     return { unknown: false, value: result.sources[0]?.value };
   } finally {
-    SELECTING_REST.delete(name);
+    SELECTING_ARGUMENTS.delete(name);
   }
 }
 

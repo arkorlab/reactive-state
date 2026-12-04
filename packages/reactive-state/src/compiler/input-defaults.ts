@@ -45,7 +45,7 @@ interface Selection {
 }
 interface DefaultOptions {
   readonly unknownFrom?: number | undefined;
-  readonly provesMembers?: ((value: Expression) => boolean) | undefined;
+  readonly provesMembers?: ((read: Expression, literal: Expression) => boolean) | undefined;
 }
 interface Reading extends DefaultOptions {
   readonly bindings: MetadataSource['bindings'];
@@ -341,7 +341,7 @@ function defaultValue(node: Expression, { bindings, provesMembers }: Reading): S
   const unknownMembers =
     provesMembers !== undefined &&
     (isArrayLiteralExpression(value) || isObjectLiteralExpression(value)) &&
-    !provesMembers(node);
+    !provesMembers(node, value);
   return { unknown: false, value, unknownMembers };
 }
 

@@ -181,7 +181,10 @@ function runtimeSetterEntry(member: ClassElement, statics: boolean): member is S
 function setterEntry(member: SetterEntry): Bodies {
   if (isSetAccessorDeclaration(member)) return [member];
   if (isGetAccessorDeclaration(member)) return GETTER_ONLY;
-  return isPropertyDeclaration(member) ? AUTO_ACCESSOR : DATA_METHOD;
+  return isPropertyDeclaration(member) &&
+    member.modifiers?.some(({ kind }) => kind === SyntaxKind.AccessorKeyword) === true
+    ? AUTO_ACCESSOR
+    : DATA_METHOD;
 }
 
 function rememberSetter(member: SetterEntry, index: SetterIndex): void {
@@ -313,11 +316,23 @@ export function reflectedPrototypeSetters(
   return { bodies: [...bodies], handled: false };
 }
 
-const STATIC_LOOKUPS = new WeakMap<ClassLikeDeclaration, Map<Selector, SetterLookup>>();
+interface IndexedSetters extends SetterLookup {
+  /** An unread base or a native auto-accessor may store into a backing slot. */
+  readonly opaqueStore: boolean;
+}
+
+const STATIC_LOOKUPS = new WeakMap<ClassLikeDeclaration, Map<Selector, IndexedSetters>>();
+
+/** A reflected data assignment cannot update an accessor defined on the receiver itself. */
+export function ownsStaticAccessor(receiver: ClassLikeDeclaration, key: string): boolean {
+  return setterChoices(indexSetters(receiver, true), key).every(
+    (entry) => entry !== undefined && entry !== DATA_METHOD,
+  );
+}
 
 /** Select the setter on the class used for lookup, which can differ from the receiver. */
-export function staticSetters(declared: ClassLikeDeclaration, key: Selector): SetterLookup {
-  const cache = STATIC_LOOKUPS.get(declared) ?? new Map<Selector, SetterLookup>();
+export function staticSetters(declared: ClassLikeDeclaration, key: Selector): IndexedSetters {
+  const cache = STATIC_LOOKUPS.get(declared) ?? new Map<Selector, IndexedSetters>();
   const result =
     cache.get(key) ?? inheritedSetters({ classes: [declared], other: false }, key, new Set(), true);
   STATIC_LOOKUPS.set(declared, cache.set(key, result));
@@ -329,11 +344,12 @@ function inheritedSetters(
   key: Selector,
   seen = new Set<ClassLikeDeclaration>(),
   statics = false,
-): SetterLookup {
+): IndexedSetters {
   const pending = [...start.classes];
   const bodies = new Set<Node>();
   let other = start.other;
   let accessor = false;
+  let opaqueStore = start.other;
   for (let declared = pending.pop(); declared !== undefined; declared = pending.pop()) {
     if (seen.has(declared)) continue;
     seen.add(declared);
@@ -342,13 +358,15 @@ function inheritedSetters(
       if (choice === undefined) {
         const bases = helperBases(declared);
         other ||= bases.other || bases.classes.length === 0;
+        opaqueStore ||= bases.other;
         pending.push(...bases.classes);
       } else {
+        opaqueStore ||= choice === AUTO_ACCESSOR;
         accessor ||= choice.length > 0 || choice === GETTER_ONLY;
         other ||= choice.length === 0 && choice !== GETTER_ONLY;
         for (const fn of choice) bodies.add(fn);
       }
     }
   }
-  return { bodies: [...bodies], handled: !other && accessor };
+  return { bodies: [...bodies], handled: !other && accessor, opaqueStore };
 }

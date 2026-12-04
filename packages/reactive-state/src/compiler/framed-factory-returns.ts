@@ -9,6 +9,7 @@ import {
   isReturnStatement,
   isTypeAliasDeclaration,
   isVariableStatement,
+  type Node,
   type Statement,
   type VariableStatement,
 } from 'typescript/ast';
@@ -20,10 +21,12 @@ export function framedFactoryReturns(
   body: Block,
   constant: (statement: VariableStatement) => boolean,
   statementEffects = false,
+  through?: Node,
 ): readonly Expression[] | undefined {
   const flow: FactoryFlow = {
     constant,
     statementEffects,
+    through,
     pending: [body.statements],
     seen: new Set(),
     values: [],
@@ -40,6 +43,7 @@ export function framedFactoryReturns(
 
 interface FactoryFlow {
   readonly statementEffects: boolean;
+  readonly through: Node | undefined;
   readonly constant: (statement: VariableStatement) => boolean;
   readonly pending: (readonly Statement[])[];
   readonly seen: Set<Statement>;
@@ -57,7 +61,9 @@ function collectStatements(statements: readonly Statement[], flow: FactoryFlow):
     }
     if (isBlock(statement) || isIfStatement(statement)) {
       const rest = statements.slice(index + 1);
-      flow.pending.push(...branchStatements(statement).map((branch) => [...branch, ...rest]));
+      flow.pending.push(
+        ...branchStatements(statement, flow.through).map((branch) => [...branch, ...rest]),
+      );
       break;
     }
     if (
@@ -70,9 +76,16 @@ function collectStatements(statements: readonly Statement[], flow: FactoryFlow):
 }
 
 /** Each possible if branch continues at the same suffix; known conditions exclude the other branch. */
-function branchStatements(statement: Statement): readonly (readonly Statement[])[] {
+function branchStatements(
+  statement: Statement,
+  through: Node | undefined,
+): readonly (readonly Statement[])[] {
   if (isBlock(statement)) return [statement.statements];
   if (!isIfStatement(statement)) return [];
+  if (through !== undefined) {
+    for (const arm of [statement.thenStatement, statement.elseStatement])
+      if (arm !== undefined && arm.pos <= through.pos && through.end <= arm.end) return [[arm]];
+  }
   const condition = framedCondition(statement.expression);
   const branches =
     condition === undefined

@@ -2,7 +2,6 @@ import {
   type CallExpression,
   type Expression,
   type Identifier,
-  isArrayLiteralExpression,
   isArrowFunction,
   isAwaitExpression,
   isBinaryExpression,
@@ -13,20 +12,14 @@ import {
   isForInStatement,
   isForOfStatement,
   isFunctionDeclaration,
-  isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
-  isObjectLiteralExpression,
   isParameterDeclaration,
-  isPropertyAssignment,
-  isShorthandPropertyAssignment,
-  isSpreadAssignment,
   isTaggedTemplateExpression,
   isVariableDeclaration,
   isYieldExpression,
   type NewExpression,
   type Node,
-  type ObjectLiteralExpression,
   type ParameterDeclaration,
   SyntaxKind,
   type TaggedTemplateExpression,
@@ -46,6 +39,7 @@ import {
   superCalls,
 } from './instance-fields.ts';
 import { answersOf } from './kept-code.ts';
+import { boundAnswerInputs } from './write-bound-answers.ts';
 import { frameInto } from './write-call-frames.ts';
 import { framedFormalValues } from './write-collection-helpers.ts';
 import {
@@ -77,6 +71,7 @@ import {
   visitedSource,
   elementSource,
   handedSources,
+  literalSources,
   operandSources,
   setterInputSources,
   type Source,
@@ -89,6 +84,7 @@ import {
   type Reached,
   readAnswer,
 } from './write-recursive-answers.ts';
+import { reviverKeepsFormal } from './write-reviver-answers.ts';
 import { constructorBindingSources, staticReadSources } from './write-static-reads.ts';
 import { bindingGetterRead, variableSources, withMemberSources } from './write-variable-origins.ts';
 
@@ -255,7 +251,9 @@ function composedStep(at: Expression, deep: boolean, trace: Trace): Step {
   if (isAwaitExpression(at)) return onTo([{ node: at.expression, deep }]);
   // What a generator is sent is what code that runs it hands it.
   if (isYieldExpression(at)) return FORMAL;
-  return deep ? heldStep(at, trace) : NONE;
+  if (!deep) return NONE;
+  const held = literalSources(at, (getter) => answered(getter, true, trace) === 'formal');
+  return held === undefined ? FORMAL : onTo(held);
 }
 
 /** What a name may be or hold, including the members assigned on a declared function. */
@@ -374,9 +372,13 @@ function callStep(
   if (call.expression.kind === SyntaxKind.ImportKeyword) return NONE;
   const { callees } = trace.proof;
   const path = callees.nativePathOf(call.expression);
+  if (path === 'JSON.parse' && isCallExpression(call))
+    return reviverStep(call, deep, trace, receiver);
   const reflected = path === 'Reflect.construct' && isCallExpression(call);
   if (path !== undefined && (!deep || !reflected))
     return nativeHands(call, path, deep) ? onTo(handedSources(call)) : NONE;
+  const bound = !reflected && isCallExpression(call) ? boundAnswerInputs(call, callees) : undefined;
+  if (bound !== undefined) return callAnswerStep(call, { ...bound, receiver }, deep, trace);
   const construction =
     deep && (reflected || isNewExpression(call)) ? invocationsOf(call, callees)[0] : undefined;
   if (construction !== undefined) addConstructedFields(call, construction, trace);
@@ -387,7 +389,7 @@ function callStep(
       ...resolved,
       unread: resolved.unread || construction !== undefined,
       handed: handedSources(call, construction, reflected),
-      construction,
+      inputs: construction === undefined ? undefined : () => constructionInputs(call, construction),
       receiver,
     },
     deep,
@@ -402,11 +404,11 @@ function callAnswerStep(
     functions,
     unread,
     handed,
-    construction,
+    inputs,
     receiver,
   }: Resolved & {
     readonly handed: readonly Source[];
-    readonly construction?: Invocation | undefined;
+    readonly inputs?: (() => ConstructorInputs) | undefined;
     readonly receiver?: Source['receiver'];
   },
   deep: boolean,
@@ -415,7 +417,7 @@ function callAnswerStep(
   let hands = unread;
   for (const fn of functions) {
     const self = fn === trace.answer && isCallExpression(call) && callsSelf(call, fn);
-    const defaults = callParameterDefaults(fn, call, construction);
+    const defaults = callParameterDefaults(fn, call, inputs);
     const lexical =
       receiver !== undefined && isArrowFunction(fn) && thisOwner(fn) === thisOwner(call)
         ? receiver
@@ -427,6 +429,22 @@ function callAnswerStep(
   return hands ? onTo(handed) : NONE;
 }
 
+/** Parsed data is newly allocated, but the reviver may return a value from its enclosing scope. */
+function reviverStep(
+  call: CallExpression | TaggedTemplateExpression,
+  deep: boolean,
+  trace: Trace,
+  receiver: Source['receiver'],
+): Step {
+  const keeps = reviverKeepsFormal(
+    call,
+    deep,
+    receiver,
+    (fn, context) => answered(fn, deep, trace, context) === 'formal',
+  );
+  return keeps ? FORMAL : NONE;
+}
+
 /** A tag receives the template strings, its substitutions and a member tag's receiver. */
 function tagStep(
   tag: TaggedTemplateExpression,
@@ -436,6 +454,7 @@ function tagStep(
 ): Step {
   const { callees } = trace.proof;
   const path = callees.nativePathOf(tag.tag);
+  if (path === 'JSON.parse') return reviverStep(tag, deep, trace, receiver);
   if (path !== undefined && (path === 'String.raw' || freshNative(path))) return NONE;
   const invocation = taggedInvocation(tag, callees);
   const handed = handedSources(tag, invocation);
@@ -568,24 +587,4 @@ function answered(fn: Node, deep: boolean, trace: Trace, context: AnswerContext 
   return readAnswer(fn, deep, { ...context, proof: trace.proof }, (answers, defaults) =>
     traced(answers, fn, trace.proof, defaults),
   );
-}
-
-/** What an object or an array the code makes holds: its members' and its elements' values, and what its getters answer. */
-function heldStep(at: Expression, trace: Trace): Step {
-  if (isArrayLiteralExpression(at)) return onTo(at.elements.map((each) => elementSource(each)));
-  return isObjectLiteralExpression(at) ? memberStep(at, trace) : NONE;
-}
-
-/** The values an object the code makes holds at its members, and what its getters answer. */
-function memberStep(object: ObjectLiteralExpression, trace: Trace): Step {
-  const sources: Source[] = [];
-  for (const member of object.properties) {
-    if (isPropertyAssignment(member)) sources.push({ node: member.initializer, deep: true });
-    else if (isShorthandPropertyAssignment(member) && isIdentifier(member.name))
-      sources.push({ node: member.name, deep: true });
-    else if (isSpreadAssignment(member)) sources.push({ node: member.expression, deep: true });
-    else if (isGetAccessorDeclaration(member) && answered(member, true, trace) === 'formal')
-      return FORMAL;
-  }
-  return onTo(sources);
 }

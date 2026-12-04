@@ -16,7 +16,7 @@ import { candidatesOf } from './class-candidates.ts';
 import { framedMemberNames } from './framed-keys.ts';
 import { assignedCopyMembers } from './write-assign-members.ts';
 import { type InstanceHelper, setterAt } from './write-instance-helper-inputs.ts';
-import { staticSetters } from './write-instance-prototype-entries.ts';
+import { ownsStaticAccessor, staticSetters } from './write-instance-prototype-entries.ts';
 import { memberPatternTargets } from './write-member-patterns.ts';
 import {
   type MemberGiven,
@@ -179,10 +179,9 @@ export function consumedStaticInput(owner: ClassLikeDeclaration, write: MemberGi
       unresolved ||
       values.length === 0 ||
       values.some((value) => {
-        return !(
-          (isClassDeclaration(value) || isClassExpression(value)) &&
-          staticSetters(value, key).handled
-        );
+        if (!isClassDeclaration(value) && !isClassExpression(value)) return true;
+        const lookup = staticSetters(value, key);
+        return !lookup.handled && (lookup.opaqueStore || !ownsStaticAccessor(owner, key));
       })
     )
       return false;

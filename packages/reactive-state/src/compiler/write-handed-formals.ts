@@ -550,7 +550,7 @@ function boundActuals(made: CallExpression, own: readonly Expression[]): readonl
  * holds it: the function bound, handed the bound arguments first, then the call's; past a bound
  * spread, at any position.
  */
-function boundInvocation(call: CallExpression, callees: Callees): Invocation | undefined {
+export function boundInvocation(call: CallExpression, callees: Callees): Invocation | undefined {
   const made = madeByBind(call.expression);
   if (!isCallExpression(made) || methodOf(made) !== 'bind') return undefined;
   const method = unwrapped(made.expression);

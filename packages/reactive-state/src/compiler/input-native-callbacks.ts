@@ -23,6 +23,7 @@ import { declarationOf, parameterOf } from './framed.ts';
 import { immediateBody } from './immediate-body.ts';
 import { metadataParameters } from './input-bindings.ts';
 import { metadataCallee, metadataInitializer } from './input-callees.ts';
+import { metadataDefaults } from './input-defaults.ts';
 import { targetsOf } from './kept.ts';
 import { constantValue } from './numbers.ts';
 import { interveningEvaluation } from './written-evaluation.ts';
@@ -57,6 +58,20 @@ export function nativeCallbackRoots(
   }
   const body = immediateBody(fn.body);
   return body === undefined ? undefined : [...roots, ...body];
+}
+
+/** A reviver always gets a defined key and gets a defined value for a primitive JSON root. */
+export function reviverDefaults(
+  fn: Answering,
+  input: Expression | undefined,
+): readonly Expression[] {
+  const defaults = metadataDefaults(fn, new Map(), { unknownFrom: 0 });
+  if (defaults.length === 0) return defaults;
+  const [key, value] = metadataParameters(fn);
+  return defaults.filter(
+    (fallback) =>
+      fallback !== key?.initializer && (fallback !== value?.initializer || !primitiveParsed(input)),
+  );
 }
 
 /** A primitive JSON root invokes its reviver once, with a defined value that selects no default. */

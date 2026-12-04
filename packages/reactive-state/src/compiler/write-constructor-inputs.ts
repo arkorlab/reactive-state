@@ -83,7 +83,7 @@ export function constructionInputs(
 }
 
 /** Arguments known to land before the first unresolved position. */
-function fixedInputs(
+export function fixedInputs(
   site: ConstructorInputs['site'],
   actuals: Invocation['actuals'],
 ): ConstructorInputs {
@@ -138,7 +138,7 @@ function prefixInputs(
 export function callParameterDefaults(
   fn: Node,
   call: Node,
-  construction?: Invocation,
+  inputs?: () => ConstructorInputs,
 ): readonly Expression[] {
   if (!isCallable(fn)) return [];
   if (isTaggedTemplateExpression(call)) {
@@ -149,9 +149,7 @@ export function callParameterDefaults(
       : [];
   }
   if (!isCallExpression(call) && !isNewExpression(call)) return [];
-  return applicableParameterDefaults(fn, () =>
-    construction === undefined ? writtenInputs(call) : constructionInputs(call, construction),
-  );
+  return applicableParameterDefaults(fn, inputs ?? (() => writtenInputs(call)));
 }
 
 /** Only defaults applicable to the supplied positions can contribute an origin. */

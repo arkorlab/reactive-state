@@ -7,6 +7,13 @@ import {
   type Expression,
   type FunctionDeclaration,
   type Identifier,
+  type GetAccessorDeclaration,
+  isArrayLiteralExpression,
+  isGetAccessorDeclaration,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
+  isSpreadAssignment,
   isElementAccessExpression,
   isFunctionDeclaration,
   isIdentifier,
@@ -108,7 +115,7 @@ export interface Source {
   readonly receiver?: StaticReadReceiver | InstanceReceiver;
   /** A forwarded setter input switches to its outer frame, or explicitly leaves setter scope. */
   readonly setter?: SetterInput | null;
-  /** A collection helper's payload is read in that invocation's argument frame. */
+  /** Collection payloads and returned instance fields retain the invocation that supplied their inputs. */
   readonly collectionFrame?: CallFrame | null;
 }
 
@@ -347,4 +354,22 @@ export function handedSources(
   const given = invocation?.actuals.map(({ value }) => value) ?? [];
   if (!tagged && (keepWritten || invocation === undefined)) given.push(...(call.arguments ?? []));
   return [...receiver, ...given].map((each) => elementSource(each));
+}
+
+/** Data held by a literal, or undefined when one of its getters may return an enclosing formal. */
+export function literalSources(
+  value: Expression,
+  captured: (getter: GetAccessorDeclaration) => boolean,
+): readonly Source[] | undefined {
+  if (isArrayLiteralExpression(value)) return value.elements.map((each) => elementSource(each));
+  const sources: Source[] = [];
+  if (!isObjectLiteralExpression(value)) return sources;
+  for (const member of value.properties) {
+    if (isPropertyAssignment(member)) sources.push({ node: member.initializer, deep: true });
+    else if (isShorthandPropertyAssignment(member) && isIdentifier(member.name))
+      sources.push({ node: member.name, deep: true });
+    else if (isSpreadAssignment(member)) sources.push({ node: member.expression, deep: true });
+    else if (isGetAccessorDeclaration(member) && captured(member)) return undefined;
+  }
+  return sources;
 }
