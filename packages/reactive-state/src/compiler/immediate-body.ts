@@ -5,10 +5,12 @@ import {
   isExpression,
   isExpressionStatement,
   isForOfStatement,
+  isIfStatement,
   isReturnStatement,
   isThrowStatement,
   isVariableStatement,
   type Expression,
+  type IfStatement,
   type Node,
   type VariableDeclaration,
   SyntaxKind,
@@ -16,10 +18,12 @@ import {
 
 import { isAnswering } from './answers.ts';
 import { isSignedNumber, unwrapped } from './bounded.ts';
+import { framedCondition } from './framed-sources.ts';
 import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
 
 interface Prefix {
   readonly roots: readonly Node[];
+  /** A suspension or exit prevents the following work from running synchronously. */
   readonly suspends: boolean;
 }
 
@@ -27,43 +31,63 @@ interface Prefix {
 export function immediateBody(body: Node, possible: 'possible'): readonly Node[];
 export function immediateBody(body: Node): readonly Node[] | undefined;
 export function immediateBody(body: Node, possible?: 'possible'): readonly Node[] | undefined {
-  if (!isBlock(body)) {
-    return beforeAwait(body, possible)?.roots;
-  }
+  return bodyPrefix(body, possible)?.roots;
+}
+
+function bodyPrefix(body: Node, possible: 'possible' | undefined): Prefix | undefined {
+  if (!isBlock(body)) return beforeAwait(body, possible);
   const roots: Node[] = [];
   for (const statement of body.statements) {
     const prefix = beforeAwait(statement, possible);
-    if (prefix === undefined) {
-      return undefined;
-    }
+    if (prefix === undefined) return undefined;
     roots.push(...prefix.roots);
-    if (prefix.suspends || isReturnStatement(statement) || isThrowStatement(statement)) {
-      break;
-    }
+    if (prefix.suspends) return { roots, suspends: true };
   }
-  return roots;
+  return { roots, suspends: false };
+}
+
+/** A branch continues immediately when any reachable arm can continue. */
+function possibleBranches(node: IfStatement): Prefix {
+  const condition = expressionPrefix(node.expression, 'possible');
+  if (condition.suspends) return condition;
+  const known = framedCondition(node.expression);
+  const arms: Prefix[] = [];
+  if (known !== false) arms.push(possibleArm(node.thenStatement));
+  if (known !== true) arms.push(possibleArm(node.elseStatement));
+  return {
+    roots: [...condition.roots, ...arms.flatMap((arm) => arm.roots)],
+    suspends: arms.every((arm) => arm.suspends),
+  };
+}
+
+function possibleArm(node: Node | undefined): Prefix {
+  return node === undefined
+    ? { roots: [], suspends: false }
+    : (beforeAwait(node, 'possible') ?? { roots: [node], suspends: false });
 }
 
 /** A possible publication retains opaque work without using it as a proof of suspension. */
 function beforeAwait(node: Node, possible: 'possible' | undefined): Prefix | undefined {
+  if (possible !== undefined) {
+    if (isBlock(node)) return bodyPrefix(node, possible);
+    if (isIfStatement(node)) return possibleBranches(node);
+  }
+  const exits = isReturnStatement(node) || isThrowStatement(node);
   // The strict reader keeps iterator acquisition and the first call to next in its effect check.
   if (possible !== undefined && isForOfStatement(node) && node.awaitModifier !== undefined) {
     return { roots: expressionPrefix(node.expression, possible).roots, suspends: true };
   }
   if (!hasAwait(node)) {
-    return { roots: [node], suspends: false };
+    return { roots: [node], suspends: exits };
   }
   if (isVariableStatement(node))
     return declarationPrefix(node.declarationList.declarations, possible);
-  const expression =
-    isExpressionStatement(node) || isReturnStatement(node) || isThrowStatement(node)
-      ? node.expression
-      : node;
+  const expression = exits || isExpressionStatement(node) ? node.expression : node;
   if (expression !== undefined && isExpression(expression)) {
     const prefix = expressionPrefix(expression, possible);
     if (prefix === undefined || prefix.suspends) return prefix;
   }
-  return possible === undefined ? undefined : { roots: [node], suspends: false };
+  return possible === undefined ? undefined : { roots: [node], suspends: exits };
 }
 
 /** Declarators run left to right and bind their patterns after evaluating their initializers. */
