@@ -1,7 +1,7 @@
 import { type Expression, isExpression, isNewExpression, type Node } from 'typescript/ast';
 
 import { handedBodies } from './body-streams.ts';
-import { clonedBodyStream } from './clone-body-streams.ts';
+import { clonedBodyStream, constructedBodyMayChange } from './clone-body-streams.ts';
 import { decodeReadOf, prototypeDecode } from './decode-reads.ts';
 import {
   heldNative,
@@ -128,7 +128,8 @@ function changesConstructed(
 ): boolean {
   const path = nativeCallableSource(target).path;
   const name = path?.length === 1 ? path[0] : undefined;
-  if (name !== undefined && BODIES.has(name)) return CONSUMERS.has(method);
+  if (name !== undefined && BODIES.has(name))
+    return CONSUMERS.has(method) && constructedBodyMayChange(target);
   return method === 'decode' && possibleDecoderClass(target) && (mayStream(call) || !pristine());
 }
 
@@ -171,7 +172,9 @@ export function keptHandedBodies(node: Node): readonly Expression[] {
     const held = heldNative(owner);
     if (held === undefined) return false;
     const path = nativeCallableSource(held.expression).path?.join('.') ?? '';
-    return isNewExpression(held) ? BODIES.has(path) : FACTORIES.has(path);
+    return isNewExpression(held)
+      ? BODIES.has(path) && constructedBodyMayChange(held)
+      : FACTORIES.has(path);
   });
 }
 

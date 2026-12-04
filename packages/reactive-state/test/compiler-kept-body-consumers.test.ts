@@ -1,0 +1,200 @@
+import {
+  isCallExpression,
+  isExpressionStatement,
+  isPropertyAccessExpression,
+} from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
+
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { application } from './fixtures/application.ts';
+import { compilerApplications } from './support/compiler-applications.ts';
+
+describe('consuming a retained native body', () => {
+  const { apps, compile } = compilerApplications();
+  const retained = expect.stringContaining('keeps between calls');
+
+  it.each([
+    { made: 'new Response(null, { status: 204 })', consumes: false },
+    { made: 'new Request("https://example.test/")', consumes: false },
+    { made: 'new Response("text")', consumes: true },
+  ])('checks a shared helper reading $made', async ({ made, consumes }) => {
+    const app = await application({
+      'domain/observe.ts': `const kept = ${made}; export function label(text: string) { void kept.text(); return text; }`,
+      'components/observe.reactive.tsx': [
+        "import { useReactiveState } from 'framework/react';",
+        "import TodoCommands from '@/components/todo-commands.reactive';",
+        "import { label } from '@/domain/observe';",
+        'export default function Observe({ projectId, first }: { projectId: string; first: string }) {',
+        'const [selected, setSelected] = useReactiveState(first);',
+        'return <section><button onClick={() => setSelected(first)}>reset</button><TodoCommands projectId={projectId} id={label(selected)} /></section>; }',
+      ].join('\n'),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals.map(({ reason }) => reason)).toStrictEqual(
+      consumes ? [retained] : [],
+    );
+  });
+
+  it.each([
+    { made: 'new Response()', consumes: false },
+    { made: 'new Response(undefined)', consumes: false },
+    { made: 'new Request("https://example.test/", { body: null })', consumes: false },
+    { made: 'new Response("")', consumes: true },
+    { made: 'new Response(content)', consumes: true },
+    { made: 'new Request(previous)', consumes: true },
+    { made: 'Response.json({ ready: true })', consumes: true },
+  ])('checks a selected receiver made by $made', async ({ made, consumes }) => {
+    const { changesKept } = await import('../src/compiler/native-body-writes.ts');
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'body.ts',
+      `const owner = ${made}; const alias = owner; alias.text();`,
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+    const call = last.expression;
+    assert(isPropertyAccessExpression(call.expression));
+
+    expect(changesKept('text', call, call.expression.expression)).toBe(consumes);
+  });
+});
+
+describe('readers and writers on source-defined native instances', () => {
+  it.each([
+    {
+      source:
+        'const owner = new Response("sample"); const copy = owner.clone.bind(owner); copy().body.getReader();',
+      native: true,
+    },
+    {
+      source:
+        'const owner = new Response("sample"); const copy = owner.clone.bind(owner); copy.call(null).body.getReader();',
+      native: true,
+    },
+    {
+      source:
+        'const owner = new Response("sample"); const copy = Response.prototype.clone.bind(owner); copy().body.getReader();',
+      native: true,
+    },
+    {
+      source:
+        'const owner = new Response("sample"); const custom = { clone() { return {}; } }; const copy = custom.clone.bind(owner); copy().body.getReader();',
+      native: false,
+    },
+    {
+      source:
+        'class Local extends Response { constructor() { super("ok"); } get body() { return new ReadableStream(); } } new Local().body.getReader();',
+      native: false,
+    },
+    {
+      source:
+        'class Base extends Request { get bodyUsed() { return false; } } class Local extends Base { constructor() { super("https://example.test"); } } new Local().body.getReader();',
+      native: false,
+    },
+    {
+      source:
+        'class Local extends Response { constructor() { super("ok"); } } new Local().body.getReader();',
+      native: true,
+    },
+    {
+      source:
+        'class Local extends Response { constructor() { super("ok"); } static body = 1; } new Local().body.getReader();',
+      native: true,
+    },
+  ])('tracks the body reader from $source', async ({ source, native }) => {
+    const { nativeReaderFactory } = await import('../src/compiler/native-reader-sources.ts');
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'reader.ts', source);
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+
+    expect(nativeReaderFactory(last.expression.expression, 'read')).toBe(native);
+  });
+
+  it.each([
+    {
+      source:
+        'class Local extends WritableStream { getWriter() { return {}; } } new Local().getWriter();',
+      native: false,
+    },
+    {
+      source:
+        'class Local extends TransformStream { get writable() { return custom; } } new Local().writable.getWriter();',
+      native: false,
+    },
+    { source: 'class Local extends WritableStream {} new Local().getWriter();', native: true },
+    {
+      source: 'class Local extends WritableStream {} const owner = new Local(); owner.getWriter();',
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream {} const owner = new Local(); owner.getWriter = custom; owner.getWriter();',
+      native: false,
+    },
+    {
+      source: 'class Local extends TransformStream {} new Local().writable.getWriter();',
+      native: true,
+    },
+    { source: 'new WritableStream().getWriter();', native: true },
+  ])('tracks the writable member from $source', async ({ source, native }) => {
+    const { nativeWriterFactory } = await import('../src/compiler/native-writer-sources.ts');
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'writer.ts', source);
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+
+    expect(nativeWriterFactory(last.expression.expression, 'write')).toBe(native);
+  });
+});
+
+describe('body owners handed to another native request', () => {
+  it.each([
+    { call: 'fetch.call(null, ...prefix, { body: other.body });', held: ['other'] },
+    { call: 'fetch.apply(null, [...prefix, { body: other.body }]);', held: ['other'] },
+    {
+      call: 'const tuple = ["https://example.test/", { body: other.body }]; observe(tuple); Reflect.apply(fetch, null, tuple);',
+      held: ['other'],
+    },
+    {
+      call: 'const options = {body: other.body}; const send = fetch.bind(null, ...prefix); send("https://example.test/", options);',
+      held: ['other'],
+    },
+    { call: 'fetch.call(null, ...prefix, { headers: other });', held: [] },
+    { call: 'new Request(input, { method: "POST", body: other.body });', held: ['other'] },
+    {
+      call: 'const stream = new ReadableStream(); new Request(input, { method: "POST", body: stream });',
+      held: [],
+    },
+    {
+      call: 'const stream = new ReadableStream(); new Request(input, { body: flag ? "text" : stream });',
+      held: [],
+    },
+    { call: 'new Request(input, { body: new Response(null).body });', held: ['input'] },
+    { call: 'new Request(input, { body: nullable });', held: ['input'] },
+    { call: 'new Request(input, { body: nullable && "text" });', held: ['input'] },
+    { call: 'new Request(input, { body: nullable ?? "text" });', held: [] },
+    { call: 'new Request(input, { body: null });', held: ['input'] },
+    { call: 'new Request(input, { body: "" });', held: [] },
+  ])('retains the possible source bodies in $call', async ({ call, held }) => {
+    const { keptHandedBodies } = await import('../src/compiler/native-body-writes.ts');
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'handoff.ts',
+      [
+        'const input = new Request("https://example.test/", { method: "POST", body: "input" });',
+        'const other = new Response("other");',
+        call,
+      ].join('\n'),
+    );
+    const last = parsed.sourceFile.statements.at(-1);
+    assert(last !== undefined && isExpressionStatement(last));
+
+    const owners = keptHandedBodies(last.expression).map((node) => node.getText());
+
+    expect(new Set(owners)).toStrictEqual(new Set(held));
+  });
+});

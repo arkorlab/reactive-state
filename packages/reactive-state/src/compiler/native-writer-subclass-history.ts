@@ -99,7 +99,7 @@ export function quietWriterOwner(owner: Expression, created: Expression): boolea
   const root = unwrapped(owner);
   if (root === created) return true;
   const selected = streamPath(root);
-  if (selected === undefined || selected.keys.length === 0) return false;
+  if (selected === undefined) return false;
   const binding = frameDeclarationOf(selected.root);
   if (binding === undefined) return false;
   const pending: Node[] = [root.getSourceFile()];
@@ -142,6 +142,7 @@ function safeHolderReference(
     declaration.name === value
   )
     return true;
+  if (keys.length === 0) return value === root;
   const { at, parent } = useOf(value);
   if (
     (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) ||

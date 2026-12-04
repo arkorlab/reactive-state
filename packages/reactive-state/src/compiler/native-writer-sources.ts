@@ -24,7 +24,7 @@ import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedPossibleSubclassChain, framedSubclassChain } from './framed-constructors.ts';
+import { framedSubclassChain } from './framed-constructors.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietInputs, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
@@ -147,7 +147,7 @@ function nativeWritableTarget(
   if (names.has(nativeCallableSource(target).path?.join('.') ?? '')) return true;
   if (boundWritableTarget(target, context, names)) return true;
   const chain = framedSubclassChain(target, names);
-  const proven =
+  return (
     chain !== undefined &&
     quietStreamCreation(context.created) &&
     quietWriterClasses(target, chain) &&
@@ -155,8 +155,8 @@ function nativeWritableTarget(
     chain.classes.every((declared) =>
       declared.members.every((value) => ordinaryMember(value, member)),
     ) &&
-    unchangedNativeBind(target, context.at, new Set([chain.base, 'WritableStream']), quietHeritage);
-  return proven || framedPossibleSubclassChain(target, names) !== undefined;
+    unchangedNativeBind(target, context.at, new Set([chain.base, 'WritableStream']), quietHeritage)
+  );
 }
 
 /** Quiet native bind chains preserve the selected native stream constructor. */

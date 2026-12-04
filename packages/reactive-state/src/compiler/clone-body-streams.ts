@@ -24,20 +24,19 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { literalBody, nullish } from './body-init.ts';
 import { bodyOwner } from './body-owners.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
-import { globalPathOf, useOf } from './code-globals.ts';
+import { useOf } from './code-globals.ts';
 import { keyOf } from './decode-reads.ts';
 import { heldNative, type ProgramReading } from './decoder-streams.ts';
-import { isPrototypeEntry } from './exported-prototypes.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { runsPerCall } from './kept-code.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { isTypeOnly } from './scope.ts';
 import { isScript } from './typescript.ts';
-import { memberName } from './write-member-names.ts';
 
 /**
  * Native cloning tees a body and locks its original stream, without setting `bodyUsed`: a write
@@ -78,6 +77,12 @@ export function clonedBodyStream(source: Expression, reading?: ProgramReading): 
     retainedBodies(made.getSourceFile()).has(made) ||
     (reading !== undefined && PROGRAM_RETAINED.get(reading)?.has(made) === true)
   );
+}
+
+/** A direct native construction with a known null body stays undisturbed by its consumers. */
+export function constructedBodyMayChange(source: Expression): boolean {
+  const made = creationOf(source);
+  return made === undefined || !isNewExpression(made) || mayHaveBody(made);
 }
 
 /** A selected construction or factory, or the callee the existing receiver observer reports. */
@@ -188,27 +193,7 @@ function mayHaveBody(made: BodyCreation): boolean {
   return (!isStringLiteral(input) && !isNoSubstitutionTemplateLiteral(input)) || !emptyBody(second);
 }
 
-/** A plain literal RequestInit with absent or nullish own body proves no stream of a URL input. */
 function emptyBody(options: Expression | undefined): boolean {
-  if (options === undefined || nullish(options)) return true;
-  const value = unwrapped(options);
-  if (!isObjectLiteralExpression(value)) return false;
-  let body: Expression | undefined;
-  for (const member of value.properties) {
-    let written: Expression;
-    if (isPropertyAssignment(member)) written = member.initializer;
-    else if (isShorthandPropertyAssignment(member) && isIdentifier(member.name))
-      written = member.name;
-    else return false;
-    const name = memberName(member.name);
-    if (name === undefined || isPrototypeEntry(member)) return false;
-    if (name === 'body') body = written;
-  }
-  return body === undefined || nullish(body);
-}
-
-/** Written null and the unshadowed native undefined, without evaluating application helpers. */
-function nullish(value: Expression): boolean {
-  const at = unwrapped(value);
-  return at.kind === SyntaxKind.NullKeyword || globalPathOf(at)?.join('.') === 'undefined';
+  const body = literalBody(options);
+  return body.known && (body.value === undefined || nullish(body.value));
 }
