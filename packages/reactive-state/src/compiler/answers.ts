@@ -54,6 +54,12 @@ export type Answering =
   | GetAccessorDeclaration
   | MethodDeclaration;
 
+/** Callable syntax boundaries preserve outer captures instead of treating them as mapper parameters. */
+export function answeringOwner(value: Node): Answering | undefined {
+  for (let at = value; !isSourceFile(at); at = at.parent) if (isAnswering(at)) return at;
+  return undefined;
+}
+
 /** Whether `node` is a function that answers what its body returns. */
 export function isAnswering(node: Node): node is Answering {
   return (

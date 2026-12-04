@@ -1982,6 +1982,126 @@ describe('return origins of array reducers', () => {
 
 describe('return origins of native array mappers', () => {
   it.each([
+    ['reference from packed source', '[original].map((...args)=>args[2][0])[0]', true, true],
+    ['fresh member of packed source', '[{},original].map((...args)=>args[2][0])[0]', false, false],
+    [
+      'boxed member of packed source',
+      '[{label:original}].map((...args)=>args[2][0])[0]',
+      false,
+      true,
+    ],
+    [
+      'nested property of packed source',
+      '[{label:original}].map((...args)=>args[2][0].label)[0]',
+      true,
+      true,
+    ],
+    ['offset rest source member', '[original].map((item,...tail)=>tail[1][0])[0]', true, true],
+    ['length of packed source', '[original].map((...args)=>args[2].length)[0]', false, false],
+    ['out of range packed source', '[original].map((...args)=>args[2][3])[0]', false, false],
+    [
+      'reference selected from packed input',
+      '[{label:original}].map((...args)=>args[0].label)[0]',
+      true,
+      true,
+    ],
+    ['item', '[original].flatMap((...args) => args)[0]', true, true],
+    ['index', '[original].flatMap((...args) => args)[1]', false, false],
+    ['source', '[original].flatMap((...args) => args)[2]', false, true],
+    ['source after item', '[original].flatMap((item, ...args) => args)[1]', false, true],
+    ['second item', '[{}, original].flatMap((...args) => args)[3]', true, true],
+    ['first fresh item', '[{}, original].flatMap((...args) => args)[0]', false, false],
+  ] as const)('tracks flattened rest argument %s', (_name, expression, shallow, deep) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'flat-rest.ts',
+      `function outer(original) { return ${expression}; }`,
+    );
+    const [outer] = parsed.sourceFile.statements;
+    assert(outer !== undefined && isFunctionDeclaration(outer));
+    const [answer] = answersOf(outer);
+    assert(answer !== undefined);
+
+    expect([
+      formalBehind(answer, false, CALLEES),
+      formalBehind(answer, true, CALLEES),
+    ]).toStrictEqual([shallow, deep]);
+  });
+
+  it.each([
+    ['factory third rest default', 'Array.from([0], (...[,,extra = original]) => extra)[0]', true],
+    [
+      'factory has no third rest argument',
+      'Array.from([original], (...args) => args[2])[0]',
+      false,
+    ],
+    [
+      'method supplies its receiver in third rest argument',
+      '[original].map((...args) => args[2])[0]',
+      true,
+    ],
+    [
+      'method rest after the item',
+      '[original].map(function(this: void, item, ...tail){return tail})[0]',
+      true,
+    ],
+    [
+      'factory rest after the item',
+      'Array.from([original], function(this: void, item, ...tail){return tail})[0]',
+      false,
+    ],
+    [
+      'method rest after the index',
+      '[original].map(function(this: void, item, index, ...tail){return tail})[0]',
+      true,
+    ],
+    [
+      'method rest after all arguments',
+      '[original].map(function(this: void, item, index, input, ...tail){return tail})[0]',
+      false,
+    ],
+  ] as const)('keeps the packed arguments for %s', (_name, expression, deep) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'mapper-rest.ts',
+      `function outer(original) { return ${expression}; }`,
+    );
+    const [outer] = parsed.sourceFile.statements;
+    assert(outer !== undefined && isFunctionDeclaration(outer));
+    const [answer] = answersOf(outer);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, true, CALLEES)).toBe(deep);
+  });
+
+  it.each([
+    [
+      'typed mapper element',
+      'return [original].map(function(this: void, item){return item})[0];',
+      true,
+    ],
+    [
+      'typed mapper numeric index',
+      'return [original].map(function(this: void, item, index){return index})[0];',
+      false,
+    ],
+    [
+      'typed mapper source slot',
+      'return [original].map(function(this: void, item, index, source){return source})[0][0];',
+      true,
+    ],
+    [
+      'typed mapper fresh element',
+      'return [{}, original].map(function(this: void, item){return item})[0];',
+      false,
+    ],
+    [
+      'typed factory mapper element',
+      'return Array.from([original], function(this: void, item){return item})[0];',
+      true,
+    ],
     ['captured value', 'return [0].map(() => original)[0];', true],
     ['fresh value', 'return [0].map(() => ({}))[0];', false],
     ['result length', 'return [0].map(() => original).length;', false],
