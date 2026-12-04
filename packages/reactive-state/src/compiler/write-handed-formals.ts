@@ -39,7 +39,6 @@ import {
   isVariableDeclaration,
   isVariableStatement,
   isVoidExpression,
-  type NewExpression,
   type Node,
   type NodeArray,
   type ParameterDeclaration,
@@ -49,7 +48,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { borrowedArgumentAt } from './cross-call-arguments.ts';
+import { borrowedArgumentAt, boundReceiver } from './cross-call-arguments.ts';
 import { type BorrowedCall, borrowedCallsOf } from './cross-calls.ts';
 import type { FrameBinding } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
@@ -222,12 +221,12 @@ function positional(given: readonly Expression[], offset = 0): readonly Actual[]
 }
 
 /** What a list spreads over the formals, as `apply` and `Reflect.apply` hand it: at any position. */
-function listed(given: readonly Expression[]): readonly Actual[] {
+function listed(given: readonly Expression[], offset = 0): readonly Actual[] {
   return given.map((argument) => {
     return {
       node: argument,
       value: isSpreadElement(argument) ? argument.expression : argument,
-      index: 0,
+      index: offset,
       spread: true,
     };
   });
@@ -439,15 +438,6 @@ function unreadInvocation(call: CallExpression): Invocation {
   return { callee: call.expression, resolved: { functions: [], unread: true }, actuals };
 }
 
-/** The receiver of a bind, when the first value is known even through a fixed spread. */
-function boundReceiver(call: CallExpression): Expression | undefined {
-  const { arguments: given } = call;
-  const first = given[0];
-  if (first === undefined || !isSpreadElement(first)) return first;
-  const prefix = framedArgumentPrefix(call, given, 1);
-  return prefix.unknown || prefix.alternatives !== undefined ? undefined : prefix.values[0];
-}
-
 /**
  * Each way `node` — a call, a construction, a tagged template — runs a function with what it is
  * given: the callee itself, a `super` call's constructor, or, where the callee names no function
@@ -456,7 +446,7 @@ function boundReceiver(call: CallExpression): Expression | undefined {
 export function invocationsOf(node: Node, callees: Callees): readonly Invocation[] {
   if (isTaggedTemplateExpression(node)) return [taggedInvocation(node, callees)];
   if (isNewExpression(node)) {
-    const bound = boundConstruction(node, callees);
+    const bound = boundConstruction(node.expression, node.arguments ?? [], callees);
     if (bound !== undefined) return [bound];
     const actuals = positional(node.arguments ?? []);
     return [{ callee: node.expression, resolved: constructed(node.expression, callees), actuals }];
@@ -470,7 +460,7 @@ function substitution(value: Expression, index: number): Actual {
 }
 
 /** What a tag runs: given the strings first, then each substitution in turn. */
-function taggedInvocation(node: TaggedTemplateExpression, callees: Callees): Invocation {
+export function taggedInvocation(node: TaggedTemplateExpression, callees: Callees): Invocation {
   const spans = isTemplateExpression(node.template) ? node.template.templateSpans : [];
   const actuals = spans.map((span, at) => substitution(span.expression, at + 1));
   return { callee: node.tag, resolved: callees.functionsOf(node.tag, []), actuals };
@@ -483,14 +473,8 @@ function callInvocations(node: CallExpression, callees: Callees): readonly Invoc
   const actuals = positional(node.arguments);
   if (node.expression.kind === SyntaxKind.SuperKeyword)
     return [{ callee: undefined, resolved: superConstructed(node, callees), actuals }];
-  const [made, list] = node.arguments;
-  if (callees.nativePathOf(node.expression) === 'Reflect.construct') {
-    if (made === undefined || isSpreadElement(made)) return [unreadInvocation(node)];
-    if (list === undefined)
-      return [{ callee: made, resolved: constructed(made, callees), actuals: [] }];
-    const given = listed(isSpreadElement(list) ? node.arguments.slice(1) : [list]);
-    return [{ callee: made, resolved: constructed(made, callees), actuals: given }];
-  }
+  if (callees.nativePathOf(node.expression) === 'Reflect.construct')
+    return [reflectedConstruction(node, callees)];
   const direct = {
     callee: node.expression,
     resolved: callees.functionsOf(node.expression, []),
@@ -504,6 +488,23 @@ function callInvocations(node: CallExpression, callees: Callees): readonly Invoc
   // function, the language's may be still, beside what code gave it, which `direct` reads.
   if (direct.resolved.unread || !borrowsOff(node, callees)) return [direct];
   return [direct, ...borrowedInvocations(node, callees, false)];
+}
+
+/** The reflected target supplies the body; the second argument supplies an applied list. */
+function reflectedConstruction(call: CallExpression, callees: Callees): Invocation {
+  const [target, list] = call.arguments;
+  if (target === undefined || isSpreadElement(target)) return unreadInvocation(call);
+  const given = call.arguments.slice(
+    1,
+    list !== undefined && isSpreadElement(list) ? undefined : 2,
+  );
+  return (
+    boundConstruction(target, given, callees, true) ?? {
+      callee: target,
+      resolved: constructed(target, callees),
+      actuals: listed(given),
+    }
+  );
 }
 
 /**
@@ -531,10 +532,8 @@ function madeByBind(callee: Expression): Expression {
 
 /** A bind consumes one receiver even when a spread also supplies the first bound arguments. */
 function boundActuals(made: CallExpression, own: readonly Expression[]): readonly Actual[] {
-  const { given } = borrowedActuals(made);
-  return given.some((each) => isSpreadElement(each))
-    ? listed([...given, ...own])
-    : [...positional(given), ...positional(own, given.length)];
+  const { given, reserved } = borrowedActuals(made);
+  return positional([...given, ...own], -reserved);
 }
 
 /**
@@ -542,7 +541,10 @@ function boundActuals(made: CallExpression, own: readonly Expression[]): readonl
  * holds it: the function bound, handed the bound arguments first, then the call's; past a bound
  * spread, at any position.
  */
-function boundInvocation(call: CallExpression, callees: Callees): Invocation | undefined {
+export function boundInvocation(
+  call: CallExpression,
+  callees: Callees,
+): (Invocation & { readonly binding?: CallExpression }) | undefined {
   const made = madeByBind(call.expression);
   if (!isCallExpression(made) || methodOf(made) !== 'bind') return undefined;
   const method = unwrapped(made.expression);
@@ -551,7 +553,13 @@ function boundInvocation(call: CallExpression, callees: Callees): Invocation | u
   if (callees.replacedOn(method.expression, 'bind')) return unreadInvocation(call);
   const resolved = callees.functionsOf(method.expression, []);
   const actuals = boundActuals(made, call.arguments);
-  return { callee: method.expression, resolved, actuals, receiver: boundReceiver(made) };
+  return {
+    callee: method.expression,
+    resolved,
+    actuals,
+    receiver: boundReceiver(made),
+    binding: made,
+  };
 }
 
 /**
@@ -560,16 +568,39 @@ function boundInvocation(call: CallExpression, callees: Callees): Invocation | u
  * is none a construction uses. Where code may have given the class a `bind` of its own, the
  * construction stays as written: unread.
  */
-function boundConstruction(node: NewExpression, callees: Callees): Invocation | undefined {
-  const made = madeByBind(node.expression);
+function boundConstruction(
+  target: Expression,
+  given: readonly Expression[],
+  callees: Callees,
+  applied = false,
+): Invocation | undefined {
+  const made = madeByBind(target);
   if (!isCallExpression(made) || methodOf(made) !== 'bind') return undefined;
   const method = unwrapped(made.expression);
   if (!isPropertyAccessExpression(method) && !isElementAccessExpression(method)) return undefined;
   if (callees.replacedOn(method.expression, 'bind')) return undefined;
   const resolved = constructed(method.expression, callees);
-  if (resolved.functions.length === 0 && !resolved.unread) return undefined;
-  const actuals = boundActuals(made, node.arguments ?? []);
+  if (
+    !resolved.unread &&
+    resolved.functions.length === 0 &&
+    callees.classesOf(method.expression).length === 0
+  )
+    return undefined;
+  const actuals = applied ? boundAppliedActuals(made, given) : boundActuals(made, given);
   return { callee: method.expression, resolved, actuals };
+}
+
+/** An unknown reflected list follows the proved bound positions without supplying a receiver. */
+function boundAppliedActuals(
+  made: CallExpression,
+  given: readonly Expression[],
+): readonly Actual[] {
+  const { given: bound, reserved } = borrowedActuals(made);
+  const offset = Math.max(
+    0,
+    bound.filter((argument) => !isSpreadElement(argument)).length - reserved,
+  );
+  return [...positional(bound, -reserved), ...listed(given, offset)];
 }
 
 /** Whether `written` — what a function may write of its formals — reaches what `actual` hands. */

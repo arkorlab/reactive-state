@@ -65,3 +65,12 @@ function possibleArguments(
   }
   return [...selected, ...[...written].map((value) => ({ value, keys: [] }))];
 }
+
+/** The receiver of a bind, when the first value is known even through a fixed spread. */
+export function boundReceiver(call: CallExpression): Expression | undefined {
+  const { arguments: given } = call;
+  const first = given[0];
+  if (first === undefined || !isSpreadElement(first)) return first;
+  const prefix = framedArgumentPrefix(call, given, 1);
+  return prefix.unknown || prefix.alternatives !== undefined ? undefined : prefix.values[0];
+}
