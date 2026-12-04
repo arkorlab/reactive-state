@@ -457,6 +457,136 @@ describe('keys and members retained by native Map.groupBy', () => {
   });
 });
 
+describe('return origins of array reducers', () => {
+  it.each([
+    ['local array alias', 'const xs = [0]; return xs.reduce(() => ({}), {});', false, false],
+    [
+      'same local array with capture',
+      'const xs = [0]; return xs.reduce(() => original, {});',
+      true,
+      true,
+    ],
+    [
+      'stable accumulator default',
+      'return [1, 2].reduce((acc = original) => acc, {});',
+      false,
+      false,
+    ],
+    [
+      'missing accumulator default',
+      'return [0].reduce((acc = original) => acc, undefined);',
+      true,
+      true,
+    ],
+    ['noncallable callback on empty array', 'return [].reduce(null, original);', false, false],
+    ['noncallable callback on nonempty array', 'return [original].reduce({}, {});', false, false],
+    [
+      'retained middle element',
+      'return [0, original, 0].reduce((acc, x) => { if (flag) return acc; return x; });',
+      true,
+      true,
+    ],
+    ['only the last current', 'return [original, 0].reduce((_acc, x) => x);', false, false],
+    [
+      'only the last rightward current',
+      'return [0, original].reduceRight((_acc, x) => x);',
+      false,
+      false,
+    ],
+    ['receiver index', 'return [original].reduce((_a, _b, i) => i, original);', false, false],
+    [
+      'callback receiver array',
+      'return [original].reduce((_a, _b, _i, xs) => xs, {});',
+      false,
+      true,
+    ],
+    ['unknown callback', 'return [0].reduce(supplied, {});', true, true],
+    ['opaque applied arguments', 'return Array.prototype.reduce.apply([0], supplied);', true, true],
+    [
+      'aliased borrowed call',
+      'const fold = Array.prototype.reduceRight; return fold.call([0], () => original, {});',
+      true,
+      true,
+    ],
+    ['extra argument', 'return [0].reduce(() => ({}), {}, original);', false, false],
+    ['array with a hole and an actual', 'return [, original].reduce(() => ({}));', true, true],
+    ['captured answer', 'return [0].reduce(() => original, {});', true, true],
+    ['rightward captured answer', 'return [0].reduceRight(() => original, {});', true, true],
+    [
+      'named callback',
+      'function pick() { return original; } return [0].reduce(pick, {});',
+      true,
+      true,
+    ],
+    ['fresh shell with a capture', 'return [0].reduce(() => ({ original }), {});', false, true],
+    ['discarded seed', 'return [0].reduce(() => ({}), original);', false, false],
+    ['uncalled callback', 'return [0].reduce(() => original);', false, false],
+    ['empty receiver', 'return [].reduce(() => original, {});', false, false],
+    ['holes alone', 'return Array.prototype.reduce.call([,,], () => original, {});', false, false],
+    ['empty receiver with a seed', 'return [].reduce(() => ({}), original);', true, true],
+    ['sole element', 'return [original].reduce(() => ({}));', true, true],
+    ['forwarded seed', 'return [0].reduce(acc => acc, original);', true, true],
+    ['forwarded current', 'return [original].reduce((_acc, item) => item, {});', true, true],
+    [
+      'fresh reducer parameters',
+      'return [{}].reduce((acc, item) => flag ? acc : item, {});',
+      false,
+      false,
+    ],
+    [
+      'present index default',
+      'return [0].reduce((_a, _b, index = original) => index, {});',
+      false,
+      false,
+    ],
+    [
+      'omitted argument default',
+      'return [0].reduce((_a, _b, _i, _xs, x = original) => x, {});',
+      true,
+      true,
+    ],
+    ['supplied item default', 'return [0].reduce((_a, x = original) => x, {});', false, false],
+    ['missing item default', 'return [undefined].reduce((_a, x = original) => x, {});', true, true],
+    [
+      'borrowed callback',
+      'return Array.prototype.reduce.call([0], () => original, {});',
+      true,
+      true,
+    ],
+    [
+      'applied callback',
+      'return Reflect.apply(Array.prototype.reduceRight, [0], [() => original, {}]);',
+      true,
+      true,
+    ],
+    ['own method', 'return { reduce() { return {}; } }.reduce(() => original, {});', false, false],
+    [
+      'written arguments',
+      'const args = [() => original, {}]; return [0].reduce(...args);',
+      true,
+      true,
+    ],
+    [
+      'nested call capture',
+      'function pick() { return original; } return [0].reduce(() => pick(), {});',
+      true,
+      true,
+    ],
+  ] as const)('traces %s', (_label, body, shallow, deep) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'reducer.ts', `function outer(original) { ${body} }`);
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect([
+      formalBehind(answer, false, CALLEES),
+      formalBehind(answer, true, CALLEES),
+    ]).toStrictEqual([shallow, deep]);
+  });
+});
+
 describe('return origins of native array mappers', () => {
   it.each([
     ['captured value', 'return [0].map(() => original)[0];', true],
@@ -1425,6 +1555,56 @@ describe('invoking a callable returned by a source factory', () => {
     [
       'a shallow assigned copy reading a shared callback',
       'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied=Object.assign({},src); src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback written after native assign detaches the source group',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; Object.assign(src,{group:{read:make({})}}); src.group.read=make(original); return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a capturing callback restored by an ordered assign source',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; const old=src.group; Object.assign(src,{group:{read:make({})}},{group:old}); src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback under the last fresh native assign source',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; const old=src.group; Object.assign(src,{group:old},{group:{read:make({})}}); src.group.read=make(original); return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a shared callback reattached after a native assign',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; const old=src.group; Object.assign(src,{group:{read:make({})}}); src.group=old; src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a shared callback reattached after a plain assignment',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; const old=src.group; src.group={read:make({})}; src.group=old; src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback on a group that native assign may detach',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; if(flag)Object.assign(src,{group:{read:make({})}}); src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback after a native write reopened by an external source',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; Object.assign(src,{group:{read:make({})}}, external); src.group.read=make(original); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback after a definite data property replacement',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; Object.defineProperty(src,"group",{value:{read:make({})}}); src.group.read=make(original); return copied.group.read();',
+      [false, false],
+    ],
+    [
+      'a saved callback before a native source group replacement',
+      'function make(v) { return () => v; } const src={group:{read:make({})}}; const copied={...src}; src.group.read=make(original); Object.assign(src,{group:{read:make({})}}); return copied.group.read();',
+      [true, true],
+    ],
+    [
+      'a callback on the original group of a setter-backed holder',
+      'function make(v) { return () => v; } const old={read:make({})}; const src={get group(){return old},set group(value){}}; const copied={...src}; Object.assign(src,{group:{read:make({})}}); src.group.read=make(original); return copied.group.read();',
       [true, true],
     ],
     [

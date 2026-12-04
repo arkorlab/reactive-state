@@ -209,11 +209,8 @@ function stepOf(at: Expression, source: Source, field: Node | undefined, trace: 
     getterOrigins(lookup, deep, trace) ??
     mapperAnswerSources(at, deep, trace.proof.callees) ??
     returnedClosureOrigins(at, source, trace.proof.callees) ??
-    nativeCallbackAnswers(
-      at,
-      source,
-      trace.proof.callees,
-      (fn, context) => answered(fn, deep, trace, context) === 'formal',
+    nativeCallbackAnswers(at, source, trace.proof.callees, (fn, context) =>
+      answered(fn, deep, trace, context),
     );
   if (result !== undefined) return result;
   const instance = getterReceiverSources(at, deep, receiver, trace.answer);

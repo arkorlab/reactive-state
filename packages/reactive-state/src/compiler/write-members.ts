@@ -1,4 +1,5 @@
 import {
+  type AwaitExpression,
   type BinaryExpression,
   type CallExpression,
   type ClassLikeDeclaration,
@@ -79,6 +80,7 @@ type StaticReceiver = ClassLikeDeclaration | StaticExecution;
 export type StaticSite = BinaryExpression | CallExpression;
 export type StaticExecutionSite =
   | StaticSite
+  | AwaitExpression
   | ForOfStatement
   | SpreadElement
   | VariableDeclaration

@@ -24,7 +24,8 @@ import { constantValue } from './numbers.ts';
 import { groupingCallbackThrows, nonIterableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { elementSource, type Source } from './write-origin-values.ts';
-import type { AnswerContext } from './write-recursive-answers.ts';
+import type { AnswerContext, Reached } from './write-recursive-answers.ts';
+import { reducerAnswers } from './write-reducer-answers.ts';
 import { reviverKeepsFormal } from './write-reviver-answers.ts';
 
 /** Default selection only needs the native index's defined numeric shape. */
@@ -33,7 +34,7 @@ const GROUP_BY = new Set(['Map.groupBy']);
 const FRESH = { reached: 'none', sources: [] } as const;
 const UNREAD = { reached: 'formal', sources: [] } as const;
 
-type Capture = (fn: Node, context: AnswerContext) => boolean;
+type Capture = (fn: Node, context: AnswerContext) => Reached;
 interface Answer {
   readonly reached: 'formal' | 'none';
   readonly sources: readonly Source[];
@@ -52,8 +53,17 @@ export function nativeCallbackAnswers(
   captures: Capture,
 ): Answer | undefined {
   const { deep, receiver } = source;
-  const parsed = reviverKeepsFormal(node, source, callees.nativePathOf, captures);
+  const parsed = reviverKeepsFormal(
+    node,
+    source,
+    callees.nativePathOf,
+    (fn, context) => captures(fn, context) === 'formal',
+  );
   if (parsed !== undefined) return parsed ? UNREAD : FRESH;
+  if (isCallExpression(node)) {
+    const reduced = reducerAnswers(node, source, callees, captures);
+    if (reduced !== undefined) return reduced;
+  }
   if (!isCallExpression(node) && !isNewExpression(node)) return undefined;
   const call = node;
   const invocation =
@@ -92,7 +102,8 @@ function groupedMembers(
   for (const fn of selectors.functions) {
     if (!isAnswering(fn)) return UNREAD;
     const lexical = isArrowFunction(fn) && thisOwner(fn) === thisOwner(call) ? receiver : undefined;
-    if (captures(fn, { receiver: lexical, defaults: keyDefaults(fn, elements) })) return UNREAD;
+    if (captures(fn, { receiver: lexical, defaults: keyDefaults(fn, elements) }) === 'formal')
+      return UNREAD;
   }
   return { reached: 'none', sources: [elementSource(input)] };
 }

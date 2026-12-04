@@ -7,8 +7,7 @@ import {
   isArrayLiteralExpression,
   isObjectLiteralExpression,
   isVariableDeclaration,
-  isBinaryExpression,
-  SyntaxKind,
+  type VariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -16,12 +15,14 @@ import { globalPathOf } from './code-globals.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
+import { framedOrdinaryObject, framedReplacesMember } from './framed-held-members.ts';
 import { definiteBefore } from './framed-map-order.ts';
 import {
   framedHeldVariable,
   framedMemberWritesOf,
   framedVariableWritesOf,
   type MemberWrite,
+  type VariableWrite,
 } from './framed-member-writes.ts';
 
 /** A source whose own field values are copied here. */
@@ -54,35 +55,62 @@ export function copiedMemberRead(
   const beforeCopy = (write: Node): boolean =>
     executionOwner(write) !== owner || write.pos < copy.end;
   const file = copy.getSourceFile();
-  let possible = Infinity;
-  let definite = Infinity;
-  const replacements = [
-    ...framedVariableWritesOf(file, holder),
-    ...framedMemberWritesOf(file, holder).filter(
-      (write) => write.path.length === 1 && write.path[0]?.includes(keys[0] ?? '') !== false,
-    ),
-  ];
-  for (const replacement of replacements) {
-    const { node, value } = replacement;
-    if (beforeCopy(node) || node.pos >= point.end || !framedPossibleBranch(node)) continue;
-    possible = Math.min(possible, node.pos);
-    const result = unwrapped(value);
-    const exact = !('path' in replacement) || replacement.path[0]?.length === 1;
-    if (
-      exact &&
-      isBinaryExpression(node) &&
-      node.operatorToken.kind === SyntaxKind.EqualsToken &&
-      (isObjectLiteralExpression(result) || isArrayLiteralExpression(result)) &&
-      definiteBefore(node, point, owner)
-    )
-      definite = Math.min(definite, node.pos);
-  }
+  const members = framedMemberWritesOf(file, holder);
+  const variables = framedVariableWritesOf(file, holder);
+  const relevant = members.filter((write) => write.path[0]?.includes(keys[0] ?? '') !== false);
+  const changes = [...variables, ...relevant].toSorted((a, b) => a.node.pos - b.node.pos);
+  const choices = copiedWrites(changes, { beforeCopy, holder, keys, point });
   return {
     beforeCopy,
     allows(write, certain) {
       if (write.path.length <= 1) return beforeCopy(write.node);
       if (executionOwner(write.node) !== owner) return !certain;
-      return write.node.pos < (certain ? possible : definite);
+      const sharing = choices.get(write);
+      return sharing !== 'detached' && (!certain || sharing !== 'uncertain');
     },
   };
+}
+
+interface CopyRead {
+  readonly beforeCopy: (node: Node) => boolean;
+  readonly holder: VariableDeclaration;
+  readonly keys: readonly string[];
+  readonly point: Node;
+}
+
+/** A later source may restore the copied object. Ordered entries of a single native call
+ * affect the same reference in their source order, just like consecutive writes. */
+function copiedWrites(changes: readonly (MemberWrite | VariableWrite)[], read: CopyRead) {
+  const sharing = new Map<MemberWrite, 'detached' | 'uncertain'>();
+  const owner = executionOwner(read.point);
+  let state: 'detached' | 'uncertain' | undefined;
+  for (const change of changes) {
+    const { node } = change;
+    if (read.beforeCopy(node) || node.pos >= read.point.end || !framedPossibleBranch(node))
+      continue;
+    if ('path' in change && change.path.length > 1) {
+      if (state !== undefined) sharing.set(change, state);
+    } else {
+      const separate =
+        freshReplacement(change, read) &&
+        (state === 'detached' || definiteBefore(node, read.point, owner));
+      state = separate ? 'detached' : 'uncertain';
+    }
+  }
+  return sharing;
+}
+
+/** The replacement must be a fresh value written to the selected field; a setter or a
+ * later unread copy source can leave the original object in place. */
+function freshReplacement(change: MemberWrite | VariableWrite, read: CopyRead): boolean {
+  const result = unwrapped(change.value);
+  if (!isObjectLiteralExpression(result) && !isArrayLiteralExpression(result)) return false;
+  if (read.beforeCopy(result)) return false;
+  if (!('path' in change)) return true;
+  const { initializer } = read.holder;
+  return (
+    initializer !== undefined &&
+    framedOrdinaryObject(initializer) &&
+    framedReplacesMember(initializer, change, read.keys, [])
+  );
 }

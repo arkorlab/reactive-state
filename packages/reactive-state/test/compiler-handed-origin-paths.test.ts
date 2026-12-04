@@ -636,6 +636,88 @@ describe('writes from static generator iteration', () => {
   const afterYield = `class Box { static item = {}; static *values(v) { yield 0; this.item = v; } }`;
 
   it.each([
+    [box, 'let iterator = Box.values(original); [...iterator]; return Box.item;', true],
+    [
+      box,
+      'let iterator; iterator = Box.values(original); Array.from(iterator); return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'let iterator = Box.values({}); if (flag) iterator = Box.values(original); [...iterator]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'let iterator = Box.values(original); iterator = Box.values({}); [...iterator]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'let iterator = Box.values(original); const saved = iterator; iterator = Box.values({}); [...saved]; return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'let iterator = Box.values({}); const saved = iterator; iterator = Box.values(original); [...saved]; return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'let iterator = Box.values({}); [...iterator]; iterator = Box.values(original); return Box.item;',
+      false,
+    ],
+    [
+      box,
+      'let iterator = Box.values(original); const saved = Box.item; [...iterator]; return saved;',
+      false,
+    ],
+    [afterYield, 'let iterator = Box.values(original); iterator.next(); return Box.item;', false],
+    [
+      afterYield,
+      'let iterator = Box.values(original); iterator.next(); iterator.next(); return Box.item;',
+      true,
+    ],
+    [
+      afterYield,
+      'let iterator = Box.values(original); advance(iterator); iterator.next(); return Box.item;',
+      true,
+    ],
+    [
+      box,
+      'function* run() { Box.values(original).next(); } let iterator = run(); [...iterator]; return Box.item;',
+      true,
+    ],
+    [
+      afterYield,
+      'let iterator; iterator = Box.values(original); iterator.next(); return Box.item;',
+      false,
+    ],
+    [
+      afterYield,
+      'let iterator = Box.values({}); iterator.next(); iterator = Box.values(original); iterator.next(); return Box.item;',
+      false,
+    ],
+    [
+      afterYield,
+      'let iterator = Box.values(original); iterator.next(); const saved = Box.item; iterator = Box.values({}); return saved;',
+      false,
+    ],
+    [
+      afterYield,
+      'function* run() { let iterator = Box.values(original); yield* iterator; } run().next(); return Box.item;',
+      false,
+    ],
+    [
+      afterYield,
+      'let iterator; function advance() { iterator.next(); } iterator = Box.values(original); advance(); iterator.next(); return Box.item;',
+      true,
+    ],
+    [
+      afterYield,
+      'let iterator = Box.values(original), step = iterator.next(); iterator.next(); return Box.item;',
+      true,
+    ],
     [box, 'for (const value of Box.values(original)) {} return Box.item;', true],
     [
       box,
@@ -5029,6 +5111,64 @@ describe('bound methods writing to an observed instance', () => {
       api,
       'bound-instance-methods.ts',
       `export function outer(original) { ${source} }`,
+    );
+    const [fn] = parsed.sourceFile.statements;
+    assert(fn !== undefined && isFunctionDeclaration(fn));
+    const [answer] = answersOf(fn);
+    assert(answer !== undefined);
+
+    expect(formalBehind(answer, false, CALLEES)).toBe(expected);
+  });
+});
+
+describe('writes after an async instance generator resumes', () => {
+  const beforeYield = 'await 0; this.item = value; yield 0;';
+  const afterYield = 'await 0; yield 0; this.item = value;';
+
+  it.each([
+    [beforeYield, 'await box.load(original).next(); return box.item;', true],
+    [beforeYield, 'box.load(original).next(); return box.item;', false],
+    [beforeYield, 'await box.load({}).next(); return box.item;', false],
+    [
+      beforeYield,
+      'const other = new Box(); await other.load(original).next(); return box.item;',
+      false,
+    ],
+    [
+      beforeYield,
+      'const p = box.load(original).next(); const saved = box.item; await p; return saved;',
+      false,
+    ],
+    [
+      beforeYield,
+      'const p = box.load(original).next(); const done = p; await done; return box.item;',
+      true,
+    ],
+    [afterYield, 'await box.load(original).next(); return box.item;', false],
+    [afterYield, 'const it = box.load(original); await it.next(); return box.item;', false],
+    [
+      afterYield,
+      'const it = box.load(original); await it.next(); await it.next(); return box.item;',
+      true,
+    ],
+    [beforeYield, 'for await (const item of box.load(original)) {} return box.item;', true],
+    [
+      beforeYield,
+      'async function run() { await box.load(original).next(); } await run(); return box.item;',
+      true,
+    ],
+    [
+      beforeYield,
+      'async function run() { await box.load(original).next(); } run(); return box.item;',
+      false,
+    ],
+    ['this.item = value; await 0; yield 0;', 'box.load(original).next(); return box.item;', true],
+  ] as const)('%s %s', (body, observation, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'async-instance.ts',
+      `export async function outer(original) { class Box { item = {}; async *load(value) { ${body} } } const box = new Box(); ${observation} }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));

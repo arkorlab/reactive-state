@@ -1,13 +1,16 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   isArrayBindingPattern,
   isArrayLiteralExpression,
+  isAwaitExpression,
   isBinaryExpression,
   isCallExpression,
   isConditionalExpression,
   isElementAccessExpression,
   isForOfStatement,
+  isIdentifier,
   isMethodDeclaration,
   isNewExpression,
   isPropertyAccessExpression,
@@ -23,6 +26,8 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { framedSelectedValues } from './framed-forwarded-selections.ts';
+import { framedHeldValues } from './framed-held-members.ts';
 import { constantOrigin, framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
@@ -56,6 +61,7 @@ interface Acquisition {
 /** The syntax that may advance an iterator, including delegation from another generator. */
 export function isIterationSite(node: Node): node is StaticExecutionSite {
   return (
+    isAwaitExpression(node) ||
     isCallExpression(node) ||
     isNewExpression(node) ||
     isSpreadElement(node) ||
@@ -87,6 +93,7 @@ function consumingCall(call: CallExpression): boolean {
 }
 
 function iteratedInputs(site: StaticExecutionSite): readonly Expression[] {
+  if (isAwaitExpression(site)) return [];
   if (isForOfStatement(site) || isSpreadElement(site)) return [site.expression];
   if (isYieldExpression(site))
     return site.asteriskToken === undefined || site.expression === undefined
@@ -117,16 +124,31 @@ export function generatorAcquisitions(site: StaticExecutionSite): Acquisition[] 
   const found: Acquisition[] = [];
   const seen = new Set<Expression>();
   for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
-    const value = constantOrigin(source);
-    if (value === undefined || seen.has(value)) continue;
+    const value = constantOrigin(source) ?? unwrapped(source);
+    if (seen.has(value)) continue;
     seen.add(value);
-    if (isConditionalExpression(value) || isBinaryExpression(value)) {
+    if (isIdentifier(value)) {
+      pending.push(...heldIterators(value));
+    } else if (isConditionalExpression(value) || isBinaryExpression(value)) {
       pending.push(...(framedSourceValues(value) ?? []));
     } else if (isCallExpression(value)) {
       found.push({ call: value, next, async });
     }
   }
   return found;
+}
+
+/** Each binding or destructuring assignment copies the iterator available where its source is read. */
+function heldIterators(name: Identifier): Expression[] {
+  const selected = framedHeldValues(name, [], name);
+  if (selected === undefined) return [];
+  const entries =
+    selected.initial === undefined ? selected.held : [selected.initial, ...selected.held];
+  return entries.flatMap(({ value, keys }) => {
+    return framedSelectedValues(value, keys, value)
+      .filter((entry) => entry.keys.length === 0)
+      .map((entry) => entry.value);
+  });
 }
 
 /** An async generator delegates using the async iterator protocol, as does for-await-of. */

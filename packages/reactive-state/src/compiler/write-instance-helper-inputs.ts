@@ -1,11 +1,13 @@
 import {
   type ArrowFunction,
+  type Block,
   type CallExpression,
   type Expression,
   type FunctionDeclaration,
   type FunctionExpression,
   type Identifier,
   isArrayLiteralExpression,
+  isBlock,
   isCallExpression,
   isArrowFunction,
   isFunctionDeclaration,
@@ -15,9 +17,11 @@ import {
   isParameterDeclaration,
   isObjectLiteralExpression,
   isPropertyAssignment,
+  isReturnStatement,
   isSetAccessorDeclaration,
   isShorthandPropertyAssignment,
   isSpreadElement,
+  isThrowStatement,
   type MethodDeclaration,
   type Node,
   type ParameterDeclaration,
@@ -74,7 +78,7 @@ export interface InstanceHelper {
   /** A separate source helper may receive the instance as an argument, with an unrelated this. */
   readonly foreignThis?: boolean;
   readonly roots: readonly Node[];
-  readonly resume?: GeneratorConsumption['phase'] | undefined;
+  readonly resume?: GeneratorConsumption | undefined;
   readonly inputs: Pick<ConstructorInputs, 'given' | 'unknownFrom'>;
   readonly bindings: MetadataSource['bindings'];
   readonly possibleReceiver?: PossibleHelperReceiver;
@@ -114,17 +118,14 @@ export function isGeneratorHelper(fn: Node): boolean {
 }
 
 /** Async helpers contribute their synchronous prefix. Generator bodies start at iteration. */
-function helperRoots(
-  fn: Helper,
-  body: Node,
-  resume?: GeneratorConsumption['phase'],
-): readonly Node[] {
+function helperRoots(fn: Helper, body: Node, resume?: GeneratorConsumption): readonly Node[] {
   if (resume === undefined && isGeneratorHelper(fn)) return [];
-  if (resume === 'first') {
+  if (resume?.settled === true && isBlock(body)) return settledRoots(fn, body, resume.phase);
+  if (resume?.phase === 'first') {
     const known = FIRST_ROOTS.get(body);
     if (known !== undefined) return known;
     const roots = immediateBody(body, 'possible').filter((root) =>
-      generatorReaches(resume, fn, root, false),
+      generatorReaches('first', fn, root, false),
     );
     FIRST_ROOTS.set(body, roots);
     return roots;
@@ -135,6 +136,21 @@ function helperRoots(
   if (known !== undefined) return known;
   const roots = immediateBody(body, 'possible');
   ASYNC_ROOTS.set(body, roots);
+  return roots;
+}
+
+/** An awaited next may execute past an await, up to its first yield or completion. */
+function settledRoots(
+  fn: Helper,
+  body: Block,
+  phase: GeneratorConsumption['phase'],
+): readonly Node[] {
+  const roots: Node[] = [];
+  for (const statement of body.statements) {
+    if (!generatorReaches(phase, fn, statement, false)) break;
+    roots.push(statement);
+    if (isReturnStatement(statement) || isThrowStatement(statement)) break;
+  }
   return roots;
 }
 
@@ -176,7 +192,7 @@ export function helperAt(
       site: call,
       inputs,
       caller,
-      resume: resume?.phase,
+      resume,
     }),
     ...(invocation !== undefined && { foreignThis: invocation.foreignThis }),
   };

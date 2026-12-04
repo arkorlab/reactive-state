@@ -434,7 +434,7 @@ function reassignments({ holder, path, point, direct, copied }: DefiniteSearch):
 /** Member writes on the path into the fresh ordinary object a variable assigned nothing anew holds. */
 function overwrites({ holder, path, point, assigned, copied }: DefiniteSearch): readonly Change[] {
   const { initializer } = holder;
-  if (initializer === undefined || assigned > 0 || !ordinaryObject(initializer)) return [];
+  if (initializer === undefined || assigned > 0 || !framedOrdinaryObject(initializer)) return [];
   const writes = framedMemberWritesOf(point.getSourceFile(), holder);
   const relevant =
     copied === undefined
@@ -444,8 +444,7 @@ function overwrites({ holder, path, point, assigned, copied }: DefiniteSearch): 
     .filter(([, write]) => {
       return (
         copied?.allows(write, true) !== false &&
-        exactPrefix(write, path) &&
-        replacesMember(initializer, write, relevant)
+        framedReplacesMember(initializer, write, path, relevant)
       );
     })
     .map(([order, write]) => {
@@ -462,11 +461,13 @@ function overwrites({ holder, path, point, assigned, copied }: DefiniteSearch): 
  * or `Object.assign` does only where no accessor of the fresh object or its prototype may take the
  * name (a setter leaves its getter), along written literal members that no other write may replace.
  */
-function replacesMember(
+export function framedReplacesMember(
   initializer: Expression,
   write: MemberWrite,
+  path: readonly string[],
   writes: readonly MemberWrite[],
 ): boolean {
+  if (!exactPrefix(write, path)) return false;
   const keys = write.path.map((names) => names?.[0]);
   if (keys.length > 1 && writes.some((other) => replacesPrefix(other, keys))) return false;
   const { node } = write;
@@ -575,7 +576,7 @@ function assignedLiteral(node: Expression): AssignedLiteral | undefined {
 }
 
 /** A fresh ordinary object or array, written there or answered by a native construction. */
-function ordinaryObject(node: Expression): boolean {
+export function framedOrdinaryObject(node: Expression): boolean {
   const value = unwrapped(node);
   if (isObjectLiteralExpression(value) || isArrayLiteralExpression(value)) return true;
   if (assignedLiteral(value) !== undefined) return true;

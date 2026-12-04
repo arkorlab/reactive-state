@@ -9,6 +9,7 @@ import {
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyDeclaration,
+  isYieldExpression,
   type Node,
   type PrivateIdentifier,
   type PropertyAccessExpression,
@@ -466,7 +467,8 @@ export function instanceHelperSites(
       const resumed = generatorConsumptions(site).flatMap((use) => {
         return calledHelpers(use.call, current, {
           ...use,
-          phase: delegatedPhase(site, use, current?.resume),
+          phase: delegatedPhase(site, use, current?.resume?.phase),
+          ...(isYieldExpression(site) && current?.resume?.settled && { settled: true }),
         });
       });
       return [...invoked, ...resumed];

@@ -419,7 +419,7 @@ function observedInvocationFields(
     resume?: GeneratorConsumption,
     segment?: GeneratorConsumption['phase'],
   ): void {
-    const sites = observationSites(site, allocation, segment);
+    const sites = observationSites(site, allocation, segment, resume?.settled);
     if (sites.length === 0) return;
     const fields = selectedMethodFields(call, methods, { ...options, inputs, resume });
     for (const field of fields) found.push({ sites, field });
@@ -439,8 +439,9 @@ function observationSites(
   operation: Node,
   allocation: ObservedAllocation,
   segment?: GeneratorConsumption['phase'],
+  settled = false,
 ): readonly ObservedSite[] {
-  return delegatedCallSites(operation, allocation.result, segment).map((site) => {
+  return delegatedCallSites(operation, allocation.result, segment, settled).map((site) => {
     const order = statementSequencePoint(site) ?? null;
     return { site, order };
   });
