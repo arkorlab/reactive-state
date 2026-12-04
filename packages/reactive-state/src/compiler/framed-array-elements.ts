@@ -49,6 +49,8 @@ import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
 import { constantValue } from './numbers.ts';
 import { isTypeOnly } from './scope.ts';
 
+const REORDERS = new Set(['reverse', 'sort']);
+
 export interface WrittenArrayElement extends AssignedFrameSource {
   readonly array?: boolean;
 }
@@ -215,6 +217,19 @@ const ELEMENT_WRITES = new Set([
   SyntaxKind.QuestionQuestionEqualsToken,
 ]);
 
+/** Whether a native in-place reorder can have run before this original read or copy. */
+export function writtenArrayReordered(
+  value: Expression,
+  read: Node,
+  native: (call: CallExpression) => boolean,
+): boolean {
+  const root = literalArrayBinding(value);
+  if (root === undefined) return false;
+  return candidatesOf(root, read).some(
+    (node) => isCallExpression(node) && positionsMove(node, root, REORDERS) && native(node),
+  );
+}
+
 /**
  * Same-owner prefixes constrain writes, including those the read or copy evaluates in its own
  * receiver, key or arguments before it reads; other referenced execution owners remain possible.
@@ -369,11 +384,11 @@ export function mayBeArrayOf(receiver: Expression, root: FrameBinding): boolean 
 }
 
 /** A possible position-moving mutator leaves every assigned numeric entry reachable. */
-export function positionsMove(node: Node, root: FrameBinding): boolean {
+export function positionsMove(node: Node, root: FrameBinding, methods = MOVING): boolean {
   if (!isCallExpression(node)) return false;
   const borrowed = borrowedArrayMutation(node);
   if (borrowed !== undefined)
-    return mayBeArrayOf(borrowed.receiver, root) && MOVING.has(borrowed.method);
+    return mayBeArrayOf(borrowed.receiver, root) && methods.has(borrowed.method);
   const member = unwrapped(node.expression);
   if (
     (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
@@ -381,7 +396,7 @@ export function positionsMove(node: Node, root: FrameBinding): boolean {
     sourceArrayFunction(member)
   )
     return false;
-  return MOVING.has(frameMemberName(member) ?? '');
+  return methods.has(frameMemberName(member) ?? '');
 }
 
 /**

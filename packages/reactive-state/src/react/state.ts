@@ -47,6 +47,10 @@ export interface Live {
    * on the server, where nothing is asked for.
    */
   readonly sites: ViewController<ReactNode> | null;
+  /** Accepts a root's complete frame where the provider supports deferred rendering. */
+  readonly complete?: ((frame: Frame) => void) | undefined;
+  /** Asks that provider to render the root again when a deferred part is missing. */
+  readonly resync?: (() => void) | undefined;
 }
 
 export const LiveContext = createContext<Live | null>(null);

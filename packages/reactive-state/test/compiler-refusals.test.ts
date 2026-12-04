@@ -715,6 +715,19 @@ const REFUSED: readonly Refused[] = [
   },
 
   {
+    what: 'typed error stack from a third spread argument',
+    beside: {
+      'domain/todo-filter.ts':
+        "import type { TodoFilter } from '@/navigation';\nfunction pass(a: number, b: number, error: Error) { return error; }\nfunction errorText(source: { make(): Error }) { return pass(...[0, 0, source.make()]).stack; }\nexport function normalizeFilter(value: string): TodoFilter { return errorText({ make() { return new Error(value); } }) === '' ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }\n",
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'reads `stack` of an error',
+    to: 'const renderedFilter = effectiveFilter;',
+  },
+
+  {
     what: 'native utility unknown extract frames',
     beside: {
       'domain/todo-filter.ts':
@@ -1397,6 +1410,21 @@ const REFUSED: readonly Refused[] = [
         "import type { TodoFilter } from '@/navigation';",
         'function frames(error:Error){return new RegExp({[Symbol.match]:true,source:error,flags:""} as never).source;}',
         "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
+      ].join('\n'),
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    to: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'its code writes an error it did not make as text',
+  },
+  {
+    what: 'a pattern from a parameter reads Error words',
+    beside: {
+      'domain/todo-filter.ts': [
+        "import type { TodoFilter } from '@/navigation';",
+        'function frames(error: Error, source: string) { return RegExp(source).test(error as never); }',
+        "export function normalizeFilter(value: string): TodoFilter { return frames(new Error('ordinary'), value) ? 'all' : 'active'; }",
       ].join('\n'),
     },
     file: 'components/project-workspace.reactive.tsx',

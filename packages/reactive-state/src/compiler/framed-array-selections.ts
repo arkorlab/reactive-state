@@ -27,7 +27,12 @@ import { argumentArrayExposed, argumentArrayReached } from './framed-array-expos
 import { arrayFactoryViews } from './framed-array-factories.ts';
 import { constantArrayInitializer, selectedArrayIndex } from './framed-array-index.ts';
 import { arrayProjectedViews, arrayProjectionMayBeOverridden } from './framed-array-projections.ts';
-import { arrayRestView, type ArrayElementView } from './framed-array-rest.ts';
+import {
+  arrayRestView,
+  type ArrayElementView,
+  insideView,
+  keyedArrayView as keyedView,
+} from './framed-array-rest.ts';
 import { insertedErrors, spreadReadings } from './framed-array-source-readings.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { asyncArrayFactoryViews } from './framed-async-array-factories.ts';
@@ -360,22 +365,6 @@ function typedError(value: Expression, reading: ElementReading, proof: ElementPr
   return (reading.keys?.length ?? 0) > 0
     ? proof.error(value, [String(reading.index ?? 0), ...(reading.keys ?? [])])
     : proof.typed(value, reading.index);
-}
-
-/** A view keeps the member path its reading continues with. */
-function keyedView(view: ArrayElementView, reading: ElementReading): ElementReading {
-  return { ...view, keys: [...(view.keys ?? []), ...(reading.keys ?? [])] };
-}
-
-/** An empty slice or an out-of-range known slot contributes no array element. */
-function insideView(reading: ElementReading): boolean {
-  const start = reading.start ?? 0;
-  if (reading.end !== undefined && reading.end <= start) return false;
-  if (reading.index === undefined || reading.index < 0) return true;
-  return (
-    (reading.start === undefined || reading.index >= start) &&
-    (reading.end === undefined || reading.index < reading.end)
-  );
 }
 
 /**

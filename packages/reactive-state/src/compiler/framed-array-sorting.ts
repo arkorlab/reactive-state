@@ -58,7 +58,7 @@ function mayDefaultCompare(
 }
 
 /** A direct or unexposed constant literal may prove that fewer than two defined values exist. */
-function smallLiteral(receiver: Expression, call: CallExpression): number | undefined {
+export function smallLiteral(receiver: Expression, call: CallExpression): number | undefined {
   const origin = unwrapped(receiver);
   let value = origin;
   const aliases = new Set<FrameBinding>();

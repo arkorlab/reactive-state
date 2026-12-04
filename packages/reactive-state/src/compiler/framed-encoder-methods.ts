@@ -54,16 +54,17 @@ export function framedEncoderSource(node: Expression): Expression | undefined {
 }
 
 /** A direct own callable replaces native conversion only before an otherwise effect-free read. */
-export function framedOwnEncoderMethod(call: CallExpression): boolean {
-  return framedOwnOutputMethod(call, framedEncoderSource);
+export function framedOwnEncoderMethod(call: CallExpression, source?: Expression): boolean {
+  return framedOwnOutputMethod(call, framedEncoderSource, source);
 }
 
 /** The same closed own-method proof for a source-known native output receiver. */
 export function framedOwnOutputMethod(
   call: CallExpression,
   sourceOf: (value: Expression) => Expression | undefined,
+  selected: Expression = call.expression,
 ): boolean {
-  const member = unwrapped(call.expression);
+  const member = unwrapped(selected);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   const key = frameMemberName(member);
   if (key === undefined) return false;
