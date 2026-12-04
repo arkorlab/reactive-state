@@ -380,6 +380,7 @@ interface AssignedSources {
 /** One literal's own descriptor state, before a spread copies its values as ordinary data. */
 interface EntryReading {
   readonly pending: ObjectLiteralExpression['properties'][number][];
+  readonly source?: Expression;
   values: AssignedFrameSource[];
   getter: readonly AssignedFrameSource[] | undefined;
   own: boolean;
@@ -393,22 +394,39 @@ export function framedOwnObjectSources(
   return ownEntries(object, key).values;
 }
 
+/** One ordinary member, expanding named spreads whose source record is unchanged at copy time. */
+export function framedCapturedObjectSources(
+  object: ObjectLiteralExpression,
+  key: string,
+  spreadRecord: (value: Expression) => ObjectLiteralExpression | undefined,
+): readonly AssignedFrameSource[] {
+  const own = ownEntries(object, key, spreadRecord);
+  return own.own ? own.values : [...own.values, ...inheritedEntries(object, key)];
+}
+
 /**
  * Literal spreads copy data values; a setter pairs only with a getter on the same receiver. A written
  * `__proto__` sets the literal's prototype rather than an entry: it is no own field to read or copy.
  */
-function ownEntries(object: ObjectLiteralExpression, key: string): EntryReading {
+function ownEntries(
+  object: ObjectLiteralExpression,
+  key: string,
+  spreadRecord?: (value: Expression) => ObjectLiteralExpression | undefined,
+): EntryReading {
   const pending: EntryReading[] = [entryReading(object)];
   while (pending.length > 0) {
     const at = pending.at(-1);
     if (at === undefined) break;
     const property = at.pending.pop();
     if (property === undefined) {
-      const completed = completeEntries(pending);
+      const completed = completeEntries(pending, key);
       if (completed !== undefined) return completed;
       continue;
     }
-    if (spreadEntry(property, at, key, pending)) continue;
+    if (isSpreadAssignment(property)) {
+      addSpread(property, key, pending, spreadRecord);
+      continue;
+    }
     if (isPropertyAssignment(property) && prototypeName(property.name)) continue;
     selectEntry(at, property, key);
   }
@@ -416,31 +434,39 @@ function ownEntries(object: ObjectLiteralExpression, key: string): EntryReading 
 }
 
 /** A completed spread copies its value but cannot transfer its original getter/setter pair. */
-function completeEntries(pending: EntryReading[]): EntryReading | undefined {
+function completeEntries(pending: EntryReading[], key: string): EntryReading | undefined {
   const completed = pending.pop();
   if (completed === undefined) return undefined;
   const parent = pending.at(-1);
   if (parent === undefined) return completed;
+  const values =
+    completed.source !== undefined && (completed.own || completed.values.length > 0)
+      ? [{ value: completed.source, keys: [key] }]
+      : completed.values;
   if (completed.own) {
-    parent.values = completed.values;
+    parent.values = values;
     parent.getter = undefined;
     parent.own = true;
-  } else parent.values.push(...completed.values);
+  } else parent.values.push(...values);
   return undefined;
 }
 
 /** An empty literal spread changes no descriptor; opaque spread values remain possible data. */
-function spreadEntry(
-  property: ObjectLiteralExpression['properties'][number],
-  at: EntryReading,
+function addSpread(
+  property: SpreadAssignment,
   key: string,
   pending: EntryReading[],
-): boolean {
-  if (!isSpreadAssignment(property)) return false;
+  spreadRecord?: (value: Expression) => ObjectLiteralExpression | undefined,
+): void {
   const spread = unwrapped(property.expression);
-  if (isObjectLiteralExpression(spread)) pending.push(entryReading(spread));
-  else at.values.push({ value: property.expression, keys: [key] });
-  return true;
+  const record = isObjectLiteralExpression(spread) ? spread : spreadRecord?.(spread);
+  if (record === undefined) {
+    pending.at(-1)?.values.push({ value: property.expression, keys: [key] });
+    return;
+  }
+  pending.push(
+    record === spread ? entryReading(record) : { ...entryReading(record), source: spread },
+  );
 }
 
 /** Each nested literal starts with no selected property or accessor pair. */

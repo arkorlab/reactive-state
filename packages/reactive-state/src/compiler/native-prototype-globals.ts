@@ -38,7 +38,7 @@ import { unwrapped } from './bounded.ts';
 import { GLOBAL_OBJECTS, KEY_READERS, patternKey } from './code-globals.ts';
 import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
-import { framedSelectedValues } from './framed-forwarded-selections.ts';
+import { framedCapturedValues } from './framed-captured-selections.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { isBlockScoped, readsBinding } from './scope.ts';
@@ -215,7 +215,7 @@ function addLoaderBindings(value: Identifier, role: LoaderRole, pending: LoaderR
   const held = framedHeldValues(value, [], value);
   if (held === undefined) return;
   const possible = held.initial === undefined ? held.held : [...held.held, held.initial];
-  for (const candidate of possible) addLoaderSelection(candidate, value, role, pending);
+  for (const candidate of possible) addLoaderSelection(candidate, candidate.value, role, pending);
 }
 
 /** A holder member supplies its selected value. A native namespace supplies its named factory. */
@@ -225,7 +225,7 @@ function addLoaderSelection(
   role: LoaderRole,
   pending: LoaderRead[],
 ): void {
-  for (const selected of loaderMemberValues(source, point)) {
+  for (const selected of framedCapturedValues(source, point)) {
     if (selected.keys.length === 0) pending.push({ role, value: selected.value });
     else if (
       role === 'factory' &&
@@ -234,32 +234,6 @@ function addLoaderSelection(
     )
       pending.push({ role: 'module', value: selected.value });
   }
-}
-
-/** Source-written branches can supply different holders for the same remaining member read. */
-function loaderMemberValues(
-  source: AssignedFrameSource,
-  point: Node,
-): readonly AssignedFrameSource[] {
-  const pending = [...framedSelectedValues(source.value, source.keys, point)];
-  const branches = new Set<Expression>();
-  const result: AssignedFrameSource[] = [];
-  for (let selected = pending.pop(); selected !== undefined; selected = pending.pop()) {
-    const value = unwrapped(selected.value);
-    const choices =
-      selected.keys.length > 0 &&
-      !branches.has(value) &&
-      (isConditionalExpression(value) || isBinaryExpression(value))
-        ? framedSourceValues(value)
-        : undefined;
-    if (choices === undefined) result.push(selected);
-    else {
-      branches.add(value);
-      for (const choice of choices)
-        pending.push(...framedSelectedValues(choice, selected.keys, point));
-    }
-  }
-  return result;
 }
 
 /** Strips Node's `node:` scheme from a builtin module specifier. */
