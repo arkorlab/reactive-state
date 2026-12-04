@@ -33,7 +33,7 @@ import { installedArrayWrite } from './array-installed-accessors.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { candidatesOf, selectionOf } from './class-candidates.ts';
-import { borrowedCallOf } from './cross-calls.ts';
+import { borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
 import { containedFunctionSources, functionSources } from './cross-functions.ts';
 import { prototypeInitializer } from './exported-prototypes.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
@@ -150,18 +150,37 @@ function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
 
 /** An installed method can invoke a callable handed to one of its local or native helpers. */
 function dispatchFunctions(call: Invocation, callee: Expression): readonly Node[] | undefined {
-  const sources = functionSources(callee);
-  if (isIdentifier(callee) && (sources.opaque || sources.imports.length > 0)) return undefined;
-  const functions = [...sources.functions];
+  const forwarded = isCallExpression(call) ? borrowedCallsOf(call) : [];
+  const bound = isCallExpression(call) ? boundCallOf(call) : undefined;
+  const targets: readonly Given[] =
+    forwarded.length > 0
+      ? forwarded.map((entry) => ({ value: entry.source, keys: entry.sourceKeys }))
+      : [{ value: bound?.source ?? callee, keys: [] }];
+  const functions: Node[] = [];
+  for (const target of targets) {
+    const invoked = dispatchTarget(target, forwarded.length > 0 || bound !== undefined);
+    if (invoked === undefined) return undefined;
+    functions.push(...invoked);
+  }
   if (!isCallExpression(call)) return functions;
+  const directlyInvoked = bound === undefined && forwarded.length === 0 ? [...functions] : [];
   for (const [index, argument] of call.arguments.entries()) {
-    if (sources.functions.length > 0 && sources.functions.every((fn) => unusedInput(fn, index)))
+    if (directlyInvoked.length > 0 && directlyInvoked.every((fn) => unusedInput(fn, index)))
       continue;
     const handed = containedFunctionSources(argument);
     if (handed.imports.length > 0) return undefined;
     functions.push(...handed.functions);
   }
   return functions;
+}
+
+/** A returned callable, lexical binding or explicitly forwarded target may carry unresolved dispatch. */
+function dispatchTarget(target: Given, forwarded: boolean): readonly Node[] | undefined {
+  if (isCallExpression(target.value)) return installedFunctions(target);
+  const sources = functionSources(target.value, target.keys);
+  if ((forwarded || isIdentifier(target.value)) && (sources.opaque || sources.imports.length > 0))
+    return undefined;
+  return sources.functions;
 }
 
 /** A known source parameter that is never read cannot invoke the function given to it. */

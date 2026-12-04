@@ -7,6 +7,51 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 describe('a bound native property definition on a fresh array', () => {
   it.each([
     {
+      setup: 'function inspect(o) { o[name](); } function make() { return inspect; }',
+      method: 'function () { inspect.call(null, this); }',
+      changed: true,
+    },
+    {
+      setup: 'function inspect(o) { o[name](); } function make() { return inspect; }',
+      method: 'function () { inspect.apply(null, [this]); }',
+      changed: true,
+    },
+    {
+      setup: 'function inspect(o) { o[name](); } function make() { return inspect; }',
+      method: 'function () { Reflect.apply(inspect,null,[this]); }',
+      changed: true,
+    },
+    {
+      setup: 'function inspect(o) { o[name](); } function make() { return inspect; }',
+      method: 'function () { inspect.bind(null)(this); }',
+      changed: true,
+    },
+    {
+      setup: 'function inspect(o) { o[name](); } function make() { return inspect; }',
+      method: 'function () { make()(this); }',
+      changed: true,
+    },
+    {
+      setup: 'function inspect(o) { return o.fixed; } function make() { return inspect; }',
+      method: 'function () { inspect.call(null, this); }',
+      changed: false,
+    },
+    {
+      setup: 'function inspect(o) { return o.fixed; } function make() { return inspect; }',
+      method: 'function () { inspect.apply(null, [this]); }',
+      changed: false,
+    },
+    {
+      setup: 'function inspect(o) { return o.fixed; } function make() { return inspect; }',
+      method: 'function () { inspect.bind(null)(this); }',
+      changed: false,
+    },
+    {
+      setup: 'function inspect(o) { return o.fixed; } function make() { return inspect; }',
+      method: 'function () { make()(this); }',
+      changed: false,
+    },
+    {
       setup: 'function inspect(o) { o[name](); } function use(fn, o) { fn(o); }',
       method: 'function () { use(inspect, this); }',
       changed: true,
