@@ -1,5 +1,11 @@
-import { type Expression, type Node, isRegularExpressionLiteral } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import {
+  type Expression,
+  type Node,
+  isCallExpression,
+  isExpressionStatement,
+  isRegularExpressionLiteral,
+} from 'typescript/ast';
+import { describe, expect, it, assert } from 'vitest';
 
 import type { WriteReading } from '../src/compiler/cross-writes.ts';
 import {
@@ -8,6 +14,7 @@ import {
   regExpDispatchOpaque,
   withoutRegExpIndices,
 } from '../src/compiler/native-regexp-indices.ts';
+import { nativeRegExpTargets } from '../src/compiler/native-regexp-invocations.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 /** A source-written nonzero index on a literal the compile reads as one pattern. */
@@ -92,5 +99,62 @@ describe('object-input write collection beside the lazy pattern index', () => {
       });
     }).toThrow('collection failed');
     expect(globalIndexMayReset(written, reading)).toBe(true);
+  });
+});
+
+describe('retained patterns passed through constructor spreads and borrowed receivers', () => {
+  it.each([
+    ['new Handler(...[pattern]);', true],
+    ['const list = [pattern]; new Handler(...list);', true],
+    ['new Handler(pattern);', true],
+    ['new Handler(...[{}]);', false],
+    ['new RegExp(...[pattern]);', false],
+  ] as const)('reads the effect of %s', (operation, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'pattern-construction.ts',
+      `const pattern = /x/g; ${operation}`,
+    );
+    let source: Expression | undefined;
+    const find = (node: Node): void => {
+      if (isRegularExpressionLiteral(node)) source = node;
+      node.forEachChild(find);
+    };
+    find(parsed.sourceFile);
+    assert.ok(source);
+    const reading: WriteReading = {
+      parse: () => parsed.sourceFile,
+      targetOf: () => {
+        /* This fixture contains one module without imports. */
+      },
+      commits: () => false,
+    };
+    prepareRegExpIndices([parsed.sourceFile.fileName], reading);
+
+    expect(globalIndexMayReset(source, reading)).toBe(expected);
+  });
+
+  it.each([
+    ['Reflect.apply(RegExp.prototype.test, rx, [text]);', ['test']],
+    ['const run = Reflect.apply; run(RegExp.prototype.test, rx, [text]);', ['test']],
+    ['const { apply: run } = Reflect; run(RegExp.prototype.exec, rx, [text]);', ['exec']],
+    ['const run = custom.apply; run(RegExp.prototype.test, rx, [text]);', []],
+  ] as const)('resolves the receiver in %s', (code, expected) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'borrowed-pattern.ts', code);
+    const at = parsed.sourceFile.statements.at(-1);
+    assert.ok(at && isExpressionStatement(at) && isCallExpression(at.expression));
+    const reading: WriteReading = {
+      parse: () => parsed.sourceFile,
+      targetOf: () => {
+        /* This fixture contains one module without imports. */
+      },
+      commits: () => false,
+    };
+
+    expect(nativeRegExpTargets(at.expression, reading).map(({ method }) => method)).toStrictEqual(
+      expected,
+    );
   });
 });

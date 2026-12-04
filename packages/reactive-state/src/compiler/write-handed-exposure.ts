@@ -1,34 +1,31 @@
 import {
   type Expression,
-  isArrowFunction,
   isCallExpression,
   isElementAccessExpression,
-  isFunctionExpression,
   isIdentifier,
-  isMethodDeclaration,
   isNewExpression,
   isPropertyAccessExpression,
-  isPropertyAssignment,
-  isSpreadAssignment,
   type Node,
-  type ObjectLiteralExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { objectMethods } from './held-object-methods.ts';
+import { methodBodies } from './method-bodies.ts';
+import { unknownMethod } from './method-uncertainty.ts';
 import type { HeldObject } from './write-handed-alternatives.ts';
 import { exposedName, outermost } from './write-handed-bound.ts';
 import {
   type Callees,
   type Invocation,
+  type Resolved,
   invocationsOf,
   sameNode,
   writesAt,
 } from './write-handed-formals.ts';
 import { nativeWritten } from './write-handed-native-writes.ts';
-import { changesReceiver } from './write-handed-natives.ts';
+import { changesReceiver, nativeReceivers } from './write-handed-natives.ts';
 import { formalsWritten } from './write-handed-uses.ts';
-import { memberName } from './write-member-names.ts';
 
 /**
  * Whether code may have replaced a method a callee is read as through a name that holds its object
@@ -42,7 +39,12 @@ import { memberName } from './write-member-names.ts';
  */
 export function exposedHeld({ object, key, through }: HeldObject, callees: Callees): boolean {
   const linked = new Set<Node>(through.map(({ name }) => name));
-  const method = methodOf(object, key);
+  const methods = objectMethods(object);
+  const member = methods.get(key);
+  const method =
+    member === undefined
+      ? undefined
+      : { functions: methodBodies(member), unread: unknownMethod(methods, key) };
   const exposure = {
     key,
     object,
@@ -53,21 +55,9 @@ export function exposedHeld({ object, key, through }: HeldObject, callees: Calle
   return through.some((each) => exposedName(each, exposure));
 }
 
-/** The function an object the code writes holds as its member `key`: a method, a function or an arrow written there. */
-function methodOf(object: ObjectLiteralExpression, key: string): Node | undefined {
-  const member = object.properties.findLast(
-    (each) => !isSpreadAssignment(each) && memberName(each.name) === key,
-  );
-  if (member === undefined) return undefined;
-  if (isMethodDeclaration(member)) return member;
-  if (!isPropertyAssignment(member)) return undefined;
-  const value = member.initializer;
-  return isFunctionExpression(value) || isArrowFunction(value) ? value : undefined;
-}
-
 /** The method an exposure asks about, and the key it is held at. */
 interface Held {
-  readonly method: Node;
+  readonly method: Resolved;
   readonly key: string;
 }
 
@@ -97,8 +87,18 @@ function handsOn(use: Node, callees: Callees, held: Held | undefined): boolean {
   const call = at.parent;
   if (!isCallExpression(call) && !isNewExpression(call)) return true;
   if (sameNode(call.expression, at)) return true;
-  if (callees.nativePathOf(call.expression) !== undefined)
-    return nativeWritten(call).some((each) => sameNode(each, at));
+  const native = callees.nativePathOf(call.expression);
+  if (native !== undefined) {
+    if (nativeWritten(call).some((each) => sameNode(each, at))) return true;
+    if (native === 'Reflect.apply')
+      return invocationsOf(call, callees).some(
+        (invoked) => sameNode(invoked.receiver, at) && changesReceiver(invoked.resolved),
+      );
+    return nativeReceivers(call, callees).some(
+      ({ callback, receiver }) =>
+        sameNode(receiver, at) && changesReceiver(callees.functionsOf(callback, [])),
+    );
+  }
   let landed = false;
   for (const invocation of invocationsOf(call, callees)) {
     const exposes = exposedBy(invocation, at, callees, held);
@@ -123,7 +123,7 @@ function exposedBy(
   if (actual === undefined) {
     if (receiver === undefined || !sameNode(receiver, at)) return undefined;
     if (held === undefined || !runsHeldMethod(callee, receiver, held)) return true;
-    return changesReceiver({ functions: [held.method], unread: false });
+    return changesReceiver(held.method);
   }
   if (resolved.unread || resolved.functions.length === 0) return true;
   return resolved.functions.some((fn) => writesAt(formalsWritten(fn, callees), actual));

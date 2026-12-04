@@ -19,6 +19,7 @@ import { unwrapped } from './bounded.ts';
 import { argumentArrayExposed } from './framed-array-selections.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
+import { isIndex } from './local-write-paths.ts';
 import type { Keys } from './write-declarations.ts';
 import { type Callees, sameNode } from './write-handed-formals.ts';
 import { isWild, spreadPath } from './write-handed-keys.ts';
@@ -271,7 +272,7 @@ function taken(path: Keys, key: string | undefined, within?: string): Keys | und
 
 /** `key` where it names an element, else none this can read. */
 function indexOf(key: string | undefined): string | undefined {
-  return key !== undefined && /^\d+$/u.test(key) ? key : undefined;
+  return key !== undefined && isIndex(key) ? key : undefined;
 }
 
 /**

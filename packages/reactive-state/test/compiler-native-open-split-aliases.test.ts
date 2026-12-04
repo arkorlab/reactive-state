@@ -66,6 +66,15 @@ function timedScan(file: string, source: string): { readonly open: boolean; read
 }
 
 describe('whether code may change what a constructor of the language’s gives its instances', () => {
+  it.each([
+    ['const tags = new Map(); export function setTag(key, value) { tags[key] = value; }', true],
+    ['const tags = new Map(); export function readTag(key) { return typeof tags[key]; }', false],
+    ['const tags = new Map(); tags.label = "labels";', false],
+    ['const tags = {}; export function setTag(key, value) { tags[key] = value; }', false],
+  ] as const)('reads the effect of %s', (source, expected) => {
+    expect(timedScan('map-fields.ts', source).open).toBe(expected);
+  });
+
   it('follows each alias of a member read once, where aliases split and join again', () => {
     const { open, ms } = timedScan('split-aliases.ts', splitAliases(DEPTH));
 

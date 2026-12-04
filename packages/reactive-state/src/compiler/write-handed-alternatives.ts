@@ -55,7 +55,12 @@ import { declaredName as memberDeclaredName, isStatic } from './write-handed-cla
 import { outsideOf, type Sight } from './write-handed-importers.ts';
 import { loopAssigned } from './write-handed-patterns.ts';
 import { memberName } from './write-member-names.ts';
-import { importedMembersGiven, type MemberGiven, membersGiven } from './write-members.ts';
+import {
+  importedMembersGiven,
+  type MemberGiven,
+  membersGiven,
+  staticMembersGiven,
+} from './write-members.ts';
 import { heldByValue } from './write-origins.ts';
 
 /**
@@ -258,7 +263,8 @@ function onTo(value: Expression, keys: Keys): Item {
 /** Notes `item` as a value of its own: idle of a primitive, the callee where it stands for it. */
 function leaf(item: Item, found: Alternatives, read: Reading): void {
   const { value } = item;
-  if (PRIMITIVES.has(value.kind) || isVoidExpression(value)) found.idle += 1;
+  if ((item.keys.length === 0 && PRIMITIVES.has(value.kind)) || isVoidExpression(value))
+    found.idle += 1;
   else if (item.exact) found.values.push({ value: read.callee, keys: read.keys });
   else found.values.push({ value, keys: item.keys });
 }
@@ -302,7 +308,17 @@ function nameItems(
   // Other modules may give it members through their imports, or hand it on (`outsideOf`).
   const outside = outsideOf(name, read.sight);
   if (outside.open) return undefined;
-  const assigned = [...membersGiven(name), ...importedMembersGiven(name), ...outside.given];
+  const declaration = frameDeclarationOf(name);
+  const statics =
+    declaration !== undefined && isClassDeclaration(declaration)
+      ? staticMembersGiven(declaration)
+      : [];
+  const assigned = [
+    ...membersGiven(name),
+    ...statics,
+    ...importedMembersGiven(name),
+    ...outside.given,
+  ];
   const given = givenItems(assigned, item.keys);
   return [...values, ...given].map((each) => ({ ...each, through }));
 }

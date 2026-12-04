@@ -317,7 +317,7 @@ function borrowedByOwn(callee: Expression, use: Identifier): boolean {
 /** Whether `member` is what a call calls. */
 function called(member: Node): boolean {
   const at = outermost(member);
-  return isCallExpression(at.parent) && at.parent.expression === at;
+  return (isCallExpression(at.parent) || isNewExpression(at.parent)) && at.parent.expression === at;
 }
 
 /** `node` with the parentheses, assertions and non-null marks around it. */

@@ -526,7 +526,8 @@ const COLLECTION_NAMES: ReadonlySet<string> = new Set(['Map', 'Set', 'WeakMap', 
  */
 function keyedOpens(member: ElementAccessExpression, watch: Watch): boolean {
   if (!receiverReaches(member.expression, watch.name)) return false;
-  return valueEscapes(outerOf(member), new Set());
+  const at = outerOf(member);
+  return sameNode(writtenBy(at.parent), at) || valueEscapes(at, new Set());
 }
 
 /**

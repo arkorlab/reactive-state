@@ -269,7 +269,12 @@ function memberProjection(
   rest: Keys,
   callees: Callees,
 ): Projection {
-  if (isSpreadAssignment(member)) return isFresh(member.expression, callees) ? NONE : ANY;
+  if (isSpreadAssignment(member)) {
+    const source = unwrapped(member.expression);
+    if (isObjectLiteralExpression(source))
+      return objectMembers(source.properties, formal, rest, callees);
+    return spreadProjection(member.expression, formal, rest, callees);
+  }
   if (isPropertyAssignment(member) && isPrototypeSetter(member))
     return isNone(projection(member.initializer, formal, rest, callees)) ? NONE : ANY;
   const named = namedMember(member);
@@ -303,7 +308,7 @@ function arrayElements(
   for (const element of elements) {
     if (isOmittedExpression(element)) continue;
     const each = isSpreadElement(element)
-      ? spreadProjection(element.expression, callees)
+      ? spreadProjection(element.expression, formal, rest, callees)
       : within(undefined, projection(element, formal, rest, callees));
     if (each.any) return ANY;
     merged = joined(merged, each);
@@ -311,8 +316,16 @@ function arrayElements(
   return merged;
 }
 
-/** What a spread element in an array literal contributes: none of a fresh primitive, else any. */
-function spreadProjection(value: Expression, callees: Callees): Projection {
+/** A literal array spread keeps the same element paths. Other spread sources can supply arbitrary keys. */
+function spreadProjection(
+  value: Expression,
+  formal: ParameterDeclaration | undefined,
+  rest: Keys,
+  callees: Callees,
+): Projection {
+  const spread = unwrapped(value);
+  if (isArrayLiteralExpression(spread))
+    return arrayElements(spread.elements, formal, rest, callees);
   return isFresh(value, callees) ? NONE : ANY;
 }
 

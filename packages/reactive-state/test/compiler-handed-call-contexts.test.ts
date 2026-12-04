@@ -1,0 +1,370 @@
+import path from 'node:path';
+
+import {
+  type CallExpression,
+  type SourceFile,
+  isCallExpression,
+  isClassDeclaration,
+  isExpressionStatement,
+  isIdentifier,
+  type Node,
+} from 'typescript/ast';
+import { describe, expect, it, assert } from 'vitest';
+
+import { importedClasses } from '../src/compiler/cross-imported-classes.ts';
+import { importedRawBufferWrites } from '../src/compiler/cross-imported-raw-buffer.ts';
+import { lentToUnfollowed } from '../src/compiler/cross-lent-origins.ts';
+import { returnedOrigins } from '../src/compiler/cross-write-returns.ts';
+import { type WriteReading, writtenAcross } from '../src/compiler/cross-writes.ts';
+import { rememberPrototypeLending } from '../src/compiler/native-prototype-lending.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { handedCallees } from '../src/compiler/write-handed-callees.ts';
+import { outsideOf } from '../src/compiler/write-handed-importers.ts';
+import { formalsWritten } from '../src/compiler/write-handed-uses.ts';
+import { handedKept, handedValues } from '../src/compiler/write-handed-values.ts';
+
+/** Run each reader while its parsed modules are alive; only modules in this fixture may be parsed. */
+function inspect<T>(
+  modules: Readonly<Record<string, string>>,
+  read: (context: WriteReading) => T,
+): T {
+  using api = openTypeScript();
+  using resources = new DisposableStack();
+  const files = new Map<string, SourceFile>();
+  for (const [name, source] of Object.entries(modules))
+    files.set(path.resolve(name), resources.use(parseModule(api, name, source)).sourceFile);
+  const reading: WriteReading = {
+    parse: (name) => {
+      const file = files.get(path.resolve(name));
+      assert.ok(file, name);
+      return file;
+    },
+    targetOf: (specifier, from) =>
+      specifier.startsWith('./') ? path.resolve(path.dirname(from), specifier) : undefined,
+    commits: () => false,
+    files: [...files.keys()],
+  };
+  return read(reading);
+}
+
+function lastCall(file: SourceFile): CallExpression {
+  let answer: CallExpression | undefined;
+  const visit = (node: Node): void => {
+    node.forEachChild(visit);
+    if (isCallExpression(node)) answer = node;
+  };
+  file.forEachChild(visit);
+  assert.ok(answer);
+  return answer;
+}
+
+describe('callable writes and discarded return values', () => {
+  it.each([
+    [
+      'function id(x) { return x; } function forward(x) { return id(x); }',
+      'forward(box) as unknown;',
+      false,
+    ],
+    ['function id(x) { return x; } function forward(x) { return id(x); }', 'forward(box)!;', false],
+    [
+      'function id(x) { return x; } function forward(x) { return id(x); }',
+      'forward(box) satisfies unknown;',
+      false,
+    ],
+    [
+      'function id(x) { return x; } function forward(x) { return id(x); }',
+      'const chosen = (forward(box), 1);',
+      false,
+    ],
+    [
+      'function id(x) { return x; } function forward(x) { return id(x); }',
+      'const chosen = (1, forward(box));',
+      true,
+    ],
+    ['function update(x) { x.label = 1; }', 'update(box) as unknown;', true],
+  ] as const)('uses %s in %s', (declare, call, expected) => {
+    const values = inspect({ 'app.ts': `${declare} const box = {}; ${call}` }, (reading) => {
+      return handedValues(lastCall(reading.parse('app.ts')), handedCallees(reading)).map(
+        ({ value }) => value.getText(),
+      );
+    });
+
+    expect(values.includes('box')).toBe(expected);
+  });
+
+  it.each([
+    ['class Setup { static { this.run = (x) => { x.label = 1; }; } } Setup.run(box);', true],
+    [
+      'class Setup { static { this.other = (x) => { x.label = 1; }; } static run(x) {} } Setup.run(box);',
+      false,
+    ],
+    [
+      'function choose(flag) { if (flag) return x => { x.label = 1; }; return 0; } const fn = choose(flag); fn(box);',
+      true,
+    ],
+    [
+      'function choose(flag) { if (flag) return x => {}; return 0; } const fn = choose(flag); fn(box);',
+      false,
+    ],
+  ] as const)('reads the implementation called by %s', (source, expected) => {
+    const values = inspect({ 'app.ts': `const box = {}; ${source}` }, (reading) => {
+      return handedValues(lastCall(reading.parse('app.ts')), handedCallees(reading)).map(
+        ({ value }) => value.getText(),
+      );
+    });
+
+    expect(values.includes('box')).toBe(expected);
+  });
+
+  it.each([
+    ['class Setup { static { this.run = x => { x.label = 1; }; } } Setup.run(box);', true],
+    ['class Setup { static run(x) { x.label = 1; } } Setup.run(box);', true],
+    ['class Setup { static { this.other = x => { x.label = 1; }; } } Setup.run(box);', false],
+  ] as const)('retains a known static implementation in %s', (source, found) => {
+    const selected = inspect({ 'app.ts': source }, (reading) => {
+      const { expression } = lastCall(reading.parse('app.ts'));
+      return handedCallees(reading, reading.files).functionsOf(expression, []).functions;
+    });
+
+    expect(selected.length > 0).toBe(found);
+  });
+
+  it.each([
+    [
+      'const box = { f() {} }; function update() { this.f = unknown; } Reflect.apply(update, box, []); box.f(obj);',
+      true,
+    ],
+    [
+      'const box = { f() {} }; function inspect() {} Reflect.apply(inspect, box, []); box.f(obj);',
+      false,
+    ],
+    [
+      'const box = { f() {} }; Array.from([0], function update() { this.f = unknown; }, box); box.f(obj);',
+      true,
+    ],
+    ['const box = { f() {} }; Array.from([0], () => 0, box); box.f(obj);', false],
+    [
+      'const box = { f() {}, ...{ f() { this.f = unknown; } } }; box.f.call(box); box.f(obj);',
+      true,
+    ],
+    [
+      'const box = { ...{ f() { this.f = unknown; } }, f() {} }; box.f.call(box); box.f(obj);',
+      false,
+    ],
+    ['String.prototype.decorate = function (x) { x.label = 1; }; "text".decorate(obj);', true],
+    ['RegExp.prototype.decorate = function (x) { x.label = 1; }; /r/.decorate(obj);', true],
+    ['"text".includes(obj);', false],
+    ['/r/.test(obj);', false],
+  ] as const)('recognizes whether this call may write an actual in %s', (source, expected) => {
+    const changed = inspect({ 'app.ts': `const obj = {}; ${source}` }, (reading) => {
+      const call = lastCall(reading.parse('app.ts'));
+      const resolved = handedCallees(reading, reading.files);
+      return handedValues(call, resolved).some(({ value }) => value.getText() === 'obj');
+    });
+
+    expect(changed).toBe(expected);
+  });
+
+  it.each([
+    ['function run(target) { target.map(() => 0); } run(custom);', true],
+    ['function run(target) { target.filter(() => true); } run(custom);', true],
+    ['function run(target) { target.reduce(() => 0, 0); } run(custom);', true],
+    ['function run(target) { target.map(() => 0); } run([]);', false],
+    ['function run(target) { target.map(() => 0); } run(new Array(2));', false],
+    ['function run(target) { target.map(() => 0); } run(Array.from([1]));', false],
+    ['function run(target) { target.map(() => 0); } run(new Uint8Array(2));', false],
+    ['function run(target) { target.reduce(() => 0, 0); } run(Uint8Array.of(2));', false],
+    ['function run(target) { target.forEach(() => 0); } run(new Map());', false],
+    ['function run(target) { target.map(() => 0); } run(new Widget());', true],
+    ['function run(target) { target.map(() => 0); } run({ map() {} });', false],
+    ['function run(target) { target.map(() => 0); } run({ map() { this.value = 1; } });', true],
+  ] as const)('checks the actual method receiver in %s', (source, expected) => {
+    const written = inspect({ 'app.ts': source }, (reading) => {
+      const file = reading.parse('app.ts');
+      const fn = file.statements[0];
+      assert.ok(fn);
+      return formalsWritten(fn, handedCallees(reading, reading.files)).positions.has(0);
+    });
+
+    expect(written).toBe(expected);
+  });
+
+  it('classifies the same parsed database module separately in each reading', () => {
+    const values = inspect(
+      { 'app.ts': 'export const box = {}; function paint(x) { x.label = 1; } paint(box);' },
+      (reading) => {
+        const call = lastCall(reading.parse('app.ts'));
+        const result = (name: string): string | undefined =>
+          handedKept(call, handedCallees({ ...reading, database: { file: 'app.ts', name } }))?.text;
+        return [result('box'), result('another'), result('box')];
+      },
+    );
+
+    expect(values).toStrictEqual([undefined, 'box', undefined]);
+  });
+});
+
+describe('receiver writes across ordinary module imports', () => {
+  it.each([
+    ['import * as store from "./state.ts"; export function run() { store.box.mutate(); }', true],
+    ['import * as store from "./state.ts"; export function run() { store.box.inspect(); }', false],
+    [
+      'import * as store from "./state.ts"; const selected = store; export function run() { selected.box.mutate(); }',
+      true,
+    ],
+    [
+      'import * as store from "./state.ts"; const { box } = store; export function run() { box.mutate(); }',
+      true,
+    ],
+    [
+      'import * as store from "./state.ts"; const read = () => store; export function run() { read().box.mutate(); }',
+      true,
+    ],
+    ['import { box } from "./state.ts"; export function run() { box.mutate(); }', true],
+  ] as const)('reads the receiver in %s', (code, expected) => {
+    const modules = {
+      'values.ts': 'export const entry = { count: 0 };',
+      'state.ts':
+        'import { entry } from "./values.ts"; export const box = { entry, mutate() { this.entry.count++; }, inspect() { return this.entry.count; } };',
+      'app.ts': code,
+    };
+
+    expect(
+      inspect(modules, (reading) =>
+        writtenAcross(reading.files ?? [], reading).has(path.resolve('values.ts')),
+      ),
+    ).toBe(expected);
+  });
+
+  it.each([
+    ['new Tool();', false],
+    ['consume(Tool);', true],
+  ] as const)('reads the imported constructor in %s', (call, expected) => {
+    const modules = {
+      'state.ts': 'export class Tool {}',
+      'app.ts': `import { Tool } from './state.ts'; import { consume } from 'external'; ${call}`,
+    };
+    const open = inspect(modules, (reading) => {
+      const declaration = reading.parse('state.ts').statements[0];
+      assert.ok(declaration && isClassDeclaration(declaration) && declaration.name);
+      return outsideOf(declaration.name, { reading, files: reading.files }).open;
+    });
+
+    expect(open).toBe(expected);
+  });
+
+  it('skips data origins when reading imported classes', () => {
+    const count = inspect({ 'app.ts': 'import data from "./config.json"; data;' }, (reading) => {
+      const expression = reading.parse('app.ts').statements.at(-1);
+      assert.ok(
+        expression && isExpressionStatement(expression) && isIdentifier(expression.expression),
+      );
+      return importedClasses(expression.expression, reading).length;
+    });
+
+    expect(count).toBe(0);
+  });
+});
+
+describe('ordered imported return origins', () => {
+  it.each([
+    [true, false],
+    [false, true],
+  ] as const)('follows member mode %s before %s', (first, second) => {
+    const found = inspect(
+      {
+        'app.ts': 'import {get} from "./getter.ts"; get();',
+        'getter.ts': 'import { box } from "./state.ts"; export function get() { return box; }',
+        'state.ts': 'export const box = {};',
+      },
+      (reading) => {
+        const resolving = { reading, seen: new Set<string>(), returns: new Set<string>() };
+        return [first, second].map((memberCall) => {
+          const held = {
+            imported: { name: 'get', specifier: './getter.ts' },
+            path: [],
+            returned: [],
+            ...(memberCall && { memberCall: true as const }),
+          };
+          return returnedOrigins(held, 'app.ts', resolving, (part) => {
+            return [
+              {
+                holder: 'state.ts',
+                name: part.imported.name,
+                path: [memberCall ? 'kept' : 'ordinary'],
+              },
+            ];
+          }).flatMap(({ path: keys }) => keys);
+        });
+      },
+    );
+
+    expect(found).toStrictEqual([first, second].map((mode) => [mode ? 'kept' : 'ordinary']));
+  });
+
+  it.each([
+    ['makeReader()', ['app.ts', 'state.ts']],
+    ['() => ({})', []],
+  ] as const)('follows library methods supplied by %s', (method, expected) => {
+    const found = inspect(
+      {
+        'app.ts': `import { box } from './state.ts'; import { item } from 'library'; function makeReader() { return () => box; } const selected = ${method}; Array.prototype.readSetting = selected; item.readSetting();`,
+        'state.ts': 'export const box = {};',
+      },
+      (reading) => {
+        rememberPrototypeLending(reading.files ?? [], reading.parse);
+        const held = {
+          imported: { name: 'item', specifier: 'library' },
+          path: ['readSetting'],
+          returned: [],
+        };
+        const origins = lentToUnfollowed(
+          held,
+          'app.ts',
+          { reading, seen: new Set() },
+          { followed: () => [], keptFollowed: () => [] },
+        );
+        return [...new Set(origins.map(({ holder }) => path.basename(holder)))].toSorted((a, b) =>
+          a.localeCompare(b),
+        );
+      },
+    );
+
+    expect(found).toStrictEqual(expected);
+  });
+});
+
+describe('imported backing storage through overridden view methods', () => {
+  it.each([
+    ['const view = new Uint8Array(buffer);', 'view.fill(1);', true],
+    ['const view = new Uint8Array(buffer); view.fill = () => 3;', 'view.fill(1);', false],
+    [
+      'const view = new Uint8Array(buffer); const alias = view; alias.fill = () => 3;',
+      'view.fill(1);',
+      false,
+    ],
+    ['const view = new Uint8Array(buffer); view.set = () => 3;', 'view.fill(1);', true],
+    ['const view = new Uint8Array(buffer); if (flag) view.fill = () => 3;', 'view.fill(1);', true],
+    ['const view = new Uint8Array(buffer); view.fill(1);', 'view.fill = () => 3;', true],
+    ['const view = new DataView(buffer); view.setUint8 = () => 3;', 'view.setUint8(0, 1);', false],
+    [
+      'const view = new Uint8Array(buffer); Uint8Array.prototype.fill = () => 3;',
+      'view.fill(1);',
+      false,
+    ],
+    ['const view = new DataView(buffer);', 'view.setUint8(0,1);', true],
+  ] as const)('reads the buffer mutation of %s %s', (before, change, expected) => {
+    const found = inspect(
+      {
+        'state.ts': 'export const buffer = new ArrayBuffer(12);',
+        'app.ts': `import {buffer} from "./state.ts"; ${before} ${change}`,
+      },
+      (reading) => {
+        const call = lastCall(reading.parse('app.ts'));
+        return importedRawBufferWrites(call, undefined, reading).length > 0;
+      },
+    );
+
+    expect(found).toBe(expected);
+  });
+});

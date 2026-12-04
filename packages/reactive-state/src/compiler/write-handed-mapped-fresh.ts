@@ -182,24 +182,32 @@ function isUnaryPrimitive(node: Expression): boolean {
   );
 }
 
+/** Native constructors from the fresh-call group that also allocate when invoked with `new`. */
+const FRESH_CONSTRUCTORS: ReadonlySet<string> = new Set([
+  'Boolean',
+  'Date',
+  'Headers',
+  'Number',
+  'RegExp',
+  'String',
+  'TextDecoder',
+  'TextEncoder',
+  'URL',
+  'URLSearchParams',
+  ...INTL_CONSTRUCTORS,
+]);
+
 /** Whether `node` constructs or answers a fresh native object holding no formal reference. */
 function isFreshObject(node: Expression, callees: Callees): boolean {
   if (isRegularExpressionLiteral(node)) return true;
   if (isNewExpression(node))
-    return freshConstructorPath(callees.nativePathOf(node.expression) ?? '');
+    return FRESH_CONSTRUCTORS.has(callees.nativePathOf(node.expression) ?? '');
   if (!isCallExpression(node)) return false;
   const path = callees.nativePathOf(node.expression) ?? '';
   if (!freshCallPath(path)) return false;
   if (path === 'RegExp') return freshRegExpCall(node);
   if (path === 'JSON.parse') return freshJsonParseCall(node);
   return true;
-}
-
-/** Whether `new` on `path` constructs a fresh native object rather than borrowing a receiver. */
-function freshConstructorPath(path: string): boolean {
-  if (path.startsWith('Math.')) return false;
-  if (path.startsWith('Intl.')) return INTL_CONSTRUCTORS.has(path);
-  return freshNative(path);
 }
 
 /**

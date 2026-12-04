@@ -366,9 +366,7 @@ function observeConstruction(
   if (path === 'Object' || path === 'RegExp') return;
   const given = creation.arguments;
   if (given === undefined) return;
-  for (const argument of given)
-    for (const pattern of patternsOf(argument, file, reading, true))
-      noteOpaque(pattern, reading, effects);
+  observeArguments(given, { file, reading, effects }, new Set());
 }
 
 /** Global match and replace end at positive zero; other changing or opaque methods may prime it. */

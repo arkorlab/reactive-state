@@ -1,0 +1,110 @@
+import { type Expression, isCallExpression, isExpressionStatement } from 'typescript/ast';
+import { describe, expect, it, assert } from 'vitest';
+
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { type HandedCallees, handedCallees } from '../src/compiler/write-handed-callees.ts';
+import { answeredPath } from '../src/compiler/write-handed-copies.ts';
+import { SPREAD_KEY } from '../src/compiler/write-handed-keys.ts';
+import { isFresh } from '../src/compiler/write-handed-mapped-fresh.ts';
+import { mappedPath } from '../src/compiler/write-handed-mapped.ts';
+import { formalsWritten } from '../src/compiler/write-handed-uses.ts';
+import { diverges } from '../src/compiler/write-handed-wildcards.ts';
+
+/** Read a source expression with the same lexical and native-call resolvers as a module write. */
+function inspect<T>(source: string, read: (value: Expression, callees: HandedCallees) => T): T {
+  using api = openTypeScript();
+  using parsed = parseModule(api, 'container-paths.ts', source);
+  const file = parsed.sourceFile;
+  const at = file.statements.at(-1);
+  assert.ok(at !== undefined && isExpressionStatement(at));
+  const callees = handedCallees({
+    parse: () => file,
+    targetOf: () => {
+      /* This fixture contains one module without imports. */
+    },
+    commits: () => false,
+  });
+  return read(at.expression, callees);
+}
+
+describe('paths through mapped container elements', () => {
+  it.each([
+    ['item => ({ ...{} })', [], undefined],
+    ['item => [...[]]', [], undefined],
+    ['item => ({ ...{ empty: {} } })', [], undefined],
+    ['item => [...[{}]]', [], undefined],
+    ['item => ({ ...{ retained: item } })', [], ['retained']],
+    ['item => ({ ...unknown })', [], []],
+    ['item => item.child', [], []],
+    ['item => item.child', ['child'], []],
+    ['item => item.child', ['other'], undefined],
+    ['item => item', [], []],
+  ] as const)('maps %s at %j', (mapper, path, expected) => {
+    expect(inspect(mapper, (value, callees) => mappedPath(value, path, callees))).toStrictEqual(
+      expected,
+    );
+  });
+
+  it.each([
+    ['Array.from([item], value => value.child)[0].label = 1;', true],
+    ['Array.from([item], value => value.child)[0] = {};', false],
+    ['Array.from([{ own: item }], value => value.child)[0].label = 1;', false],
+    ['const set = new Set(); set.add({}, item); for (const value of set) value.label = 1;', false],
+    ['const map = new Map(); map.set(0, {}, item); map.get(0).label = 1;', false],
+    ['const array = [{}]; array.fill({}, 0, 1, item); array[0].label = 1;', false],
+    ['const map = new Map(); map.set(0, item); map.get(0).label = 1;', true],
+    ['const array = []; array.push({}, item); array[1].label = 1;', true],
+    ['const array = []; array.splice(0, 0, item); array[0].label = 1;', true],
+  ] as const)('tracks writes to the actual when %s', (body, written) => {
+    expect(
+      inspect(`item => { ${body} }`, (value, callees) =>
+        formalsWritten(value, callees).positions.has(0),
+      ),
+    ).toBe(written);
+  });
+
+  it.each([
+    ['0', '0'],
+    ['2', '2'],
+    ['4294967294', '4294967294'],
+    ['01', undefined],
+    ['4294967295', undefined],
+    ['9007199254740991', undefined],
+    ['0.5', undefined],
+    ['-1', undefined],
+  ] as const)('recognizes the Array.from element index %s', (key, expected) => {
+    const path = inspect('Array.from(source);', (value, callees) => {
+      assert.ok(isCallExpression(value));
+      const first = value.arguments[0];
+      assert.ok(first);
+      return answeredPath(value, first, [key], callees);
+    });
+
+    expect(path).toStrictEqual([expected]);
+  });
+
+  it.each([
+    ['new Date()', true],
+    ['new Number(1)', true],
+    ['new Intl.NumberFormat()', true],
+    ['new JSON.parse("{}")', false],
+    ['new BigInt(1)', false],
+    ['new Object.keys({})', false],
+    ['new Date.UTC(2020, 0)', false],
+    ['new Intl.getCanonicalLocales()', false],
+    ['JSON.parse("{}")', true],
+  ] as const)('recognizes whether %s constructs or calls a fresh native', (source, expected) => {
+    expect(inspect(source, isFresh)).toBe(expected);
+  });
+
+  it.each(['pop', 'reverse', 'sort', 'shift', 'clear', 'delete', 'size'])(
+    'distinguishes the holder member %s from its unnamed elements',
+    (name) => {
+      expect([
+        diverges([undefined], name),
+        diverges([SPREAD_KEY], name),
+        diverges([name], name),
+      ]).toStrictEqual([true, false, false]);
+    },
+  );
+});

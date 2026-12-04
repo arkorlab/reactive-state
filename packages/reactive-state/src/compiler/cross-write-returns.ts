@@ -224,6 +224,7 @@ export function returnedOrigins(
     held.returned,
     held.returnedElements,
     held.awaitedAt,
+    held.memberCall === true,
     returnCall === undefined
       ? undefined
       : [

@@ -59,7 +59,7 @@ export function nativeRegExpTargets(
   reading: WriteReading,
 ): readonly Target[] {
   const found: Target[] = [];
-  for (const invoked of receiverInvocations(call)) {
+  for (const invoked of receiverInvocations(call, reading)) {
     const method = nativeRegExpMethod(invoked.source, reading);
     if (method !== undefined && invoked.receiver !== undefined)
       found.push({ receiver: invoked.receiver, method, capture: false });

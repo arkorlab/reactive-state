@@ -78,7 +78,6 @@ function answeredFunctions(callee: Expression, callees: Reading): Resolved {
         ? callees.functionsOf(answer, [])
         : { functions: literalMember(answer, key), unread: false };
     });
-  if (each.some((one) => one.functions.length === 0 && !one.unread)) return NOTHING;
   return {
     functions: each.flatMap((one) => one.functions),
     unread: each.some((one) => one.unread),

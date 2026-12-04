@@ -248,7 +248,11 @@ export function writtenContainer(receiver: Expression, name: string, callees: Ca
     prototypesGiven(at).length === 0 &&
     membersGiven(at).every((given) => {
       const [key] = given.path;
-      return key !== undefined && key !== name && key !== '__proto__';
+      if (key !== undefined) return key !== name && key !== '__proto__';
+      // An assignment inside an unread element cannot replace this method unless it installs a
+      // member by its name or changes a prototype. A direct unread write is still open.
+      const last = given.path.at(-1);
+      return last !== undefined && last !== name && last !== '__proto__' && last !== 'prototype';
     })
   );
 }

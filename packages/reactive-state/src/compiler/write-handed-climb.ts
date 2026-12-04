@@ -95,7 +95,7 @@ import {
   scopeOf,
   writtenAt,
 } from './write-handed-syntax.ts';
-import { diverges, STORING } from './write-handed-wildcards.ts';
+import { diverges, storageUse } from './write-handed-wildcards.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
@@ -382,7 +382,10 @@ function handedStep(
   call: CallExpression | NewExpression,
   walk: Walk,
 ): Node | undefined {
-  const use = stored(call, climb.at, climb, walk) ? 'reads' : handedUse(call, climb.at, walk);
+  const use =
+    isCallExpression(call) && stored(call, climb.at, climb, walk)
+      ? 'reads'
+      : handedUse(call, climb.at, walk);
   if (use !== 'answers') {
     climb.written = use === 'writes';
     return undefined;
@@ -504,15 +507,13 @@ function methodOn(
  * language's own method alone (`writtenContainer`), not by one of the application's of that name,
  * which `handedOn` reads.
  */
-function stored(call: Node, argument: Node, climb: Climb, walk: Walk): boolean {
-  if (!isCallExpression(call)) return false;
+function stored(call: CallExpression, argument: Node, climb: Climb, walk: Walk): boolean {
   const callee = unwrapped(call.expression);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
   const name = frameMemberName(callee) ?? '';
-  const from = STORING.get(name);
-  const index = call.arguments.indexOf(argument as Expression);
-  if (from === undefined || index < from) return false;
-  if (!writtenContainer(callee.expression, name, walk.callees)) return false;
+  const use = storageUse(call, name, argument as Expression);
+  if (use === undefined || !writtenContainer(callee.expression, name, walk.callees)) return false;
+  if (use === 'ignored') return true;
   const { root, keys } = rootAndKeys(callee.expression);
   return held(root, [...keys, undefined, ...climb.path], walk);
 }
