@@ -9,6 +9,7 @@ import {
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isComputedPropertyName,
   isElementAccessExpression,
   isExpression,
   isExpressionStatement,
@@ -194,10 +195,14 @@ export function rememberPrototypeLending(
   }
   for (const source of sources) {
     const known = APPLICATIONS.get(source);
+    if (known === undefined) {
+      APPLICATIONS.set(source, { lent, unread });
+      continue;
+    }
     const joined: Lent = new Map();
     joinLent(joined, lent);
-    if (known !== undefined) joinLent(joined, known.lent);
-    APPLICATIONS.set(source, { lent: joined, unread: known?.unread ?? unread });
+    joinLent(joined, known.lent);
+    APPLICATIONS.set(source, { lent: joined, unread: known.unread ?? unread });
   }
   return unread;
 }
@@ -363,7 +368,8 @@ function declaredCallable(value: Expression): boolean {
   if (!isIdentifier(name)) return false;
   const declared = declaringOf(name);
   const own = declared?.own;
-  if (own !== undefined) return isFunctionDeclaration(own) || isClassDeclaration(own);
+  if (own !== undefined)
+    return (isFunctionDeclaration(own) || isClassDeclaration(own)) && assignedTo(own).length === 0;
   const variable = declared?.variable;
   if (variable === undefined || !isVariableDeclaration(variable) || !wholeConstant(variable))
     return false;
@@ -500,7 +506,8 @@ function defined(call: CallExpression, prototype: string, scan: Scan): boolean {
   if (native === undefined || !DEFINERS.has(native)) return false;
   if (call.arguments.some((each) => isSpreadElement(each))) return false;
   const [, key, value, receiver] = call.arguments;
-  if (native === 'Object.assign') return assignedFrom(call.arguments.slice(1), prototype, scan);
+  if (native === 'Object.assign')
+    return call.arguments.slice(1).every((source) => assignedFrom(source, prototype, scan));
   if (native === 'Object.defineProperties') {
     const object = key === undefined ? undefined : unwrapped(key);
     return (
@@ -512,7 +519,7 @@ function defined(call: CallExpression, prototype: string, scan: Scan): boolean {
   const name = key === undefined ? undefined : constantKey(key);
   if (name === undefined || value === undefined) return false;
   if (native === 'Reflect.set') {
-    if (receiver !== undefined) return false;
+    if (receiver !== undefined || name === '__proto__') return false;
     lend(scan, prototype, name, value);
     return true;
   }
@@ -582,19 +589,23 @@ function gotten(property: ObjectLiteralElementLike): readonly Expression[] | und
 }
 
 /**
- * Whether every source `Object.assign` copies onto `prototype` is an object written there whose
- * fields the compile reads, each kept in `scan`: what a getter answers, which the copy reads.
+ * Whether the source `Object.assign` copies onto `prototype` is an object written there whose
+ * own fields the compile reads, each kept in `scan`: what a getter answers, which the copy reads.
  */
-function assignedFrom(sources: readonly Expression[], prototype: string, scan: Scan): boolean {
-  for (const source of sources) {
-    const object = unwrapped(source);
-    if (!isObjectLiteralExpression(object)) return false;
-    for (const property of object.properties) {
-      const name = fieldName(property);
-      const values = fieldValue(property);
-      if (name === undefined || values === undefined) return false;
-      for (const each of values) lend(scan, prototype, name, each);
+function assignedFrom(source: Expression, prototype: string, scan: Scan): boolean {
+  const object = unwrapped(source);
+  if (!isObjectLiteralExpression(object)) return false;
+  for (const property of object.properties) {
+    const name = fieldName(property);
+    if (name === '__proto__') {
+      // A literal prototype setter is not an own field for Object.assign to copy.
+      if (!isPropertyAssignment(property) || isComputedPropertyName(property.name))
+        scan.unread = true;
+      continue;
     }
+    const values = fieldValue(property);
+    if (name === undefined || values === undefined) return false;
+    for (const each of values) lend(scan, prototype, name, each);
   }
   return true;
 }

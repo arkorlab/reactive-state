@@ -31,7 +31,7 @@ import { keptConstant } from './decode-reads.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedKeyNames } from './framed-keys.ts';
 import { chainWritten, written } from './member-writes.ts';
-import { hasSeparateRuntimeExport } from './native-prototype-globals.ts';
+import { hasSeparateRuntimeExport, readsCodeImport } from './native-prototype-globals.ts';
 import { readsBinding } from './scope.ts';
 import { isScript } from './typescript.ts';
 import { declaringOf } from './write-declarations.ts';
@@ -149,6 +149,10 @@ function opens(source: SourceFile): boolean {
 
 /** Whether `node` may write `Function.prototype` or its `bind`, or reach what may. */
 function opensAt(node: Node): boolean {
+  if (readsCodeImport(node)) {
+    const { at, parent } = useOf(node);
+    return !tested(at, parent);
+  }
   if (reachingName(node)) return true;
   if ((isPropertyAccessExpression(node) || isElementAccessExpression(node)) && writesKey(node))
     return true;

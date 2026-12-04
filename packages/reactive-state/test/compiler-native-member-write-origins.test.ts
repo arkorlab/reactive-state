@@ -107,6 +107,39 @@ describe('source origins written into a member', () => {
   });
 
   it.each([
+    { body: '[, ...holder.items] = rows;', keys: ['items', '0'], expected: ['1'] },
+    { body: '[, ...holder.items] = rows;', keys: ['items', '2', 'name'], expected: ['3', 'name'] },
+    {
+      body: 'for ([, ...holder.items] of rows) {}',
+      keys: ['items', '0'],
+      expected: [undefined, '1'],
+    },
+    {
+      body: '({ list: [, ...holder.items] } = rows);',
+      keys: ['items', '0'],
+      expected: ['list', '1'],
+    },
+    {
+      body: '({ omit: skip, ...holder.items } = rows);',
+      keys: ['items', 'keep'],
+      expected: ['keep'],
+    },
+    {
+      body: '({ omit: skip, ...holder.items } = rows);',
+      keys: ['items', 'omit'],
+      expected: undefined,
+    },
+  ])('projects $keys back through $body', ({ body, keys, expected }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'rest.ts', `const holder = {}; ${body} holder;`);
+    const selections = memberWriteSelections(lastValue(parsed.sourceFile), keys);
+
+    expect(
+      selections.map(({ value, keys: sourceKeys }) => [value.getText(), sourceKeys]),
+    ).toStrictEqual(expected === undefined ? [] : [['rows', expected]]);
+  });
+
+  it.each([
     { declaration: '[]', body: 'holder.push(next);', key: '0', values: ['next'] },
     { declaration: '[]', body: 'holder.splice(0, 0, next);', key: '0', values: ['next'] },
     {
@@ -123,6 +156,15 @@ describe('source origins written into a member', () => {
     },
     { declaration: '[0, 0, 0]', body: 'holder.fill(next, 2);', key: '0', values: [] },
     { declaration: '[0, 0, 0]', body: 'holder.fill(next, 2);', key: '2', values: ['next'] },
+    { declaration: '[0]', body: 'holder.fill(...[], next);', key: '0', values: ['next'] },
+    { declaration: '[0, 1]', body: 'holder.fill(...[next, 1]);', key: '0', values: [] },
+    { declaration: '[0, 1]', body: 'holder.fill(...[next, 1]);', key: '1', values: ['next'] },
+    {
+      declaration: '[0]',
+      body: 'holder.fill(...choices, next);',
+      key: '0',
+      values: ['choices', 'next'],
+    },
   ])('follows the elements written by $body at $key', ({ body, declaration, key, values }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'array.ts', `const holder = ${declaration}; ${body} holder;`);
@@ -168,6 +210,28 @@ describe('a source-known own-property reader', () => {
       overrides: true,
     },
     { source: 'const bag = { name: "sample" };', overrides: false },
+    {
+      source: 'const proto = {}; const bag = { __proto__: proto }; proto.hasOwnProperty = reader;',
+      overrides: true,
+    },
+    {
+      source:
+        'const proto = {}; const parent = { __proto__: proto }; const bag = { __proto__: parent }; const alias = proto; alias.hasOwnProperty = reader;',
+      overrides: true,
+    },
+    {
+      source: 'const proto = {}; const bag = Object.create(proto); proto.hasOwnProperty = reader;',
+      overrides: true,
+    },
+    {
+      source: 'const proto = {}; const bag = Object.create(proto); proto.name = "ok";',
+      overrides: false,
+    },
+    {
+      source:
+        'const proto = {}; const bag = { __proto__: proto }; const other = {}; other.hasOwnProperty = reader;',
+      overrides: false,
+    },
     {
       source: 'const bag = {}; ({ reader: bag.hasOwnProperty } = { reader: () => false });',
       overrides: true,

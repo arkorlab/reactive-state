@@ -15,8 +15,10 @@ import {
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
+  isMetaProperty,
   isNewExpression,
   isOmittedExpression,
+  isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSpreadElement,
@@ -32,6 +34,7 @@ import { globalPathOf, useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { answersOf, runsPerCall } from './kept-code.ts';
+import { memberWriteSelections } from './native-proto-member-writes.ts';
 import { hasFunctionRedeclaration, numericKey } from './native-prototype-numeric-keys.ts';
 import { prototypeFieldNames, prototypeSlotsQuiet } from './native-prototype-slots.ts';
 import { regexpMemberSelection } from './render-regexp-member-selection.ts';
@@ -267,14 +270,27 @@ function holdsFrame(value: Expression, owner: Node): boolean {
     if (seen.has(node) || isTypeOnly(node)) continue;
     seen.add(node);
     if (seen.size > LIMIT.nodes || RECEIVERS.has(node.kind)) return true;
+    if (isMetaProperty(node) && node.keywordToken === SyntaxKind.NewKeyword) return true;
     const held = isIdentifier(node) && readsBinding(node) ? heldOfName(node, owner) : [];
     if (held === undefined) return true;
-    pending.push(...held);
+    pending.push(...held, ...writtenValues(node));
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
   return false;
+}
+
+/** A returned object can acquire call-specific data through an alias after allocation. */
+function writtenValues(node: Node): readonly Expression[] {
+  if (
+    !isObjectLiteralExpression(node) &&
+    !isArrayLiteralExpression(node) &&
+    !isCallExpression(node) &&
+    !isNewExpression(node)
+  )
+    return [];
+  return memberWriteSelections(node, [undefined]).map((write) => write.value);
 }
 
 /**

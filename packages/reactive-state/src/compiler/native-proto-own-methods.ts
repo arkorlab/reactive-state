@@ -52,10 +52,14 @@ import { writtenArgumentBy, writtenBy } from './written.ts';
 /** Whether `bag` may carry a non-native `hasOwnProperty` property or prototype in source. */
 export function overridesHasOwnProperty(bag: Identifier, ownCall: CallExpression): boolean {
   const file = bag.getSourceFile();
-  const bagOrigins = originsOf(bag);
-  if (bagOrigins.size === 0 || writesHasOwnPropertyOn(file, bagOrigins, ownCall)) return true;
+  const readerOrigins = new Set(originsOf(bag));
+  if (readerOrigins.size === 0) return true;
   const pending: Expression[] = [bag];
   const seen = new Set<Node>();
+  function visitPrototype(proto: Expression): void {
+    for (const origin of originsOf(proto)) readerOrigins.add(origin);
+    pending.push(proto);
+  }
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const value = unwrapped(next);
     if (seen.has(value)) continue;
@@ -66,9 +70,9 @@ export function overridesHasOwnProperty(bag: Identifier, ownCall: CallExpression
       pending.push(...sources);
       continue;
     }
-    if (expressionOverridesHasOwn(value, pending)) return true;
+    if (expressionOverridesHasOwn(value, pending, visitPrototype)) return true;
   }
-  return false;
+  return writesHasOwnPropertyOn(file, readerOrigins, ownCall);
 }
 
 function identifierSources(name: Identifier): readonly Expression[] {
@@ -87,13 +91,18 @@ function identifierSources(name: Identifier): readonly Expression[] {
   return sources;
 }
 
-function expressionOverridesHasOwn(value: Expression, pending: Expression[]): boolean {
+function expressionOverridesHasOwn(
+  value: Expression,
+  pending: Expression[],
+  visitPrototype: (proto: Expression) => void,
+): boolean {
   if (isAwaitExpression(value)) {
     pending.push(value.expression);
     return false;
   }
   if (isArrayLiteralExpression(value)) return false;
-  if (isObjectLiteralExpression(value)) return objectOverridesHasOwn(value, pending);
+  if (isObjectLiteralExpression(value))
+    return objectOverridesHasOwn(value, pending, visitPrototype);
   if (isConditionalExpression(value)) {
     pending.push(value.whenTrue, value.whenFalse);
     return false;
@@ -105,12 +114,16 @@ function expressionOverridesHasOwn(value: Expression, pending: Expression[]): bo
   }
   if (isNewExpression(value)) return constructionOverridesHasOwn(value, pending);
   if (!isCallExpression(value)) return true;
-  return callOverridesHasOwn(value, pending);
+  return callOverridesHasOwn(value, pending, visitPrototype);
 }
 
-function objectOverridesHasOwn(object: ObjectLiteralExpression, pending: Expression[]): boolean {
+function objectOverridesHasOwn(
+  object: ObjectLiteralExpression,
+  pending: Expression[],
+  visitPrototype: (proto: Expression) => void,
+): boolean {
   for (const property of object.properties) {
-    if (propertyOverridesHasOwn(property, pending)) return true;
+    if (propertyOverridesHasOwn(property, pending, visitPrototype)) return true;
   }
   return false;
 }
@@ -118,6 +131,7 @@ function objectOverridesHasOwn(object: ObjectLiteralExpression, pending: Express
 function propertyOverridesHasOwn(
   property: ObjectLiteralExpression['properties'][number],
   pending: Expression[],
+  visitPrototype: (proto: Expression) => void,
 ): boolean {
   if (isSpreadAssignment(property)) {
     const spread = unwrapped(property.expression);
@@ -132,7 +146,7 @@ function propertyOverridesHasOwn(
   ) {
     const proto = unwrapped(property.initializer);
     if (!isObjectLiteralExpression(proto) && !isIdentifier(proto)) return true;
-    pending.push(proto);
+    visitPrototype(proto);
     return false;
   }
   const names = propertyKeyNames(property.name);
@@ -159,12 +173,16 @@ function constructionOverridesHasOwn(value: NewExpression, pending: Expression[]
   return false;
 }
 
-function callOverridesHasOwn(value: CallExpression, pending: Expression[]): boolean {
+function callOverridesHasOwn(
+  value: CallExpression,
+  pending: Expression[],
+  visitPrototype: (proto: Expression) => void,
+): boolean {
   const path = nativeCallableSource(unwrapped(value.expression)).path?.join('.');
   if (path === 'JSON.parse') return parsedOverridesHasOwn(value);
   if (path === 'Array') return false;
   if (path === 'Object') return objectCallOverridesHasOwn(value, pending);
-  if (path === 'Object.create') return objectCreateOverridesHasOwn(value, pending);
+  if (path === 'Object.create') return objectCreateOverridesHasOwn(value, visitPrototype);
   if (path === 'Object.assign') return objectAssignOverridesHasOwn(value, pending);
   const returned = framedCallReturns(value, frameDeclarationOf);
   if (returned === undefined || returned.length === 0) return true;
@@ -195,12 +213,15 @@ function objectCallOverridesHasOwn(value: CallExpression, pending: Expression[])
   return false;
 }
 
-function objectCreateOverridesHasOwn(value: CallExpression, pending: Expression[]): boolean {
+function objectCreateOverridesHasOwn(
+  value: CallExpression,
+  visitPrototype: (proto: Expression) => void,
+): boolean {
   const [proto, descriptors] = value.arguments;
   if (proto === undefined || descriptors !== undefined || isSpreadElement(proto)) return true;
   if (unwrapped(proto).kind === SyntaxKind.NullKeyword) return true;
   if (nativeCallableSource(proto).path?.join('.') === 'Object.prototype') return false;
-  pending.push(proto);
+  visitPrototype(proto);
   return false;
 }
 

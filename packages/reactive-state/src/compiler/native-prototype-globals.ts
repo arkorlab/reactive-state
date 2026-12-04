@@ -208,7 +208,14 @@ function isDeclaredIdentifier(name: Identifier): boolean {
   return false;
 }
 
-/** Maps an import of Node's `process`, `module`, `vm`, `repl` or `inspector` to its path. */
+/** A runtime reference to an import from a code-evaluating Node builtin. */
+export function readsCodeImport(node: Node): boolean {
+  if (!isIdentifier(node) || !readsBinding(node) || isDeclaredIdentifier(node)) return false;
+  const imported = declaringOf(node)?.imported;
+  return imported !== undefined && importedRoot(imported)?.[0] === 'vm';
+}
+
+/** Maps an import of Node's process, module or code-evaluating builtins to its path. */
 function importedRoot(imported: Imported): readonly string[] | undefined {
   const bare = bareModuleName(imported.specifier);
   if (CODE_IMPORTS.has(bare)) return ['vm'];

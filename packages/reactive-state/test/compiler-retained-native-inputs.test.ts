@@ -97,6 +97,9 @@ describe('writes that leave an inherited value unknown', () => {
     'for ([Object.prototype.label] of labels) {}',
     `Reflect.set(Object.prototype, 'label', 'sample', receiver);`,
     `Array.prototype.__proto__ = { label: 'sample' };`,
+    `Reflect.set(Array.prototype, '__proto__', { label: 'sample' });`,
+    `Object.assign(Array.prototype, { ['__proto__']: { label: 'sample' } });`,
+    `const __proto__ = {}; Object.assign(Array.prototype, { __proto__ });`,
     `({ x: Array.prototype.label = 'fallback' } = { x: 'sample' });`,
     `[Array.prototype.label = 'fallback'] = ['sample'];`,
     [
@@ -147,6 +150,10 @@ describe('writes that leave an inherited value unknown', () => {
     `const initial = Array.prototype; const alias = initial; alias.label = 'sample';`,
     `const values = [Array.prototype.label = 'sample'];`,
     `const entry = { x: Array.prototype.label = 'sample' };`,
+    `function Local() {} Local = Array; Local.prototype.label = 'sample';`,
+    `class Local {} Local = Array; Local.prototype.label = 'sample';`,
+    `Reflect.set(Array.prototype, 'label', 'sample');`,
+    `Object.assign(Array.prototype, { __proto__: {}, label: 'sample' });`,
     `const alias = 'local'; export { alias }; for (const alias = Array.prototype; false;) alias.label = 'sample';`,
   ])('keeps the named value of a direct assignment in %s', (source) => {
     using api = openTypeScript();
@@ -157,6 +164,75 @@ describe('writes that leave an inherited value unknown', () => {
     expect(
       lentValues(file, ['Array.prototype'], 'label').map((value) => value.getText()),
     ).toStrictEqual(["'sample'"]);
+  });
+
+  it.each([
+    'function Local() {}',
+    'class Local {}',
+    'function Local() {} { let Local; Local = Array; }',
+  ])('keeps the unmodified prototype local to %s', (declaration) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'lending.ts',
+      `${declaration} Local.prototype.label = 'sample';`,
+    );
+    const file = parsed.sourceFile;
+
+    expect(rememberPrototypeLending(['lending.ts'], () => file)).toBeUndefined();
+    expect(lentValues(file, ['Array.prototype'], 'label')).toStrictEqual([]);
+  });
+
+  it.each([
+    `Object.defineProperty(Array.prototype, '__proto__', { value: 'sample' });`,
+    `Reflect.defineProperty(Array.prototype, '__proto__', { value: 'sample' });`,
+  ])('keeps the own data property defined by %s', (source) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'lending.ts', source);
+    const file = parsed.sourceFile;
+
+    expect(rememberPrototypeLending(['lending.ts'], () => file)).toBeUndefined();
+    expect(
+      lentValues(file, ['Array.prototype'], '__proto__').map((value) => value.getText()),
+    ).toStrictEqual(["'sample'"]);
+  });
+
+  it.each([
+    { key: '__proto__', unread: undefined },
+    { key: "['__proto__']", unread: 'lending.ts' },
+  ])('copies the ordinary field beside $key', ({ key, unread }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'lending.ts',
+      `Object.assign(Array.prototype, { ${key}: {}, label: 'sample' });`,
+    );
+    const file = parsed.sourceFile;
+
+    expect(rememberPrototypeLending(['lending.ts'], () => file)).toBe(unread);
+    expect(lentValues(file, ['Array.prototype'], '__proto__')).toStrictEqual([]);
+    expect(
+      lentValues(file, ['Array.prototype'], 'label').map((value) => value.getText()),
+    ).toStrictEqual(["'sample'"]);
+  });
+
+  it('keeps the union only for the module shared between applications', () => {
+    using api = openTypeScript();
+    using a = parseModule(api, 'a.ts', `Array.prototype.label = 'a';`);
+    using b = parseModule(api, 'b.ts', `Array.prototype.label = 'b';`);
+    using common = parseModule(api, 'common.ts', 'export {};');
+    for (const module of [a, b]) {
+      const file = module.sourceFile;
+      rememberPrototypeLending([file.fileName, 'common.ts'], (name) =>
+        name === 'common.ts' ? common.sourceFile : file,
+      );
+    }
+    const labels = (file: typeof a.sourceFile) =>
+      lentValues(file, ['Array.prototype'], 'label').map((value) => value.getText());
+
+    expect(labels(a.sourceFile)).toStrictEqual(["'a'"]);
+    expect(labels(b.sourceFile)).toStrictEqual(["'b'"]);
+    expect(new Set(labels(common.sourceFile))).toStrictEqual(new Set(["'a'", "'b'"]));
   });
 
   it('keeps an unread key open to ordinary named prototype data', () => {
@@ -241,6 +317,54 @@ describe('a fresh array with an unread numeric slot', () => {
       body: 'const { item = "label" } = {}; return [item];',
       actual: 'undefined',
       values: ['item'],
+    },
+    {
+      what: 'a per-call property on a local object',
+      body: 'const item = {}; item.current = input; return [item];',
+      actual: '"value"',
+      values: undefined,
+    },
+    {
+      what: 'a per-call property installed through an alias',
+      body: 'const item = {}; const alias = item; alias.current = input; return [item];',
+      actual: '"value"',
+      values: undefined,
+    },
+    {
+      what: 'a per-call property on a helper-created object',
+      body: 'const item = Object.create(null); item.current = input; return [item];',
+      actual: '"value"',
+      values: undefined,
+    },
+    {
+      what: 'a per-call value in a nested object',
+      body: 'const item = { inner: {} }; item.inner.current = input; return [item];',
+      actual: '"value"',
+      values: undefined,
+    },
+    {
+      what: 'a fixed local property',
+      body: 'const item = {}; item.current = "fixed"; return [item];',
+      actual: 'null',
+      values: ['item'],
+    },
+    {
+      what: 'a per-call property on a different object',
+      body: 'const item = {}; const other = {}; other.current = input; return [item];',
+      actual: 'null',
+      values: ['item'],
+    },
+    {
+      what: 'the current construction target',
+      body: 'return [new.target];',
+      actual: 'null',
+      values: undefined,
+    },
+    {
+      what: 'an arrow capturing the construction target',
+      body: 'return [() => new.target];',
+      actual: 'null',
+      values: undefined,
     },
   ])('reads $what', ({ body, actual, values }) => {
     using api = openTypeScript();

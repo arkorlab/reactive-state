@@ -30,6 +30,32 @@ describe('native bind in the modules in sight', () => {
   });
 
   it.each([
+    { source: "import vm from 'node:vm'; vm.runInThisContext('1 + 1');", closed: false },
+    { source: "import * as context from 'vm'; context.runInContext('1 + 1', {});", closed: false },
+    {
+      source: "import { runInContext as evaluate } from 'node:vm'; evaluate('1 + 1', {});",
+      closed: false,
+    },
+    { source: "import { Session } from 'node:inspector/promises'; new Session();", closed: false },
+    { source: "import inspector from 'inspector'; inspector.open();", closed: false },
+    { source: "import { start } from 'node:repl'; start();", closed: false },
+    { source: "import { runInContext } from './reader'; runInContext('1 + 1');", closed: true },
+    { source: "import type { Context } from 'node:vm'; type T = Context;", closed: true },
+    {
+      source:
+        "import { runInContext } from 'node:vm'; function read(runInContext) { return runInContext(1); }",
+      closed: true,
+    },
+    { source: "export type { Context } from 'node:vm';", closed: true },
+    { source: 'Function.prototype.bind = f;', closed: false },
+    { source: 'Object.setPrototypeOf(x, y);', closed: false },
+    { source: 'Reflect.set(t, key, value);', closed: false },
+    { source: 'Object.assign(t, src);', closed: false },
+    { source: 'const held = globalThis; sink(held);', closed: false },
+    { source: 'Function.prototype.toString.call(f);', closed: true },
+    { source: 'const value = { __proto__: null };', closed: true },
+    { source: 'Object.assign({}, { a: 1 });', closed: true },
+    { source: 'typeof Function;', closed: true },
     { source: 'export const held = globalThis;', closed: false },
     { source: 'const held = globalThis; export { held };', closed: false },
     { source: 'const held = globalThis; export { held as host };', closed: false },
@@ -46,7 +72,7 @@ describe('native bind in the modules in sight', () => {
         'const held = "sample"; export { held }; for (const held = globalThis; false;) { void typeof held.Math; }',
       closed: true,
     },
-  ])('accounts for runtime exports in $source', ({ closed, source }) => {
+  ])('determines native bind availability for $source', ({ closed, source }) => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'module.ts', source);
     prepareNativeBind(['module.ts'], () => parsed.sourceFile);

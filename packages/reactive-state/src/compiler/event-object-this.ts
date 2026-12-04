@@ -2,15 +2,21 @@ import {
   type Expression,
   type GetAccessorDeclaration,
   type Identifier,
+  type Node,
   type ObjectLiteralExpression,
   isAsExpression,
+  isArrowFunction,
+  isClassDeclaration,
+  isClassExpression,
   isExpression,
   isGetAccessorDeclaration,
+  isFunctionLikeDeclaration,
   isIdentifier,
   isNonNullExpression,
   isObjectLiteralExpression,
   isParenthesizedExpression,
   isSatisfiesExpression,
+  isSourceFile,
   isSpreadAssignment,
   isTypeAssertion,
   isVariableDeclaration,
@@ -31,7 +37,7 @@ import { membersOff } from './write-await-selections.ts';
 import { memberName } from './write-member-names.ts';
 
 interface ReceiverInput extends ExpressionSelection {
-  readonly owner: ObjectLiteralExpression;
+  readonly owner: ObjectLiteralExpression | undefined;
 }
 
 interface GetterStep extends ReceiverInput {
@@ -48,7 +54,7 @@ export function objectThisInputs(
   const found: Expression[] = [];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const selected = membersOff(next.value, []);
-    if (selected.of.kind !== SyntaxKind.ThisKeyword) continue;
+    if (selected.of.kind !== SyntaxKind.ThisKeyword || next.owner === undefined) continue;
     const keys = [...selected.keys, ...next.keys];
     if (keys.length === 0 || growingCycle(next) || !unseenInput(next.value, keys, seen)) continue;
     for (const input of receiverInputs(next.owner, keys)) {
@@ -90,9 +96,21 @@ function receiverInputs(
 ): readonly ReceiverInput[] {
   const binding = objectBinding(owner) ?? owner;
   const fields = receiverSources(binding, keys).flatMap((value) =>
-    isExpression(value) ? [{ owner, value, keys: [] }] : [],
+    isExpression(value) ? [{ owner: enclosingReceiver(value), value, keys: [] }] : [],
   );
   return [...fields, ...objectGetterInputs(owner, keys)];
+}
+
+/** A field expression reads the receiver of the surrounding function; an arrow retains that receiver. */
+function enclosingReceiver(value: Expression): ObjectLiteralExpression | undefined {
+  for (let at: Node = value; !isSourceFile(at); at = at.parent) {
+    const { parent } = at;
+    if (isClassDeclaration(parent) || isClassExpression(parent)) return undefined;
+    if (!isFunctionLikeDeclaration(parent) || isArrowFunction(parent)) continue;
+    if ('name' in parent && Object.is(parent.name, at)) continue;
+    return isObjectLiteralExpression(parent.parent) ? parent.parent : undefined;
+  }
+  return undefined;
 }
 
 /** Written object wrappers retain the same outer binding and its possible member writes. */
@@ -167,11 +185,11 @@ function getterInputs(
   const [name, ...rest] = keys;
   const key = memberName(property.name);
   if (name !== undefined && key !== undefined && name !== key) return [];
-  return answersOf(property).flatMap((value) => {
+  return answersOf(property).flatMap<ReceiverInput>((value) => {
     if (rest.length === 0 || membersOff(value, []).of.kind === SyntaxKind.ThisKeyword)
       return [{ owner, value, keys: rest }];
     return receiverSources(value, rest).flatMap((each) =>
-      isExpression(each) ? [{ owner, value: each, keys: [] }] : [],
+      isExpression(each) ? [{ owner: enclosingReceiver(each), value: each, keys: [] }] : [],
     );
   });
 }

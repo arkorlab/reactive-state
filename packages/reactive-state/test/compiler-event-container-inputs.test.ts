@@ -22,6 +22,42 @@ describe('source-written event container inputs', () => {
   it.each([
     {
       signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[0]?.resolve()',
+      supplied: '...more, ...[{ resolve: unrelated }], { resolve }',
+      expected: false,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[1]?.resolve()',
+      supplied: '...more, ...[{ resolve: unrelated }], { resolve }',
+      expected: true,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[0]?.resolve()',
+      supplied: '...more, ...[...[{ resolve: unrelated }], { resolve }]',
+      expected: false,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[1]?.resolve()',
+      supplied: '...more, ...[...[{ resolve: unrelated }], { resolve }]',
+      expected: true,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[1]?.resolve()',
+      supplied: '...more, ...[, ,], { resolve }',
+      expected: false,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
+      invoked: 'args[0]?.resolve()',
+      supplied: '...more, ...[], { resolve }',
+      expected: true,
+    },
+    {
+      signature: '...args: Array<{ resolve: () => void }>',
       invoked: 'args[0].resolve()',
       supplied: '{ resolve }, ...more',
       expected: true,
@@ -158,7 +194,46 @@ describe('source-written event container inputs', () => {
     expect(inputs).not.toContain('otherWritten');
   });
 
+  it('resolves a nested object field initializer in the enclosing method', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'events.ts',
+      'const outer = { external: fromOuter, build() { const inner = { external: fromInner, child: this.external, read() { return this.child; } }; return inner; } };',
+    );
+    const [declaration] = parsed.sourceFile.statements;
+    assert(declaration !== undefined && isVariableStatement(declaration));
+    const outer = declaration.declarationList.declarations[0]?.initializer;
+    assert(outer !== undefined && isObjectLiteralExpression(outer));
+    const method = outer.properties.find((member) => isMethodDeclaration(member));
+    const innerDeclaration = method?.body?.statements[0];
+    assert(innerDeclaration !== undefined && isVariableStatement(innerDeclaration));
+    const inner = innerDeclaration.declarationList.declarations[0]?.initializer;
+    assert(inner !== undefined && isObjectLiteralExpression(inner));
+    const read = inner.properties.find((member) => isMethodDeclaration(member));
+    assert(read !== undefined);
+    const [answer] = answersOf(read);
+    assert(answer !== undefined);
+
+    const inputs = objectThisInputs(inner, answer).map((each) => each.getText());
+
+    expect(inputs).toContain('fromOuter');
+    expect(inputs).not.toContain('fromInner');
+  });
+
   it.each([
+    {
+      kind: 'data field initialized from the enclosing receiver',
+      source:
+        'const owner = { external: written, child: this.external, read() { return this.child; } };',
+      selected: ['this.external'],
+    },
+    {
+      kind: 'getter reading a data field initialized from the enclosing receiver',
+      source:
+        'const owner = { external: written, target: this.external, get child() { return this.target; }, read() { return this.child; } };',
+      selected: ['this.target', 'this.external'],
+    },
     {
       kind: 'own getter',
       source:

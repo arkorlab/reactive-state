@@ -4,6 +4,7 @@ import {
   type Node,
   type ParameterDeclaration,
   isIdentifier,
+  isArrayLiteralExpression,
   isExpression,
   isParameterDeclaration,
   isSpreadElement,
@@ -78,8 +79,14 @@ function addShiftedInputs(
   const known = new Set(fixed);
   const directPositions = new Map<Expression, number>();
   let before = fixed.length;
-  for (const argument of args) {
-    if (isSpreadElement(argument) || known.has(argument)) continue;
+  const pending = args.toReversed();
+  for (let argument = pending.pop(); argument !== undefined; argument = pending.pop()) {
+    if (isSpreadElement(argument)) {
+      const spread = unwrapped(argument.expression);
+      if (isArrayLiteralExpression(spread)) pending.push(...spread.elements.toReversed());
+      continue;
+    }
+    if (known.has(argument)) continue;
     directPositions.set(argument, directPositions.get(argument) ?? before);
     before += 1;
   }

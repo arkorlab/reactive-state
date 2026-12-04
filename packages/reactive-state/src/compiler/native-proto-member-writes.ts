@@ -4,24 +4,16 @@ import {
   type ForOfStatement,
   type Expression,
   type Node,
-  type ObjectLiteralExpression,
-  type PropertyAssignment,
   type SourceFile,
   isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
-  isComputedPropertyName,
   isElementAccessExpression,
   isExpression,
   isForOfStatement,
-  isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
-  isOmittedExpression,
   isPropertyAccessExpression,
-  isPropertyAssignment,
-  isShorthandPropertyAssignment,
-  isSpreadAssignment,
   isSpreadElement,
   isTypeNode,
   SyntaxKind,
@@ -33,10 +25,11 @@ import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
 import { possibleKey } from './framed-mutator-keys.ts';
+import { framedWrittenTargets } from './framed-written-targets.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { containsOrigin, originsOf, sharesOrigin } from './native-proto-aliases.ts';
-import type { ExpressionSelection } from './native-proto-selections.ts';
-import { memberName } from './write-member-names.ts';
+import { type ExpressionSelection, assignedTargetSelections } from './native-proto-selections.ts';
+export { patternTargets as patternLeafTargets } from './framed-written-targets.ts';
 
 /**
  * Source-visible member and mutator writes into an object or array origin (`payload.key = k`,
@@ -45,85 +38,13 @@ import { memberName } from './write-member-names.ts';
  */
 
 const SPLICE_ITEM_START = 2;
-const ARGUMENTS = { defineProperty: 3, reflectSet: 4 } as const;
+const ARGUMENTS = { defineProperty: 3, reflectSet: 4, fill: 3 } as const;
 
 interface MemberQuery {
   readonly origins: ReadonlySet<Node>;
   readonly head: string | undefined;
   readonly tail: readonly (string | undefined)[];
   readonly keys: readonly (string | undefined)[];
-}
-
-/** Leaf target expressions written by a direct or destructuring assignment LHS `target`. */
-export function patternLeafTargets(target: Expression): readonly Expression[] {
-  return patternLeaves(target).map(({ value }) => value);
-}
-
-/** The property or position within the assigned value that supplies each target. */
-function patternLeaves(target: Expression): readonly ExpressionSelection[] {
-  const leaves: ExpressionSelection[] = [];
-  const pending: ExpressionSelection[] = [{ value: target, keys: [] }];
-  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
-    const value = unwrapped(current.value);
-    if (isArrayLiteralExpression(value)) {
-      pushArrayPatternItems(value.elements, current.keys, pending);
-      continue;
-    }
-    if (isObjectLiteralExpression(value)) {
-      pushObjectPatternItems(value.properties, current.keys, pending);
-      continue;
-    }
-    leaves.push({ value, keys: current.keys });
-  }
-  return leaves;
-}
-
-function pushArrayPatternItems(
-  elements: readonly Expression[],
-  keys: ExpressionSelection['keys'],
-  pending: ExpressionSelection[],
-): void {
-  for (const [index, each] of elements.entries()) {
-    if (isOmittedExpression(each)) continue;
-    const spread = isSpreadElement(each);
-    const inner = spread ? each.expression : each;
-    pending.push({
-      value: unwrapPatternDefault(inner),
-      keys: [...keys, spread ? undefined : String(index)],
-    });
-  }
-}
-
-function pushObjectPatternItems(
-  properties: ObjectLiteralExpression['properties'],
-  keys: ExpressionSelection['keys'],
-  pending: ExpressionSelection[],
-): void {
-  for (const prop of properties) {
-    if (isSpreadAssignment(prop))
-      pending.push({ value: unwrapPatternDefault(prop.expression), keys: [...keys, undefined] });
-    else if (isPropertyAssignment(prop))
-      pending.push({
-        value: unwrapPatternDefault(prop.initializer),
-        keys: [...keys, patternKey(prop)],
-      });
-    else if (isShorthandPropertyAssignment(prop) && isIdentifier(prop.name))
-      pending.push({ value: prop.name, keys: [...keys, prop.name.text] });
-  }
-}
-
-/** A computed binding key keeps a known constant name and is otherwise left unread. */
-function patternKey(prop: PropertyAssignment): string | undefined {
-  return isComputedPropertyName(prop.name)
-    ? constantKey(prop.name.expression)
-    : memberName(prop.name);
-}
-
-function unwrapPatternDefault(node: Expression): Expression {
-  const value = unwrapped(node);
-  return isBinaryExpression(value) && value.operatorToken.kind === SyntaxKind.EqualsToken
-    ? value.left
-    : value;
 }
 
 const WRITE_SITES = new WeakMap<SourceFile, readonly Node[]>();
@@ -191,10 +112,7 @@ function collectLoopMemberWrites(
   results: ExpressionSelection[],
 ): void {
   if (!isExpression(node.initializer)) return;
-  for (const { value, keys } of patternLeaves(node.initializer)) {
-    if (matchesMemberTarget(value, query))
-      results.push({ value: node.expression, keys: [undefined, ...keys, ...query.tail] });
-  }
+  collectPatternWrites(node, node.expression, query, results);
 }
 
 function isAssignmentKind(kind: SyntaxKind): boolean {
@@ -214,9 +132,18 @@ function collectBinaryMemberWrites(
   }
   if (node.operatorToken.kind !== SyntaxKind.EqualsToken) return;
   if (!isArrayLiteralExpression(left) && !isObjectLiteralExpression(left)) return;
-  for (const { value, keys } of patternLeaves(left)) {
-    if (matchesMemberTarget(value, query))
-      results.push({ value: node.right, keys: [...keys, ...query.tail] });
+  collectPatternWrites(node, node.right, query, results);
+}
+
+function collectPatternWrites(
+  node: BinaryExpression | ForOfStatement,
+  source: Expression,
+  query: MemberQuery,
+  results: ExpressionSelection[],
+): void {
+  for (const target of framedWrittenTargets(node)) {
+    if (matchesMemberTarget(target, query))
+      results.push(...assignedTargetSelections(target, query.tail, source));
   }
 }
 
@@ -383,7 +310,8 @@ function collectArrayMutatorWrites(
   )
     return;
   const index = query.head === undefined ? undefined : Number(query.head);
-  if (method === 'fill' && !fillMayWriteIndex(call.arguments, index)) return;
+  if (method === 'fill' && !fillMayWriteIndex(argumentPrefixOf(call, ARGUMENTS.fill).values, index))
+    return;
   for (const item of items) results.push(item);
 }
 
@@ -413,10 +341,12 @@ function insertedArrayArguments(
       ...uncertainArguments(call, prefix, keys),
     ];
   }
-  let given: readonly Expression[] = call.arguments;
-  if (method === 'fill') given = given.slice(0, 1);
-  else if (method !== 'push' && method !== 'unshift') return [];
-  return given.map((value) => {
+  if (method === 'fill') {
+    const prefix = argumentPrefixOf(call, ARGUMENTS.fill);
+    return argumentSelections(call, prefix, prefix.values[0], keys);
+  }
+  if (method !== 'push' && method !== 'unshift') return [];
+  return call.arguments.map((value) => {
     return isSpreadElement(value)
       ? { value: value.expression, keys: [undefined, ...keys] }
       : { value, keys };
