@@ -1,4 +1,5 @@
 import {
+  type CallExpression,
   type Expression,
   isArrayLiteralExpression,
   isCallExpression,
@@ -73,16 +74,29 @@ function synchronousBody(
     selected.every((entry) => {
       if (entry.keys.length === 0) return synchronousIterable(entry.value);
       if (!isCallExpression(entry.value)) return false;
-      const members = framedCallReturns(entry.value, frameDeclarationOf, (returned) =>
-        selectedMembers(returned, entry.keys),
-      );
-      return (
-        members !== undefined &&
-        members.length > 0 &&
-        members.every((each) => synchronousIterable(each))
-      );
+      return synchronousFactoryMember(entry.value, entry.keys);
     })
   );
+}
+
+const FACTORY_ITERABLES = new WeakMap<CallExpression, Map<string, boolean>>();
+
+/** The factory call and selected path are fixed even when a later read of the holder is replaced. */
+function synchronousFactoryMember(call: CallExpression, keys: readonly string[]): boolean {
+  const path = JSON.stringify(keys);
+  const byPath = FACTORY_ITERABLES.get(call) ?? new Map<string, boolean>();
+  const cached = byPath.get(path);
+  if (cached !== undefined) return cached;
+  const members = framedCallReturns(call, frameDeclarationOf, (returned) =>
+    selectedMembers(returned, keys),
+  );
+  const known =
+    members !== undefined &&
+    members.length > 0 &&
+    members.every((each) => synchronousIterable(each));
+  byPath.set(path, known);
+  FACTORY_ITERABLES.set(call, byPath);
+  return known;
 }
 
 /** A local literal array or string can be iterated without consuming retained state. */
