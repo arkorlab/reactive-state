@@ -7,7 +7,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { keyOf } from './decode-reads.ts';
-import { initializerOf, takenApartOf } from './framed.ts';
+import { initializerOf, takenApartOf } from './framed-declarations.ts';
 
 /**
  * The `Request` or the `Response` `stream` is the `body` of: `response.body`, through the constants

@@ -461,7 +461,7 @@ function borrowedComparator(call: CallExpression, named: boolean): string {
 
 /** An unexposed written array with fewer than two present elements cannot call its comparator. */
 function tooFewSortElements(receiver: Expression, call: CallExpression): boolean {
-  const count = smallLiteral(receiver, call, true);
+  const count = smallLiteral(receiver, call);
   return count !== undefined && count < 2;
 }
 

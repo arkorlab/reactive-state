@@ -28,9 +28,6 @@ import { memberName } from './write-member-names.ts';
  * `write-handed-climb.ts`): a class and the classes it extends, and the names it declares.
  */
 
-/** How far a class's bases are read. */
-const BASES = 8;
-
 /** Whether a class member is static: one marked so, or a `static { … }` block, whose `this` is the class. */
 export function isStatic(member: Node): boolean {
   if (isClassStaticBlockDeclaration(member)) return true;
@@ -38,18 +35,26 @@ export function isStatic(member: Node): boolean {
   return modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true;
 }
 
-/** A class and the classes it extends, as far as `BASES` reads. */
+/** A class and all of its source-known bases, visiting each declaration once. */
 export function lineOf(
   made: ClassLikeDeclaration,
-  callees: Callees,
+  callees: Pick<Callees, 'classesOf'>,
 ): readonly ClassLikeDeclaration[] {
   const line = [made];
-  for (let index = 0; index < line.length && line.length <= BASES; index += 1) {
-    const base = line[index]?.heritageClauses
+  const seen = new Set<ClassLikeDeclaration>(line);
+  let index = 0;
+  while (index < line.length) {
+    const current = line[index];
+    index += 1;
+    const base = current?.heritageClauses
       ?.find((clause) => clause.token === SyntaxKind.ExtendsKeyword)
       ?.types.at(0);
-    if (base !== undefined && isExpressionWithTypeArguments(base))
-      line.push(...callees.classesOf(base.expression).filter((each) => !line.includes(each)));
+    if (base === undefined || !isExpressionWithTypeArguments(base)) continue;
+    for (const parent of callees.classesOf(base.expression)) {
+      if (seen.has(parent)) continue;
+      seen.add(parent);
+      line.push(parent);
+    }
   }
   return line;
 }

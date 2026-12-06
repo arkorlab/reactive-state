@@ -1,6 +1,7 @@
 import {
   type Expression,
   isAsExpression,
+  isAwaitExpression,
   isBinaryExpression,
   isExpressionStatement,
   isFunctionDeclaration,
@@ -41,7 +42,8 @@ function discardedCall(call: Invocation): boolean {
       isAsExpression(parent) ||
       isNonNullExpression(parent) ||
       isSatisfiesExpression(parent) ||
-      isTypeAssertion(parent)
+      isTypeAssertion(parent) ||
+      isAwaitExpression(parent)
     ) {
       value = parent;
       continue;

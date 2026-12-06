@@ -43,7 +43,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { declarationOf } from './framed.ts';
+import { declarationOf } from './framed-declarations.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 
 /** Instance fields whose private class is constructed only as its module loads, without escaping. */
