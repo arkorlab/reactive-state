@@ -54,6 +54,33 @@ describe('installed methods whose reachable callables are only partly shown', ()
       changed: false,
     },
     {
+      name: 'a getter of a local object that dispatches by a computed key, read by the method',
+      setup: 'const key = "x";',
+      method:
+        'function () { const owner = this; const helper = { get value() { return owner[key](); } }; return helper.value; }',
+      changed: true,
+    },
+    {
+      name: 'a getter of a constructed instance that dispatches by a computed key, read by the method',
+      setup:
+        'const key = "x"; class Holder { constructor(public owner: any) {} get value() { return this.owner[key](); } }',
+      method: 'function () { return new Holder(this).value; }',
+      changed: true,
+    },
+    {
+      name: 'a getter that dispatches by a computed key, which the method never reads',
+      setup:
+        'const key = "x"; class Holder { get other() { return this.owner[key](); } } const box = { value: 1 };',
+      method: 'function () { return box.value; }',
+      changed: false,
+    },
+    {
+      name: 'a getter of a local object that answers a constant, read by the method',
+      setup: 'const helper = { get value() { return 1; } };',
+      method: 'function () { return helper.value; }',
+      changed: false,
+    },
+    {
       name: 'a quiet instance method handed on as a callback',
       setup:
         'class Reader { run(o) { return o.fixed; } } const reader = new Reader(); function use(fn, o) { fn(o); }',
