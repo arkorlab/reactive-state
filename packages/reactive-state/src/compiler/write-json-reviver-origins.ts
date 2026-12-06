@@ -10,7 +10,13 @@ import {
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { framedLocalCallable } from './framed-values.ts';
-import { callableAnswers, heldByCall, originQuery, returnedContext } from './write-call-returns.ts';
+import {
+  callableAnswers,
+  heldByCall,
+  originQuery,
+  returnedContext,
+  shiftedContext,
+} from './write-call-returns.ts';
 import type { HeldImport } from './write-import-origins.ts';
 import {
   readsReviverParameters,
@@ -76,10 +82,14 @@ export function heldByJsonReviver(
   const prior = heldByCall(call, path, scene, held);
   if (stopped) return prior;
   const by = scene.get(call)?.has(originQuery([], scene)) === true ? [] : path;
+  // An answer replaces the parsed root or a property of it, at a depth the reviver's key test does
+  // not show: the keys read past that depth are read off the answer, and the whole answer is
+  // what a read of a key at or above it takes.
   const retained = answers.flatMap((answer) => {
-    return held(answer, by, returnedContext(scene)).map((each): HeldImport => {
-      const origin: HeldImport = { ...each, fromCall: true };
-      return origin;
+    return Array.from({ length: by.length + 1 }, (_, depth) => depth).flatMap((depth) => {
+      return held(answer, by.slice(depth), returnedContext(shiftedContext(scene, depth))).map(
+        (each): HeldImport => ({ ...each, fromCall: true }),
+      );
     });
   });
   return [...prior, ...retained];
