@@ -64,6 +64,11 @@ read the digest's fields yourself:
 ```tsx title="src/app/projects/[projectId]/error.tsx"
 'use client';
 
+const SAID: Readonly<Record<string, string>> = {
+  '409': 'This page was updated. Reload it.',
+  '503': 'The service is unavailable. Try again shortly.',
+};
+
 export default function ErrorPage({
   error,
   retry,
@@ -71,15 +76,11 @@ export default function ErrorPage({
   error: Error & { digest?: string };
   retry: () => void;
 }) {
-  const [mark, status] = (error.digest ?? '').split(';', 3);
-  const refused = mark === 'REACTIVE_STATE_REFUSED';
+  const [mark, status = ''] = (error.digest ?? '').split(';', 3);
+  const said = mark === 'REACTIVE_STATE_REFUSED' ? SAID[status] : undefined;
   return (
     <main>
-      <p role="alert">
-        {refused && status === '503' && 'The service is unavailable. Try again shortly.'}
-        {refused && status === '409' && 'This page was updated. Reload it.'}
-        {(!refused || (status !== '503' && status !== '409')) && 'Something went wrong.'}
-      </p>
+      <p role="alert">{said ?? 'Something went wrong.'}</p>
       <button type="button" onClick={() => retry()}>
         Try again
       </button>

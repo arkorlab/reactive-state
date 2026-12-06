@@ -3,6 +3,11 @@
 Add reactive-state to a Next.js app, write one reactive component, and watch a value change in one
 tab and update by itself in another.
 
+> [!NOTE]
+> The package is not on npm yet. Until it is, follow along in the
+> [fixture application](https://github.com/arkorlab/reactive-state/tree/main/fixtures/next-project-todo),
+> which shows every file of a working app; the commands below are the ones you will run once it is.
+
 ```prompt title="Do this quickstart in my Next.js app"
 You are working in my Next.js (App Router) application. Follow the reactive-state quickstart:
 https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/getting-started/quickstart.md
@@ -38,11 +43,6 @@ You need:
   sets it `false`. Routes that read the request then render inside `<Suspense>`;
 - the default `pageExtensions` (`tsx`, `ts`, `jsx`, `js`). The compiler reads your app directory by
   those, and refuses a config that changes them.
-
-> [!NOTE]
-> The package is not on npm yet. The commands below are the ones you will run once it is; until
-> then, the [fixture application](https://github.com/arkorlab/reactive-state/tree/main/fixtures/next-project-todo)
-> in the repository shows every file of a working app.
 
 <!-- steps -->
 

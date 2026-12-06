@@ -688,6 +688,12 @@ h4:hover .anchor,
   box-decoration-break: clone;
 }
 
+/* In a table, a name breaks only where it must: the column widens to its longest word, and the
+   table scrolls sideways where the page is too narrow. */
+.article .table code {
+  overflow-wrap: break-word;
+}
+
 .prose blockquote {
   margin: 0 0 1rem;
   padding: 0 0 0 1rem;
