@@ -7,6 +7,7 @@ import { compilerApplications } from './support/compiler-applications.ts';
 describe('retained derived constructors that return undefined', () => {
   const { apps, compile } = compilerApplications();
   const retained = 'keeps between calls';
+  const replacement = '{n: 0, read() { return ++this.n; }}';
 
   it.each([
     {
@@ -39,9 +40,48 @@ describe('retained derived constructors that return undefined', () => {
         'constructor(flag = true) { super(); const undefined = {n: 0, read() { return ++this.n; }}; if (flag) return undefined; } n = 0; read() { return 2; }',
       changes: true,
     },
-  ])('$name', async ({ child, changes }) => {
+    {
+      name: 'a global undefined read through the global object keeps the receiver',
+      child: 'constructor() { super(); return globalThis.undefined; } n = 0; read() { return 2; }',
+      changes: false,
+    },
+    {
+      name: 'a parameter named undefined can still replace the receiver',
+      child: `constructor(undefined: unknown = ${replacement}) { super(); return undefined; } n = 0; read() { return 2; }`,
+      changes: true,
+    },
+    {
+      name: 'a destructured parameter named undefined can still replace the receiver',
+      child: `constructor({ undefined }: object = { undefined: ${replacement} }) { super(); return undefined; } n = 0; read() { return 2; }`,
+      changes: true,
+    },
+    {
+      name: 'a destructured local named undefined can still replace the receiver',
+      child: `constructor() { super(); const { undefined } = { undefined: ${replacement} }; return undefined; } n = 0; read() { return 2; }`,
+      changes: true,
+    },
+    {
+      name: 'a catch binding named undefined can still replace the receiver',
+      child: `constructor() { super(); try { throw ${replacement}; } catch (undefined) { return undefined; } } n = 0; read() { return 2; }`,
+      changes: true,
+    },
+    {
+      name: 'a module level destructured name undefined can still replace the receiver',
+      before: `const { undefined } = { undefined: ${replacement} };`,
+      child: 'constructor() { super(); return undefined; } n = 0; read() { return 2; }',
+      changes: true,
+    },
+    {
+      name: 'an import named undefined can still replace the receiver',
+      before: "import { source as undefined } from './undefined-source';",
+      modules: { 'domain/undefined-source.ts': `export const source = ${replacement};` },
+      child: 'constructor() { super(); return undefined; } n = 0; read() { return 2; }',
+      changes: true,
+    },
+  ])('$name', async ({ before = '', child, changes, modules }) => {
     const app = await fixture(
-      `class Base { constructor() { return {read() { return 1; }}; } } class Counter extends Base { ${child} } const counter = new Counter(); export function label(value: string) { return value + counter.read(); }`,
+      `${before} class Base { constructor() { return {read() { return 1; }}; } } class Counter extends Base { ${child} } const counter = new Counter(); export function label(value: string) { return value + counter.read(); }`,
+      modules,
     );
     apps.push(app);
 
@@ -51,8 +91,12 @@ describe('retained derived constructors that return undefined', () => {
   });
 });
 
-async function fixture(source: string): Promise<Application> {
+async function fixture(
+  source: string,
+  modules: Readonly<Record<string, string>> = {},
+): Promise<Application> {
   return application({
+    ...modules,
     'domain/undefined-return.ts': source,
     'components/undefined-return.reactive.tsx': [
       "import { useReactiveState } from 'framework/react';",

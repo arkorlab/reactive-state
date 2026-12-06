@@ -1,7 +1,7 @@
-import { type Expression, isIdentifier, type Node, SyntaxKind } from 'typescript/ast';
+import { type Expression, type Node, SyntaxKind } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { declarationOf } from './framed.ts';
+import { globalPathOf } from './code-globals.ts';
 import { answersOf } from './kept-code.ts';
 
 /**
@@ -14,9 +14,14 @@ export function replacementsOf(constructor: Node): readonly Expression[] {
     .filter((value) => !keepsReceiver(value));
 }
 
-/** Whether an answer leaves the receiver as it is. */
+/**
+ * Whether an answer leaves the receiver as it is. A name `undefined` that a parameter, a pattern,
+ * a `catch`, an import or a declaration gives is no global: it holds whatever it was given.
+ */
 function keepsReceiver(value: Expression): boolean {
-  if (value.kind === SyntaxKind.ThisKeyword || value.kind === SyntaxKind.VoidExpression)
-    return true;
-  return isIdentifier(value) && value.text === 'undefined' && declarationOf(value) === undefined;
+  return (
+    value.kind === SyntaxKind.ThisKeyword ||
+    value.kind === SyntaxKind.VoidExpression ||
+    globalPathOf(value)?.join('.') === 'undefined'
+  );
 }
