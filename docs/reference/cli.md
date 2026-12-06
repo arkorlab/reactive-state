@@ -1,7 +1,8 @@
 # CLI
 
-Three commands ship with the package: `reactive dev` for development, the compiler, and the authority
-process.
+The package has one command, `reactive dev`, for development. The compiler and the authority process,
+which `reactive dev` runs for you, are Node scripts you can also run by their path, in CI and in
+production.
 
 ## `reactive dev`
 
@@ -14,18 +15,22 @@ Run it in your app's root instead of `next dev`. It:
 1. reads your Next.js config (for `withReactiveState`'s options) and your `.env` files, as `next dev`
    does;
 2. compiles your components into `.reactive/`, and writes the route
-   `src/app/api/reactive-state/[...path]/route.ts`;
-3. runs your Drizzle migrations from `drizzle/` and your `src/seed.ts`, for a database of
-   `reactiveDb` (see [Drizzle](../guides/drizzle.md#migrations-and-first-records));
+   `api/reactive-state/[...path]/route.ts` into your app directory (`app/`, or else `src/app/`);
+3. runs your Drizzle migrations from `drizzle/`, for a database of `reactiveDb`, then the `seed`
+   export of `src/seed.ts` where the file has one: once for each database of `reactiveDb`, and at
+   every start of the authority for any other database (see
+   [Drizzle](../guides/drizzle.md#migrations-and-first-records));
 4. starts the local authority on `127.0.0.1:4011` with a random internal token, keeping its data in
    `.data/authority`;
 5. runs `next dev` through the package's build adapter, with `REACTIVE_ENGINE_URL` and
    `REACTIVE_ENGINE_TOKEN` set, passing on every option you gave.
 
-While it runs, it follows what the components are compiled of. When a component, a module it
-imports, the config or an `.env` file changes, it compiles again and restarts the authority on the
-same port and token; `next dev` waits for it meanwhile. A refusal is printed after `[compile]`, and the last good build
-keeps running.
+While it runs, it watches every file the last compile read: your components, the modules they
+import, and your app directory. When one changes, it compiles again, and restarts the authority if
+what it compiled changed. A change to `next.config.*`, an `.env` file, `tsconfig.json`, `drizzle/`
+or `src/seed.ts` reads the config again and restarts the authority. A restart keeps the same port
+and token, and `next dev` waits for it meanwhile. A refusal is printed after `[compile]`, and the
+last good build keeps running.
 
 | Variable                | Default          | Does                                                              |
 | ----------------------- | ---------------- | ----------------------------------------------------------------- |
@@ -33,8 +38,12 @@ keeps running.
 | `REACTIVE_ENGINE_TOKEN` | random, 32 bytes | the internal token; set it to keep it across restarts             |
 | `NODE_ENV`              | `development`    | what the authority's code (your db module, seed, operations) sees |
 
-Each may come from the environment or from your `.env` files. To start again from your seed, stop
-`reactive dev` and delete `.data/authority` (and `.data/pglite` for PGlite).
+`REACTIVE_ENGINE_PORT` and `REACTIVE_ENGINE_TOKEN` may come from the environment or from your
+`.env` files; `NODE_ENV` only from the environment, as `reactive dev` sets it before it reads them.
+
+To start again from your seed, stop `reactive dev` and delete `.data/authority` and your local
+database: `.data/pglite` for PGlite (or the directory `PGLITE_DIR` names), `.data/d1.sqlite` for a
+SQLite schema (or the file `D1_FILE` names).
 
 ## The compiler
 
@@ -63,13 +72,18 @@ Each option matches one of [`withReactiveState`'s](configuration.md#withreactive
 
 ### Output
 
+It prints on stderr each file it wrote anew or removed, relative to the current directory. A file
+that was already up to date is not listed:
+
 ```text
 wrote .reactive/components/board-editor.authority.mts
 wrote .reactive/components/board-editor.client.tsx
 wrote .reactive/components/board-editor.root.tsx
-...
+removed .reactive/components/old-panel.client.tsx
 wrote src/app/api/reactive-state/[...path]/route.ts
 ```
+
+With `--check`, it lists each file that is out of date as `stale: <path>`, and writes nothing.
 
 A refusal is printed as `file:line:column: reason`, with the file relative to `<srcDir>`:
 
@@ -80,11 +94,11 @@ from where the outputs are written: import it by a path of the application's, as
 
 ### Exit codes
 
-| Code | Means                                                             |
-| ---- | ----------------------------------------------------------------- |
-| `0`  | compiled and written, or with `--check`, the output is up to date |
-| `1`  | a refusal, or with `--check`, output that is out of date          |
-| `2`  | a usage error: a missing or unknown option                        |
+| Code | Means                                                                                                                     |
+| ---- | ------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | compiled and written, or with `--check`, the output is up to date                                                         |
+| `1`  | a refusal of your sources or of an option's value (`--option:1:1: reason`), or with `--check`, output that is out of date |
+| `2`  | a usage error: a missing or unknown option, or a second `<srcDir>`                                                        |
 
 ### Check the output in CI
 
@@ -107,5 +121,8 @@ What `reactive dev` runs. It loads `<outDir>/authority.mts`, runs your migration
 authority, and prints `authority <url>`. See
 [Deployment](../guides/deployment.md#the-node-authority) for its options.
 
-It reads `REACTIVE_ENGINE_TOKEN` (required) and `REACTIVE_ENGINE_PORT` from the environment.
-`SIGINT` and `SIGTERM` close it, keeping PGlite's directory whole.
+Run it from your app's root: it resolves imports by the `tsconfig.json` there, reads `drizzle/` and
+`src/seed.ts` there, and keeps its state in `.data/authority` there unless told otherwise. It
+requires `REACTIVE_ENGINE_TOKEN` and `REACTIVE_ENGINE_PORT` (0 to 65535) in the environment: it has
+no default port, `4011` is `reactive dev`'s. `SIGINT` and `SIGTERM` close it, keeping PGlite's
+directory whole.

@@ -41,9 +41,9 @@ field's; given anything else, it is a local state. Map `framework/*` to the pack
 
 ## `/server`
 
-What your own modules are written with. Everything here that reads is read inside the authority
-alone, while it renders a component or runs a server operation; anywhere else it throws. The browser
-never imports it.
+What your own modules are written with. Call what reads the session or the database only while the
+authority renders a component or runs a server operation; anywhere else it throws. Never import this
+module in browser code.
 
 ### The user
 
@@ -54,10 +54,10 @@ never imports it.
 
 ### Refusals
 
-| Export                          | Does                                                                                                               |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `forbidden(message?): never`    | refuses with 403 (`FORBIDDEN`). In a render, nothing renders in the component's place; in an operation, refuses it |
-| `refuse(code, message?): never` | refuses an operation with 422 and a code of yours (`[A-Z][A-Z0-9_]*`, 64 characters at most, not reserved)         |
+| Export                          | Does                                                                                                                                                                                               |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forbidden(message?): never`    | refuses with 403 (`FORBIDDEN`). In a render, nothing renders in the component's place; in an operation, refuses it                                                                                 |
+| `refuse(code, message?): never` | refuses an operation with 422 and a code of yours (`[A-Z][A-Z0-9_]*`, 64 characters at most, not reserved), if thrown before the operation writes; after, the operation fails (`OPERATION_FAILED`) |
 
 ### Server operations
 
@@ -82,15 +82,16 @@ See [Server operations](../concepts/server-operations.md) and
 
 A database answers a handle for each table:
 
-| Handle method                                 | Answers                                                         |
-| --------------------------------------------- | --------------------------------------------------------------- |
-| `get(id)`                                     | the record, or `null`                                           |
-| `findMany({ where, orderBy, limit, select })` | the records matching every field in `where`                     |
-| `count({ where })`                            | how many records match                                          |
-| `ref(id)`                                     | a reference to each field of the record, for `useReactiveState` |
-| `insert(fields)`                              | the new record, with the `id` the authority gave it             |
-| `update(id, patch)`                           | changes the fields given                                        |
-| `delete(id)`                                  | deletes the record                                              |
+| Handle method                                 | Answers                                                                                                                              |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `get(id)`                                     | the record, or `null`                                                                                                                |
+| `findMany({ where, orderBy, limit, select })` | the records matching every field in `where`                                                                                          |
+| `count({ where })`                            | how many records match                                                                                                               |
+| `ref(id)`                                     | a reference to each field of the record, for `useReactiveState`                                                                      |
+| `where(condition)`                            | of a Drizzle table only, in place of `ref`: a reference to each column of the one row an `eq` on a primary key or unique index names |
+| `insert(fields)`                              | the new record, with the `id` the authority gave it                                                                                  |
+| `update(id, patch)`                           | changes the fields given                                                                                                             |
+| `delete(id)`                                  | deletes the record                                                                                                                   |
 
 and `db.transaction(body)` runs `body` as the operation's one transaction. See
 [Database](../guides/database.md).
@@ -143,13 +144,15 @@ For your Next.js server.
 | Export                             | Does                                                                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | `type SessionSource`               | `() => AssertedSession \| null \| Promise<AssertedSession \| null>`: how your app reads its own session |
-| `sessionKey(secret, appSessionId)` | an HMAC-SHA256 of your session's id under `secret`, base64url (43 characters)                           |
+| `sessionKey(secret, appSessionId)` | a promise of an HMAC-SHA256 of your session's id under `secret`, base64url (43 characters)              |
 | `endSession(key)`                  | ends every session asserted under `key`, and their streams: your sign-out                               |
 | `type SessionChange`               | `(change: Json) => void \| Promise<void>`: applies an operation's `changeSession`                       |
 | `type OperationPreparation`        | `(operation: OperationToPrepare) => unknown`: prepares an operation on your server                      |
 | `type OperationToPrepare`          | `{ module, name, args }`                                                                                |
 
-`AssertedSession` is `{ id: string; user: string; expires: number }`: see
+`AssertedSession`, what a `SessionSource` answers, is `{ id: string; user: string; expires: number }`,
+where `id` and `user` are 1 to 64 letters, digits, `_` or `-`. The package does not export it by that
+name: write `NonNullable<Awaited<ReturnType<SessionSource>>>` where you need the type. See
 [Authentication](../guides/authentication.md#your-own-sessions).
 
 ### Kept roots
@@ -158,8 +161,8 @@ For your Next.js server.
 | ----------------------------- | ----------------------------------------------------------------------------- |
 | `expireKeptRootsOfUser(user)` | expires every root the deployment's cache keeps for any session of `user`     |
 | `expireKeptRoots(source?)`    | expires the roots kept for the request's own session; a Server Action's alone |
-| `keptRootTag(session)`        | the cache tag of a session's kept roots                                       |
-| `keptUserTag(user)`           | the cache tag of a user's kept roots                                          |
+| `keptRootTag(session)`        | a promise of the cache tag of a session's kept roots                          |
+| `keptUserTag(user)`           | a promise of the cache tag of a user's kept roots                             |
 | `keptSessionOf(session)`      | the session whose roots the cache may keep, or `null`                         |
 
 See [Sharing and caching](../concepts/sharing-and-caching.md#keeping-roots-in-the-deployments-cache).
@@ -182,7 +185,7 @@ See [Sharing and caching](../concepts/sharing-and-caching.md#keeping-roots-in-th
 ## `/next/config`
 
 ```ts
-function withReactiveState(nextConfig: NextConfig, options?: ReactiveStateOptions): NextConfig;
+function withReactiveState(nextConfig?: NextConfig, options?: ReactiveStateOptions): NextConfig;
 ```
 
 Adds the Turbopack rule that hands a page the root entry for a `.reactive` import, and this package
@@ -195,13 +198,13 @@ read and check the same configuration. An application does not call them.
 
 ## `/db`
 
-| Export                         | Does                                                               |
-| ------------------------------ | ------------------------------------------------------------------ |
-| `reactiveDb(schema, options?)` | opens the database for the schema's dialect; answers `{ orm, db }` |
-| `migrate(db, folder)`          | runs Drizzle's migrations from `folder`, on Node                   |
+| Export                         | Does                                                                            |
+| ------------------------------ | ------------------------------------------------------------------------------- |
+| `reactiveDb(schema, options?)` | opens the database for the schema's dialect; answers a promise of `{ orm, db }` |
+| `migrate(db, folder)`          | runs Drizzle's migrations from `folder`, on Node                                |
 
 Options (`ReactiveDbOptions`): `store` (`'sql'`), `namespace` (`'reactive_state'`, PostgreSQL alone)
-and `binding` (the D1 binding's name, where a deployment has several). It answers a `ReactiveDb`:
+and `binding` (the D1 binding's name, where a deployment has several). It answers a promise of a `ReactiveDb`:
 `orm` reads and writes your tables with Drizzle, and `db` is what the authority is given. Under the
 `workerd` export condition, `/db` opens the Worker's D1 binding. See
 [Drizzle, PostgreSQL and D1](../guides/drizzle.md).
