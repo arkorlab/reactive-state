@@ -30,7 +30,7 @@ import {
   type MemberWrite,
 } from './framed-member-writes.ts';
 import { constantOrigin } from './framed-sources.ts';
-import { framedPossibleBranch } from './framed-writes.ts';
+import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
 
 interface Capture {
   readonly capture: Node;
@@ -72,7 +72,8 @@ function selectedWrites(
   site: Capture,
   objects: (depth: number) => readonly Expression[],
 ): CapturedWrites {
-  const writes = orderedWrites(binding).filter((write) => reachesSavedPath(write, path, site));
+  const reached = { ...site, binding };
+  const writes = orderedWrites(binding).filter((write) => reachesSavedPath(write, path, reached));
   const changes: DescendantChange[] = [];
   const compared = { ...site, path, changes };
   const detached = new Map<Node, Write>();
@@ -230,12 +231,24 @@ function sameAllocation(left: readonly Expression[], right: readonly Expression[
   return left.length === 1 && right.length === 1 && left[0] === right[0];
 }
 
-/** Keep writes between the capture and read, including possible writes in another execution owner. */
-function reachesSavedPath(write: Write, path: readonly string[], site: Capture): boolean {
+/**
+ * Keep writes between the capture and read, including possible writes in another execution owner,
+ * and a write below the read in a loop, which the next pass brings back to the read.
+ */
+function reachesSavedPath(
+  write: Write,
+  path: readonly string[],
+  site: Capture & { readonly binding: VariableDeclaration },
+): boolean {
   if (!framedPossibleBranch(write.node) || write.path.length > path.length) return false;
   const owner = executionOwner(write.node);
   if (owner === executionOwner(site.capture) && write.node.pos < site.capture.end) return false;
-  if (owner === executionOwner(site.read) && write.node.pos >= site.read.end) return false;
+  if (
+    owner === executionOwner(site.read) &&
+    write.node.pos >= site.read.end &&
+    !repeatedFrameRead(write.node, site.read, site.binding, owner)
+  )
+    return false;
   return write.path.every((options, index) => options?.includes(path[index] ?? '') !== false);
 }
 
