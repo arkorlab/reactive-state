@@ -310,6 +310,53 @@ describe('installed methods whose reachable callables are only partly shown', ()
       method: 'function () { use.call(new Reader(), this); }',
       changed: true,
     },
+    {
+      name: 'a method of an instance that a local factory returns',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } function make() { return new Reader(); }',
+      method: 'function () { make().run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a method of an instance that a factory returns, kept under a name',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } function make() { return new Reader(); }',
+      method: 'function () { const reader = make(); reader.run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a method of an instance that an arrow factory returns',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } const make = () => new Reader();',
+      method: 'function () { make().run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a method of an object that a local factory returns',
+      setup: 'const key = "x"; function make() { return { run(o) { o[key](); } }; }',
+      method: 'function () { make().run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a method of one of two instances that a local factory may return',
+      setup:
+        'const key = "x"; class Quiet { run(o) { return o.fixed; } } class Loud { run(o) { o[key](); } } function make() { return flag ? new Quiet() : new Loud(); }',
+      method: 'function () { make().run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a quiet method of an instance that a local factory returns',
+      setup:
+        'class Reader { run(o) { return o.fixed; } other(o) { o[name](); } } function make() { return new Reader(); }',
+      method: 'function () { make().run(this); }',
+      changed: false,
+    },
+    {
+      name: 'a method of what a factory answers that the code does not show',
+      setup: 'function make() { return external.reader; }',
+      method: 'function () { make().run(this); }',
+      changed: false,
+    },
   ])('$name', ({ setup, method, changed }) => {
     expect(installedChange(setup, method)).toBe(changed);
   });

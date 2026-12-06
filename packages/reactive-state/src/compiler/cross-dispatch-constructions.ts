@@ -1,5 +1,6 @@
 import {
   type AccessorDeclaration,
+  type CallExpression,
   type Expression,
   type PropertyAccessExpression,
   type ElementAccessExpression,
@@ -10,6 +11,7 @@ import {
   type Node,
   SyntaxKind,
   isClassDeclaration,
+  isCallExpression,
   isClassExpression,
   isConstructorDeclaration,
   isElementAccessExpression,
@@ -18,8 +20,9 @@ import {
   isPropertyAccessExpression,
 } from 'typescript/ast';
 
-import { candidatesOf, extendedValues } from './class-candidates.ts';
+import { type Candidates, candidatesOf, extendedValues } from './class-candidates.ts';
 import { keyOf, thisOwner } from './class-member-entries.ts';
+import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { methodsOf } from './held-methods.ts';
@@ -93,12 +96,40 @@ export function constructedDispatch(call: NewExpression): readonly Node[] | unde
   return found;
 }
 
+/** What a call of a local function answers, or nothing where the callee is not one the code shows. */
+function answered(call: CallExpression): readonly Expression[] | undefined {
+  const sources = functionSources(call.expression);
+  if (sources.opaque || sources.imports.length > 0 || sources.functions.length === 0)
+    return undefined;
+  return sources.functions.flatMap((fn) => answersOf(fn));
+}
+
+/** The values a receiver expression may be, with each call of a local function read as its answers. */
+function receiverCandidates(value: Node): Candidates {
+  const pending = [value];
+  const seen = new Set<Node>();
+  const values: Node[] = [];
+  let unresolved = false;
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    if (seen.has(each)) continue;
+    seen.add(each);
+    const choices = candidatesOf(each);
+    unresolved ||= choices.unresolved;
+    for (const found of choices.values) {
+      const answers = isCallExpression(found) ? answered(found) : undefined;
+      if (answers === undefined) values.push(found);
+      else pending.push(...answers);
+    }
+  }
+  return { values, unresolved };
+}
+
 /** Select the objects named by a source expression under the active lexical this binding. */
 function receivers(value: Node, context: DispatchContext): readonly Receiver[] {
   const alias = receiverRoot(value, true);
   if (alias !== undefined && context.owner === thisOwner(alias))
     return context.receiver === undefined ? [] : [context.receiver];
-  const choices = candidatesOf(value);
+  const choices = receiverCandidates(value);
   const known = choices.values.filter(
     (each): each is Instance => isNewExpression(each) || isObjectLiteralExpression(each),
   );
