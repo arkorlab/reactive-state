@@ -38,6 +38,19 @@ describe('what D1 answers of a statement that wrote no row', () => {
     expect(meta.rows_written).toBeGreaterThan(0);
   });
 
+  it('answers zero write counts for both statements of a batch that wrote no rows', async () => {
+    const db = env.REACTIVE_D1;
+    const batch = await db.batch([
+      db.prepare('UPDATE unwritten_tasks SET title = ? WHERE id = ?').bind('two', 'absent'),
+      db.prepare('SELECT title FROM unwritten_tasks WHERE id = ?').bind('a'),
+    ]);
+
+    expect(batch).toMatchObject([
+      { meta: { changed_db: false, changes: 0, rows_written: 0 } },
+      { meta: { changed_db: false, changes: 0, rows_written: 0 }, results: [{ title: 'one' }] },
+    ]);
+  });
+
   it('answers no row from `raw` of an update with returning that matched no row', async () => {
     const rows = await env.REACTIVE_D1.prepare(
       'UPDATE unwritten_tasks SET title = ? WHERE id = ? RETURNING id',

@@ -10,17 +10,14 @@ import type { OperationModule } from '../program.ts';
  * environment:
  *
  *   node authority.ts <outDir> <srcDir> [--state-dir <dir> | --memory] [--no-share-views]
- *     [--no-share-children] [--no-shell-views] [--test-mode] [--operations <id>=<file>]…
+ *     [--no-shell-views] [--test-mode] [--operations <id>=<file>]…
  *
  * `reactive dev` names the directory the compile wrote and the components' own, and nothing else:
  * the authority keeps its database in `.data/authority` then. The options are what a process that
  * starts an authority for a build or a check says of it, as data, since
  * nothing that process holds reaches this one: `--state-dir`, where the authority keeps its
  * database, or `--memory`, that it keeps it in memory, gone with the process; `--no-share-views`,
- * that no route's view is shared among visitors (`shareViews`); `--no-share-children`, that no
- * component is rendered once for every viewer — the compile's judgement of each program taken back
- * (`ComponentProgram.shareable`), as of an application none of whose components it judged alike,
- * nothing of the authority's switched; `--no-shell-views`, that no route's visitors are answered
+ * that no route's view is shared among visitors (`shareViews`); `--no-shell-views`, that no route's visitors are answered
  * with its shell — the compile's judgement of each route taken back likewise (`shell`), each page
  * rendered for its request; `--test-mode`, the authority's test mode (`testMode`), which
  * nothing served is started in; and `--operations`, once for each, a module of server operations
@@ -31,9 +28,10 @@ import type { OperationModule } from '../program.ts';
 
 /** Where the authority keeps its database unless it is told: what `reactive dev` keeps. */
 const STATE_DIR = '.data/authority';
+const MAX_PORT = 65_535;
 
 const USAGE =
-  'usage: authority.ts <outDir> <srcDir> [--state-dir <dir> | --memory] [--no-share-views] [--no-share-children] [--no-shell-views] [--test-mode] [--operations <id>=<file>]…';
+  'usage: authority.ts <outDir> <srcDir> [--state-dir <dir> | --memory] [--no-share-views] [--no-shell-views] [--test-mode] [--operations <id>=<file>]…';
 
 /** A module of server operations beside the application's: the id it is run under, and its file. */
 interface OperationsFile {
@@ -53,11 +51,6 @@ interface AuthorityStart {
   readonly stateDir: string | undefined;
   /** Whether a route's view is shared among visitors: unless `--no-share-views`. */
   readonly shareViews: boolean;
-  /**
-   * Whether a component the compile judged alike for every viewer is rendered once for all of
-   * them: unless `--no-share-children`.
-   */
-  readonly shareChildren: boolean;
   /** Whether a shell route's visitors are answered with its shell: unless `--no-shell-views`. */
   readonly shellViews: boolean;
   readonly testMode: boolean;
@@ -116,7 +109,6 @@ export function startOf(
       args: [...argv],
       options: {
         memory: { type: 'boolean' },
-        'no-share-children': { type: 'boolean' },
         'no-share-views': { type: 'boolean' },
         'no-shell-views': { type: 'boolean' },
         operations: { multiple: true, type: 'string' },
@@ -136,11 +128,15 @@ export function startOf(
   if (token === undefined || token === '') {
     throw new Error('REACTIVE_ENGINE_TOKEN is required.');
   }
+  const givenPort = env['REACTIVE_ENGINE_PORT'];
+  const port = Number(givenPort);
+  if (givenPort === undefined || !/^\d+$/u.test(givenPort) || port > MAX_PORT) {
+    throw refused('REACTIVE_ENGINE_PORT must be a decimal port from 0 to 65535.');
+  }
   return {
     operations: operationsOf(values.operations ?? []),
     outDir,
-    port: Number(env['REACTIVE_ENGINE_PORT']),
-    shareChildren: values['no-share-children'] !== true,
+    port,
     shareViews: values['no-share-views'] !== true,
     shellViews: values['no-shell-views'] !== true,
     srcDir,
@@ -196,15 +192,14 @@ export async function optionsOf(
   application: AuthorityOptions,
   start: AuthorityStart,
 ): Promise<AuthorityOptions> {
+  const registered = { ...application };
+  delete registered.stateDir;
   return {
-    ...application,
+    ...registered,
     ...(await operationsBeside(application.operations, start.operations)),
     port: start.port,
     token: start.token,
     ...(start.stateDir !== undefined && { stateDir: start.stateDir }),
-    ...(!start.shareChildren && {
-      programs: application.programs.map((program) => ({ ...program, shareable: false })),
-    }),
     ...(!start.shareViews && { shareViews: false }),
     ...(!start.shellViews && { routes: application.routes?.map((route) => unshelled(route)) }),
     ...(start.testMode && { testMode: true }),

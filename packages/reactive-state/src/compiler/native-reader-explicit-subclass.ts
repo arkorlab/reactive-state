@@ -1,11 +1,6 @@
-import {
-  type Expression,
-  isCallExpression,
-  isConstructorDeclaration,
-  isNewExpression,
-} from 'typescript/ast';
+import { type Expression, isConstructorDeclaration } from 'typescript/ast';
 
-import type { SubclassChain } from './framed-constructors.ts';
+import { framedConstructionTargets, type SubclassChain } from './framed-constructors.ts';
 
 /** Explicit subclass construction keeps a possible native body-owner write. */
 export function explicitNativeReaderOwner(
@@ -14,7 +9,7 @@ export function explicitNativeReaderOwner(
 ): boolean {
   return (
     chain !== undefined &&
-    (isNewExpression(creation) || isCallExpression(creation)) &&
+    framedConstructionTargets(creation) !== undefined &&
     chain.classes.some((declared) =>
       declared.members.some((member) => isConstructorDeclaration(member)),
     )

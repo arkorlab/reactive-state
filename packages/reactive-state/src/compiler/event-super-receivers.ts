@@ -1,49 +1,34 @@
 import {
-  type ClassDeclaration,
   type ClassLikeDeclaration,
-  type ConstructorDeclaration,
   type Expression,
   type GetAccessorDeclaration,
   isClassDeclaration,
   isClassExpression,
-  isConstructorDeclaration,
   isElementAccessExpression,
   isExpressionWithTypeArguments,
-  isFunctionDeclaration,
-  isFunctionExpression,
   isGetAccessorDeclaration,
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
   isPropertyAccessExpression,
-  isPropertyDeclaration,
   isSetAccessorDeclaration,
   type MethodDeclaration,
   type Node,
-  type PropertyDeclaration,
   type SetAccessorDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { type InstanceHome, instanceHomeOf } from './class-instance-home.ts';
 import { closedEventSubclass } from './event-subclass-clock.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedSubclassChain, framedSubclassConstructor } from './framed-constructors.ts';
 import { framedQuietGetter, framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { heritageReference } from './local-type-class-bases.ts';
 import { memberName } from './write-declarations.ts';
 
 /** Native super lookup starts on the lexical base prototype, separately from receiver own data. */
 const EVENTS: ReadonlySet<string> = new Set(['Event']);
-type HomeMember =
-  | GetAccessorDeclaration
-  | SetAccessorDeclaration
-  | MethodDeclaration
-  | PropertyDeclaration
-  | ConstructorDeclaration;
-interface SuperHome {
-  readonly owner: ClassLikeDeclaration;
-  readonly member: HomeMember;
-}
 
 /** A lexical instance super read retains possible native Event identity through the existing base proof. */
 export function eventSuperReceiver(node: Expression): boolean {
@@ -62,40 +47,13 @@ export function eventSuperReceiver(node: Expression): boolean {
 }
 
 /** Arrows inherit their home; ordinary nested functions, object homes and static members do not. */
-function superHome(node: Expression): SuperHome | undefined {
+function superHome(node: Expression): InstanceHome | undefined {
   if (node.kind !== SyntaxKind.SuperKeyword) return undefined;
-  return eventInstanceHome(node);
-}
-
-/** Original class instance homes are shared by lexical super and this, with caller kinds gated separately. */
-export function eventInstanceHome(node: Expression): SuperHome | undefined {
-  for (let at: Node = node.parent; at.kind !== SyntaxKind.SourceFile; at = at.parent) {
-    if (isFunctionDeclaration(at) || isFunctionExpression(at)) return undefined;
-    if (isClassDeclaration(at) || isClassExpression(at)) return undefined;
-    if (at.kind === SyntaxKind.ClassStaticBlockDeclaration) return undefined;
-    if (!homeMember(at)) continue;
-    const owner = at.parent;
-    if (!isClassDeclaration(owner) && !isClassExpression(owner)) return undefined;
-    return at.modifiers?.some((each) => each.kind === SyntaxKind.StaticKeyword) === true
-      ? undefined
-      : { owner, member: at };
-  }
-  return undefined;
-}
-
-/** Only original class entries establish a lexical instance home. */
-function homeMember(node: Node): node is HomeMember {
-  return (
-    isGetAccessorDeclaration(node) ||
-    isSetAccessorDeclaration(node) ||
-    isMethodDeclaration(node) ||
-    isPropertyDeclaration(node) ||
-    isConstructorDeclaration(node)
-  );
+  return instanceHomeOf(node);
 }
 
 /** A closed immediate getter read may resolve to an intervening primitive prototype getter. */
-function closedPrimitiveShadow(node: Expression, home: SuperHome): boolean {
+function closedPrimitiveShadow(node: Expression, home: InstanceHome): boolean {
   if (
     !isClassDeclaration(home.owner) ||
     home.owner.name === undefined ||
@@ -149,12 +107,16 @@ export function prototypeShadow(
 function prototypeMember(
   member: Node,
 ): member is GetAccessorDeclaration | SetAccessorDeclaration | MethodDeclaration {
-  return !isPropertyDeclaration(member) && !isConstructorDeclaration(member) && homeMember(member);
+  return (
+    isGetAccessorDeclaration(member) ||
+    isSetAccessorDeclaration(member) ||
+    isMethodDeclaration(member)
+  );
 }
 
 /** Existing closure proof accepts one direct construction read, never an exposed instance alias. */
 export function immediateGetterCreation(
-  owner: ClassDeclaration,
+  owner: ClassLikeDeclaration,
   getter: GetAccessorDeclaration,
 ): Expression | undefined {
   const key = memberName(getter.name);
@@ -173,16 +135,23 @@ export function immediateGetterCreation(
 /** The same original immediate read follows one typed NewExpression and source class binding. */
 function immediateGetterRead(
   node: Node,
-  owner: ClassDeclaration,
+  owner: ClassLikeDeclaration,
   key: string,
 ): Expression | undefined {
   if (!isNewExpression(node)) return undefined;
   const target = unwrapped(node.expression);
-  if (!isIdentifier(target) || frameDeclarationOf(target) !== owner) return undefined;
+  if (!givenClass(target, owner)) return undefined;
   const read = node.parent;
   return (isPropertyAccessExpression(read) || isElementAccessExpression(read)) &&
     read.expression === node &&
     frameMemberName(read) === key
     ? node
     : undefined;
+}
+
+/** An immediate construction must name the original class, possibly by its local literal binding. */
+function givenClass(target: Expression, owner: ClassLikeDeclaration): boolean {
+  if (isClassExpression(owner))
+    return target === owner || heritageReference(target).binding === owner;
+  return isIdentifier(target) && frameDeclarationOf(target) === owner;
 }

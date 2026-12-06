@@ -30,13 +30,16 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedKeyNames } from './framed-keys.ts';
+import { framedWrittenSource } from './framed-native-evaluation.ts';
 import { framedLogicalValues } from './framed-native-logical-values.ts';
 import { framedCallReturns } from './framed-values.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { handsBagToUnknown, originsOf, sharesOrigin } from './native-proto-aliases.ts';
+import { patternLeafTargets } from './native-proto-member-writes.ts';
 import { bindingProjectionOf } from './native-proto-selections.ts';
 import { parameterSources } from './native-proto-supplied.ts';
 import { writtenArgumentBy, writtenBy } from './written.ts';
@@ -158,7 +161,8 @@ function constructionOverridesHasOwn(value: NewExpression, pending: Expression[]
 
 function callOverridesHasOwn(value: CallExpression, pending: Expression[]): boolean {
   const path = nativeCallableSource(unwrapped(value.expression)).path?.join('.');
-  if (path === 'JSON.parse' || path === 'Array') return false;
+  if (path === 'JSON.parse') return parsedOverridesHasOwn(value);
+  if (path === 'Array') return false;
   if (path === 'Object') return objectCallOverridesHasOwn(value, pending);
   if (path === 'Object.create') return objectCreateOverridesHasOwn(value, pending);
   if (path === 'Object.assign') return objectAssignOverridesHasOwn(value, pending);
@@ -166,6 +170,21 @@ function callOverridesHasOwn(value: CallExpression, pending: Expression[]): bool
   if (returned === undefined || returned.length === 0) return true;
   pending.push(...returned);
   return false;
+}
+
+/** A known JSON container keeps the inherited method unless the parsed keys shadow it. */
+function parsedOverridesHasOwn(value: CallExpression): boolean {
+  const [input] = value.arguments;
+  if (input === undefined || value.arguments.length !== 1 || isSpreadElement(input)) return true;
+  const text = framedWrittenSource(input);
+  if (text === undefined || (!isStringLiteral(text) && !isNoSubstitutionTemplateLiteral(text)))
+    return true;
+  try {
+    const parsed: unknown = JSON.parse(text.text);
+    return typeof parsed !== 'object' || parsed === null || Object.hasOwn(parsed, 'hasOwnProperty');
+  } catch {
+    return true;
+  }
 }
 
 function objectCallOverridesHasOwn(value: CallExpression, pending: Expression[]): boolean {
@@ -186,11 +205,24 @@ function objectCreateOverridesHasOwn(value: CallExpression, pending: Expression[
 }
 
 function objectAssignOverridesHasOwn(value: CallExpression, pending: Expression[]): boolean {
+  if (value.arguments.slice(1).some((source) => writesPrototypeKey(source))) return true;
   for (const each of value.arguments) {
     if (isSpreadElement(each)) return true;
     pending.push(each);
   }
   return false;
+}
+
+/** Assignment invokes an inherited setter for an enumerable own `__proto__` source key. */
+function writesPrototypeKey(input: Expression): boolean {
+  const object = framedWrittenSource(input);
+  if (object === undefined || !isObjectLiteralExpression(object)) return true;
+  return object.properties.some((property) => {
+    if (isSpreadAssignment(property)) return true;
+    if (isPrototypeEntry(property)) return false;
+    const names = propertyKeyNames(property.name);
+    return names === undefined || names.includes('__proto__');
+  });
 }
 
 function writesHasOwnPropertyOn(
@@ -219,10 +251,23 @@ function writesHasOwnPropertyOn(
 
 function writeOverridesHasOwn(node: Node, target: Node, bagOrigins: ReadonlySet<Node>): boolean {
   if (!isExpression(target)) return false;
-  if (isCallExpression(node) && sharesOrigin(target, bagOrigins)) return true;
+  if (isCallExpression(node))
+    return canChangeReaderOf(target, bagOrigins) || writesReaderMember(target, bagOrigins);
+  return patternLeafTargets(target).some((leaf) => writesReaderMember(leaf, bagOrigins));
+}
+
+function writesReaderMember(target: Expression, bagOrigins: ReadonlySet<Node>): boolean {
   const member = unwrapped(target);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
-  if (!sharesOrigin(member.expression, bagOrigins)) return false;
+  if (!canChangeReaderOf(member.expression, bagOrigins)) return false;
   const name = frameMemberName(member);
   return name === undefined || name === 'hasOwnProperty' || name === '__proto__';
+}
+
+/** A bag can use its own reader or inherit the reader from the native object prototype. */
+function canChangeReaderOf(value: Expression, bagOrigins: ReadonlySet<Node>): boolean {
+  return (
+    sharesOrigin(value, bagOrigins) ||
+    nativeCallableSource(value).path?.join('.') === 'Object.prototype'
+  );
 }

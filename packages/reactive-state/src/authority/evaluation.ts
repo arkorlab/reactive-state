@@ -44,10 +44,10 @@ export function timeoutOf(milliseconds: number | undefined): number {
  */
 export class Call {
   readonly #what: string;
-  readonly #timer: ReturnType<typeof setTimeout> | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   readonly #enclosing: Call | undefined;
-  /** What ends each run under way when the call's time is up. */
-  readonly #running = new Set<(error: Error) => void>();
+  /** What ends each run under way when the call closes or reaches its deadline. */
+  readonly #running = new Set<(timeout?: Error) => void>();
   #open = true;
   #fault: { readonly error: unknown } | undefined;
   #timedOut: Error | undefined;
@@ -60,14 +60,22 @@ export class Call {
   #boundReads = 0;
   #lastBound: string | undefined;
 
-  /** Ends this call and every evaluation under it at its enclosing call's deadline. */
-  readonly #expire = (error: Error): void => {
-    this.#fault ??= { error };
-    this.#timedOut = error;
+  /** Ends this call and every evaluation under it, preserving an enclosing deadline error. */
+  readonly #finish = (timeout?: Error): void => {
+    if (!this.#open) return;
     this.#open = false;
-    for (const end of this.#running) {
-      end(error);
+    if (timeout !== undefined) {
+      this.#fault ??= { error: timeout };
+      this.#timedOut = timeout;
     }
+    clearTimeout(this.#timer);
+    if (this.#enclosing !== undefined) {
+      this.#enclosing.#running.delete(this.#finish);
+    }
+    for (const end of this.#running) {
+      end(timeout);
+    }
+    this.#running.clear();
   };
 
   /** Whether a fault of the call was told to the application's `onError` where it was met. */
@@ -92,26 +100,45 @@ export class Call {
           ? "it runs apart from the authority's queue, which moves on, and its caller waits for it."
           : "it holds the authority's one queue, which every request waits in.";
       const expire = (): void => {
-        this.#expire(
+        this.#finish(
           new Error(`${what} did not settle within ${String(timeoutMs)} ms: ${consequence}`),
         );
       };
-      const remaining = this.deadline - performance.now();
-      if (remaining <= 0) expire();
-      else this.#timer = setTimeout(expire, remaining);
-    } else if (enclosing.#timedOut === undefined) {
-      enclosing.#running.add(this.#expire);
+      if (deadline === undefined) this.#timer = setTimeout(expire, timeoutMs);
+      else this.#armDeadline(expire);
+    } else if (enclosing.#open) {
+      enclosing.#running.add(this.#finish);
     } else {
-      this.#expire(enclosing.#timedOut);
+      this.#finish(enclosing.#timedOut);
+    }
+  }
+
+  /** A farther deadline keeps its time through as many timer intervals as it needs. */
+  #armDeadline(expire: () => void): void {
+    const remaining = this.deadline - performance.now();
+    if (remaining <= 0) {
+      expire();
+      return;
+    }
+    if (remaining > LONGEST_TIMER_MS) {
+      this.#timer = setTimeout(() => {
+        this.#armDeadline(expire);
+      }, LONGEST_TIMER_MS);
+    } else {
+      this.#timer = setTimeout(expire, Math.ceil(remaining));
     }
   }
 
   #stillOpen(): void {
     if (!this.#open) {
-      throw new Error(
-        `${this.#what} was read after it had settled, or timed out: nothing answers it now.`,
-      );
+      throw this.#closedError();
     }
+  }
+
+  #closedError(): Error {
+    return new Error(
+      `${this.#what} was read after it had settled, or timed out: nothing answers it now.`,
+    );
   }
 
   async #awaited<V>(pending: Promise<V>): Promise<V> {
@@ -190,12 +217,21 @@ export class Call {
     if (this.#timedOut !== undefined) {
       throw this.#timedOut;
     }
+    this.#stillOpen();
     const { promise, reject } = Promise.withResolvers<never>();
-    this.#running.add(reject);
+    const end = (timeout?: Error): void => {
+      reject(timeout ?? this.#closedError());
+    };
+    this.#running.add(end);
     try {
-      return await Promise.race([body(), promise]);
+      return await Promise.race([promise, body()]);
+    } catch (error) {
+      void promise.catch(() => {
+        // A synchronous body may have closed the call before the race was set up.
+      });
+      throw error;
     } finally {
-      this.#running.delete(reject);
+      this.#running.delete(end);
     }
   }
 
@@ -218,11 +254,7 @@ export class Call {
   }
 
   close(): void {
-    this.#open = false;
-    clearTimeout(this.#timer);
-    if (this.#enclosing !== undefined) {
-      this.#enclosing.#running.delete(this.#expire);
-    }
+    this.#finish();
   }
 }
 

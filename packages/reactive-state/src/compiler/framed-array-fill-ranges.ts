@@ -32,6 +32,20 @@ interface FillContext {
   readonly identity: (value: Expression) => FrameBinding | undefined;
 }
 
+/** Whether a native fill's written bounds can touch `index`, without knowing array length. */
+export function fillMayWriteIndex(
+  given: readonly Expression[],
+  index: number | undefined,
+): boolean {
+  if (index === undefined || given.some((value) => isSpreadElement(value))) return true;
+  const start = fillBound(given[1], 0);
+  const end = fillBound(given[2], undefined);
+  return (
+    (start === undefined || start < 0 || index >= start) &&
+    (end === undefined || end < 0 || index < end)
+  );
+}
+
 /** Equal bounds need no array length; other clamping requires a fresh unexposed constant literal. */
 export function emptyArrayFill(given: readonly Expression[], context: FillContext): boolean {
   if (given.some((each) => isSpreadElement(each))) return false;

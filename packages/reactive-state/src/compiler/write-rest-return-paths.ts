@@ -10,6 +10,7 @@ import {
 } from 'typescript/ast';
 
 import { bindingIdentifiers } from './scope.ts';
+import { excludedObjectKeys } from './write-binding-paths.ts';
 import { memberName } from './write-member-names.ts';
 
 /** A copied rest shell selects an original child only after its own finite element selector. */
@@ -91,19 +92,22 @@ function opaqueSelection(
   };
 }
 
+type BindingSelection = 'selected' | 'fresh' | 'opaque' | 'excluded';
+
 /** Each original binding layer either keeps its exact path or preserves the opaque-source fallback. */
 function bindingRestPath(
   elements: readonly BindingElement[],
   state: RestPath,
   selected: readonly string[],
-): 'selected' | 'fresh' | 'opaque' {
+): BindingSelection {
   for (const element of elements) {
     if (element.dotDotDotToken === undefined) {
       state.path.unshift(bindingKey(element));
       continue;
     }
     if (isObjectBindingPattern(element.parent)) {
-      if (state.path.length === 0 && state.consumed >= selected.length) return 'fresh';
+      const member = objectRestMember(element, state, selected);
+      if (member !== 'selected') return member;
       continue;
     }
     if (!isArrayBindingPattern(element.parent)) return 'opaque';
@@ -114,6 +118,18 @@ function bindingRestPath(
     state.path.unshift(String(original));
   }
   return 'selected';
+}
+
+function objectRestMember(
+  element: BindingElement,
+  state: RestPath,
+  selected: readonly string[],
+): BindingSelection {
+  if (state.path.length === 0 && state.consumed >= selected.length) return 'fresh';
+  const key = state.path.length === 0 ? selected[state.consumed] : state.path[0];
+  const excluded = excludedObjectKeys(element);
+  if (key === undefined || excluded === undefined) return 'opaque';
+  return excluded.has(key) ? 'excluded' : 'selected';
 }
 
 /** Preserve each fresh rest shell while mapping selected children to the original source paths. */
@@ -131,6 +147,7 @@ export function restReturnSelection(
   if (!hasArrayRest && parameter.dotDotDotToken === undefined) return undefined;
   const state: RestPath = { path: [...answer], consumed: 0 };
   const binding = bindingRestPath(elements, state, selected);
+  if (binding === 'excluded') return undefined;
   if (binding === 'fresh') return contents ? opaqueSelection(parameter, selected, true) : undefined;
   if (binding === 'opaque') return opaqueSelection(parameter, selected);
   const argumentOffset: SelectedIndex =

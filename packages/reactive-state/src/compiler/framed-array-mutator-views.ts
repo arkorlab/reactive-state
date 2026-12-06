@@ -17,8 +17,8 @@ const MUTATORS: ReadonlySet<string> = new Set(['copyWithin', 'fill', 'reverse', 
 
 /**
  * Whether the call is a native mutator named at an array the file may give a method of that name of
- * its own: what it answers is then no view of the array's slots (`mutatorArrayViews` has none), and
- * a reader of the answer refuses. A borrowed call runs the native method whatever the array holds.
+ * its own. The caller checks this before reading native slot views. A borrowed call runs the
+ * native method whatever the array holds.
  */
 export function arrayMutatorMayBeOverridden(call: CallExpression): boolean {
   if (borrowedArrayMutation(call) !== undefined) return false;
@@ -28,7 +28,7 @@ export function arrayMutatorMayBeOverridden(call: CallExpression): boolean {
   return method !== undefined && MUTATORS.has(method) && arrayMethodMayBeOverridden(call, method);
 }
 
-/** A native mutator result keeps original receiver elements or source-written fill inputs. */
+/** Slot views for native fill, reverse and sort. The index-specific copyWithin reader handles its own ranges. */
 export function mutatorArrayViews(
   reading: ArrayElementView,
 ): readonly ArrayElementView[] | undefined {

@@ -337,7 +337,7 @@ function patternPart(target: Node): boolean {
 }
 
 /** Whether a declaration names a constant of its own, the name an alias is read by. */
-function isConstantAlias(declaration: VariableDeclaration): boolean {
+export function isConstantAlias(declaration: VariableDeclaration): boolean {
   return isIdentifier(declaration.name) && isConstantDeclaration(declaration);
 }
 
