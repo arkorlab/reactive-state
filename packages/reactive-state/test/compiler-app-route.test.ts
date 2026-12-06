@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { routeCollisions } from '../src/compiler/app-route.ts';
+import { appRouteOf, routeCollisions } from '../src/compiler/app-route.ts';
+import { middlewareFilesOf, scanApp } from '../src/compiler/route-scan.ts';
 
 /**
  * The application's routes the compile refuses beside its own (`api/reactive-state/[...path]`),
@@ -97,5 +98,38 @@ describe('a route of the application’s beside the compile’s', () => {
     ]);
 
     expect(refused(dir)).toStrictEqual([]);
+  });
+
+  it('keeps native paths whose reserved-looking segments differ in case', () => {
+    const dir = application([
+      'app/API/reactive-state/feed/route.ts',
+      'pages/api/Reactive-State/feed.ts',
+    ]);
+
+    expect(refused(dir)).toStrictEqual([]);
+  });
+
+  it('refuses a differently spelled file at the generated route destination', ({ skip }) => {
+    const dir = application(['app/API/reactive-state/[...path]/route.ts']);
+    const appDir = path.join(dir, 'app');
+    const destination = appRouteOf(appDir);
+    skip(!existsSync(destination), 'The fixture volume distinguishes directory names by case.');
+
+    expect(routeCollisions(appDir, path.join(dir, '.reactive'))).toStrictEqual([
+      expect.objectContaining({ file: destination, reason: expect.stringContaining('write over') }),
+    ]);
+  });
+
+  it('does not treat an orphan slot default as an active middleware route', () => {
+    const dir = application([
+      'app/active/page.tsx',
+      'app/active/middleware.ts',
+      'app/orphan/@fallback/default.tsx',
+      'app/orphan/middleware.ts',
+    ]);
+    const appDir = path.join(dir, 'app');
+    const layout = scanApp(appDir, path.join(dir, '.reactive'));
+
+    expect(middlewareFilesOf(layout)).toStrictEqual([path.join(appDir, 'active', 'middleware.ts')]);
   });
 });

@@ -11,7 +11,11 @@ import {
   isSpreadAssignment,
 } from 'typescript/ast';
 
-import { accessorJsonGetters, type JsonInvocationRoot } from './array-accessor-json.ts';
+import {
+  accessorJsonGetters,
+  addCopiedOwnKeys,
+  type JsonInvocationRoot,
+} from './array-accessor-json.ts';
 import { nestedCloneValueGetters } from './array-clone-value-getters.ts';
 import { boundCallOf, type BoundCall } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
@@ -366,8 +370,11 @@ function possibleOwnGetters(expression: Expression): readonly GetAccessorDeclara
   const seen = new Set<string>();
   const getters: GetAccessorDeclaration[] = [];
   for (const property of object.properties.toReversed()) {
-    // A later unknown spread may preserve this original getter; it proves no replacement.
-    if (isSpreadAssignment(property) || isPrototypeEntry(property)) continue;
+    if (isSpreadAssignment(property)) {
+      addCopiedOwnKeys(property.expression, seen);
+      continue;
+    }
+    if (isPrototypeEntry(property)) continue;
     const key = enumerationKey(property.name, resolve);
     if (key === null || (key !== undefined && seen.has(key)) || isSetAccessorDeclaration(property))
       continue;

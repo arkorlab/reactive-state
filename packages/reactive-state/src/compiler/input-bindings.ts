@@ -39,14 +39,17 @@ export { selected } from './input-selections.ts';
 
 /** Actual constructor/trap arguments and their binding projections at a source read. */
 
+/** A native value of unknown origin occupies its argument slot and may be undefined. */
+export type MetadataArgument = Expression | 'unknown' | undefined;
+
 export interface MetadataSource {
   readonly value: Expression;
-  readonly bindings: ReadonlyMap<ParameterDeclaration, Expression | undefined>;
+  readonly bindings: ReadonlyMap<ParameterDeclaration, MetadataArgument>;
 }
 
 export interface PresentParameterArray {
-  readonly entries: readonly Expression[];
-  readonly template?: boolean;
+  readonly entries: readonly MetadataArgument[];
+  readonly raw?: readonly Expression[];
 }
 
 interface DefinedState {
@@ -64,6 +67,7 @@ const PRESENT_ARRAYS = new WeakMap<
 const DEFINED_PROOFS = new WeakMap<MetadataSource['bindings'], Map<Expression, boolean>>();
 
 const DEFINING = new Set<Identifier>();
+const SELECTING_ARGUMENTS = new Set<Identifier>();
 
 const DEFINED_KINDS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.ArrayLiteralExpression,
@@ -116,7 +120,7 @@ export function metadataParameters(node: {
 /** Actual arguments, including defaults and the fresh array a rest parameter constructs. */
 export function metadataArguments(
   fn: { readonly parameters: readonly ParameterDeclaration[] },
-  given: readonly Expression[],
+  given: readonly MetadataArgument[],
   outer: MetadataSource['bindings'],
 ): MetadataSource['bindings'] {
   const bindings = new Map(outer);
@@ -130,7 +134,8 @@ export function metadataArguments(
     }
     const argument = given[index];
     arrays.delete(parameter);
-    bindings.set(parameter, omittedArgument(argument, outer) ? parameter.initializer : argument);
+    const omitted = argument !== 'unknown' && omittedArgument(argument, outer);
+    bindings.set(parameter, omitted ? parameter.initializer : argument);
   }
   recordParameterArrays(bindings, arrays);
   return bindings;
@@ -247,26 +252,26 @@ export function omittedArgument(
 function argumentSource(name: Identifier, bindings: MetadataSource['bindings']): LiteralSelection {
   const parameter = parameterOf(name);
   if (parameter !== undefined && bindings.has(parameter)) {
-    return parameterArgument(name, parameter, bindings);
+    return parameterArgument(name, bindings);
   }
   const value = metadataInitializer(name);
   return value === undefined ? UNKNOWN_SELECTION : { unknown: false, value };
 }
 
-/** A rest identifier holds a present array unless a preceding assignment replaces it. */
+/** Resolve the parameter at this read, including its projection and any preceding assignment. */
 function parameterArgument(
   name: Identifier,
-  parameter: ParameterDeclaration,
   bindings: MetadataSource['bindings'],
 ): LiteralSelection {
-  if (parameter.dotDotDotToken === undefined || !isIdentifier(parameter.name)) {
-    return { unknown: false, value: bindings.get(parameter) };
+  if (SELECTING_ARGUMENTS.has(name)) return UNKNOWN_SELECTION;
+  SELECTING_ARGUMENTS.add(name);
+  try {
+    const result = parameterSources(name, { value: name, bindings });
+    if (result?.sources === undefined || result.present === true) return UNKNOWN_SELECTION;
+    return { unknown: false, value: result.sources[0]?.value };
+  } finally {
+    SELECTING_ARGUMENTS.delete(name);
   }
-  const rebound = reassigned(name, parameter);
-  if (rebound.fresh === true) {
-    return UNKNOWN_SELECTION;
-  }
-  return rebound.value === undefined && rebound.assigned !== true ? UNKNOWN_SELECTION : rebound;
 }
 
 /** A lexical parameter, including one whose binding is a pattern rather than a name. */
@@ -316,25 +321,28 @@ export function parameterSources(
 }
 
 /** A parameter's own fresh container or projected argument sources before any reassignment. */
-function boundParameterSources(
+export function boundParameterSources(
   name: Identifier,
   parameter: ParameterDeclaration,
   source: MetadataSource,
+  selectMember: typeof selected = selected,
 ): { readonly present?: boolean; readonly sources: readonly MetadataSource[] | undefined } {
+  const array = presentParameterArray(source.bindings, parameter);
   if (
-    parameter.dotDotDotToken !== undefined ||
-    presentParameterArray(source.bindings, parameter) !== undefined
-  ) {
-    return isIdentifier(parameter.name) ? { present: true, sources: [] } : { sources: undefined };
-  }
+    (array !== undefined || parameter.dotDotDotToken !== undefined) &&
+    isIdentifier(parameter.name)
+  )
+    return { present: true, sources: [] };
   const projection = bindingProjection(parameter.name, name.text, []);
   if (projection?.fresh === true) {
     return { present: true, sources: [] };
   }
-  if (projection === undefined) {
+  if (projection === undefined || (array === undefined && parameter.dotDotDotToken !== undefined)) {
     return { sources: undefined };
   }
-  return { sources: projectedSources(projection, source, parameter) };
+  if (array !== undefined && projection.steps.length === 1 && projection.steps[0]?.key === 'length')
+    return { present: true, sources: [] };
+  return { sources: projectedSources(projection, source, parameter, { array, selectMember }) };
 }
 
 /** A binding's literal projections and defaults after its actual argument has been selected. */
@@ -342,25 +350,22 @@ function projectedSources(
   projection: BindingProjection,
   source: MetadataSource,
   parameter: ParameterDeclaration,
+  {
+    array,
+    selectMember,
+  }: { readonly array: PresentParameterArray | undefined; readonly selectMember: typeof selected },
 ): readonly MetadataSource[] | undefined {
-  const argument = source.bindings.get(parameter);
-  if (
-    parameter.initializer !== undefined &&
-    argument !== parameter.initializer &&
-    !definedArgument(argument, source.bindings)
-  ) {
-    return undefined;
-  }
-  let value: LiteralSelection = { unknown: false, value: argument };
-  for (const step of projection.steps) {
-    value = value.unknown ? UNKNOWN_SELECTION : selected(value.value, step.key);
-    if (!value.unknown && omittedArgument(value.value, source.bindings)) {
+  let value = parameterValue(parameter, source);
+  for (const [index, step] of projection.steps.entries()) {
+    if (value.unknown) return undefined;
+    value =
+      index === 0 && array !== undefined
+        ? selectedArrayEntry(array, step.key)
+        : selectMember(value.value, step.key);
+    if (value.unknown || step.fallback === undefined) continue;
+    if (omittedArgument(value.value, source.bindings)) {
       value = { unknown: false, value: step.fallback };
-    } else if (
-      !value.unknown &&
-      step.fallback !== undefined &&
-      !definedArgument(value.value, source.bindings)
-    ) {
+    } else if (!definedArgument(value.value, source.bindings)) {
       return undefined;
     }
   }
@@ -368,6 +373,32 @@ function projectedSources(
     return undefined;
   }
   return value.value === undefined ? [] : [{ ...source, value: value.value }];
+}
+
+/** A supplied argument may remain unknown on its own or through its possible default. */
+function parameterValue(parameter: ParameterDeclaration, source: MetadataSource): LiteralSelection {
+  const argument = source.bindings.get(parameter);
+  if (argument === 'unknown') return UNKNOWN_SELECTION;
+  if (
+    parameter.initializer !== undefined &&
+    argument !== parameter.initializer &&
+    !definedArgument(argument, source.bindings)
+  ) {
+    return UNKNOWN_SELECTION;
+  }
+  return { unknown: false, value: argument };
+}
+
+/** Select a positional argument from the array supplied to a destructured rest parameter. */
+function selectedArrayEntry(
+  { entries: items }: PresentParameterArray,
+  key: string | undefined,
+): LiteralSelection {
+  const offset = Number(key);
+  if (!Number.isSafeInteger(offset) || offset < 0 || String(offset) !== key)
+    return UNKNOWN_SELECTION;
+  const value = items[offset];
+  return value === 'unknown' ? UNKNOWN_SELECTION : { unknown: false, value };
 }
 
 /** An unconditional preceding assignment, unless later branches or calls can change the binding. */

@@ -15,6 +15,7 @@ import {
 import { returnedBy } from './answers.ts';
 import { framedDescriptorWrites } from './framed-descriptor-writes.ts';
 import { framedObjectSources } from './framed-object-members.ts';
+import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
 import {
   classifyResolvedSlotKeys,
   type GlobalWriteContext,
@@ -34,7 +35,6 @@ import {
 } from './written-array-aliases.ts';
 import {
   expandObjectLeaves,
-  isPrimitiveNonObjectLeaf,
   OBJECT_ASSIGN_PATH,
   propertyValueExpressions,
   recordAssignSource,
