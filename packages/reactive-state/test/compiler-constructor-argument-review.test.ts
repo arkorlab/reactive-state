@@ -112,6 +112,31 @@ const CASES = [
     body: `${INNER} class Outer{constructor(value?:object){for(let i=0;i<2;i++){value=[];if(i===1)return new Inner(value)}return {} as Outer}}return Object.isFrozen(new Outer());`,
     expected: undefined,
   },
+  {
+    id: 'rest key: leading zero',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...{'01':x=(value=input)}:any[]){}}new Prep(1,2);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'rest key: negative index',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(_head:any,...{'-1':x=(value=input)}:any[]){}}new Prep(1,2);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'rest key: fractional index',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...{'1.0':x=(value=input)}:any[]){}}new Prep(1,2);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'rest key: canonical index',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...{'1':x=(value=input)}:any[]){}}new Prep(1,2);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'rest key: length',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...{length:x=(value=input)}:any[]){}}new Prep(1,2);return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
 ] as const;
 
 describe('constructor argument review', () => {

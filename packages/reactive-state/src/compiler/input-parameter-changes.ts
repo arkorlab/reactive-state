@@ -52,7 +52,12 @@ import { metadataCallee } from './input-callees.ts';
 import { literalPropertyName, selected, stableRestMember } from './input-selections.ts';
 import { answersOf, targetsOf } from './kept-code.ts';
 import { bindingIdentifiers } from './scope.ts';
-import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
+import {
+  forEachDecorator,
+  forEachHeaderNode,
+  isArrayIndexKey,
+  isDeferredMember,
+} from './statement-call-scopes.ts';
 import { evaluatesApplication } from './written-evaluation.ts';
 import { writtenBy } from './written.ts';
 
@@ -154,8 +159,10 @@ function constructionDefaultsWrite(
   return constructor.parameters.some((parameter, index) => {
     if (bindingKeyWrites(parameter.name, writes)) return true;
     if (parameter.dotDotDotToken !== undefined) {
-      const slotsForKey = (key: string): MapperSlot[] =>
-        key === 'length' ? ['defined'] : slotsAt(index + Number(key));
+      const slotsForKey = (key: string): MapperSlot[] => {
+        if (key === 'length') return ['defined'];
+        return isArrayIndexKey(key) ? slotsAt(index + Number(key)) : ['unknown'];
+      };
       if (packedPatternReads(parameter.name, slotsForKey)) return true;
       return bindingIdentifiers(parameter.name).some((bound) => {
         return originalPackedDefaults(bound, parameter, slotsForKey).some(({ value }) =>
