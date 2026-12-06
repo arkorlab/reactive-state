@@ -10,6 +10,7 @@ import { unwrapped } from '../src/compiler/bounded.ts';
 import { allRejectionInputs } from '../src/compiler/multipart-all-rejections.ts';
 import { raceFulfillmentInputs } from '../src/compiler/multipart-race-inputs.ts';
 import { regexpCompileReceiver } from '../src/compiler/render-regexp-compile-receiver.ts';
+import { regexpIteratorSelections } from '../src/compiler/render-regexp-iterator-sources.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 function inspect<T>(code: string, read: (value: Expression, file: SourceFile) => T): T {
@@ -69,5 +70,35 @@ describe('a native compile called on one of the alternatives of a conditional', 
         return value === null ? null : value?.getText();
       }),
     ).toBe(receiver);
+  });
+});
+
+describe('a next replaced on one of the alternatives of a conditional receiver', () => {
+  it.each([
+    [
+      'const a=new Set([item]).values(); a.next=()=>({value:0}); (flag ? a : b).next().value',
+      false,
+    ],
+    [
+      'const a=new Set([item]).values(); a.next=()=>({value:0}); (flag ? b : a).next().value',
+      false,
+    ],
+    [
+      'const a=new Map([[0,item]]).values(); a.next=()=>({value:0}); (flag ? (other ? b : a) : c).next().value',
+      false,
+    ],
+    ['const a=new Set([item]).values(); a.next=()=>({value:0}); a.next().value', false],
+    ['const a=new Set([item]).values(); (flag ? a : a).next().value', true],
+    [
+      'const a=new Set([item]).values(); const other={}; other.next=()=>0; (flag ? a : a).next().value',
+      true,
+    ],
+  ] as const)('uses the original iterator payload in %s: %s', (code, contains) => {
+    expect(
+      inspect(code, (value) => {
+        const selections = regexpIteratorSelections(value, []);
+        return selections?.some((entry) => entry.value.getText() === 'item') === true;
+      }),
+    ).toBe(contains);
   });
 });

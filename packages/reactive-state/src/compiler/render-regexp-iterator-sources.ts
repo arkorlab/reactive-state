@@ -44,9 +44,11 @@ export function regexpIteratorSelections(
     frameMemberName(next) !== 'next'
   )
     return [];
-  if (writtenIteratorMember(next.expression, 'next', selected.value)) return undefined;
+  const at = selected.value;
+  const sources = originalValues(next.expression);
+  if (sources.some((source) => writtenIteratorMember(source, 'next', at))) return undefined;
   const found: Selection[] = [];
-  for (const source of originalValues(next.expression)) {
+  for (const source of sources) {
     const values = iteratorValues(source, selected.keys.slice(1), selected.value);
     if (values === undefined) return undefined;
     found.push(...values);
