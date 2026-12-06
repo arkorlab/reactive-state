@@ -146,6 +146,39 @@ describe('installed methods whose reachable callables are only partly shown', ()
       method: 'function () { use(helpers.inspect, this); }',
       changed: false,
     },
+    {
+      name: 'a named callee chosen between a local function and an unknown one',
+      setup:
+        'const key = "x"; function quiet(fn) { return 1; } const selected = flag ? quiet : external.fn;',
+      method: 'function () { selected(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a named callee that a later assignment gives an unknown value',
+      setup:
+        'const key = "x"; function quiet(fn) { return 1; } let selected = quiet; selected = external.fn;',
+      method: 'function () { selected(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a named callee chosen by a nullish default',
+      setup:
+        'const key = "x"; function quiet(fn) { return 1; } const selected = external.fn ?? quiet;',
+      method: 'function () { selected(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a named callee chosen among alternatives, given a quiet callback',
+      setup: 'function quiet(fn) { return 1; } const selected = flag ? quiet : external.fn;',
+      method: 'function () { selected(() => 1); }',
+      changed: false,
+    },
+    {
+      name: 'a named callee that is never reassigned, ignoring a callback',
+      setup: 'const key = "x"; function quiet(fn) { return 1; } const selected = quiet;',
+      method: 'function () { selected(() => this[key]()); }',
+      changed: false,
+    },
   ])('$name', ({ setup, method, changed }) => {
     expect(installedChange(setup, method)).toBe(changed);
   });
