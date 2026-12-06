@@ -176,15 +176,20 @@ function streamOwners(streams: readonly (Expression | undefined)[]): readonly Ex
     if (isIdentifier(value)) {
       const initial = initializerOf(value);
       if (initial !== undefined) pending.push(initial);
-      for (const source of framedAssignedSources(value)) {
-        if (source.keys.length === 0) pending.push(source.value);
-        else if (source.keys.length === 1 && source.keys[0] === 'body') owners.add(source.value);
-      }
+      assignedStreams(value, owners, pending);
     } else if (isConditionalExpression(value) || isBinaryExpression(value)) {
       pending.push(...(framedSourceValues(value) ?? []));
     }
   }
   return [...owners];
+}
+
+/** What the assignments to a stream variable hand it: their values, and the owner of a body one selects. */
+function assignedStreams(name: Identifier, owners: Set<Expression>, pending: Expression[]): void {
+  for (const source of framedAssignedSources(name)) {
+    if (source.keys.length === 0) pending.push(source.value);
+    else if (source.keys.length === 1 && source.keys[0] === 'body') owners.add(source.value);
+  }
 }
 
 /** Existing stream handoffs and a Request input whose native body may be transferred immediately. */
