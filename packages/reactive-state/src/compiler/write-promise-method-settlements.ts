@@ -117,12 +117,17 @@ function guardedMethod(
   try {
     if (!isArrowFunction(fn) && fn.asteriskToken !== undefined) {
       if (read.next !== undefined) return {};
+      // A generator binds its arguments before it returns the iterator, and throws if that fails.
+      const binding =
+        read.catchesSync === true ? asyncMethodBindingFailure(fn, read.call) : undefined;
+      if (binding?.invalid === true) return { rejected: UNKNOWN };
       const reached = read.generator(fn);
       const contents =
         reached === 'own'
           ? read.opaque(receiver ?? read.call)
           : { formal: UNKNOWN, none: FRESH }[reached];
-      return { raw: FRESH, fulfilled: { ...contents, iterator: read.call, argument: read.call } };
+      const fulfilled = { ...contents, iterator: read.call, argument: read.call };
+      return { raw: FRESH, fulfilled, rejected: binding?.unread === true ? UNKNOWN : undefined };
     }
     return methodResult(fn, { ...read, origin: invocationOrigin(receiver, read) });
   } finally {
