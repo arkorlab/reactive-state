@@ -7,9 +7,11 @@ import {
   isAsExpression,
   isAwaitExpression,
   isExportDeclaration,
+  isExternalModuleReference,
   isFunctionDeclaration,
   isIdentifier,
   isImportDeclaration,
+  isImportEqualsDeclaration,
   isInterfaceDeclaration,
   isJsxAttribute,
   isJsxElement,
@@ -443,6 +445,8 @@ function besideIn(
   if (
     own.has(statement) ||
     isImportDeclaration(statement) ||
+    (isImportEqualsDeclaration(statement) &&
+      isExternalModuleReference(statement.moduleReference)) ||
     isTypeAliasDeclaration(statement) ||
     isInterfaceDeclaration(statement) ||
     exportsTypes(statement)

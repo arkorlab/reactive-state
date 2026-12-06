@@ -4,17 +4,12 @@ import {
   type Identifier,
   isArrayLiteralExpression,
   isArrowFunction,
-  isAwaitExpression,
-  isBlock,
   isExpression,
-  isExpressionStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
   isMethodDeclaration,
-  isReturnStatement,
   isSpreadElement,
-  isThrowStatement,
   isVoidExpression,
   type Node,
   type NewExpression,
@@ -25,6 +20,7 @@ import {
 import { type Answering, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { declarationOf, parameterOf } from './framed.ts';
+import { immediateBody } from './immediate-body.ts';
 import { metadataParameters } from './input-bindings.ts';
 import { metadataCallee, metadataInitializer } from './input-callees.ts';
 import { targetsOf } from './kept.ts';
@@ -83,50 +79,6 @@ function generatorFunction(node: Node): boolean {
     (isFunctionDeclaration(node) || isFunctionExpression(node) || isMethodDeclaration(node)) &&
     node.asteriskToken !== undefined
   );
-}
-
-/** Straight-line callback work stops at a return, throw, or first standalone await. */
-function immediateBody(body: Node): Node[] | undefined {
-  if (!isBlock(body)) {
-    return beforeAwait(body);
-  }
-  const roots: Node[] = [];
-  for (const statement of body.statements) {
-    const prefix = beforeAwait(statement);
-    if (prefix === undefined) {
-      return undefined;
-    }
-    roots.push(...prefix);
-    if (hasAwait(statement) || isReturnStatement(statement) || isThrowStatement(statement)) {
-      break;
-    }
-  }
-  return roots;
-}
-
-/** A standalone await evaluates its operand before suspending; compound awaits remain unproven. */
-function beforeAwait(node: Node): Node[] | undefined {
-  if (!hasAwait(node)) {
-    return [node];
-  }
-  const expression =
-    isExpressionStatement(node) || isReturnStatement(node) ? node.expression : node;
-  return expression !== undefined && isAwaitExpression(expression)
-    ? [expression.expression]
-    : undefined;
-}
-
-/** Await in another function's code does not suspend the callback being inspected. */
-function hasAwait(root: Node): boolean {
-  const visit = (node: Node): boolean => {
-    if (isAwaitExpression(node)) {
-      return true;
-    }
-    return (
-      !isAnswering(node) && node.forEachChild((child) => (visit(child) ? true : undefined)) === true
-    );
-  };
-  return visit(root);
 }
 
 /** Calling an unchanged executor's native reject, or resolve of a primitive, has no synchronous effects. */

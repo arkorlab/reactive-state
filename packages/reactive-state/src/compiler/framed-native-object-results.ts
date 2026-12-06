@@ -207,7 +207,7 @@ function groupedError(
   const input = prefix.values[0];
   const callback = prefix.values[1];
   if (input === undefined || callback === undefined || prefix.unknown) return undefined;
-  const group = fixedGroup(callback);
+  const group = framedFixedGroup(callback);
   if (group === undefined || selection.keys[0] !== group) return undefined;
   const key = selection.keys[1];
   if (key === undefined || !/^(?:0|[1-9]\d*)$/u.test(key)) return undefined;
@@ -242,7 +242,7 @@ function groupedError(
 }
 
 /** Unresolved callback results and multiple possible group keys retain the opaque boundary. */
-function fixedGroup(callback: Expression): string | undefined {
+export function framedFixedGroup(callback: Expression): string | undefined {
   const keys = new Set<string>();
   const state = { opaque: false };
   const known = framedAtMethod(callback, (returned) => {

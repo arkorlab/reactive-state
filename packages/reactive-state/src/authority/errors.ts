@@ -108,6 +108,11 @@ export function describeThrown(thrown: unknown): string {
   }
 }
 
+/** Whether a component refused the session's access, rendering as nothing. */
+export function isForbidden(error: unknown): boolean {
+  return error instanceof AuthorityError && error.status === HTTP_FORBIDDEN;
+}
+
 /** The refusal of a request of a build the authority does not run: reload (409). */
 export function buildMismatch(): Error {
   return refusal(HTTP_CONFLICT, BUILD_MISMATCH, 'The application was updated. Reload the page.');

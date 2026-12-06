@@ -1,13 +1,16 @@
 import { realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { NextConfig } from 'next';
 
+import { isGeneratedFile } from '../compiler/app-route.ts';
 import { type CacheLifeConfig, cacheLifeProfiles } from '../compiler/cache-life.ts';
 import { prefetchOf } from '../compiler/emit-host.ts';
 import { ReactiveCompileError } from '../compiler/errors.ts';
 import { PAGE_EXTENSIONS } from '../compiler/page-extensions.ts';
+import { SHARED_CHILD } from '../compiler/shared-child.ts';
 import type { ProjectOptions } from './compile-on-build.ts';
 
 /**
@@ -74,8 +77,9 @@ export interface ReactiveStateOptions {
    */
   readonly prefetchCache?: 'private' | 'remote';
   /**
-   * `false` turns sharing off: the compile shares no route's view, and every root renders for its
-   * own session. Unless said, it shares what it shows renders alike for every visitor.
+   * `false` turns sharing off: the compile shares nothing — no route's view, no child — and every
+   * root and child renders for its own session. Unless said, it shares what it shows renders alike
+   * for every visitor.
    */
   readonly share?: boolean;
 }
@@ -116,6 +120,9 @@ export const LOADER = fileURLToPath(new URL('loader.cjs', import.meta.url));
 
 /** The loader that lets a page block on its params (`instantRule`), by its path. */
 export const INSTANT_LOADER = fileURLToPath(new URL('loader-instant.cjs', import.meta.url));
+
+/** This package's adapter (`./adapter.ts`), by its path: the one that turns Cache Components on. */
+const ADAPTER = fileURLToPath(new URL('adapter.ts', import.meta.url));
 
 /** The loader's options for `options`, the application's root resolved. */
 export function loaderOptions(options: ReactiveStateOptions = {}): LoaderOptions {
@@ -254,10 +261,69 @@ export function requirePageExtensions(
 }
 
 /**
+ * Whether a build of `nextConfig` goes through this package's adapter — the one the config names
+ * (`adapterPath`), or else a platform's command does (`NEXT_ADAPTER_PATH`), as Next.js reads them —
+ * which has the last word on Cache Components: it turns them on where the config leaves them unset,
+ * and refuses them turned off. By whichever path to it, resolved from the application's `root` as
+ * a module is: any other adapter turns nothing on — a platform's own among them, which this
+ * package's wraps where a platform's command builds through it (`REACTIVE_STATE_PLATFORM_ADAPTER`)
+ * — and neither does one there is not, so the config is held to what it says itself.
+ */
+function throughOwnAdapter(nextConfig: NextConfig, root: string): boolean {
+  const named = nextConfig.adapterPath ?? process.env['NEXT_ADAPTER_PATH'] ?? '';
+  if (named === '') {
+    return false;
+  }
+  try {
+    const resolved = createRequire(path.join(root, 'package.json')).resolve(named);
+    return realpathSync(resolved) === realpathSync(ADAPTER);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether Next.js builds `'use cache'` of `nextConfig`: Cache Components on, or one of the flags it
+ * still takes for it though they are deprecated — `experimental.cacheComponents`, which it moves to
+ * the top level, and `experimental.useCache`, the directive alone.
+ */
+function buildsUseCache(nextConfig: NextConfig): boolean {
+  const experimental = nextConfig.experimental as Readonly<Record<string, unknown>> | undefined;
+  // Next 16 moves the legacy Cache Components option to the top level, then enables the cache
+  // directives from the resulting option or an explicit `experimental.useCache`.
+  const cacheComponents = experimental?.['cacheComponents'] ?? nextConfig.cacheComponents;
+  return cacheComponents === true || experimental?.['useCache'] === true;
+}
+
+/**
+ * With sharing enabled, the generated shared-child module is a common dependency of root entries.
+ * A standalone root entry may never be imported, so Next.js checks its directives when it compiles
+ * that entry.
+ */
+function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): void {
+  const cached = path.resolve(loader.root, loader.out, `${SHARED_CHILD}.tsx`);
+  if (
+    loader.share === 'off' ||
+    buildsUseCache(nextConfig) ||
+    !isGeneratedFile(cached) ||
+    throughOwnAdapter(nextConfig, loader.root)
+  )
+    return;
+  const said =
+    nextConfig.cacheComponents === false
+      ? 'sets `cacheComponents: false`'
+      : 'leaves `cacheComponents` unset';
+  throw new Error(
+    `The config withReactiveState is given ${said}, and the compiler generated a cached shared child (${cached}). Say \`cacheComponents: true\` in it, or build through @arkorlab/reactive-state's adapter, which turns it on where the config leaves it unset.`,
+  );
+}
+
+/**
  * `nextConfig`, with the Turbopack rule that hands an import of a `.reactive.tsx` source its root
  * entry, and with this package among those it compiles. Every rule `nextConfig` has is kept; one of
  * its own for the same sources is refused, as the two could not both apply, and so are page
- * extensions other than Next.js's own (`requirePageExtensions`).
+ * extensions other than Next.js's own (`requirePageExtensions`), and Cache Components left off
+ * where the compile's output needs it on (`requireCacheComponents`).
  */
 export function withReactiveState(
   nextConfig: NextConfig = {},
@@ -272,6 +338,7 @@ export function withReactiveState(
   }
   const loader = loaderOptions(options);
   requirePrefetchLife(loader.prefetch, nextConfig, 'withReactiveState');
+  requireCacheComponents(nextConfig, loader);
   return {
     ...nextConfig,
     transpilePackages: withPackage(nextConfig.transpilePackages),

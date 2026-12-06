@@ -32,6 +32,7 @@ const INFINITY = new Set(['Infinity']);
 const REFLECT = new Set(['Reflect.apply']);
 const TAIL = { reflect: 3 } as const;
 const AT_INDEX = /^number:(?:0|[1-9]\d*)$/u;
+const END_INDEX = /^number:-[1-9]\d*$/u;
 
 /** A direct or known borrowed native array method call, with its explicit receiver. */
 export interface QuietCopyCall {
@@ -58,6 +59,18 @@ export function quietCopy(
   reached = true,
 ): QuietCopy | undefined {
   return immediateSelection(copy.call) ? quietSource(copy, operands, stable, reached) : undefined;
+}
+
+/**
+ * The literal source of a native call a native `at` by a written negative index reads at once,
+ * counting from its end, whose evaluated operands stay quiet.
+ */
+export function quietEndCopy(
+  copy: QuietCopyCall,
+  operands: readonly Expression[],
+  stable: (receiver: Expression) => boolean,
+): QuietCopy | undefined {
+  return immediateAt(copy.call, END_INDEX) ? quietSource(copy, operands, stable) : undefined;
 }
 
 /** The literal source of a native call whose receiver, operands and wrapper tails stay quiet. */
@@ -121,6 +134,12 @@ export function immediateSelection(value: Expression): boolean {
       framedMapKey(parent.argumentExpression) !== undefined &&
       immediateMember(parent)
     );
+  return immediateAt(value, AT_INDEX);
+}
+
+/** A native `at` by an index `written` matches, read by a member at once. */
+function immediateAt(value: Expression, written: RegExp): boolean {
+  const { at, parent } = useOf(value);
   const call = parent.parent;
   return (
     isPropertyAccessExpression(parent) &&
@@ -128,16 +147,16 @@ export function immediateSelection(value: Expression): boolean {
     parent.name.text === 'at' &&
     isCallExpression(call) &&
     call.expression === parent &&
-    fixedAtIndex(call.arguments) &&
+    fixedAtIndex(call.arguments, written) &&
     immediateMember(call)
   );
 }
 
-/** A native at by an omitted or written nonnegative integer index runs no conversion of the key. */
-function fixedAtIndex(args: readonly Expression[]): boolean {
+/** A native at by an omitted index, which is zero, or a written integer index runs no conversion. */
+function fixedAtIndex(args: readonly Expression[], written: RegExp): boolean {
   const [first, ...rest] = args;
-  if (first === undefined) return true;
-  return rest.length === 0 && AT_INDEX.test(framedMapKey(first) ?? '');
+  const key = first === undefined ? 'number:0' : framedMapKey(first);
+  return rest.length === 0 && written.test(key ?? '');
 }
 
 /** Full wrapper expansion keeps ignored apply tails, including tails inside a source-written spread. */

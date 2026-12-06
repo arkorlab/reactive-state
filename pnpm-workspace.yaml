@@ -76,9 +76,11 @@ overrides:
   # its removed `makeRe` calls adapted, which the exact-version patch below does.
   'eslint>minimatch': 11.0.10
   '@eslint/config-array>minimatch': 11.0.10
-  '@typescript-eslint/typescript-estree>minimatch': 11.0.3
-  'eslint-plugin-import-x>minimatch': 11.0.3
-  'eslint-plugin-sonarjs>minimatch': 11.0.3
+  '@typescript-eslint/typescript-estree>minimatch': 11.0.10
+  'eslint-plugin-import-x>minimatch': 11.0.10
+  'eslint-plugin-sonarjs>minimatch': 11.0.10
+  # Miniflare's local Workers runtime pins an older ws release with a published fix.
+  'miniflare>ws': 8.23.0
   # Drizzle Kit's archived TypeScript loader pins a copy of esbuild affected by GHSA-67mh-4wv8-2f99;
   # it reuses Drizzle Kit's own patched release. Migrations run at development time only.
   '@esbuild-kit/core-utils@3.3.2>esbuild': 0.25.12

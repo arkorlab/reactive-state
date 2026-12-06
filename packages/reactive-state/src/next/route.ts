@@ -10,7 +10,7 @@ import {
 } from '../status.ts';
 import { authority, refused, routeSession, sessionOf } from './authority.ts';
 import { chainAround, throughChain } from './chain.ts';
-import { deliver, type Registry } from './deliver.ts';
+import { deliver, keptByNoSharedCache, type Registry } from './deliver.ts';
 
 /**
  * The route a compile writes for an application (`<app>/api/reactive-state/[...path]/route.ts`,
@@ -247,6 +247,7 @@ async function sharedEvents(request: Request, view: string, registry: Registry):
       },
       () => Promise.resolve(response),
     );
+    keptByNoSharedCache(answered.headers);
     return answered;
   } finally {
     // A throwing envelope or a chain's own terminal answer must not retain the opened stream.

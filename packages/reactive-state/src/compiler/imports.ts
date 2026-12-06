@@ -59,6 +59,27 @@ const DECLARED_BY_OUTPUTS: ReadonlySet<string> = new Set([
   'writable',
 ]);
 
+/**
+ * The names an authority's program declares itself (`emit-authority.ts`), which an import it writes
+ * for an update may not take. Not `shareable`, which a shared child's program exports under a name
+ * none of its own takes (`ImportPlan.free`), whatever its imports are named.
+ */
+export const PROGRAM_NAMES: ReadonlySet<string> = new Set([
+  'actionRef',
+  'buildId',
+  'component',
+  'componentRef',
+  'evaluate',
+  'moduleRef',
+  'ProgramUpdater',
+  'protocolVersion',
+  'RenderScope',
+  'States',
+  'StatesOf',
+  'updaters',
+  'writable',
+]);
+
 /** One name an import declares. */
 export interface ImportBinding {
   readonly name: Identifier;

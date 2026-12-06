@@ -162,6 +162,8 @@ export class Modules implements Disposable {
   readonly #checked = new Set<string>();
   readonly #kinds = new Map<string, ModuleKind>();
   readonly #aliases = new Map<string, Aliases>();
+  readonly #resolved = new Map<string, string | null>();
+  readonly #targets = new Map<string, ModuleClass>();
   readonly #resolutions = new Map<string, ModuleResolution>();
   /** What each specifier names on each side, from each directory (`identities`). */
   readonly #identities = new Map<string, readonly string[]>();
@@ -347,13 +349,24 @@ export class Modules implements Disposable {
 
   /** What `specifier`, imported by `importer`, is. */
   targetOf(specifier: string, importer: string): ModuleClass {
-    const file = this.resolve(specifier, importer);
-    if (file === undefined) {
-      return { file: undefined, id: undefined, kind: packageKind(specifier) };
+    const key = `${importer}\0${specifier}`;
+    const cached = this.#targets.get(key);
+    if (cached !== undefined) {
+      return cached;
     }
-    const kind = this.kindOf(file);
-    const unsettled = kind === 'shared' ? this.unsettledOf(file) : undefined;
-    return { file, id: this.idOf(file, kind), kind, unsettled };
+    const file = this.resolve(specifier, importer);
+    const target: ModuleClass =
+      file === undefined
+        ? { file: undefined, id: undefined, kind: packageKind(specifier) }
+        : (() => {
+            const kind = this.kindOf(file);
+            const unsettled = kind === 'shared' ? this.unsettledOf(file) : undefined;
+            return { file, id: this.idOf(file, kind), kind, unsettled };
+          })();
+    if (this.#reading.size === 0) {
+      this.#targets.set(key, target);
+    }
+    return target;
   }
 
   /**
@@ -393,10 +406,17 @@ export class Modules implements Disposable {
    * resolution choice and skipped as an application's input.
    */
   resolve(specifier: string, importer: string): string | undefined {
+    const key = `${importer}\0${specifier}`;
+    const cached = this.#resolved.get(key);
+    if (cached !== undefined) {
+      return cached ?? undefined;
+    }
     const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
     const resolution = { importer, specifier, file: file ?? null };
     this.#resolutions.set(JSON.stringify(resolution), resolution);
-    return file !== undefined && this.#operationOutput(file) ? undefined : file;
+    const input = file !== undefined && this.#operationOutput(file) ? undefined : file;
+    this.#resolved.set(key, input ?? null);
+    return input;
   }
 
   /**

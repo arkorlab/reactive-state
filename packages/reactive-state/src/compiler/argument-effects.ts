@@ -61,13 +61,22 @@ const DEFINED: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.TrueKeyword,
 ]);
 
-/** Executing an argument can invalidate values another argument selected before the callee runs. */
+/**
+ * Executing an argument can invalidate values another argument selected before the callee runs. A
+ * body is walked once however many calls reach it: a second visit finds what the first did, and a
+ * recursion is still found, by the trail, before a body is taken for walked.
+ */
 export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): boolean {
   const pending: Execution[] = [{ root: argument, fn: undefined, trail: new Set(), calleeOf }];
+  const walked = new Set<Node>();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     if (current.trail.has(current.root)) {
       return true;
     }
+    if (walked.has(current.root)) {
+      continue;
+    }
+    walked.add(current.root);
     const context = current;
     const trail = new Set([...current.trail, current.root]);
     const status = { changed: false };

@@ -33,6 +33,14 @@ function nest(levels: number): unknown {
 
 const completeProject = actionRef('actions/todos', 'completeProject');
 
+describe('the JSON props of an element', () => {
+  it.each(['shared', 'deferred'])('carries ordinary JSON props with kind %s', (kind) => {
+    const data = [{ kind }];
+
+    expect(propsOf({ data })['data']).toStrictEqual(data);
+  });
+});
+
 describe('a server operation nested in a prop of an element', () => {
   it('is carried as the action it is, inside an object', () => {
     const props = propsOf({ commands: { remove: deleteTodo.bind(null, 'p1'), label: 'x' } });

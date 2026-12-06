@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { COMPILE_ROUTE_DIRECTORY, dynamicSegmentOf } from '../routing.ts';
@@ -25,6 +25,29 @@ const SERVED: readonly string[] = COMPILE_ROUTE_DIRECTORY.split('/').filter(
   (segment) => dynamicSegmentOf(segment) === undefined,
 );
 
+/** The name Next.js reads an application's instrumentation by. */
+const INSTRUMENTATION = 'instrumentation';
+
+/** Whether a convention path is a file, following links and ignoring missing targets. */
+function isFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The application's instrumentation — `instrumentation.ts` — where it has one, where Next.js reads
+ * one, as it reads a proxy: code it runs as the server starts, and for each request's error.
+ */
+export function instrumentationOf(appDir: string): string | undefined {
+  const directory = path.dirname(appDir);
+  return PAGE_EXTENSIONS.map((extension) =>
+    path.join(directory, `${INSTRUMENTATION}.${extension}`),
+  ).find((file) => isFile(file));
+}
+
 /** The names Next.js reads an application's proxy by: `proxy`, and `middleware`, its older name. */
 const PROXY_NAMES: readonly string[] = ['proxy', 'middleware'];
 
@@ -37,7 +60,7 @@ export function proxyOf(appDir: string): string | undefined {
   const directory = path.dirname(appDir);
   return PROXY_NAMES.flatMap((name) =>
     PAGE_EXTENSIONS.map((extension) => path.join(directory, `${name}.${extension}`)),
-  ).find((file) => existsSync(file));
+  ).find((file) => isFile(file));
 }
 
 /** The compile's route in the `app` directory `appDir`, by its path. */
@@ -145,11 +168,19 @@ export function routeCollisions(appDir: string, outDir: string): readonly RouteC
   const own = appRouteOf(appDir);
   const { handlers, pages } = scanApp(appDir, outDir);
   const fromApp = [...pages, ...handlers].flatMap((entry): RouteCollision[] => {
-    if (entry.file === own) {
-      return isGeneratedFile(own) ? [] : [{ file: own, reason: OWNED }];
-    }
+    if (entry.file === own) return [];
     const reason = appCollisionOf(entry.directory);
     return reason === undefined ? [] : [{ file: entry.file, reason }];
   });
-  return [...fromApp, ...pagesCollisions(appDir)];
+  const existing = applicationFileAt(own) ? [{ file: own, reason: OWNED }] : [];
+  return [...existing, ...fromApp, ...pagesCollisions(appDir)];
+}
+
+/** Check the physical output destination even where the directory walk names it in another case. */
+function applicationFileAt(file: string): boolean {
+  try {
+    return lstatSync(file, { throwIfNoEntry: false }) !== undefined && !isGeneratedFile(file);
+  } catch {
+    return false;
+  }
 }

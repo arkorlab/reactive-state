@@ -24,9 +24,11 @@ const DELETED_AS_SEEDED = `INSERT OR IGNORE INTO seeded SELECT tbl, id FROM (SEL
  * kept with what it read, its generation and its access epoch (`views`), and the artifacts of each
  * generation beside it (`artifacts`), each with the deployment of the site that made it: a restarted
  * authority knows what it published, of which deployment, and what a commit made dirty before it
- * stopped. A key the application's server asserted sessions under and then ended is kept as long
- * as one of its sessions could still be presented (`ended`): nothing else of an asserted session is
- * kept, but for the receipts of its operations.
+ * stopped. A shared child — a component every viewer's rendering of is alike — is kept with the
+ * generation it was rendered at last and that rendering's digest (`children`), which a host keeps
+ * the rendering by. A key the application's server asserted sessions under and then ended is kept
+ * as long as one of its sessions could still be presented (`ended`): nothing else of an asserted
+ * session is kept, but for the receipts of its operations.
  */
 export const SCHEMA: readonly string[] = [
   META,
@@ -41,6 +43,7 @@ export const SCHEMA: readonly string[] = [
   'CREATE TABLE IF NOT EXISTS deliveries (consumer TEXT PRIMARY KEY, revision INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS views (key TEXT PRIMARY KEY, route TEXT NOT NULL, params TEXT NOT NULL, build TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER NOT NULL, epoch INTEGER NOT NULL, digest TEXT NOT NULL, dependencies TEXT NOT NULL, revision INTEGER NOT NULL, observed INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS artifacts (view TEXT NOT NULL, generation INTEGER NOT NULL, profile TEXT NOT NULL, deployment TEXT NOT NULL, etag TEXT NOT NULL, headers TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (view, generation, profile))',
+  'CREATE TABLE IF NOT EXISTS children (key TEXT PRIMARY KEY, generation INTEGER NOT NULL, digest TEXT NOT NULL, given INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS ended (key TEXT PRIMARY KEY, until INTEGER NOT NULL)',
   "INSERT OR IGNORE INTO meta VALUES ('revision', '0')",
 ];
@@ -50,7 +53,7 @@ export const SCHEMA: readonly string[] = [
  * earlier authority's, whose operations were kept otherwise — is refused rather than misread,
  * unless it is of one `MIGRATIONS` brings up to this.
  */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /**
  * What brings a database of an earlier schema up to this one, by the schema it is of: run in one
@@ -62,12 +65,15 @@ export const SCHEMA_VERSION = 5;
  * deleted, while one the declaration gained since — which no commit wrote — is made.
  * Schema 4's artifacts are let go of whole: they name no deployment of the site, so none answers a
  * question that names one, and a gate asks for each view's anew, as for a view that has none.
- * `ended` came after schema 5 and is schema 5's still: made as a database opens, empty, which an
- * authority that knows nothing of it leaves alone.
+ * Schema 5 lacks only `children`, which starts empty: each shared child is given its first
+ * generation as it is first rendered. `ended` came after schema 5 and is schema 5's and 6's still:
+ * made as a database opens, empty, which an authority that knows nothing of it leaves alone. A
+ * schema 5 database that has it keeps it, and what it holds, through the migration.
  */
 export const MIGRATIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['3', [SEEDED, DELETED_AS_SEEDED]],
   ['4', ['DROP TABLE IF EXISTS artifacts']],
+  ['5', []],
 ]);
 
 /**

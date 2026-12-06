@@ -1,15 +1,25 @@
 import {
+  type BinaryExpression,
   type CallExpression,
   type Expression,
+  isArrayLiteralExpression,
   isAwaitExpression,
+  isBinaryExpression,
+  isBlock,
   isCallExpression,
   isElementAccessExpression,
+  isExpression,
+  isExpressionStatement,
   isIdentifier,
   isNewExpression,
+  isObjectLiteralExpression,
   isPropertyAccessExpression,
   isVariableDeclaration,
   isVariableDeclarationList,
+  isVariableStatement,
   type NewExpression,
+  SyntaxKind,
+  type VariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -44,9 +54,11 @@ export function framedReadableStreamResult(
   node: Expression,
   selection: { readonly made: boolean; readonly keys: readonly string[] },
   error: (value: Expression, made: boolean, keys: readonly string[]) => boolean,
+  writerOrigins = false,
 ): true | undefined {
-  const selected = selectedRead(node, selection.keys);
+  const selected = selectedRead(node, selection.keys, writerOrigins);
   if (selected === undefined) return undefined;
+  if (writerOrigins && savedChunkReplaced(node, selected.keys)) return undefined;
   const source = streamSource(selected.stream);
   if (
     source === undefined ||
@@ -54,21 +66,71 @@ export function framedReadableStreamResult(
     argumentArrayExposed(selected.call, source.bindings, undefined, false)
   )
     return undefined;
-  const start = framedReadableStart(source.created);
+  const start = framedReadableStart(source.created, writerOrigins);
   if (
     start === undefined ||
-    !quietReadPrefix(selected.call, source.created) ||
+    !quietReadPrefix(selected.call, source.created, writerOrigins) ||
     !framedOriginCoowned(start.owned, selected.call) ||
-    !originalChunk(start.value, source.created)
+    (!writerOrigins && !originalChunk(start.value, source.created))
   )
     return undefined;
   return error(start.value, selection.made, selected.keys) ? true : undefined;
+}
+
+/** A finished plain assignment can replace the queued slot before any observation of a saved read. */
+function savedChunkReplaced(node: Expression, keys: readonly string[]): boolean {
+  const read = unwrapped(node);
+  if (!isAwaitExpression(read)) return false;
+  const { at, parent } = useOf(read);
+  if (!isVariableDeclaration(parent) || !isExpression(at) || parent.initializer !== at)
+    return false;
+  const write = assignmentAfter(parent);
+  if (write === undefined) return false;
+  const target = unwrapped(write.left);
+  if (
+    (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) ||
+    frameMemberName(target) !== 'value'
+  )
+    return false;
+  const receiver = unwrapped(target.expression);
+  if (!isIdentifier(receiver) || frameBindingOf(receiver)?.binding !== parent) return false;
+  const replacement = unwrapped(write.right);
+  return (
+    framedQuietPrimitive(replacement) ||
+    (keys.length === 0 &&
+      (isObjectLiteralExpression(replacement) || isArrayLiteralExpression(replacement)) &&
+      framedQuietData(replacement))
+  );
+}
+
+/** An immediate assignment after one whole const has no intervening result reads. */
+function assignmentAfter(binding: VariableDeclaration): BinaryExpression | undefined {
+  const list = binding.parent;
+  if (
+    !isIdentifier(binding.name) ||
+    !isVariableDeclarationList(list) ||
+    list.declarations.length !== 1 ||
+    !/^const\b/u.test(list.getText(binding.getSourceFile()))
+  )
+    return undefined;
+  const statement = list.parent;
+  if (!isVariableStatement(statement) || !isBlock(statement.parent)) return undefined;
+  const { statements } = statement.parent;
+  const next = statements[statements.indexOf(statement) + 1];
+  const value =
+    next !== undefined && isExpressionStatement(next) ? unwrapped(next.expression) : undefined;
+  return value !== undefined &&
+    isBinaryExpression(value) &&
+    value.operatorToken.kind === SyntaxKind.EqualsToken
+    ? value
+    : undefined;
 }
 
 /** Only the directly awaited first default read and its value slot retain a queued source. */
 function selectedRead(
   node: Expression,
   keys: readonly string[],
+  writerOrigins: boolean,
 ):
   | { readonly call: CallExpression; readonly stream: Expression; readonly keys: readonly string[] }
   | undefined {
@@ -81,13 +143,7 @@ function selectedRead(
     value = unwrapped(value.expression);
   }
   if (!isAwaitExpression(value) || path.shift() !== 'value') return undefined;
-  const used = useOf(value);
-  if (
-    (!isPropertyAccessExpression(used.parent) && !isElementAccessExpression(used.parent)) ||
-    used.parent.expression !== used.at ||
-    frameMemberName(used.parent) !== 'value'
-  )
-    return undefined;
+  if (!writerOrigins && !directValueAccess(value)) return undefined;
   const read = unwrapped(value.expression);
   if (!isCallExpression(read) || read.arguments.length > 0) return undefined;
   const reader = methodReceiver(read, 'read');
@@ -100,6 +156,16 @@ function selectedRead(
     return undefined;
   const stream = methodReceiver(acquisition, 'getReader');
   return stream === undefined ? undefined : { call: read, stream, keys: path };
+}
+
+/** Strict readers retain the prior directly selected value requirement. */
+function directValueAccess(value: Expression): boolean {
+  const used = useOf(value);
+  return (
+    (isPropertyAccessExpression(used.parent) || isElementAccessExpression(used.parent)) &&
+    used.parent.expression === used.at &&
+    frameMemberName(used.parent) === 'value'
+  );
 }
 
 /** Known literal member names add no supplied key conversion before acquisition or read. */
@@ -139,9 +205,24 @@ function streamSource(
 }
 
 /** Earlier source work stays opaque, while constructing this closed native start remains quiet. */
-function quietReadPrefix(call: CallExpression, created: NewExpression): boolean {
+function quietReadPrefix(
+  call: CallExpression,
+  created: NewExpression,
+  writerOrigins: boolean,
+): boolean {
   return framedQuietOwnerPrefix(call, {
     primitive: framedQuietPrimitive,
+    ...(writerOrigins && {
+      deferredBinding: (declaration) => {
+        const initializer =
+          declaration.initializer === undefined ? undefined : unwrapped(declaration.initializer);
+        return (
+          initializer !== undefined &&
+          isAwaitExpression(initializer) &&
+          unwrapped(initializer.expression) === call
+        );
+      },
+    }),
     value: (value) =>
       framedNativeConstructor(value, NATIVE_PARSE) || framedNativeConstructor(value, STREAMS),
     call: (node) => {
@@ -151,7 +232,7 @@ function quietReadPrefix(call: CallExpression, created: NewExpression): boolean 
         node.arguments.every((argument) => framedQuietPrimitive(argument))
       );
     },
-    construct: (node) => node === created && framedReadableStart(node) !== undefined,
+    construct: (node) => node === created && framedReadableStart(node, writerOrigins) !== undefined,
   });
 }
 

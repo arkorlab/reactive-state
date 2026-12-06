@@ -1,5 +1,6 @@
 import {
   isCallSignatureDeclaration,
+  isFunctionDeclaration,
   isIdentifier,
   isImportTypeNode,
   isParenthesizedTypeNode,
@@ -48,10 +49,14 @@ export function operationCallables(parsed: ParsedModule): ReadonlyMap<string, Op
   const fail = failIn(parsed.sourceFile, parsed.name);
   for (const statement of parsed.sourceFile.statements) {
     if (
-      !isVariableStatement(statement) ||
+      (!isVariableStatement(statement) && !isFunctionDeclaration(statement)) ||
       statement.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) !== true
     )
       continue;
+    if (isFunctionDeclaration(statement)) {
+      valueParameters(statement, fail);
+      continue;
+    }
     for (const declaration of statement.declarationList.declarations) {
       if (!isIdentifier(declaration.name) || declaration.type === undefined) continue;
       const callable = describeCallable(declaration.type, fail);
@@ -71,21 +76,15 @@ function describeCallable(
   const generic = signatures.some((signature) => (signature.typeParameters?.length ?? 0) > 0);
   const written: OperationSignature[] = [];
   for (const signature of signatures) {
-    const parameters = signatureParameters(signature);
-    if (
-      parameters.some((parameter) => isIdentifier(parameter.name) && parameter.name.text === 'this')
-    )
-      fail(
-        'A callable server operation with a written receiver cannot carry that receiver through its asynchronous stub. Declare its value inputs as ordinary parameters.',
-        signature,
-      );
-    if (!generic) continue;
-    if (!movableGeneric(signature))
-      fail(
-        'A generic server-operation signature uses a type form the asynchronous stub cannot preserve in its written scope. Use its own generic parameters and unshadowed built-in types in the callable annotation.',
-        signature,
-      );
-    written.push(genericSignature(signature, parameters));
+    const parameters = valueParameters(signature, fail);
+    if (generic) {
+      if (!movableGeneric(signature))
+        fail(
+          'A generic server-operation signature uses a type form the asynchronous stub cannot preserve in its written scope. Use its own generic parameters and unshadowed built-in types in the callable annotation.',
+          signature,
+        );
+      written.push(genericSignature(signature, parameters));
+    }
   }
   if (generic) return { count: signatures.length, written };
   return signatures.length > 1 ? { count: signatures.length } : undefined;
@@ -114,11 +113,25 @@ function writtenSignatures(initial: TypeNode): readonly CallSignatureDeclaration
   return undefined;
 }
 
-/** Direct parameter children remain available when the API omits an empty parameters array. */
-function signatureParameters(signature: CallSignatureDeclaration): readonly ParameterDeclaration[] {
+/** A void receiver is erased. The stub transports the remaining positional parameters. */
+function valueParameters(
+  signature: Node,
+  fail: ReturnType<typeof failIn>,
+): readonly ParameterDeclaration[] {
   const parameters: ParameterDeclaration[] = [];
   signature.forEachChild((node) => {
-    if (isParameterDeclaration(node)) parameters.push(node);
+    if (!isParameterDeclaration(node)) return;
+    if (!isIdentifier(node.name) || node.name.text !== 'this') {
+      parameters.push(node);
+      return;
+    }
+    let type = node.type;
+    while (type !== undefined && isParenthesizedTypeNode(type)) type = type.type;
+    if (type?.kind !== SyntaxKind.VoidKeyword)
+      fail(
+        'A callable server operation with a written receiver cannot carry that receiver through its asynchronous stub. Declare its value inputs as ordinary parameters.',
+        signature,
+      );
   });
   return parameters;
 }

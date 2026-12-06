@@ -34,7 +34,7 @@ import { unwrapped } from './bounded.ts';
 import { calleeUncertain } from './callee-evaluation.ts';
 import { globalPathOf } from './code-globals.ts';
 import { declarationOf } from './framed.ts';
-import { rootOf, targetsOf } from './kept.ts';
+import { rootOf, targetsOf } from './kept-code.ts';
 import { writtenBy } from './written.ts';
 
 /** Source call targets and their actual arguments, for metadata dependence on input writes. */

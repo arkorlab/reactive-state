@@ -21,9 +21,11 @@ import {
   type Node,
   type ObjectLiteralExpression,
   type PropertyAssignment,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
+import { unwrapped } from './bounded.ts';
 import { isTypeOnly } from './scope.ts';
 
 /** The special literal prototype entry; computed, method and shorthand names remain own entries. */
@@ -32,6 +34,17 @@ export function isPrototypeEntry(property: Node): property is PropertyAssignment
     isPropertyAssignment(property) &&
     (isIdentifier(property.name) || isStringLiteral(property.name)) &&
     property.name.text === '__proto__'
+  );
+}
+
+/**
+ * Whether a literal's prototype is proven null: a plain `__proto__: null` entry — of a name, not a
+ * computed key or a shorthand, which define an own field — as a member read reads it.
+ */
+export function nullPrototype(object: ObjectLiteralExpression): boolean {
+  return object.properties.some(
+    (property) =>
+      isPrototypeEntry(property) && unwrapped(property.initializer).kind === SyntaxKind.NullKeyword,
   );
 }
 

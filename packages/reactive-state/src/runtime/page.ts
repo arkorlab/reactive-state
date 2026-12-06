@@ -28,6 +28,15 @@ interface RootView extends RefreshTarget {
   readonly session: string | undefined;
 }
 
+/**
+ * A render of the route the page asked for: the renders it had asked for by then, and the newest
+ * revision it knew of as it asked, which the authority renders the route at the least.
+ */
+interface Asked {
+  readonly count: number;
+  readonly newest: number;
+}
+
 const RECOVERY_DELAY_MS = 1000;
 /**
  * The most answered catch-ups held for roots that did not show: a navigation let go of before it
@@ -64,6 +73,15 @@ export class Page {
    * page kept no render of it to show at once (`#kept`).
    */
   readonly #catchUps = new Map<string, CatchUp>();
+  /** The renders of the route the page asked for, each for a session that ended (`refresh`). */
+  #refreshes = 0;
+  /** The newest render of the route the page asked for on each session's end, by its name. */
+  readonly #asked = new Map<string | undefined, Asked>();
+  /**
+   * The session a root tells the store the end of, while it does (`revoked`): the store's first
+   * word of an end is that session's, or the store's own, as a write it had refused tells of it.
+   */
+  #telling: { readonly session: string | undefined } | undefined;
   /** What the page showed of each root key a root showed and shows no more (`keep`, `kept`). */
   readonly #kept = new KeptRoots<unknown>();
   readonly store: PageStore;
@@ -94,9 +112,19 @@ export class Page {
       // The session ended, or a root's own refusal stopped the page: the route renders again, for
       // whoever the browser is now, and the application draws a root's refusal in its place.
       onRevoked: () => {
-        this.#refresher.refresh();
+        this.#refresh(this.#telling === undefined ? this.store.session : this.#telling.session);
       },
     });
+  }
+
+  /**
+   * The route renders again, every root of it: one more render the page asked for, on the end of
+   * `session`.
+   */
+  #refresh(session: string | undefined): void {
+    this.#refreshes += 1;
+    this.#asked.set(session, { count: this.#refreshes, newest: this.#newest });
+    this.#refresher.refresh();
   }
 
   /** Notes that the root `rootKey` was shown at `revision`, as its most recent. */
@@ -238,18 +266,29 @@ export class Page {
   }
 
   /**
-   * A root's stream says no more: the session ended, and nothing more is sent — or the page's
-   * build is not the authority's, and it is asked to reload — or the root `root`, which heard it,
-   * was refused its render by the application, with a code of its own (`refuse(code)`): nothing is
-   * sent until that root is gone or shows another frame, and the page shows a frame of the session
-   * it did not show then (`Revocation`), for which every root renders again, as the route does.
-   * Nothing kept is shown again.
+   * A root's stream says no more: the session ended — the one the root was rendered for
+   * (`ending.session`), where the root says it: a stream of a session the page shows no more says
+   * nothing to it — and nothing more is sent; or the page's build is not the authority's, and it is
+   * asked to reload; or the root `root`, which heard it, was refused its render by the application,
+   * with a code of its own (`refuse(code)`): nothing is sent until that root is gone or shows
+   * another frame, and the page shows a frame of the session it did not show then (`Revocation`),
+   * for which every root renders again, as the route does. Nothing kept is shown again.
    */
-  revoked(message: string | undefined, code?: string, root?: string): void {
+  revoked(
+    message: string | undefined,
+    code?: string,
+    root?: string,
+    ending?: { readonly session: string | undefined },
+  ): void {
+    if (code !== BUILD_MISMATCH && ending !== undefined && ending.session !== this.store.session) {
+      return;
+    }
     this.#kept.forget();
     if (code === BUILD_MISMATCH) {
       this.store.mismatched();
-    } else if (root !== undefined && isApplicationCode(code)) {
+      return;
+    }
+    if (root !== undefined && isApplicationCode(code)) {
       // Told of a root refused anew, every root renders again, not the route alone: one showing a
       // site the page opened, of the newest revision already, takes no render of the route's, which
       // does not cover its view, and asks for nothing newer — its frame, shown as the hold began,
@@ -258,9 +297,41 @@ export class Page {
       if (refuseRoot(this.store, root, message)) {
         this.#refresher.force();
       }
-    } else {
-      this.store.revoke(message);
+      return;
     }
+    this.#telling = { session: ending === undefined ? this.store.session : ending.session };
+    try {
+      this.store.revoke(message);
+    } finally {
+      this.#telling = undefined;
+    }
+  }
+
+  /**
+   * The renders of the route the page has asked for so far: what a root notes as the route renders
+   * it, to tell whether the page asked for another since (`refresh`).
+   */
+  get refreshes(): number {
+    return this.#refreshes;
+  }
+
+  /**
+   * A root's stream says its session ended, or refused what it showed, the route having rendered
+   * the root once the page had asked for `seen` renders of it: the route renders again — once for
+   * the page, however many of its roots say so. Not where the page asked since for one on the end
+   * of the root's `session`, rendered after it — at `before` at least, as a root whose key every
+   * visitor shares asks, which the page knew of as it asked — as the store does on its first word
+   * of an end; nor where the page's build is not the authority's, which a reload brings up to date
+   * rather than a render of the route.
+   */
+  refresh(seen: number, session: string | undefined, before?: number): void {
+    const asked = this.#asked.get(session);
+    const rendersIt =
+      asked !== undefined && asked.count > seen && asked.newest >= (before ?? asked.newest);
+    if (rendersIt || this.store.getStatus().mismatched) {
+      return;
+    }
+    this.#refresh(session);
   }
 
   dispose(): void {
