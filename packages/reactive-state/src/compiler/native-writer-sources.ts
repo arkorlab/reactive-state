@@ -16,6 +16,7 @@ import {
   isSetAccessorDeclaration,
   type Identifier,
   type Node,
+  type PropertyDeclaration,
   SyntaxKind,
   isExpression,
   isIdentifier,
@@ -317,12 +318,7 @@ function ordinaryMember(value: Node, selected: string): boolean {
   )
     return true;
   if (delegatesToBase(value, selected)) return true;
-  if (
-    isPropertyDeclaration(value) &&
-    value.initializer !== undefined &&
-    !framedQuietInputs([value.initializer], NO_NATIVE_CALLS)
-  )
-    return false;
+  if (isPropertyDeclaration(value) && !quietInitializer(value)) return false;
   if (isPrivateIdentifier(value.name)) return true;
   const name = memberName(value.name);
   return (
@@ -330,6 +326,27 @@ function ordinaryMember(value: Node, selected: string): boolean {
     (value.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true ||
       name !== selected)
   );
+}
+
+/** A field's initializer runs with the stream as `this`: it is quiet when it is written so, or never names the stream. */
+function quietInitializer(field: PropertyDeclaration): boolean {
+  return (
+    field.initializer === undefined ||
+    !namesReceiver(field) ||
+    framedQuietInputs([field.initializer], NO_NATIVE_CALLS)
+  );
+}
+
+/** Whether `node` names `this` or `super` anywhere in it, through which the stream may be changed. */
+function namesReceiver(node: Node): boolean {
+  const pending = [node];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    if (next.kind === SyntaxKind.ThisKeyword || next.kind === SyntaxKind.SuperKeyword) return true;
+    next.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
 }
 
 /** A synchronous method or getter that answers only what the base class's member of the name answers. */
