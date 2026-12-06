@@ -4,19 +4,24 @@ import {
   isCallExpression,
   isExpression,
   isArrowFunction,
+  isElementAccessExpression,
   isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
+  isPropertyAccessExpression,
+  isSpreadElement,
   isVariableDeclaration,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
 import { borrowedCalleeOf } from './cross-calls.ts';
 import { functionSources } from './cross-functions.ts';
 import { arrayProjectedViews } from './framed-array-projections.ts';
-import { frameBindingOf } from './framed-bindings.ts';
+import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
 import { framedSelectedMembers } from './framed-forwarded-selections.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
@@ -60,10 +65,25 @@ export function callsNativeProducer(call: CallExpression, names: ReadonlySet<str
   );
 }
 
+/** `fn.apply(receiver)`, with no list or a nullish one, calls `fn` with no argument, as `fn()` does. */
+export function appliedWithoutList(call: CallExpression): boolean {
+  const callee = unwrapped(call.expression);
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
+  if (frameMemberName(callee) !== 'apply' || call.arguments.some((each) => isSpreadElement(each)))
+    return false;
+  const list = call.arguments[1] === undefined ? undefined : unwrapped(call.arguments[1]);
+  return (
+    list === undefined ||
+    list.kind === SyntaxKind.NullKeyword ||
+    globalPathOf(list)?.join('.') === 'undefined'
+  );
+}
+
 /** Every source-visible native Promise.all input may supply its rejection reason. */
 export function allRejectionInputs(value: CallExpression): readonly Expression[] | undefined {
   const prefix = nativePrefixArguments(value, ALL, 1);
-  if (prefix === undefined && callsNativeProducer(value, ALL)) return undefined;
+  if (prefix === undefined && !appliedWithoutList(value) && callsNativeProducer(value, ALL))
+    return undefined;
   const input = prefix?.[0];
   return input === undefined ? [] : iterableRejectionInputs(input, value);
 }
