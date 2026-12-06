@@ -11,6 +11,7 @@ import {
 import { eventMemberParameterInputs } from './event-parameter-selections.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedHeldValues } from './framed-held-members.ts';
+import { heldMemberSelections } from './framed-held-selections.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
 import { framedSourceValues } from './framed-sources.ts';
 import { initializerOf } from './framed.ts';
@@ -23,7 +24,6 @@ import { regexpConstructionSelections } from './render-regexp-construction-retur
 import { regexpContinuationInputs } from './render-regexp-continuation-inputs.ts';
 import { regexpEnumerationSelections } from './render-regexp-enumeration.ts';
 import { regexpGroupedSelections } from './render-regexp-groupby.ts';
-import { regexpHeldSelections } from './render-regexp-held-selections.ts';
 import { regexpHelperSelections } from './render-regexp-helper-selections.ts';
 import { regexpIndexedSelections } from './render-regexp-indexed.ts';
 import { regexpIteratorSelections } from './render-regexp-iterator-sources.ts';
@@ -56,7 +56,7 @@ export function regexpSelectionSources(
   if (array === undefined) return undefined;
   const revocable = isCallExpression(value) ? regexpRevocableSelections(value, keys) : [];
   if (revocable === undefined) return undefined;
-  const held = regexpHeldSelections(value, keys);
+  const held = heldMemberSelections(value, keys);
   if (held === undefined) return undefined;
   const found: RegexpSelection[] = [
     ...revocable,

@@ -3,17 +3,20 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
+  isVoidExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
+import { framedWrittenSource } from './framed-native-evaluation.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 const ABORT = new Set(['AbortSignal.abort']);
 const OWNERS = new Set(['AbortSignal', 'AbortSignal.abort']);
-const REFLECT = new Set(['Reflect']);
+const REFLECT = new Set(['Reflect', 'Reflect.apply']);
+const MEMBERS = { members: true } as const;
 
 /** A selected static native abort reason keeps the original argument and remaining keys. */
 export function staticAbortReason(
@@ -33,18 +36,25 @@ export function staticAbortReason(
   const args = nativePrefixArguments(target, ABORT, 1);
   if (args === undefined || !unchangedStaticAbort(target)) return undefined;
   const reason = args[0];
-  return reason === undefined ? undefined : { value: reason, keys: remaining };
+  if (reason === undefined) return undefined;
+  const source = framedWrittenSource(reason);
+  if (
+    source !== undefined &&
+    (isVoidExpression(source) || globalPathOf(source)?.join('.') === 'undefined')
+  )
+    return undefined;
+  return { value: reason, keys: remaining };
 }
 
 /** A reflected frame separately proves its original native target and Reflect owner. */
 function unchangedStaticAbort(call: Parameters<typeof nativePrefixArguments>[0]): boolean {
   const callee = unwrapped(call.expression);
   if (globalPathOf(callee)?.join('.') !== 'Reflect.apply')
-    return unchangedNativeBind(callee, call, OWNERS);
+    return unchangedNativeBind(callee, call, OWNERS, MEMBERS);
   const target = call.arguments[0];
   return (
     target !== undefined &&
-    unchangedNativeBind(target, call, OWNERS) &&
-    unchangedNativeBind(callee, call, REFLECT)
+    unchangedNativeBind(target, call, OWNERS, MEMBERS) &&
+    unchangedNativeBind(callee, call, REFLECT, MEMBERS)
   );
 }

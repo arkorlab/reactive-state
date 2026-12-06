@@ -145,4 +145,23 @@ describe('compiled delivered route case collisions', () => {
       expect(reason).toStrictEqual(expected);
     },
   );
+
+  it('leaves a more specific case-distinct native route to the adapter rewrite check', async () => {
+    const names = ['/hub/[section]/[id]', '/HUB/admin/[id]'];
+    const files = { ...filesFor(names, false) };
+    delete files['app/HUB/admin/[id]/middleware.ts'];
+    const app = await application(files);
+    apps.push(app);
+    const compiled = compile(app);
+
+    expect(compiled.refusals).toStrictEqual([]);
+
+    await mkdir(app.out, { recursive: true });
+    await writeFile(path.join(app.out, 'manifest.json'), output(compiled, app, 'manifest.json'));
+
+    await expect(adapterReason(app.root, true)).resolves.toBe('');
+    await expect(adapterReason(app.root, false)).resolves.toContain(
+      'case-insensitive delivery rewrite',
+    );
+  });
 });

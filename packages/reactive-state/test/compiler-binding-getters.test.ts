@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { isVariableStatement } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { possibleBindingGetters } from '../src/compiler/throw-getters.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 /** Binding initialization completes before the discarded result yields a JSON string. */
@@ -53,4 +56,84 @@ describe('source-written object binding getters', () => {
       expect(compile(app).refusals).toStrictEqual([]);
     },
   );
+});
+
+describe('literal binding getters', () => {
+  it('uses the caller’s resolver for an array spread in a nested binding', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'labels.ts',
+      'const rows = [{ get label() { return "sample"; } }]; const [{ label }] = [...rows];',
+    );
+    const [source, target] = parsed.sourceFile.statements;
+    assert(source !== undefined && isVariableStatement(source));
+    assert(target !== undefined && isVariableStatement(target));
+    const rows = source.declarationList.declarations[0]?.initializer;
+    const binding = target.declarationList.declarations[0];
+    assert(binding !== undefined);
+    const getters = possibleBindingGetters(binding, (name) =>
+      name.text === 'rows' ? rows : undefined,
+    );
+
+    expect(getters.map((getter) => getter.name.getText())).toStrictEqual(['label']);
+  });
+
+  it.each([
+    {
+      source: 'const { metadata: { label } } = { metadata: { get label() { return "sample"; } } };',
+      what: 'nested object bindings',
+    },
+    {
+      source: 'const [{ label }] = [{ get label() { return "sample"; } }];',
+      what: 'an object binding in an array',
+    },
+    {
+      source: 'const { item: { label } = { get label() { return "default"; } } } = {};',
+      what: 'a default of a missing nested binding',
+    },
+    {
+      source:
+        'const { item: { label } = { get label() { return "default"; } } } = { item: { label: "written" } };',
+      what: 'an unused default of a present nested binding',
+      expected: [],
+    },
+    {
+      source:
+        'const { __proto__: { label } } = { __proto__: { get label() { return "sample"; } } };',
+      what: 'the written prototype selected by a nested binding',
+    },
+    {
+      source:
+        'const { __proto__: { label } } = { ["__proto__"]: { label: "own" }, __proto__: { get label() { return "sample"; } } };',
+      what: 'an own data field hiding the written prototype',
+      expected: [],
+    },
+    {
+      source: 'const [{ label }] = [...[], { get label() { return "sample"; } }];',
+      what: 'a nested binding after an empty spread',
+    },
+    {
+      source: 'const [{ label }] = [...maybeEmpty, { get label() { return "sample"; } }];',
+      what: 'a nested binding after an unknown spread',
+    },
+    {
+      source: 'const [{ label }] = [...[{}], { get label() { return "sample"; } }];',
+      what: 'an unselected element after a known nonempty spread',
+      expected: [],
+    },
+  ])('reads the selected getters of $what', ({ source, expected = ['label'] }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'labels.ts', source);
+    const statement = parsed.sourceFile.statements[0];
+    const binding =
+      statement !== undefined && isVariableStatement(statement)
+        ? statement.declarationList.declarations[0]
+        : undefined;
+    assert(binding !== undefined, 'Expected a variable declaration.');
+
+    expect(
+      possibleBindingGetters(binding, undefined).map((getter) => getter.name.getText()),
+    ).toStrictEqual(expected);
+  });
 });

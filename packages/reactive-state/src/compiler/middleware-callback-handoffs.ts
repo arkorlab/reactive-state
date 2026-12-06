@@ -21,13 +21,20 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { type Answering, returnedBy } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
 import { memberPath } from './exported-values.ts';
 import { argumentArrayExposed } from './framed-array-selections.ts';
-import { frameBindingOf, frameMemberName, type FrameBinding } from './framed-bindings.ts';
+import {
+  frameBindingOf,
+  frameDeclarationOf,
+  frameMemberName,
+  type FrameBinding,
+} from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { enclosingArgumentsCallable } from './framed-template-argument-classes.ts';
 import { canonicalArrayIndex } from './middleware-array-selector-guards.ts';
 import { middlewareExpressionReplaced } from './middleware-assignment-targets.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
@@ -57,6 +64,7 @@ interface Handoff {
   readonly slots: readonly number[];
   readonly arraySlot: number;
   readonly primitiveItems: boolean;
+  readonly laterAccumulator: boolean;
 }
 
 interface CallbackReceiverTrace {
@@ -92,7 +100,55 @@ export function middlewareCallbackHandoff(
     slots: callbackSlots(name, reduced, definiteInitial),
     arraySlot: reduced ? REDUCED_ARRAY : 2,
     primitiveItems: primitiveElements(receiver),
+    laterAccumulator: reduced && reducerCanRepeat(receiver, maybeInitial),
   };
+}
+
+/** A later reduction receives the previous callback result as its accumulator. */
+export function callbackParameterRetained(
+  given: Handoff,
+  callback: Answering,
+  index: number,
+  rest: boolean,
+): boolean {
+  if (
+    index === 0 &&
+    given.laterAccumulator &&
+    returnedBy(callback).some((value) => !framedQuietPrimitive(value))
+  )
+    return true;
+  if (rest) return given.slots.some((slot) => slot >= index);
+  return given.slots.includes(index) && (!given.primitiveItems || index === given.arraySlot);
+}
+
+function reducerCanRepeat(receiver: ArrayLiteralExpression | undefined, initial: boolean): boolean {
+  return (
+    receiver === undefined ||
+    receiver.elements.some((element) => isSpreadElement(element)) ||
+    receiver.elements.filter((element) => !isOmittedExpression(element)).length > (initial ? 1 : 2)
+  );
+}
+
+/** Runtime reads of a callback's own or lexically captured arguments may expose a collection. */
+export function callbackReadsArguments(callback: Answering): boolean {
+  const owner = isArrowFunction(callback) ? enclosingArgumentsCallable(callback) : callback;
+  if (owner === undefined) return false;
+  const pending: Node[] = [callback];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeOnly(node)) continue;
+    if (
+      isIdentifier(node) &&
+      node.text === 'arguments' &&
+      readsBinding(node) &&
+      frameDeclarationOf(node) === undefined &&
+      enclosingArgumentsCallable(node) === owner
+    )
+      return true;
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
 }
 
 /** Only a resolved second argument guarantees an initial value that displaces receiver slot zero. */

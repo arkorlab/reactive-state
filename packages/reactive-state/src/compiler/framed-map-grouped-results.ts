@@ -110,7 +110,7 @@ function nativeGroup(
   borrowed: boolean,
 ): CallExpression | undefined {
   const source = wholeConstant(receiver);
-  if (source === undefined || !isCallExpression(source) || !nativeGrouping(source.expression))
+  if (source === undefined || !isCallExpression(source) || !nativeMapGrouping(source.expression))
     return undefined;
   return executionOwner(source) === executionOwner(read) &&
     ((possible && borrowed) || iteratorPrefixQuiet(source, read)) &&
@@ -129,7 +129,7 @@ function carriedGroup(
 }
 
 /** A native constructor alias retains its groupBy member without reading a local method of that name. */
-function nativeGrouping(expression: Expression): boolean {
+export function nativeMapGrouping(expression: Expression): boolean {
   if (framedNativeConstructor(expression, GROUPS)) return true;
   const value = unwrapped(expression);
   if (!isPropertyAccessExpression(value) && !isElementAccessExpression(value)) return false;
