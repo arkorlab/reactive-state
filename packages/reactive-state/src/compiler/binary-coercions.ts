@@ -83,6 +83,12 @@ const COMPARISON_RESULTS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.InKeyword,
   SyntaxKind.InstanceOfKeyword,
 ]);
+/** The operators whose result is one of their operands, unconverted. */
+const SELECTING_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandToken,
+  SyntaxKind.BarBarToken,
+  SyntaxKind.QuestionQuestionToken,
+]);
 const NATIVE_INSTANCE_TARGETS = new Set([
   'Array',
   'Date',
@@ -101,9 +107,10 @@ const SYMBOL_KEYS = new Set([
 
 /** Both statement evaluation and argument expansion check these implicit calls at their execution site. */
 export function implicitOperandMayInvoke(node: Node): boolean {
-  if (isBinaryExpression(node)) return binaryMayInvokeConversion(node);
   const adoption = adoptedValue(node);
-  if (adoption !== undefined) return adoptionReadsGetter(adoption);
+  if (adoption !== undefined && adoptionReadsGetter(adoption)) return true;
+  if (isBinaryExpression(node)) return binaryMayInvokeConversion(node);
+  if (adoption !== undefined) return false;
   if (isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node))
     return node.operator !== SyntaxKind.ExclamationToken && !quietConversion(node.operand);
   if (isTemplateExpression(node))
@@ -144,8 +151,22 @@ function returnOwner(node: Node): Node {
   return at;
 }
 
-/** Adopting a primitive result, such as `1 + 2`, fulfills the promise without reading any then property. */
+/** A logical or comma expression settles with one of its operands, which is adopted unconverted. */
 function adoptionReadsGetter(value: Expression): boolean {
+  const pending = [value];
+  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+    const part = unwrapped(at);
+    if (isBinaryExpression(part) && part.operatorToken.kind === SyntaxKind.CommaToken)
+      pending.push(part.right);
+    else if (isBinaryExpression(part) && SELECTING_OPERATORS.has(part.operatorToken.kind))
+      pending.push(part.left, part.right);
+    else if (settledReadsGetter(at)) return true;
+  }
+  return false;
+}
+
+/** Adopting a primitive result, such as `1 + 2`, fulfills the promise without reading any then property. */
+function settledReadsGetter(value: Expression): boolean {
   if (framedQuietData(value)) return false;
   const source = framedQuietSource(value, true);
   if (source !== undefined && primitiveResult(source)) return false;
