@@ -45,13 +45,27 @@ export function regexpCompileReceiver(call: CallExpression): Expression | null |
   return member.expression;
 }
 
-/** A possibly replaced own callable prevents proving that the native method supplies the answer. */
+/**
+ * A possibly replaced own callable prevents proving that the native method supplies the answer,
+ * on the receiver or on any alternative of a conditional or a logical expression that supplies it.
+ */
 function assignedCompile(receiver: Expression, call: CallExpression): boolean {
-  if (!isIdentifier(receiver)) return false;
-  return (
-    framedHeldValues(receiver, ['compile'], call)?.held.some((entry) => entry.keys.length === 0) ===
-    true
-  );
+  const pending = [receiver];
+  const seen = new Set<Expression>();
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const value = unwrapped(next);
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (isConditionalExpression(value) || isBinaryExpression(value))
+      pending.push(...(framedSourceValues(value) ?? []));
+    else if (
+      isIdentifier(value) &&
+      framedHeldValues(value, ['compile'], call)?.held.some((entry) => entry.keys.length === 0) ===
+        true
+    )
+      return true;
+  }
+  return false;
 }
 
 /** All reaching receivers must agree. An unread or mixed source can still execute native compile. */

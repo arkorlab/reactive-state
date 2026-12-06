@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { unwrapped } from '../src/compiler/bounded.ts';
 import { allRejectionInputs } from '../src/compiler/multipart-all-rejections.ts';
 import { raceFulfillmentInputs } from '../src/compiler/multipart-race-inputs.ts';
+import { regexpCompileReceiver } from '../src/compiler/render-regexp-compile-receiver.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 function inspect<T>(code: string, read: (value: Expression, file: SourceFile) => T): T {
@@ -44,5 +45,29 @@ describe('native promise combinators called through apply without an argument li
     ['Promise.any.apply(Promise, ...rest)', true],
   ] as const)('reads the fulfillment inputs of %s as unresolved: %s', (code, unresolved) => {
     expect(inspect(code, (call) => raceFulfillmentInputs(call) === undefined)).toBe(unresolved);
+  });
+});
+
+describe('a native compile called on one of the alternatives of a conditional', () => {
+  const replaced = 'const re = /a/; re.compile = replacement;';
+
+  it.each([
+    [`${replaced} (choose ? re : /b/).compile('c')`, null],
+    [`${replaced} (choose ? /b/ : re).compile('c')`, null],
+    [`${replaced} (choose ? (other ? re : /b/) : /d/).compile('c')`, null],
+    [`${replaced} re.compile('c')`, null],
+    [`const re = /a/; (choose ? re : /b/).compile('c')`, '(choose ? re : /b/)'],
+    [
+      `const re = /a/; const other = /b/; other.compile = replacement; (choose ? re : /d/).compile('c')`,
+      '(choose ? re : /d/)',
+    ],
+  ] as const)('selects the receiver of %s: %s', (code, receiver) => {
+    expect(
+      inspect(code, (call) => {
+        if (!isCallExpression(call)) throw new Error('missing call');
+        const value = regexpCompileReceiver(call);
+        return value === null ? null : value?.getText();
+      }),
+    ).toBe(receiver);
   });
 });
