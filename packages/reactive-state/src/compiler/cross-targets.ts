@@ -269,11 +269,17 @@ function dispatchTarget(
   if (isCallExpression(target.value))
     return installedFunctions(target)?.map((node) => ({ node, receiver: undefined }));
   const member = constructedMemberDispatch(target.value, context);
-  if (member !== null) return member;
   const sources = functionSources(target.value, target.keys);
+  if (member === undefined) return undefined;
+  if (member !== null) return [...member, ...stepsOf(sources.functions, context)];
   if ((!direct || isIdentifier(target.value)) && (sources.opaque || sources.imports.length > 0))
     return undefined;
-  return sources.functions.map((node) => (isArrowFunction(node) ? { ...context, node } : { node }));
+  return stepsOf(sources.functions, context);
+}
+
+/** The steps for functions a member's writes may have given it; an arrow keeps the installed receiver. */
+function stepsOf(functions: readonly Node[], context: DispatchContext): DispatchStep[] {
+  return functions.map((node) => (isArrowFunction(node) ? { ...context, node } : { node }));
 }
 
 /** Every known local function selected by an installed value or a factory callee. */

@@ -81,6 +81,20 @@ describe('installed methods whose reachable callables are only partly shown', ()
       changed: false,
     },
     {
+      name: 'a literal method given another function by a later assignment',
+      setup:
+        'const key = "x"; const helpers = { inspect(o) { return o.fixed; } }; helpers.inspect = (o) => o[key]();',
+      method: 'function () { helpers.inspect(this); }',
+      changed: true,
+    },
+    {
+      name: 'a literal method given a quiet function by a later assignment',
+      setup:
+        'const helpers = { inspect(o) { return o.fixed; } }; helpers.inspect = (o) => o.other;',
+      method: 'function () { helpers.inspect(this); }',
+      changed: false,
+    },
+    {
       name: 'a quiet instance method handed on as a callback',
       setup:
         'class Reader { run(o) { return o.fixed; } } const reader = new Reader(); function use(fn, o) { fn(o); }',
