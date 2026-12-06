@@ -42,14 +42,14 @@ describe('the block reader', () => {
     ]);
   });
 
-  it('reads a table, its escaped bars kept in their cell', () => {
+  it('reads a table, its escaped bars kept in their cell as bars', () => {
     const [block] = parseMarkdown('| A | B |\n| --- | ---: |\n| `x \\| y` | 2 |');
 
     expect(block).toStrictEqual({
       kind: 'table',
       head: ['A', 'B'],
       align: [undefined, 'right'],
-      rows: [['`x \\| y`', '2']],
+      rows: [['`x | y`', '2']],
     });
   });
 

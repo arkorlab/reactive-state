@@ -64,7 +64,3 @@ export const ICONS = {
     agentTile('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/>'),
   ].join(''),
 } as const;
-
-/** The site's mark: two nodes and the link between them, a state and the pages that show it. */
-export const LOGO =
-  '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="8" fill="currentColor"/><circle cx="11" cy="16" r="4" fill="none" stroke="var(--logo-ink)" stroke-width="2.5"/><circle cx="22" cy="10" r="2.5" fill="var(--logo-ink)"/><circle cx="22" cy="22" r="2.5" fill="var(--logo-ink)"/><path d="M14.5 14 19.6 11.3M14.5 18l5.1 2.7" stroke="var(--logo-ink)" stroke-width="2" stroke-linecap="round"/></svg>';

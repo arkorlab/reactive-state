@@ -1,4 +1,4 @@
-import { ICONS, LOGO } from './icons.ts';
+import { ICONS } from './icons.ts';
 import { editUrlOf, rawUrlOf, relativeHref, REPOSITORY, rootHref } from './links.ts';
 import { HOME, type NavSection, SECTIONS, sectionOf } from './nav.ts';
 import type { Heading, Rendered } from './render.ts';
@@ -40,9 +40,6 @@ const TOC_MINIMUM = 2;
 const THEME_SCRIPT =
   "(()=>{let t='light';try{const s=localStorage.getItem('docs-theme');t=s==='dark'||s==='light'?s:(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}document.documentElement.dataset.theme=t})()";
 
-const FONTS =
-  'https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..600&display=swap';
-
 function titleOf(site: Site, page: string): string {
   return site.titles.get(page) ?? page;
 }
@@ -57,11 +54,7 @@ function head(page: Page): string {
     `<title>${escapeHtml(title)}</title>`,
     `<meta name="description" content="${escapeHtml(page.description)}">`,
     '<meta name="color-scheme" content="light dark">',
-    `<link rel="icon" href="${asset('favicon.svg')}" type="image/svg+xml">`,
     `<link rel="alternate" type="text/markdown" href="${escapeHtml(markdownHref(page.path))}">`,
-    '<link rel="preconnect" href="https://fonts.googleapis.com">',
-    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>',
-    `<link rel="stylesheet" href="${FONTS}">`,
     `<link rel="stylesheet" href="${asset('assets/site.css')}">`,
     `<script>${THEME_SCRIPT}</script>`,
     `<script defer src="${asset('assets/site.js')}"></script>`,
@@ -79,7 +72,7 @@ function topbar(page: Page): string {
   return [
     '<header class="topbar">',
     `<button type="button" class="icon-button menu-button" data-menu aria-controls="sidebar" aria-expanded="false" aria-label="Open the navigation">${ICONS.menu}</button>`,
-    `<a class="brand" href="${home}">${LOGO}<span class="brand-name">${SITE_NAME}</span><span class="brand-tag">Docs</span></a>`,
+    `<a class="brand" href="${home}"><span class="brand-name">${SITE_NAME}</span><span class="brand-tag">Docs</span></a>`,
     `<button type="button" class="search-button" data-search-open aria-haspopup="dialog">${ICONS.search}<span class="search-label">Search</span><kbd class="search-kbd" data-shortcut>Ctrl K</kbd></button>`,
     '<div class="topbar-end">',
     `<a class="icon-button" href="${REPOSITORY}" rel="noopener" aria-label="reactive-state on GitHub">${ICONS.github}</a>`,

@@ -55,8 +55,6 @@
   --toc: 14rem;
   --article: 46rem;
 
-  --logo-ink: var(--bg);
-
   color-scheme: light;
 }
 
@@ -85,6 +83,24 @@
   --scrim: oklch(0% 0 0 / 60%);
 
   color-scheme: dark;
+}
+
+/* Geist and Geist Mono, from the site's own `assets/fonts` (SIL Open Font License, `OFL.txt`). */
+
+@font-face {
+  font-family: 'Geist';
+  src: url('fonts/Geist-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('fonts/GeistMono-Variable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
 }
 
 /* Base. */
@@ -268,13 +284,6 @@ kbd {
   font-size: 0.9375rem;
   line-height: 1;
   text-decoration: none;
-}
-
-.logo {
-  width: 1.5rem;
-  height: 1.5rem;
-  flex: none;
-  color: var(--fg);
 }
 
 .brand-name {
@@ -676,6 +685,7 @@ h4:hover .anchor,
   background: var(--surface);
   font-size: 0.875em;
   overflow-wrap: anywhere;
+  box-decoration-break: clone;
 }
 
 .prose blockquote {

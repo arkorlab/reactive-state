@@ -8,9 +8,8 @@ pnpm docs:build --out <dir>     # anywhere else
 ```
 
 The pages link to each other relatively, so the built site opens from the file system
-(`dist/docs/index.html`) as well as from any static server. Nothing is fetched at build time and
-the site needs no server of its own: search loads its index as a script, and the pages read their
-fonts from Google Fonts with the system's fonts as the fallback.
+(`dist/docs/index.html`) as well as from any static server. Nothing is fetched, at build time or
+when a page is read: search loads its index as a script, and the fonts are the site's own files.
 
 ## What it writes
 
@@ -20,8 +19,9 @@ fonts from Google Fonts with the system's fonts as the fallback.
   loads the first time it opens.
 - `llms.txt`, which lists each page's Markdown for an agent, and `llms-full.txt`, every page in one
   file.
-- `assets/site.css`, `assets/site.js` (the TypeScript in `client/`, its types taken out) and the
-  favicon.
+- `assets/site.css`, `assets/site.js` (the TypeScript in `client/`, its types taken out) and
+  `assets/fonts/`: Geist and Geist Mono as variable fonts, the same files the design system's own
+  site serves, with their SIL Open Font License (`OFL.txt`).
 
 ## Writing a page
 

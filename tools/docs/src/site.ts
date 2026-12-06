@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import ts from 'typescript';
@@ -20,6 +20,12 @@ import { plainText } from './text.ts';
  */
 
 const TOOL_ROOT = path.resolve(import.meta.dirname, '..');
+
+/**
+ * Geist and Geist Mono, the design system's faces, as the variable fonts its own site serves, with
+ * their SIL Open Font License: the site reads them from its own origin, never from a font service.
+ */
+const FONT_FILES = ['Geist-Variable.woff2', 'GeistMono-Variable.woff2', 'OFL.txt'] as const;
 export const REPO_ROOT = path.resolve(TOOL_ROOT, '../..');
 
 export interface BuildOptions {
@@ -111,6 +117,14 @@ class Writer {
     this.#out = out;
   }
 
+  /** Copies `source`, a file of this tool, to `file` of the site, byte for byte. */
+  copy(file: string, source: string): void {
+    const target = path.join(this.#out, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    copyFileSync(source, target);
+    this.files.push(file);
+  }
+
   write(file: string, content: string): void {
     const target = path.join(this.#out, file);
     mkdirSync(path.dirname(target), { recursive: true });
@@ -145,6 +159,7 @@ export function buildSite(options: BuildOptions): Built {
   writer.write('llms-full.txt', fullText(pages));
   writer.write('assets/site.css', asset('site.css'));
   writer.write('assets/site.js', clientScript());
-  writer.write('favicon.svg', asset('favicon.svg'));
+  for (const font of FONT_FILES)
+    writer.copy(`assets/fonts/${font}`, path.join(TOOL_ROOT, 'assets/fonts', font));
   return { pages, files: writer.files };
 }

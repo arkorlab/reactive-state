@@ -105,13 +105,16 @@ function readDirective(lines: readonly string[], at: number): Read {
   return { block: { kind: 'directive', name, closes: slash === '/' }, next: at + 1 };
 }
 
-/** The cells of a table's row: split at each `|` that no backslash escapes. */
+/**
+ * The cells of a table's row: split at each `|` that no backslash escapes. As on GitHub, the
+ * backslash of an escaped `|` goes, inside a code span too.
+ */
 function cellsOf(line: string): string[] {
   const inner = line
     .trim()
     .replace(/^\|/u, '')
     .replace(/(?<!\\)\|$/u, '');
-  return inner.split(/(?<!\\)\|/u).map((cell) => cell.trim());
+  return inner.split(/(?<!\\)\|/u).map((cell) => cell.trim().replaceAll(String.raw`\|`, '|'));
 }
 
 function alignOf(cell: string): Align {
