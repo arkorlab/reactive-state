@@ -52,6 +52,56 @@ describe('installed methods whose callee is chosen among names one pattern gives
   });
 });
 
+/** What a local factory answers is read where its caller or a later write may have changed it. */
+describe('installed methods that call a method of what a local factory answers', () => {
+  it.each<Row>([
+    {
+      name: 'a factory answering its defaulted parameter, given an object whose method calls the callback',
+      setup:
+        'const key = "x"; function quietRun(o, fn) { return 1; } const loud = { run(o, fn) { fn(o); } }; function make(reader = { run: quietRun }) { return reader; }',
+      method: 'function () { make(loud).run(this, () => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'an arrow factory answering its defaulted parameter, given an object',
+      setup:
+        'const key = "x"; function quietRun(o, fn) { return 1; } const loud = { run(o, fn) { fn(o); } }; const make = (reader = { run: quietRun }) => reader;',
+      method: 'function () { make(loud).run(this, () => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a factory answering its defaulted parameter, called without an argument',
+      setup:
+        'const key = "x"; function quietRun(o, fn) { return 1; } function make(reader = { run: quietRun }) { return reader; }',
+      method: 'function () { make().run(this, () => this[key]()); }',
+      changed: false,
+    },
+    {
+      name: 'a factory that replaces a method of the instance it answers',
+      setup:
+        'const key = "x"; class Reader { run(o, fn) { return 1; } } function make() { const reader = new Reader(); reader.run = (o, fn) => fn(o); return reader; }',
+      method: 'function () { make().run(this, () => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a factory that replaces a method of the object it answers',
+      setup:
+        'const key = "x"; function make() { const reader = { run(o, fn) { return 1; } }; reader.run = (o, fn) => fn(o); return reader; }',
+      method: 'function () { make().run(this, () => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a factory that writes another member of the instance it answers',
+      setup:
+        'const key = "x"; class Reader { run(o, fn) { return 1; } } function make() { const reader = new Reader(); reader.label = "a"; return reader; }',
+      method: 'function () { make().run(this, () => this[key]()); }',
+      changed: false,
+    },
+  ])('$name', ({ setup, method, changed }) => {
+    expect(installedChange(setup, method)).toBe(changed);
+  });
+});
+
 /** Whether installing `method` on a fresh array through a bound native definition changes it. */
 function installedChange(setup: string, method: string): boolean {
   using api = openTypeScript();

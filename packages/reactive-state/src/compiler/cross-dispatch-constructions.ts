@@ -17,10 +17,14 @@ import {
   isConstructorDeclaration,
   isElementAccessExpression,
   isFunctionDeclaration,
+  isIdentifier,
   isNewExpression,
+  isParameterDeclaration,
   isPropertyAccessExpression,
+  isSpreadElement,
 } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
 import { type Candidates, candidatesOf, extendedValues } from './class-candidates.ts';
 import { keyOf, thisOwner } from './class-member-entries.ts';
 import { functionSources } from './cross-functions.ts';
@@ -32,6 +36,8 @@ import { methodBodies } from './method-bodies.ts';
 import { unknownMethod } from './method-uncertainty.ts';
 import { superMethodsOf } from './super-methods.ts';
 import { receiverRoot } from './this-aliases.ts';
+import { declaringOf } from './write-declarations.ts';
+import { membersGiven } from './write-members.ts';
 
 /** An instance or object, or a class, whose static members a call on the class name selects. */
 type Instance = NewExpression | ObjectLiteralExpression | ClassLikeDeclaration;
@@ -106,8 +112,32 @@ function answered(call: CallExpression): readonly Expression[] | undefined {
   return sources.functions.flatMap((fn) => answersOf(fn));
 }
 
-/** The values a receiver expression may be, with each call of a local function read as its answers. */
-function receiverCandidates(value: Node): Candidates {
+/**
+ * Whether what a factory answers may differ from what its declaration shows: a parameter with a
+ * default that the call supplies, or a name that a write gives a member `key`, which is the one a
+ * lookup of `key` would read.
+ */
+function answerChanged(answer: Expression, call: CallExpression, key: string | undefined): boolean {
+  const name = unwrapped(answer);
+  if (!isIdentifier(name)) return false;
+  const declared = declaringOf(name)?.variable;
+  if (declared !== undefined && isParameterDeclaration(declared)) {
+    const supplied =
+      call.arguments.length > declared.parent.parameters.indexOf(declared) ||
+      call.arguments.some(isSpreadElement);
+    return declared.initializer !== undefined && supplied;
+  }
+  return (
+    key !== undefined &&
+    membersGiven(name).some(({ path }) => path[0] === undefined || path[0] === key)
+  );
+}
+
+/**
+ * The values a receiver expression may be, with each call of a local function read as its answers;
+ * `key` is the member the receiver is read for, where the code names it.
+ */
+function receiverCandidates(value: Node, key?: string): Candidates {
   const pending = [value];
   const seen = new Set<Node>();
   const values: Node[] = [];
@@ -118,9 +148,14 @@ function receiverCandidates(value: Node): Candidates {
     const choices = candidatesOf(each);
     unresolved ||= choices.unresolved;
     for (const found of choices.values) {
-      const answers = isCallExpression(found) ? answered(found) : undefined;
-      if (answers === undefined) values.push(found);
-      else pending.push(...answers);
+      const call = isCallExpression(found) ? found : undefined;
+      const answers = call === undefined ? undefined : answered(call);
+      if (call === undefined || answers === undefined) {
+        values.push(found);
+        continue;
+      }
+      unresolved ||= answers.some((answer) => answerChanged(answer, call, key));
+      pending.push(...answers);
     }
   }
   return { values, unresolved };
@@ -135,12 +170,15 @@ function homeMethods(home: Instance): HeldMethods {
   return isClassValue(home) ? receiverMethods(home, true) : methodsOf(home);
 }
 
-/** Select the objects named by a source expression under the active lexical this binding. */
-function receivers(value: Node, context: DispatchContext): readonly Receiver[] {
+/**
+ * Select the objects named by a source expression under the active lexical this binding; `key` is the
+ * member they are read for, where the code names it.
+ */
+function receivers(value: Node, context: DispatchContext, key?: string): readonly Receiver[] {
   const alias = receiverRoot(value, true);
   if (alias !== undefined && context.owner === thisOwner(alias))
     return context.receiver === undefined ? [] : [context.receiver];
-  const choices = receiverCandidates(value);
+  const choices = receiverCandidates(value, key);
   const known = choices.values.filter(
     (each): each is Instance =>
       isNewExpression(each) || isObjectLiteralExpression(each) || isClassValue(each),
@@ -218,11 +256,11 @@ export function constructedMemberDispatch(
 ): readonly DispatchStep[] | undefined | null {
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return null;
   const inherited = callee.expression.kind === SyntaxKind.SuperKeyword;
+  const key = isPropertyAccessExpression(callee) ? keyOf(callee.name) : frameMemberName(callee);
   const values = inherited
     ? [context.home ?? ('unknown' as const)]
-    : receivers(callee.expression, context);
+    : receivers(callee.expression, context, key);
   if (values.length === 0) return null;
-  const key = isPropertyAccessExpression(callee) ? keyOf(callee.name) : frameMemberName(callee);
   if (key === undefined) return undefined;
   const found: DispatchStep[] = [];
   for (const value of values) {
