@@ -32,7 +32,7 @@ import { constructorCallables } from './held-class-methods.ts';
 import { objectMethods } from './held-object-methods.ts';
 import { BODY_CLONES, BODY_TYPES } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { delegatedCloneAnswers, inheritedMethods } from './native-reader-clone-methods.ts';
+import { delegatedCloneAnswers } from './native-reader-clone-methods.ts';
 import {
   explicitNativeReaderOwner,
   readsNativeBodyMember,
@@ -232,7 +232,7 @@ function constructedCloneAnswers(target: Expression, creation: Expression): read
   }
   return delegatedCloneAnswers(
     methods,
-    replacement === -1 ? inheritedMethods(bodyPrototypeClasses(creation, classes)) : undefined,
+    replacement === -1 ? bodyPrototypeClasses(creation, classes) : undefined,
   );
 }
 

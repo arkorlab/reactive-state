@@ -2,9 +2,11 @@ import {
   type ClassLikeDeclaration,
   type Expression,
   isCallExpression,
+  isClassLikeDeclaration,
   isElementAccessExpression,
   isPrivateIdentifier,
   isPropertyAccessExpression,
+  isSourceFile,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
@@ -17,23 +19,25 @@ import { framedFactoryArguments } from './framed-factory-arguments.ts';
 import { answersOf } from './kept-code.ts';
 import { methodBodies } from './method-bodies.ts';
 
-/** The method table a delegated call reads: `this` the instance's own, `super` those of its classes. */
+/** The method table a delegated call reads on `this`: the instance's own, effective methods. */
 type Methods = ReadonlyMap<string, Node | readonly Node[]>;
 
-/** A source clone can delegate to another method on the same instance, including an overridden method. */
+/**
+ * A source clone can delegate to another method on the same instance, including an overridden
+ * method; through `super` it reaches the classes above the one that writes the call, of `chain`.
+ */
 export function delegatedCloneAnswers(
   methods: Methods,
-  inherited?: Methods,
+  chain?: readonly ClassLikeDeclaration[],
 ): readonly Expression[] {
-  const tables = { super: inherited, this: methods };
   const answers: Expression[] = [];
   const pending: Delegate[] = [{ key: 'clone', via: 'this' }];
   const seen = new Set<string>();
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-    const stamp = `${next.via}:${next.key}`;
+    const stamp = `${next.via}:${superLevel(chain, next.from)}:${next.key}`;
     if (seen.has(stamp)) continue;
     seen.add(stamp);
-    const entry = tables[next.via]?.get(next.key);
+    const entry = selectedMethod(next, methods, chain);
     if (entry === undefined) continue;
     const returned = methodBodies(entry).flatMap((fn) =>
       isAnswering(fn) && !answersLater(fn) ? answersOf(fn) : [],
@@ -43,22 +47,36 @@ export function delegatedCloneAnswers(
       const delegated = receiverMethod(answer);
       if (delegated === undefined) continue;
       pending.push(delegated);
-      answers.push(...passedArguments(answer, tables[delegated.via]?.get(delegated.key)));
+      answers.push(...passedArguments(answer, selectedMethod(delegated, methods, chain)));
     }
   }
   return answers;
 }
 
-/** `super` reaches the prototype members of any class of the chain: the overridden one is the base's own. */
-export function inheritedMethods(classes: readonly ClassLikeDeclaration[]): Methods {
-  const inherited = new Map<string, readonly Node[]>();
-  for (const declared of classes) {
+/** The index in `chain` of the first class above the one `from` names: a class it does not hold has all. */
+function superLevel(
+  chain: readonly ClassLikeDeclaration[] | undefined,
+  from: ClassLikeDeclaration | undefined,
+): number {
+  return from === undefined ? 0 : (chain?.indexOf(from) ?? -1) + 1;
+}
+
+/** `this` selects the instance's own method; `super` the nearest one of the name above the class that writes it. */
+function selectedMethod(
+  delegate: Delegate,
+  methods: Methods,
+  chain: readonly ClassLikeDeclaration[] | undefined,
+): Node | readonly Node[] | undefined {
+  if (delegate.via === 'this') return methods.get(delegate.key);
+  if (chain === undefined) return undefined;
+  const above = chain.slice(superLevel(chain, delegate.from));
+  for (const declared of above) {
     const own = new Map<string, Node | readonly Node[]>();
     memberEntries(declared, own, { statics: false, fields: false });
-    for (const [key, entry] of own)
-      inherited.set(key, [...(inherited.get(key) ?? []), ...methodBodies(entry)]);
+    const entry = own.get(delegate.key);
+    if (entry !== undefined) return entry;
   }
-  return inherited;
+  return undefined;
 }
 
 /** A delegate that answers one of its parameters answers the argument its call gave that parameter. */
@@ -79,10 +97,11 @@ function passedArguments(
   });
 }
 
-/** A delegated method, by its key, and the receiver the call selects it on: `this` or `super`. */
+/** A delegated method, by its key, and the receiver the call selects it on: `this`, or `super` in `from`. */
 interface Delegate {
   readonly key: string;
   readonly via: 'super' | 'this';
+  readonly from?: ClassLikeDeclaration;
 }
 
 /** Only a direct call on the current receiver or its `super` dispatches through the instance's classes. */
@@ -98,5 +117,14 @@ function receiverMethod(answer: Expression): Delegate | undefined {
       ? keyOf(target.name)
       : frameMemberName(target);
   if (key === undefined) return undefined;
-  return { key, via: receiver === SyntaxKind.SuperKeyword ? 'super' : 'this' };
+  if (receiver !== SyntaxKind.SuperKeyword) return { key, via: 'this' };
+  const from = enclosingClass(call);
+  return from === undefined ? { key, via: 'super' } : { from, key, via: 'super' };
+}
+
+/** The class a `super` call is written in, which is where its prototype is the class's base. */
+function enclosingClass(node: Node): ClassLikeDeclaration | undefined {
+  for (let at = node.parent; !isSourceFile(at); at = at.parent)
+    if (isClassLikeDeclaration(at)) return at;
+  return undefined;
 }
