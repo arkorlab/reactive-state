@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { createElement, type ReactNode } from 'react';
 
 import type { SessionId } from '../client/contract.ts';
+import { AUTHORITY_UNAVAILABLE, HTTP_SERVICE_UNAVAILABLE } from '../client/results.ts';
 import type { Json, RenderResult } from '../program.ts';
 import { SharedRoot } from '../react/shared-root.tsx';
 import { ADMISSION_HEADER, DIRECT_HEADER, GENERATION_HEADER } from '../routing.ts';
@@ -26,12 +27,19 @@ import { siteShape } from './site.ts';
 
 export interface RouteRootOptions {
   readonly route: string;
+  /** Only an explicit compile decision excludes this route from generation requests. */
+  readonly sharedRoute?: boolean | undefined;
   readonly component: string;
   readonly props: Readonly<Record<string, Json>>;
   readonly elements: Elements;
   readonly events: string;
-  /** A session's render of the root, as `renderRoot` shows one. */
+  /** Renders the result the authority returned for this session. */
   readonly live: (result: RenderResult, session: SessionId) => Promise<ReactNode>;
+  /**
+   * Whether this root's render is kept for prefetch. A prefetch requests a complete result and
+   * throws on an authority outage so the cache can retry.
+   */
+  readonly prefetchable?: boolean | undefined;
   /** The session the root's entry read, where it read it: no cookie of the request's is read then. */
   readonly session?: SessionId | undefined;
 }
@@ -55,14 +63,20 @@ function admissionOf(requested: Headers, generation: string | undefined): string
   return requested.get(ADMISSION_HEADER) ?? undefined;
 }
 
+/** The session the root is rendered for: the one its entry read, or else the request's. */
+async function sessionOf({ elements, session }: RouteRootOptions): Promise<SessionId> {
+  return session === undefined ? requestSession(elements.session) : session;
+}
+
 /** The root, as its route's page renders it; nothing where the route renders it no shared way. */
 export async function renderRouteRoot(options: RouteRootOptions): Promise<ReactNode> {
   const { component, elements, events, props, route } = options;
-  const [session, requested] = await Promise.all([
-    options.session === undefined ? requestSession(elements.session) : options.session,
-    headers(),
-  ]);
-  const generation = requested.get(GENERATION_HEADER) ?? undefined;
+  const [session, requested] = await Promise.all([sessionOf(options), headers()]);
+  const generation =
+    options.sharedRoute === false ? undefined : (requested.get(GENERATION_HEADER) ?? undefined);
+  // Ask for parts separately on session renders outside a cache when the authority supports it.
+  const prefetchable = options.prefetchable === true;
+  const defer = session !== null && generation === undefined && !prefetchable;
   const admission = admissionOf(requested, generation);
   const answer = await authority().renderShared(session, {
     build: elements.build,
@@ -71,8 +85,19 @@ export async function renderRouteRoot(options: RouteRootOptions): Promise<ReactN
     site: siteShape(),
     ...(admission !== undefined && { admission }),
     ...(generation !== undefined && { generation }),
+    ...(defer && { defer: true }),
   });
   if (!answer.ok) {
+    // Only an explicitly unshared route may omit its root during an outage. A prefetch keeps a
+    // result until it expires, so its render needs to fail for the cache to retry.
+    if (
+      !prefetchable &&
+      options.sharedRoute === false &&
+      answer.status === HTTP_SERVICE_UNAVAILABLE &&
+      answer.code === AUTHORITY_UNAVAILABLE
+    ) {
+      return null;
+    }
     if (answer.code === NOT_A_GENERATION) {
       notFound();
     }

@@ -30,6 +30,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { framedPropertyNames } from './framed-symbol-keys.ts';
 
 const ENTRIES = new Set(['Object.entries']);
+const VALUES = new Set(['Object.values']);
 
 /** A selected native entry tuple retains data in slot zero and its original source in slot one. */
 export function entryArrayViews(
@@ -78,18 +79,23 @@ export function enumeratedArrayViews(
   call: CallExpression,
   index: number | undefined,
   entries = false,
+  original?: ObjectLiteralExpression,
 ): readonly ArrayElementView[] | undefined {
   if (entries && !framedNativeConstructor(call.expression, ENTRIES)) return undefined;
-  if (!entries && globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.values')
+  if (
+    !entries &&
+    (original === undefined
+      ? globalPathOf(unwrapped(call.expression))?.join('.') !== 'Object.values'
+      : !framedNativeConstructor(call.expression, VALUES))
+  )
     return undefined;
   const prefix = framedArgumentPrefix(call, call.arguments, 1);
   const first = prefix.values[0];
   if (first === undefined || prefix.alternatives !== undefined) return undefined;
-  const object = unwrapped(first);
+  const object = original ?? unwrapped(first);
   if (!isObjectLiteralExpression(object)) return undefined;
-  const keys = literalKeys(object);
-  if (keys === undefined) return undefined;
-  const ordered = Object.keys(Object.fromEntries(keys.map((key) => [key, true])));
+  const ordered = framedEnumeratedKeys(object);
+  if (ordered === undefined) return undefined;
   const at = index !== undefined && index < 0 ? ordered.length + index : index;
   const selected = at === undefined ? ordered : ordered.slice(at, at + 1);
   if (at !== undefined && at < 0) return [];
@@ -103,6 +109,16 @@ export function enumeratedArrayViews(
       }) ?? []
     );
   });
+}
+
+/** Source-written own names retain native numeric-then-insertion enumeration order. */
+export function framedEnumeratedKeys(
+  object: ObjectLiteralExpression,
+): readonly string[] | undefined {
+  const keys = literalKeys(object);
+  return keys === undefined
+    ? undefined
+    : Object.keys(Object.fromEntries(keys.map((key) => [key, true])));
 }
 
 /**

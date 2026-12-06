@@ -43,6 +43,7 @@ import {
   iteratorPrefixQuiet,
   iteratorQuietValues,
 } from './framed-iterator-guards.ts';
+import { iteratorHelperSource } from './framed-iterator-helper-source.ts';
 import { framedDefaultMapSlots } from './framed-iterator-map-slots.ts';
 import { framedIteratorRestored } from './framed-iterator-restorations.ts';
 import { framedMapKey } from './framed-map-keys.ts';
@@ -65,6 +66,8 @@ type ErrorValue = (value: Expression, made: boolean, keys: readonly string[]) =>
 interface IteratorRead {
   readonly made: boolean;
   readonly keys: readonly string[];
+  readonly writerOrigins?: boolean;
+  readonly index?: number | null;
 }
 
 interface IteratorCapture extends IteratorRead {
@@ -106,12 +109,38 @@ export function framedIteratorResult(
       !framedIteratorRestored(iterator.value, iterator.bindings, value))
   )
     return undefined;
+  return iteratorFirst({ iterator: iterator.value, next: value, node, path, names }, read, error);
+}
+
+/**
+ * The value a native next call yields first: read through the iterator helper that stands between
+ * the call and the collection where a writer reads one, else what the collection's written type
+ * says (`typedIteratorValue`).
+ */
+function iteratorFirst(
+  at: {
+    readonly iterator: Expression;
+    readonly next: CallExpression;
+    readonly node: Expression;
+    readonly path: readonly string[];
+    readonly names: ReadonlySet<string>;
+  },
+  read: IteratorRead,
+  error: ErrorValue,
+): boolean | undefined {
+  const { iterator, next, node, path } = at;
+  const helper = read.writerOrigins === true ? iteratorHelperSource(iterator, next) : undefined;
+  if (helper?.index === -1) return undefined;
+  const capture: IteratorCapture = {
+    made: read.made,
+    keys: path,
+    capture: next,
+    consumer: node,
+    ...(helper !== undefined && { index: helper.index, writerOrigins: true }),
+  };
   return (
-    iteratorValue(
-      iterator.value,
-      { made: read.made, keys: path, capture: value, consumer: node },
-      error,
-    ) ?? typedIteratorValue(iterator.value, path, names)
+    iteratorValue(helper?.source ?? iterator, capture, error) ??
+    typedIteratorValue(iterator, path, at.names)
   );
 }
 

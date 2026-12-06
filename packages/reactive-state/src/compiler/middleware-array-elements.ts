@@ -32,7 +32,7 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { targetsOf } from './kept.ts';
+import { targetsOf } from './kept-code.ts';
 import {
   middlewareDefaultArrayMutation,
   quietDefinitionPrefix,

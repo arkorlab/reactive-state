@@ -439,8 +439,8 @@ export function isBlockScoped(list: VariableDeclarationList): boolean {
 
 /**
  * The `var`s declared anywhere in `nodes` — a block of them, a loop's head — which JavaScript
- * scopes to the whole function rather than to the block that holds them. A function or a class
- * within them keeps its own.
+ * scopes to the whole function rather than to the block that holds them. A function, a class or
+ * a namespace within them keeps its own.
  */
 export function hoistedIn(nodes: readonly Node[]): readonly VariableDeclaration[] {
   const found: VariableDeclaration[] = [];

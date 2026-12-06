@@ -30,7 +30,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { returnedBy } from './answers.ts';
+import { answersLater, returnedBy } from './answers.ts';
 import { isTakenApart, patternKey } from './code-globals.ts';
 import { constantValue } from './numbers.ts';
 import { platformInitializer } from './platform-inputs.ts';
@@ -53,12 +53,16 @@ const EVENT_QUERY_LIMITS = {
 
 /** Binary operators (including logical assignments) that forward one of their operands' values. */
 const VALUE_BRANCH_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.AmpersandAmpersandEqualsToken,
-  SyntaxKind.AmpersandAmpersandToken,
   SyntaxKind.BarBarEqualsToken,
   SyntaxKind.BarBarToken,
   SyntaxKind.QuestionQuestionEqualsToken,
   SyntaxKind.QuestionQuestionToken,
+]);
+
+/** The logical-and operators, which forward their left operand only where it is falsy. */
+const AND_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandEqualsToken,
+  SyntaxKind.AmpersandAmpersandToken,
 ]);
 
 /** Array methods returning a single element from their receiver. */
@@ -239,7 +243,12 @@ function expandBinaryQuery(
   pending: EventQuery[],
 ): void {
   const kind = value.operatorToken.kind;
-  if (kind === SyntaxKind.CommaToken || kind === SyntaxKind.EqualsToken) {
+  if (
+    kind === SyntaxKind.CommaToken ||
+    kind === SyntaxKind.EqualsToken ||
+    AND_OPERATORS.has(kind)
+  ) {
+    // An Event, and a container that holds one, is truthy: only the right operand of `&&` carries it.
     pending.push({ expr: value.right, keys });
   } else if (VALUE_BRANCH_OPERATORS.has(kind)) {
     pending.push({ expr: value.left, keys }, { expr: value.right, keys });
@@ -366,7 +375,7 @@ function expandCallQuery(
     expandMethodCallQuery(call, callee, keys, pending);
   }
   const fn = sourceFunction(call.expression);
-  if (fn !== undefined) {
+  if (fn !== undefined && !answersLater(fn)) {
     for (const answer of returnedBy(fn)) {
       pending.push({ expr: answer, keys });
     }

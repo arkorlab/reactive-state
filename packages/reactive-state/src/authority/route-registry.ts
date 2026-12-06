@@ -278,12 +278,35 @@ export function routeRegistryOf(options: RouteOptions, registry: Registry): Rout
   return into;
 }
 
+/** Static route segments, matched as the rewrite that selected the registered route. */
+const STATIC_SEGMENTS = new Map<string, RegExp>();
+
+/** Case-insensitive rewrite spelling, with the existing decoded static spelling accepted too. */
+function namesRouteSegment(given: string, name: string): boolean {
+  if (segmentNames(given, name)) return true;
+  let pattern = STATIC_SEGMENTS.get(name);
+  if (pattern === undefined) {
+    const escaped = name.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
+    // Next.js's rewrite matcher has no Unicode flag: Kelvin sign must not match a static k.
+    // eslint-disable-next-line require-unicode-regexp, security/detect-non-literal-regexp -- The route segment is escaped above.
+    pattern = new RegExp(`^(?:${escaped})$`, 'i');
+    STATIC_SEGMENTS.set(name, pattern);
+  }
+  if (pattern.test(given)) return true;
+  try {
+    return pattern.test(decodeURIComponent(given));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The params of `route` a pathname names, as Next.js hands them to the route's page (`pageParamOf`):
  * `/boards/caf%c3%a9` and `/boards/café` both `caf%C3%A9`, the props of the root its page renders;
  * nothing where the pathname is not of the route. A route's static segments are matched as its
- * folders name them — a pathname's segment as it is, or decoded, as a URL encodes one (`/caf%C3%A9`
- * of `/café`, `segmentNames`) — and each dynamic one takes one segment, of a param a page is handed:
+ * folders name them, ignoring case as the rewrite that selected the route does — a pathname's
+ * segment as it is, or decoded, as a URL encodes one (`/caf%C3%A9` of `/café`) — and each dynamic
+ * one takes one segment, of a param a page is handed:
  * none that decodes to nothing, `.` or `..`, which Next.js resolves as another path before any
  * route. Each param is the map's own, whatever its name: `constructor` too.
  */
@@ -298,7 +321,7 @@ export function paramsOfPath(route: string, pathname: string): RouteParams | und
     const given = segments[index] ?? '';
     const param = paramOfSegment(segment);
     if (param === undefined) {
-      if (!segmentNames(given, segment)) {
+      if (!namesRouteSegment(given, segment)) {
         return undefined;
       }
       continue;

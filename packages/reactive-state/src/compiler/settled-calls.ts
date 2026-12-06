@@ -34,6 +34,7 @@ import { globalPathOf } from './code-globals.ts';
 import { declarationOf, initializerOf } from './framed.ts';
 import { metadataInvocation } from './input-callees.ts';
 import { readsOf } from './local-module-reads.ts';
+import { methodBodies } from './method-bodies.ts';
 import { constantValue } from './numbers.ts';
 import { platformInitializer } from './platform-inputs.ts';
 import { peelPlatform, platformPathsOf, sourceFunction } from './platform-uses.ts';
@@ -244,7 +245,7 @@ function callableTargetsOf(target: Expression): readonly LocalInvocable[] {
     if (candidates === undefined) {
       continue;
     }
-    for (const method of candidates) {
+    for (const method of methodBodies(candidates)) {
       if (isAnswering(method)) {
         found.push(...executableOverloads(method));
       }

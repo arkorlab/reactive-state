@@ -38,6 +38,7 @@ import {
   framedQuietPrimitive,
   framedQuietSource,
 } from './framed-native-evaluation.ts';
+import { framedReadableWriterInput } from './framed-readable-writer-input.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 
 /** A closed native ReadableStream start callback retains its first synchronously enqueued chunk. */
@@ -62,7 +63,10 @@ export interface ReadableStart {
 }
 
 /** Only source-written start and a quiet high-water mark precede the first default read. */
-export function framedReadableStart(created: NewExpression): ReadableStart | undefined {
+export function framedReadableStart(
+  created: NewExpression,
+  writerOrigins = false,
+): ReadableStart | undefined {
   if (!framedNativeConstructor(created.expression, STREAMS)) return undefined;
   const args = created.arguments ?? [];
   const source = args[0];
@@ -71,7 +75,7 @@ export function framedReadableStart(created: NewExpression): ReadableStart | und
   const strategy = args[1];
   if (strategy !== undefined && !quietStrategy(strategy)) return undefined;
   const callback = sourceStart(source);
-  return callback === undefined ? undefined : queuedByStart(callback);
+  return callback === undefined ? undefined : queuedByStart(callback, writerOrigins);
 }
 
 /** A single directly written start callback has no opaque source dictionary access. */
@@ -124,7 +128,7 @@ function quietWrittenName(name: PropertyName, key: string): boolean {
 }
 
 /** A simple native controller parameter and a closed statement list cannot run application work. */
-function queuedByStart(callback: StartCallback): ReadableStart | undefined {
+function queuedByStart(callback: StartCallback, writerOrigins: boolean): ReadableStart | undefined {
   const controller = startController(callback);
   const body = callback.body;
   if (controller === undefined || body === undefined || !isBlock(body)) return undefined;
@@ -133,12 +137,12 @@ function queuedByStart(callback: StartCallback): ReadableStart | undefined {
     closed: false,
   };
   for (const statement of body.statements) {
-    if (quietStartStatement(statement)) continue;
+    if (quietStartStatement(statement, writerOrigins)) continue;
     const call = controllerCall(statement, controller);
     if (call === undefined || !queueStep(call, state)) return undefined;
   }
   const { value } = state;
-  return value === undefined || !quietChunk(value)
+  return value === undefined || !quietChunk(value, writerOrigins)
     ? undefined
     : { value, owned: wholeStartAlias(value, callback) };
 }
@@ -175,7 +179,7 @@ function startController(callback: StartCallback): ParameterDeclaration | undefi
 }
 
 /** Directives and whole const creation perform no implicit conversion or application invocation. */
-function quietStartStatement(statement: Statement): boolean {
+function quietStartStatement(statement: Statement, writerOrigins: boolean): boolean {
   if (isExpressionStatement(statement)) return isStringLiteral(statement.expression);
   return (
     isVariableStatement(statement) &&
@@ -184,7 +188,7 @@ function quietStartStatement(statement: Statement): boolean {
       return (
         isIdentifier(declaration.name) &&
         declaration.initializer !== undefined &&
-        quietChunk(declaration.initializer)
+        quietChunk(declaration.initializer, writerOrigins)
       );
     })
   );
@@ -211,8 +215,9 @@ function controllerCall(
 }
 
 /** A chunk creation reads only literals, unchanged bindings or native Error literal arguments. */
-function quietChunk(value: Expression): boolean {
-  return framedQuietInputs([value], ERRORS);
+function quietChunk(value: Expression, writerOrigins: boolean): boolean {
+  const quiet = (source: Expression): boolean => framedQuietInputs([source], ERRORS);
+  return quiet(value) || (writerOrigins && framedReadableWriterInput(value, quiet));
 }
 
 /** Callback-local whole aliases are projected only for the separate lexical ownership guard. */

@@ -366,7 +366,7 @@ const SHARED_DIRECTIVES: ReadonlySet<string> = new Set(['private', 'public', 's-
  * the browser's own caching kept as the page said it (`private`, and the rest of its directives,
  * each whole as written, a quoted string's commas its own: `cacheDirectivesOf`).
  */
-function keptByNoSharedCache(headers: Headers): void {
+export function keptByNoSharedCache(headers: Headers): void {
   for (const name of SHARED_CACHE_HEADERS) {
     headers.delete(name);
   }
@@ -691,10 +691,12 @@ export async function deliver(
     return pageFor(request, original, key, { generation: true });
   }
   // Below the envelopes, the request they hand on: its body whole, whatever an envelope read of it.
-  return throughChain(
+  const response = await throughChain(
     { envelopes: registry.envelopes, ids: route.middleware, params, request },
     async (handed) => downstream(handed, route, original, { key, source: registry.session }),
   );
+  keptByNoSharedCache(response.headers);
+  return response;
 }
 
 /**
