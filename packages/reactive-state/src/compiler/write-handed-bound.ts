@@ -276,7 +276,9 @@ function thisReads(fn: Node): readonly Node[] {
  * turn writes, deletes, calls or hands on the last (`valueUse`).
  */
 function thisUse(use: Node, fn: Node): ThisUse {
-  if (!memberRead(use) || calledOff(use)) return 'changes';
+  if (!memberRead(use))
+    return valueUse(flowsTo(outermost(use)), fn) === 'answers' ? 'answers' : 'changes';
+  if (calledOff(use)) return 'changes';
   const last = lastMember(use);
   if (sameNode(writtenBy(last.parent), last)) return 'changes';
   return usedValue(flowsTo(last), fn);

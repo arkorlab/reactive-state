@@ -52,6 +52,7 @@ function callbackAlias(value: Expression, fn: Node): Expression | undefined {
     selected.keys.length > 0 ||
     executionOwner(binding) !== fn ||
     !isVariableDeclaration(binding) ||
+    !isIdentifier(binding.name) ||
     !isVariableDeclarationList(binding.parent) ||
     !/^const\b/u.test(binding.parent.getText(binding.getSourceFile()))
   )

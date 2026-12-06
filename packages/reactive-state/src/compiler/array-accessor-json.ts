@@ -180,8 +180,15 @@ function ownToJSONBodies(object: ObjectLiteralExpression): readonly JsonInvocati
 /** Direct literal callable fields execute their bodies; creating a generator runs none of it. */
 function directToJSONBody(property: ObjectLiteralElementLike): readonly JsonInvocationRoot[] {
   if (isMethodDeclaration(property)) return property.asteriskToken === undefined ? [property] : [];
-  if (!isPropertyAssignment(property)) return [];
-  const value = unwrapped(property.initializer);
+  if (isPropertyAssignment(property)) return jsonCallableBody(property.initializer);
+  return isShorthandPropertyAssignment(property) && isIdentifier(property.name)
+    ? jsonCallableBody(property.name)
+    : [];
+}
+
+/** Const aliases of a callable retain the same invocation body. */
+function jsonCallableBody(expression: Expression): readonly JsonInvocationRoot[] {
+  const { value } = jsonValueSource(expression);
   if (isArrowFunction(value)) return [value];
   return isFunctionExpression(value) && value.asteriskToken === undefined ? [value] : [];
 }
@@ -294,7 +301,7 @@ function definiteOwnKeys(object: ObjectLiteralExpression): ReadonlySet<string> {
   const own = new Set<string>();
   for (const property of object.properties) {
     if (isSpreadAssignment(property)) {
-      for (const name of copiedOwnKeys(property.expression)) own.add(name);
+      addCopiedOwnKeys(property.expression, own);
       continue;
     }
     if (literalPrototype(property)) continue;
@@ -304,27 +311,37 @@ function definiteOwnKeys(object: ObjectLiteralExpression): ReadonlySet<string> {
   return own;
 }
 
-/** An inline literal data copy retains definite own fields that shadow prototype lookups. */
-function copiedOwnKeys(expression: Expression): readonly string[] {
-  const object = quietCopySource(expression);
-  if (object === undefined) return [];
-  const pending = [...object.properties];
-  const seen = new Set([object]);
-  const keys = new Set<string>();
-  for (let property = pending.pop(); property !== undefined; property = pending.pop()) {
+/** An inline literal data copy retains definite own fields that shadow earlier descriptors. */
+export function addCopiedOwnKeys(expression: Expression, keys: Set<string>): void {
+  const pending = [expression];
+  for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
+    const value = unwrapped(source);
+    if (isArrayLiteralExpression(value)) addArrayCopyKeys(value, keys);
+    else addObjectCopyKeys(value, keys, pending);
+  }
+}
+
+/** Only present array elements before the first unproven spread have fixed own indices. */
+function addArrayCopyKeys(array: ArrayLiteralExpression, keys: Set<string>): void {
+  for (const [index, element] of array.elements.entries()) {
+    if (isSpreadElement(element)) return;
+    if (!isOmittedExpression(element)) keys.add(String(index));
+  }
+}
+
+/** Closed literal own fields are definite, and copies contribute the keys of their sources. */
+function addObjectCopyKeys(value: Expression, keys: Set<string>, pending: Expression[]): void {
+  const object = quietCopySource(value);
+  if (object === undefined) return;
+  for (const property of object.properties) {
     if (isSpreadAssignment(property)) {
-      const spread = quietCopySource(property.expression);
-      if (spread !== undefined && !seen.has(spread)) {
-        seen.add(spread);
-        pending.push(...spread.properties);
-      }
+      pending.push(property.expression);
       continue;
     }
     if (literalPrototype(property)) continue;
     const name = enumerationKey(property.name, resolve);
     if (name !== undefined && name !== null) keys.add(name);
   }
-  return [...keys];
 }
 
 /** Copying an original accessor may delete another field before its own descriptor is read. */

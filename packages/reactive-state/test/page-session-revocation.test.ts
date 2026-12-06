@@ -89,6 +89,16 @@ describe('revocation from a root of an older session', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a current session’s cached render when an earlier session ends', () => {
+    const { page } = mixedPage('b');
+    const kept = { children: 'kept', frame: frameAt(2, {}, { rootKey: 'kept:b' }), session: 'b' };
+    page.keep('older-page', kept);
+
+    page.revoked('Session a ended.', 'UNAUTHENTICATED', undefined, { session: 'a' });
+
+    expect(page.kept(kept.frame.rootKey)).toBe(kept);
+  });
+
   it('still treats a build mismatch from an older root as page-wide', () => {
     const { page, refresh } = mixedPage('b');
     edit(page, 'b', 'first');

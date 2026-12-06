@@ -167,8 +167,8 @@ function nullishResults(left: Expression, right: Expression): readonly Expressio
   return [left, right];
 }
 
-/** An unshadowed native clone preserves error identity and source-written error words. */
-function nativeClone(node: Expression): node is Expression & {
+/** A call of the unshadowed structured clone operation. */
+export function nativeClone(node: Node): node is Expression & {
   readonly arguments: readonly Expression[];
 } {
   return (
@@ -260,14 +260,14 @@ export function framedNativeConstructor(node: Expression, names: ReadonlySet<str
   return false;
 }
 
-/** Only a whole const declaration proves a stable primitive or constructor alias. */
+/** A plain const statement keeps the original value. Binding patterns select parts or copies. */
 export function constantInitializer(name: Identifier): Expression | undefined {
   const declared = frameDeclarationOf(name);
   if (declared === undefined || !isVariableDeclaration(declared) || !isIdentifier(declared.name))
     return undefined;
   const statement = declared.parent.parent;
   return isVariableStatement(statement) &&
-    /^const\s/u.test(statement.declarationList.getText(statement.getSourceFile()))
+    /^const\b/u.test(statement.declarationList.getText(statement.getSourceFile()))
     ? declared.initializer
     : undefined;
 }

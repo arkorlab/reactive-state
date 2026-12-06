@@ -10,6 +10,8 @@ import {
   isConditionalExpression,
   isElementAccessExpression,
   isExpression,
+  isForInStatement,
+  isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
@@ -20,6 +22,7 @@ import {
   isSpreadElement,
   isTypeAssertion,
   isVariableDeclaration,
+  isVariableDeclarationList,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
@@ -33,7 +36,7 @@ import { hasFunctionRedeclaration, numericKey } from './native-prototype-numeric
 import { prototypeFieldNames, prototypeSlotsQuiet } from './native-prototype-slots.ts';
 import { regexpMemberSelection } from './render-regexp-member-selection.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
-import { assignedTo, declaringOf } from './write-declarations.ts';
+import { assignedTo, declaringOf, initializedBy } from './write-declarations.ts';
 
 /**
  * What an awaited selection by an index the compile cannot read may answer, where that index is a
@@ -184,9 +187,10 @@ function writtenElements(node: Expression): readonly Expression[] | undefined {
   const value = unwrapped(node);
   if (isArrayLiteralExpression(value)) return value.elements;
   if (!isCallExpression(value) && !isNewExpression(value)) return undefined;
-  return globalPathOf(unwrapped(value.expression))?.join('.') === 'Array'
-    ? (value.arguments ?? [])
-    : undefined;
+  if (globalPathOf(unwrapped(value.expression))?.join('.') !== 'Array') return undefined;
+  const args = value.arguments ?? [];
+  const [first] = args;
+  return first !== undefined && args.length === 1 && numericKey(first) ? [] : args;
 }
 
 /**
@@ -238,8 +242,15 @@ function heldOfName(name: Identifier, owner: Node): readonly Node[] | undefined 
   if (isFunctionDeclaration(binding) || isClassDeclaration(binding))
     return [binding, ...assignedTo(binding, name).map((given) => given.value)];
   if (!isVariableDeclaration(binding)) return [binding];
+  // A loop's hoisted variable is still visible after the loop.
+  const list = binding.parent;
+  if (
+    isVariableDeclarationList(list) &&
+    (isForInStatement(list.parent) || isForOfStatement(list.parent))
+  )
+    return undefined;
   return [
-    ...(binding.initializer === undefined ? [] : [binding.initializer]),
+    ...initializedBy(binding, name.text).map((given) => given.value),
     ...assignedTo(binding, name).map((given) => given.value),
   ];
 }
