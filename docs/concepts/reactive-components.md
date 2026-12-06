@@ -37,9 +37,12 @@ export default async function TodoEditor({ projectId, id }: { projectId: string;
 
 ## The file
 
-- One component per file, as its **default export**: a function component, `async` where its server
-  part awaits. The file holds no other function: put helpers in a shared module, a client module or a
-  server module, by who runs them (see [Modules](modules.md)).
+- One component per file, as its **default export**: `export default function Name` (or
+  `async function`, where its server part awaits), with a name. The file holds imports and the
+  component, nothing else: no other function, constant or `type`. Put helpers and types in a module
+  of your own (a shared, client or server module, by who runs them: see [Modules](modules.md)).
+- It takes its props as one destructured parameter, without defaults or a rest, and no type
+  parameters.
 - Its **id** is its path under your source directory without `.reactive.tsx`:
   `src/components/todo-editor.reactive.tsx` is `components/todo-editor`.
 - Import your own modules with your path alias (`@/…`), not with a relative path: the compiler writes
@@ -60,8 +63,10 @@ the request:
 
 Values the server part computes stay on the authority. A component **without state** may render
 them in its JSX, because the authority renders all of that JSX. A component **with state** may not
-read them in its JSX or in its event handlers: that JSX runs in the browser. Pass what the browser
-needs as props to the stateful component instead, from a stateless parent.
+read them in its event handlers or its own markup: that JSX runs in the browser. It may hand them as
+props to a reactive child, which the authority renders, or start a state from one
+(`useReactiveState(user.name)`), which sends that value to the page. Otherwise pass what the browser
+needs as props from a stateless parent.
 
 ```tsx
 // A stateless root may render what its server part read.
@@ -90,7 +95,10 @@ export default async function ProjectBoard({ projectId }: { projectId: string })
   the authority holds it; its setter writes the record.
 - `useReactiveState(false)` holds a **local state**, the page's own, as `useState` does.
 
-States come after the server part, at the top level of the component or of a custom hook it calls.
+States come after the server part, at the top level of the component or of a custom hook it calls,
+each declared as `const [value, setValue] = useReactiveState(…)`, one after another with nothing
+between them. After them come only `const` declarations, which the browser computes, and one `return`
+of the JSX: no `if`, no `let`, no early `return`.
 See [State and updates](state.md) for setters, updates, custom hooks and what an initial value may
 be.
 
@@ -109,8 +117,8 @@ The component returns JSX. What it may contain:
   `TodoEditor` renders: each component then does one job.
 
 Event handlers run in the browser. They may read props, states, setters, constants computed of
-those, client modules and shared modules. A setter is called from an event handler, never while the
-JSX is being built, and is wrapped where an intrinsic element would hand it the event:
+those, client modules and shared modules. Call a setter from an event handler, never while the JSX is
+built. On an intrinsic element, wrap it: passed bare, it would be handed the event.
 
 ```tsx
 <input onChange={(event) => setTitle(event.currentTarget.value)} />   // takes
@@ -138,9 +146,12 @@ a **dynamic site**: the authority renders it again when the value changes. A sit
 - a child whose props read a local state: `<TodoList filter={filter} />`;
 - a list, from a keyed `.map()` of a local state: `panels.map((panel) => <TodoDetails key={panel.panelId} id={panel.todoId} />)`.
 
-A site is rendered of its inputs alone, so the compiler holds it to a few rules: no spread props,
-no `children` given to it at a site, keys of text or numbers, and inputs of JSON. A page shows at
-most 16 sites a part, and 16 items a list (see [Limits](../reference/limits.md)).
+A site is rendered of its inputs alone, so the compiler holds it to a few rules: no spread props, no
+children (between its tags or as `children`), keys of text or numbers, and inputs of JSON. A list's
+site is the element a keyed `.map()` callback returns, with no condition inside the callback and no
+list inside it, and no site stands inside an event handler. A page shows at most 16 dynamic sites in
+one stateful component and 16 items in one list, and the local-state inputs one view request sends
+take 2,048 bytes of JSON at most (see [Limits](../reference/limits.md#dynamic-sites-view_limits)).
 
 ## Roots
 
@@ -174,6 +185,7 @@ A page may render several roots; each is followed on its own.
 
 ## Names the compiler reserves
 
-Inside a component, do not declare `$`, `sites`, `useSites` or `__proto__`; the compiled outputs use
-them. Do not declare a top-level name again in a nested scope (a parameter named like a top-level
+Inside a component, do not declare `$`, `part`, `sites`, `useSites`, `stateOf`, `localOf`, `slotOf` or
+`__proto__`, and do not import anything under a name the outputs declare (`update`, `view`, `props`,
+`component`, `elements`, …): the compiled outputs use them. Do not declare a top-level name again in a nested scope (a parameter named like a top-level
 constant): the compiler reads a name as one binding per component.

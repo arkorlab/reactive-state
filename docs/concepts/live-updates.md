@@ -24,7 +24,9 @@ A frame is rendered for its viewer, with their access as it is now. Nothing reac
 components would not render for that session.
 
 The stream ends with `revoked` when the session ended, when the subscription is not this session's,
-or when the page's build is no longer the authority's. The page then stops sending and renders again
+when the page's build is no longer the authority's, or when the root's render is refused with a code
+of your own (`refuse`). A stream of an asserted session says `renew` as the session's stream lifetime
+ends, and the page opens it again. The page then stops sending and renders again
 for whoever it is now.
 
 ## Dependencies are what the code read
@@ -47,8 +49,8 @@ is dropped in its favour. If the authority refused the write, the page drops it 
 
 When a local state that a reactive child reads changes, the page asks the authority to render that
 site again (`viewRoot`), sending the site's inputs. The answer is a frame with the new subtree; other
-sites keep theirs. A view request leaves out of a site's inputs the states the page still follows, so
-the authority renders those of its own values.
+sites keep theirs. The request sends only the local states the page has set. For a state the page
+has not set, the authority uses its own current value.
 
 ## Status the page can show
 
@@ -57,7 +59,7 @@ root:
 
 ```ts
 interface StoreStatus {
-  pending: number; // writes sent and not yet confirmed
+  pending: number; // writes made and not yet in a frame, queued ones too
   error: string | null; // why the last one failed
   offline: boolean; // an outcome stayed unknown through every resend; sending waits
   revoked: boolean; // the session ended, or a root's own refusal stopped the page
@@ -78,6 +80,7 @@ unstyled: style `[data-reactive-state='notice']` in your CSS. See
   [Sharing and caching](sharing-and-caching.md).
 - The authority bounds how many streams it keeps open (`TOO_MANY_STREAMS`, `TOO_MANY_LIVE_STREAMS`)
   and how large a view may be. See [Limits](../reference/limits.md).
-- On the Durable Object authority, changes from your own database are delivered in batches: the
-  commits within `deliveryDelayMs` (a second unless set) go out together, and a followed store's
-  change log is read every `externalPollMs` (a second unless set) while a stream follows.
+- Your own database's change log is read every `externalPollMs` (a second unless set) while a
+  stream follows. On the Durable Object, the change log of public fields is also posted to your app's
+  internal changes route `deliveryDelayMs` after a commit (a second unless set), with the commits
+  within it together.

@@ -144,11 +144,12 @@ export default function ErrorPage({
 }
 ```
 
-Or catch it where you call the operation, in a Client Component:
+Or catch it where you call the operation, in a Client Component the reactive component handed it to
+as a prop (`create={createTodo.bind(null, projectId)}`):
 
 ```tsx
 try {
-  await createTodo(projectId, formData);
+  await create(formData);
 } catch (error) {
   if (operationOutcome(error) === 'refused') setMessage('Not accepted.');
   else throw error;
@@ -169,7 +170,7 @@ try {
 
 | Field        | Meaning                                                                                                           |
 | ------------ | ----------------------------------------------------------------------------------------------------------------- |
-| `pending`    | how many writes are sent and not yet confirmed                                                                    |
+| `pending`    | how many writes were made and are not yet in a frame, queued ones too                                             |
 | `error`      | why the last write failed, or `null`                                                                              |
 | `offline`    | a write's outcome stayed unknown through every resend, and sending waits                                          |
 | `revoked`    | the session ended (nothing is sent until the page is another session's), or a root's own refusal stopped the page |

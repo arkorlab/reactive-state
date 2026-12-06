@@ -5,16 +5,16 @@ file. The kind says where the module's code may run, and so what may read it.
 
 ## The kinds
 
-| Kind           | How the compiler knows it                                                                                              | Runs in                       | May be read by                                         |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------ |
-| **component**  | its file ends in `.reactive.tsx`                                                                                       | the authority and the browser | rendered as an element                                 |
-| **operations** | it opens with `'use server'`                                                                                           | the authority                 | called as a server operation; the browser holds a stub |
-| **client**     | it opens with `'use client'`                                                                                           | the browser                   | rendered by name in JSX                                |
-| **hooks**      | it imports `framework/react`                                                                                           | wherever its component runs   | the components that call its hooks                     |
-| **shared**     | your module that imports only other shared modules or types, and makes no code from text                               | everywhere                    | the server part, the JSX, event handlers and updates   |
-| **server**     | it imports the package's server entry points, a Node built-in, `server-only`, `cloudflare:*`, or another server module | the authority                 | the server part only                                   |
-| **element**    | `react`, `react-dom`, `next` and their subpaths                                                                        | as React and Next.js run them | rendered by name                                       |
-| **package**    | any other package, or your module that imports one                                                                     | the side that imports it      | that side only                                         |
+| Kind           | How the compiler knows it                                                                                                                                 | Runs in                       | May be read by                                         |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------ |
+| **component**  | its file ends in `.reactive.tsx`                                                                                                                          | the authority and the browser | rendered as an element                                 |
+| **operations** | it opens with `'use server'`                                                                                                                              | the authority                 | called as a server operation; the browser holds a stub |
+| **client**     | it opens with `'use client'`                                                                                                                              | the browser                   | rendered by name in JSX                                |
+| **hooks**      | it imports `framework/react`                                                                                                                              | wherever its component runs   | the components that call its hooks                     |
+| **shared**     | your module that imports only other shared modules, or types through `import type`; holds no JSX, no `import()` or `require`, and makes no code from text | everywhere                    | the server part, the JSX, event handlers and updates   |
+| **server**     | it imports the package's server entry points, a Node built-in, `server-only`, `cloudflare:*`, another server module, or a `'use server'` module           | the authority                 | the server part only                                   |
+| **element**    | `react`, `react-dom`, `next` and their subpaths                                                                                                           | as React and Next.js run them | rendered by name                                       |
+| **package**    | any other package, or your module that imports one                                                                                                        | the side that imports it      | that side only                                         |
 
 In the fixture:
 
@@ -31,13 +31,15 @@ A shared module is the only code that both the browser and the authority run: in
 local state's first value, in a condition that chooses a dynamic site. It must answer the same on
 every side, every time:
 
-- it imports only other shared modules, or types;
-- it makes no code of text (`eval`, `new Function`);
-- for what a [dynamic site](reactive-components.md#reactive-children) is computed
-  of (its inputs, the condition it stands under, a list's keys), it does not read the clock, chance,
-  the time zone, the locale, the platform, or anything it kept from an earlier call. The authority
-  and the browser both compute those, and must agree. A module that reads any of them is
-  _unsettled_, and the compiler refuses it there, naming what it read.
+- it imports only other shared modules, or types through `import type` (an inline
+  `import { type X }` still loads the module, which then counts);
+- it holds no JSX, and neither loads nor makes code at run time (`import()`, `require`, `eval`,
+  `new Function`);
+- where a [dynamic site](reactive-components.md#reactive-children) is computed from it (its inputs,
+  the condition it stands under, a list's keys), it must not read the clock, chance, the time zone,
+  the locale, the platform, or what it kept from an earlier call. The authority and the browser both
+  compute those, and must agree. A module that reads any of them is _unsettled_, and the compiler
+  refuses it there, naming what it read.
 
 ```ts title="src/domain/todo-panels.ts"
 // Shared: SSR and the browser start from the same value.
@@ -52,7 +54,8 @@ compiler does not bound it. Unicode tables and floating-point approximations (`t
 
 ## Which side may read what
 
-- The **server part** of a component may read every kind.
+- The **server part** of a component may read every kind but a client module's values: it renders a
+  client module's components by name.
 - The **JSX and handlers** of a component with state may read props, states, setters, client modules,
   element packages and shared modules. Never a server module, never `db`, never a value the server
   part computed.
@@ -75,5 +78,9 @@ registered.
 
 - relative paths (`./ui`) in a component or a hook: use your alias (`@/ui`);
 - `import()` at run time and CommonJS `require`;
+- an import for its effect alone (`import '@/x.css'`, `import {} from '…'`), import attributes,
+  `import defer` and `import source`;
+- an import under a name the compiled outputs declare (`update`, `view`, `props`, …);
+- `framework/*` other than `framework/react`;
 - a value imported as a type only (`import { type TextInput }`) and then used as a value;
-- a re-export of another module's operations through `export *`.
+- `export *` in a `'use server'` module: export each operation by name.

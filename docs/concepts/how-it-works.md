@@ -31,7 +31,7 @@ update.
 - **Authority.** One server that keeps the records, runs the server part of each component to render
   it, runs registered updates and server operations, and keeps a revision number that every commit
   advances. In development it is a Node process that `reactive dev` starts; deployed, it is a Durable
-  Object.
+  Object on Cloudflare, or the same Node process on a single server.
 - **Runtime.** `LiveRoot` and the store in `@arkorlab/reactive-state/react`, which the compiled Client
   Components read their states from.
 
@@ -106,8 +106,8 @@ When someone types into the title:
 4. **The authority decides the value.** A `set` takes the value sent. An update runs the registered
    function on the field's **current** value and the captured values. Either way the result is
    checked against the field (`text({ maxLength })`, `integer({ min, max })`, `unique`).
-5. **It commits** and the revision advances. The page's store receives the receipt, and the pending
-   count drops.
+5. **It commits** and the revision advances. The page's store receives the receipt. The write stays
+   pending, shown over the frame, until a frame that reflects it arrives.
 
 If the authority refuses, the page drops the optimistic value and renders again from what the
 authority holds. If the outcome is unknown (the authority did not answer), the store sends the same
@@ -122,7 +122,8 @@ the new frame shows something else, sends a `frame` event. The page then fetches
 shows it whole.
 
 Because every frame is rendered for its viewer, live updates never carry more than that viewer may
-see. If a viewer lost access, their next render refuses, and the stream says `revoked`.
+see. If a viewer lost access, their next frame renders the root empty. The stream says `revoked` when
+the session ends.
 
 ## Local state and dynamic sites
 
@@ -142,14 +143,15 @@ rendered again in the same response, so the page shows what it changed. See
 
 ## What runs where
 
-| Code                                  | Runs in                                                                                     | Sees                                                    |
-| ------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| A component's server part             | the authority                                                                               | the session's user, `db`, your server modules           |
-| A component's JSX with states         | the browser (and the server for HTML)                                                       | props, states, setters, shared and client modules       |
-| An update (`(current) => …`)          | the browser (prediction) and the authority (decision)                                       | the current value, captured JSON values, shared modules |
-| A `'use server'` operation            | the authority                                                                               | the session's user, `db`, `prepared()`                  |
-| A route middleware (`middleware.ts`)  | before `next()`: wherever the route's preconditions are checked; after it: on each response | the request and the route's params                      |
-| A `SessionSource`, `prepareOperation` | your Next.js server                                                                         | the request's cookies and headers                       |
+| Code                                         | Runs in                                                      | Sees                                                    |
+| -------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------- |
+| A component's server part                    | the authority                                                | the session's user, `db`, your server modules           |
+| A component's JSX with states                | the browser (and the server for HTML)                        | props, states, setters, shared and client modules       |
+| An update (`(current) => …`)                 | the browser (prediction) and the authority (decision)        | the current value, captured JSON values, shared modules |
+| A `'use server'` operation                   | the authority                                                | the session's user, `db`, `prepared()`                  |
+| A route middleware's guard (before `next()`) | the authority, at each render, write and stream of the route | the session's user, `db`, the route's params            |
+| A route middleware's envelope                | your Next.js server, once per request                        | the request; after `next()`, the response's headers     |
+| A `SessionSource`, `prepareOperation`        | your Next.js server                                          | the request's cookies and headers                       |
 
 ## Next
 

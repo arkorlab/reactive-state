@@ -37,8 +37,11 @@ From a form, binding the arguments that are not form fields:
 </form>
 ```
 
-or from your own code, with `await createTodo(projectId, formData)`. The compiler replaces your
-module, in what the page imports, with a stub that sends the call to the authority.
+or from a Client Component of yours, which the reactive component hands the operation as a prop
+(`<NewTodo create={createTodo.bind(null, projectId)} />`), and which calls `await create(formData)`.
+A reactive component never calls an operation itself: it gives it to a form or a prop, as it is or
+bound, and the compiler refuses anything else. In what the page imports, the compiler replaces your
+module with a stub that sends the call to the authority.
 
 ## The transaction
 
@@ -50,7 +53,8 @@ including those your permission helpers make, is part of it:
 - an operation has one transaction, and runs no other.
 
 Inside, `db.<table>.insert(fields)`, `update(id, patch)` and `delete(id)` write; `insert` answers the
-new record with the `id` the authority gave it, and a field left out holds its default.
+new record with the `id` the authority gave it, and a field left out holds its default. A write
+outside `db.transaction` is a fault, not a refusal: the operation's outcome is reported `unknown`.
 
 Check permissions **inside** the transaction: the check then reads the same state the writes are
 made against.
@@ -82,7 +86,7 @@ A definite refusal is never resent.
 
 An operation's arguments cross to the authority:
 
-- JSON values, up to 262,144 bytes for all the arguments of one call;
+- JSON values: at most 64 arguments, and 262,144 characters of JSON for all of them together;
 - a `FormData`, as its text fields: at most 64 fields and 16 KiB. A file is refused.
 
 React's own `$ACTION_` fields are left out. Validate every argument inside the operation, as you would

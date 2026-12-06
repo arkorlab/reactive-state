@@ -43,6 +43,10 @@ The page shows the new value at once. The authority replays the component's serv
 writer, checks the value against the field, and commits it. Two people setting the same field: the
 later commit wins, and both pages then show it.
 
+A page sends its writes one at a time. A `set` not yet sent gives way to a newer `set` of the same
+field, and at most 64 writes may wait unconfirmed. While the page is offline, a `set` waits to be
+sent, and an update is refused.
+
 ### Updating from the current value
 
 ```tsx
@@ -59,10 +63,11 @@ An update must be something both sides can run and get the same answer from:
 - it reads the current value, what it **captures**, your **shared modules** (modules that import
   nothing but other shared modules and types) and the language's globals, and nothing else: never a
   server module, `db`, or a value the server part computed;
-- what it captures (`step` above) is a prop, a state's value, a constant of the component or a hook's
-  parameter, of a JSON type the compiler can write, and 4,096 characters of JSON at most;
-- it captures no function: a helper it calls lives in a shared module, since a component file holds
-  one function, the component.
+- what it captures (`step` above) is a prop, a state's value, a `const` of the component that is not
+  a function, or a hook's parameter, of a JSON type the compiler can write, and 4,096 characters of
+  JSON at most; never a value computed inside the event handler;
+- it captures no function, even one the component declares: a helper it calls lives in a shared
+  module.
 
 The page's run is a prediction. Where an update reads the time or chance (`Date.now()`,
 `Math.random()`), the page may show a value for a moment that the authority does not commit: the
@@ -97,19 +102,25 @@ const [filter, setFilter] = useReactiveState<TodoFilter>('all');
 When `filter` changes, the page asks the authority to render `TodoList` again with the new value,
 and only that site. The rest of the page and every other page are untouched.
 
-Its first value must be one the authority and the browser both compute alike. It may come from:
+Where a reactive child reads the state, as `TodoList` reads `filter`, the authority starts it for the
+first render, so its first value must be one the authority and the browser both compute alike. It
+may come from:
 
 - a literal or a constant (`false`, `''`, `'all'`);
 - a prop (`useReactiveState(initialFilter)`);
 - a shared module's function of those (`initialPanelsFor(initialSelectedId)`).
 
-Where a reactive child reads the state, the value must also be JSON of one kind (all text, or all
-objects of one shape), and finite where it is a number. The compiler refuses a first value that:
+The value must also be JSON of one kind (all text, or all objects of one shape), and finite where it
+is a number. The compiler refuses a first value of such a state that:
 
 - comes from the server part (`useReactiveState(user.id)`) or from what it awaits;
 - is a function (`useReactiveState(() => '')`), which React would call in the browser alone;
 - comes from another state, or from a client or server module;
-- is not JSON (a `Date`, a `Map`, `undefined`, `NaN`).
+- is not JSON, or answers otherwise on each side (`new Date()`, a `Map`, `undefined`, `NaN`).
+
+A local state no reactive child reads is held to no more than `useState`: it may start from a
+function, another state or a `Date`, and from a value the server part computed, which the authority
+evaluates and sends with the frame.
 
 A local state the authority started follows each value the authority renders for it until the page
 sets it. Once set, the page keeps it. To reset it, give the component a new `key`, as the fixture
@@ -121,9 +132,16 @@ Call a setter from an event handler: a click, a change, a submit. The compiler r
 called while the JSX is built (`<p>{setTitle('x')}</p>`), and a function that writes a state called
 there either.
 
-Hand a setter to your own components freely (`<TextInput onChange={setTitle} />`). Do not hand it
-straight to an intrinsic element (`<input onChange={setTitle} />`): the element would pass it the
-event object, and the field would be written the event.
+A field state's setter is called only from an event a person's action dispatches: `onClick`,
+`onChange`, `onInput`, `onSubmit`, `onKeyDown`, `onPointerUp` and the like. Events that fire on their
+own, or as the page renders, are refused: `onLoad`, `onError`, `onFocus`, `onScroll`, and also
+`onBlur`, `onMouseEnter` and `onKeyPress`.
+
+Hand a setter to a handler prop of your own component (`<TextInput onChange={setTitle} />`,
+`onValueChange`): a prop named `on` and a capital letter, other than React DOM's own event names. Any
+other prop (`<Field setter={setTitle} />`) is refused. Do not hand it straight to an intrinsic element
+(`<input onChange={setTitle} />`): the element would pass it the event object, and the field would be
+written the event.
 
 ## Custom hooks
 

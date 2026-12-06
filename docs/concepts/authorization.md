@@ -8,12 +8,12 @@ often: the authority runs it for every render, and again for every write.
 
 All from `@arkorlab/reactive-state/server` (or through your own `@/auth`):
 
-| Function                             | What it does                                                                                                                               |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `requireUser(): Promise<User>`       | The session's user. With no session, or one that ended, the authority refuses with 401 (`UNAUTHENTICATED`).                                |
-| `currentUser(): Promise<User\|null>` | The session's user, or `null`. A component that calls it renders for the request, whatever it answers.                                     |
-| `forbidden(message?): never`         | Refuses the session what it asked: 403 (`FORBIDDEN`).                                                                                      |
-| `refuse(code, message?): never`      | Refuses with a code of your own (422), which the page can read. See [Server operations](server-operations.md#refusing-with-your-own-code). |
+| Function                             | What it does                                                                                                                                                         |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requireUser(): Promise<User>`       | The session's user. With no session, or one that ended, a root renders nothing and is not followed; a write or an operation is refused with 401 (`UNAUTHENTICATED`). |
+| `currentUser(): Promise<User\|null>` | The session's user, or `null`. A component that calls it renders for the request, whatever it answers.                                                               |
+| `forbidden(message?): never`         | Refuses the session what it asked: 403 (`FORBIDDEN`).                                                                                                                |
+| `refuse(code, message?): never`      | Refuses with a code of your own (422), which the page can read. See [Server operations](server-operations.md#refusing-with-your-own-code).                           |
 
 `User` is `{ id: string }`.
 
@@ -36,21 +36,30 @@ Then call it where it applies:
 ## Reads
 
 The authority runs a component's server part before it renders the component. A `forbidden()` there
-means the component renders nothing for that session. On a root, that is the whole page's reactive
-content, and the page's error boundary shows; on a child, the parent decides what to render instead
-(as the fixture's `TodoDetails` renders a read-only view for readers).
+means the component renders nothing for that session, and nothing is thrown:
+
+- **On a root**, the page's root renders empty and keeps following: its content comes back on its
+  own once the session may see it.
+- **On a child**, the child renders nothing in its place, and the rest of the tree renders as usual.
+  A parent cannot catch a child's refusal. To show something else, read the permission in the parent
+  and choose the child, as the fixture's `TodoDetails` renders `TodoReadOnly` for readers.
+
+Only a render the authority refuses for its own reasons (it is unreachable, the page is of another
+build) throws for the route's error boundary: see
+[Errors and status](../guides/errors-and-status.md#a-render-the-authority-refused).
 
 Live updates go through the same door: a page that follows a root receives a new frame only as the
-authority rendered it **for that viewer**. A viewer who lost access gets a refusal on their next
-render, and their stream ends with `revoked`.
+authority rendered it **for that viewer**. A viewer who lost access sees the root render empty after
+the next change it depends on, and the stream goes on. It ends with `revoked` only when the session
+ends, or the subscription is not the session's.
 
 ## Writes: the replay
 
 The authority does not trust a page's claim that it may write. For each write through a setter, it:
 
 1. renders the page's root again for the writer, with the props the root was rendered with;
-2. walks down to the component whose state is written, finding each component where it stood, with
-   the props it was given;
+2. walks down to the component whose state is written, finding each one by its place under its parent,
+   and each dynamic site on the way with the inputs it had when the page got its binding;
 3. runs that component's server part (and its parents'), as they are **now**;
 4. checks that the component still binds the same field, with a setter.
 
@@ -76,20 +85,31 @@ return {
 };
 ```
 
-Values computed in a server part never reach the browser by themselves: a stateful component's JSX
-may not read them, and the compiler refuses one that tries (`` `user` is computed in the server part,
-on the authority; the browser never has it ``). A stateless component renders them on the authority;
-the HTML and the frame then carry only the rendered result.
+Values computed in a server part never reach the browser by themselves. A stateful component may not
+read them in its event handlers or its own markup, and the compiler refuses one that tries
+(`` `user` is computed in the server part, on the authority; the browser never has it ``). It may:
 
-## Fields a page without a session may show
+- hand them as props to a reactive child, which the authority renders (outside any dynamic site);
+- start a state from one (`useReactiveState(user.name)`), which sends that value to the page.
 
-A table may name fields that a page rendered **without** a session may show:
+A stateless component renders them on the authority; the HTML and the frame then carry only the
+rendered result.
+
+## Public fields
+
+A table may name fields as `public`:
 
 ```ts
 projects: table({ title: text(), internalNote: text() }, { public: ['title'] }),
 ```
 
-Everything else needs a session that your components let through.
+They are the fields `publicView(table, id)` (from `@arkorlab/reactive-state/next`) answers for anyone,
+and those whose changes the authority delivers to your app's internal changes route.
+
+> [!WARNING]
+> `public` does not limit what a component shows. A component that reads no session renders, for
+> every visitor, whatever fields it reads: the fixture's public board shows `todos.title`, which no
+> table marks public. Guard what a component shows in its server part.
 
 ## What a write trusts the page with
 
