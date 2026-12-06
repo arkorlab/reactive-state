@@ -40,6 +40,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { answersOf } from './kept-code.ts';
 import { nativeMemberValue } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
+import { installedBodyMember, runtimeMember } from './native-reader-members.ts';
 import {
   quietWriterClasses,
   quietWriterOwner,
@@ -166,10 +167,24 @@ function nativeWritableTarget(
     chain !== undefined &&
     ((quietWriterClasses(target, chain) && quietWriterOwner(context.owner, context.created)) ||
       !writerMemberReplaced(context.owner, member)) &&
-    chain.classes.every((declared) =>
-      declared.members.every((value) => ordinaryMember(value, member)),
-    )
+    ordinaryChain(chain.classes, member)
   );
+}
+
+/** An instance field of the selected name shadows each member of that name the classes declare. */
+function ordinaryChain(classes: SubclassChain['classes'], member: string): boolean {
+  const field = installedBodyMember(classes, [], member);
+  return classes.every((declared) => {
+    return declared.members.every((value) => {
+      const shadowed =
+        field !== undefined &&
+        field !== 'unknown' &&
+        field !== value &&
+        runtimeMember(value) &&
+        memberName(value.name) === member;
+      return shadowed || ordinaryMember(value, member);
+    });
+  });
 }
 
 /** A constructor may initialize ordinary fields while retaining the stream made by super. */

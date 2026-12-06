@@ -95,7 +95,7 @@ function preservesGetter(selected: Installed | undefined, member: ClassElement):
   );
 }
 
-function runtimeMember(
+export function runtimeMember(
   member: ClassElement,
 ): member is
   | PropertyDeclaration
