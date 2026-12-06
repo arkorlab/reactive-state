@@ -119,6 +119,33 @@ describe('installed methods whose reachable callables are only partly shown', ()
       method: 'function () { use(reader.run, this); }',
       changed: false,
     },
+    {
+      name: 'an instance method handed on as a callback that a later assignment also replaces',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } function quiet(o) { return 1; } const reader = new Reader(); reader.run = quiet; function use(fn, o) { fn(o); }',
+      method: 'function () { use(reader.run, this); }',
+      changed: true,
+    },
+    {
+      name: 'a quiet instance method handed on as a callback that a quiet assignment replaces',
+      setup:
+        'class Reader { run(o) { return o.fixed; } } function quiet(o) { return 1; } const reader = new Reader(); reader.run = quiet; function use(fn, o) { fn(o); }',
+      method: 'function () { use(reader.run, this); }',
+      changed: false,
+    },
+    {
+      name: 'a literal method handed on as a callback that a later assignment also replaces',
+      setup:
+        'const key = "x"; const helpers = { inspect(o) { o[key](); } }; helpers.inspect = (o) => 1; function use(fn, o) { fn(o); }',
+      method: 'function () { use(helpers.inspect, this); }',
+      changed: true,
+    },
+    {
+      name: 'a quiet literal method handed on as a callback',
+      setup: 'const helpers = { inspect(o) { return o.fixed; } }; function use(fn, o) { fn(o); }',
+      method: 'function () { use(helpers.inspect, this); }',
+      changed: false,
+    },
   ])('$name', ({ setup, method, changed }) => {
     expect(installedChange(setup, method)).toBe(changed);
   });

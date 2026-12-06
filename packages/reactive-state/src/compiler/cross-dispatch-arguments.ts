@@ -124,7 +124,7 @@ function callbackFunctions(
     if (handed.imports.length > 0) return undefined;
     for (const fn of handed.functions) found.add(fn);
     const value = constantOrigin(next) ?? unwrapped(next);
-    if (handed.functions.length === 0 && !memberMethods(value, found)) return undefined;
+    if (!memberMethods(value, found)) return undefined;
     const sources = isCallExpression(value)
       ? factoryCallbacks(value, found, factoryFunctions)
       : (framedSourceValues(value) ?? []);
