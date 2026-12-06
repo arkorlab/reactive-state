@@ -2,6 +2,7 @@ import {
   type Expression,
   isCallExpression,
   isElementAccessExpression,
+  isPrivateIdentifier,
   isPropertyAccessExpression,
   type Node,
   SyntaxKind,
@@ -9,6 +10,7 @@ import {
 
 import { answersLater, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
+import { keyOf } from './class-member-entries.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { answersOf } from './kept-code.ts';
 import { methodBodies } from './method-bodies.ts';
@@ -47,5 +49,7 @@ function receiverMethod(answer: Expression): string | undefined {
     unwrapped(target.expression).kind !== SyntaxKind.ThisKeyword
   )
     return undefined;
-  return frameMemberName(target);
+  return isPropertyAccessExpression(target) && isPrivateIdentifier(target.name)
+    ? keyOf(target.name)
+    : frameMemberName(target);
 }
