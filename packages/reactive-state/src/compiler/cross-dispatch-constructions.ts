@@ -1,4 +1,5 @@
 import {
+  type AccessorDeclaration,
   type Expression,
   type PropertyAccessExpression,
   type ElementAccessExpression,
@@ -123,6 +124,31 @@ export function forwardedSteps(
         receiver,
         owner: step.node,
         building: context.building,
+      };
+    });
+  });
+}
+
+/**
+ * The steps that run the accessors an access of a member may reach, each with the object the member
+ * is read or assigned of as its `this`; where the code does not show that object, the accessor runs
+ * without one.
+ */
+export function accessorSteps(
+  access: PropertyAccessExpression | ElementAccessExpression,
+  accessors: readonly AccessorDeclaration[],
+  context: DispatchContext,
+): DispatchStep[] {
+  const objects = receivers(access.expression, context);
+  return accessors.flatMap((node): DispatchStep[] => {
+    if (objects.length === 0) return [{ node }];
+    return objects.map((receiver) => {
+      return {
+        node,
+        receiver,
+        owner: node,
+        building: context.building,
+        home: receiver === 'unknown' ? undefined : receiver,
       };
     });
   });

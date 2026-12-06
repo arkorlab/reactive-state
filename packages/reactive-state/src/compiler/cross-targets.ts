@@ -40,6 +40,7 @@ import { accessorsRead } from './cross-accessor-reads.ts';
 import { borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
 import { dispatchArgumentFunctions, substitutionFunctions } from './cross-dispatch-arguments.ts';
 import {
+  accessorSteps,
   chosenCallee,
   constructedDispatch,
   constructedMemberDispatch,
@@ -141,7 +142,7 @@ function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
     if (invoked === undefined) return true;
     pending.push(...invoked);
     if (isPropertyAccessExpression(node) || isElementAccessExpression(node))
-      for (const accessor of accessorsRead(node)) pending.push({ node: accessor });
+      pending.push(...accessorSteps(node, accessorsRead(node), current));
     const visit = (child: Node): void => {
       const eager = isFunctionCode(child) ? definedExpressions(child) : [child];
       for (const expression of eager) pending.push({ ...current, node: expression });

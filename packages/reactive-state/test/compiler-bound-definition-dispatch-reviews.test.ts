@@ -213,6 +213,41 @@ describe('installed methods whose reachable callables are only partly shown', ()
       method: 'function () { const helper = { set value(v) { return 1; } }; helper.value = 1; }',
       changed: false,
     },
+    {
+      name: 'a getter of a local object that delegates to a sibling method through this',
+      setup: 'const key = "x";',
+      method:
+        'function () { const owner = this; const helper = { get value() { return this.inspect(); }, inspect() { owner[key](); } }; return helper.value; }',
+      changed: true,
+    },
+    {
+      name: 'an instance getter that delegates to a sibling method through this',
+      setup:
+        'const key = "x"; class Holder { constructor(public owner: any) {} get value() { return this.inspect(); } inspect() { this.owner[key](); } }',
+      method: 'function () { return new Holder(this).value; }',
+      changed: true,
+    },
+    {
+      name: 'a setter of a local object that delegates to a sibling method through this',
+      setup: 'const key = "x";',
+      method:
+        'function () { const owner = this; const helper = { set value(v) { this.inspect(); }, inspect() { owner[key](); } }; helper.value = 1; }',
+      changed: true,
+    },
+    {
+      name: 'a getter that delegates to a quiet sibling method through this',
+      setup: '',
+      method:
+        'function () { const helper = { get value() { return this.inspect(); }, inspect() { return 1; } }; return helper.value; }',
+      changed: false,
+    },
+    {
+      name: 'an instance getter that delegates to a quiet sibling through this',
+      setup:
+        'class Holder { get value() { return this.inspect(); } inspect() { return 1; } other() { this[name](); } }',
+      method: 'function () { return new Holder().value; }',
+      changed: false,
+    },
   ])('$name', ({ setup, method, changed }) => {
     expect(installedChange(setup, method)).toBe(changed);
   });
