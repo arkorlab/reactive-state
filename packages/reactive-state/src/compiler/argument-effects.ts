@@ -15,6 +15,7 @@ import {
   isFunctionDeclaration,
   isFunctionExpression,
   isArrayBindingPattern,
+  isBinaryExpression,
   isObjectBindingPattern,
   isObjectLiteralExpression,
   isPropertyAssignment,
@@ -22,6 +23,7 @@ import {
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
+  isOmittedExpression,
   isPropertyDeclaration,
   isSpreadElement,
   isJsxSpreadAttribute,
@@ -29,6 +31,7 @@ import {
   isPropertyAccessExpression,
   isElementAccessExpression,
   isTaggedTemplateExpression,
+  isVariableDeclaration,
   type Node,
   type ObjectLiteralExpression,
   type ParameterDeclaration,
@@ -44,6 +47,7 @@ import {
   tagArguments,
 } from './argument-native-calls.ts';
 import { implicitOperandMayInvoke, wellKnownCoercionKey } from './binary-coercions.ts';
+import { unwrapped } from './bounded.ts';
 import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
@@ -119,7 +123,10 @@ export function argumentChanges(
         forEachHeaderNode(node, visit);
         return;
       }
-      if (checksReads && (opaqueOperandRead(node) || implicitOperandMayInvoke(node))) {
+      if (
+        checksReads &&
+        (opaqueOperandRead(node) || implicitOperandMayInvoke(node) || destructures(node))
+      ) {
         status.changed = true;
         return;
       }
@@ -153,6 +160,22 @@ export function opaqueOperandRead(node: Node): boolean {
   const literal = framedQuietSource(node.expression, true);
   if (literal === undefined || !isObjectLiteralExpression(literal)) return true;
   return literalMemberRuns(literal, frameMemberName(node));
+}
+
+/** A declaration or an assignment that takes a value apart through a pattern reads from the value. */
+function destructures(node: Node): boolean {
+  if (isVariableDeclaration(node))
+    return (
+      !isIdentifier(node.name) &&
+      node.initializer !== undefined &&
+      patternRuns(node.name, node.initializer)
+    );
+  if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken) return false;
+  const target = unwrapped(node.left);
+  return (
+    (isArrayLiteralExpression(target) || isObjectLiteralExpression(target)) &&
+    patternRuns(target, node.right)
+  );
 }
 
 /**
@@ -312,7 +335,7 @@ function patternRuns(pattern: Node, value: Expression): boolean {
   if (framedQuietData(value)) return false;
   const source = framedQuietSource(value, true);
   if (source === undefined) return true;
-  if (isArrayBindingPattern(pattern))
+  if (isArrayBindingPattern(pattern) || isArrayLiteralExpression(pattern))
     return (
       !isArrayLiteralExpression(source) ||
       !pattern.elements.every((element) => boundDirectly(element))
@@ -328,9 +351,10 @@ function patternRuns(pattern: Node, value: Expression): boolean {
   });
 }
 
-/** An array pattern's hole, or element that binds a name, whose value it never inspects. */
+/** An array pattern's hole, or element that binds or assigns a name, whose value it never inspects. */
 function boundDirectly(element: Node): boolean {
-  return isBindingElement(element) && (element.name === undefined || isIdentifier(element.name));
+  if (isBindingElement(element)) return element.name === undefined || isIdentifier(element.name);
+  return isIdentifier(element) || isOmittedExpression(element);
 }
 
 /** Binding-element defaults and computed keys inside a destructured parameter pattern. */

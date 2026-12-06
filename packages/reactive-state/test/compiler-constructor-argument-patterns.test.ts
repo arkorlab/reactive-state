@@ -186,6 +186,80 @@ const CASES = [
     ),
     expected: FROZEN_REASON,
   },
+  {
+    id: 'body destructuring: a getter runs when the helper binds it',
+    body: forwarded(
+      'const item={get ready(){value=input;return 1}};function prepare(){const {ready}=item;return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'body destructuring: a rest copy runs a getter',
+    body: forwarded(
+      'const item={get ready(){value=input;return 1}};function prepare(){const {...copy}=item;return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'body destructuring: an iterable runs its iterator',
+    body: forwarded(
+      'const items={*[Symbol.iterator](){value=input;yield 1}};function prepare(){const [first]=items;return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'body destructuring: an inline helper binds a getter',
+    body: forwarded(
+      'const item={get ready(){value=input;return 1}};',
+      '(()=>{const {ready}=item;return 1})()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'body destructuring: an assignment pattern runs a getter',
+    body: forwarded(
+      'const item={get ready(){value=input;return 1}};function prepare(){let ready;({ready}=item);return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'body destructuring: an assignment pattern runs an iterator',
+    body: forwarded(
+      'const items={*[Symbol.iterator](){value=input;yield 1}};function prepare(){let first;[first]=items;return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'body destructuring: plain data is bound, not run',
+    body: forwarded(
+      'const item={ready:1};function prepare(){const {ready}=item;return 1}',
+      'prepare()',
+    ),
+    expected: undefined,
+  },
+  {
+    id: 'body destructuring: a written array is bound, not run',
+    body: forwarded('function prepare(){const [first,second]=[input,maybe];return 1}', 'prepare()'),
+    expected: undefined,
+  },
+  {
+    id: 'body destructuring: a written object with a method is bound, not run',
+    body: forwarded('function prepare(){const {onReady}={onReady(){}};return 1}', 'prepare()'),
+    expected: undefined,
+  },
+  {
+    id: 'body destructuring: swapping two names is quiet',
+    body: forwarded(
+      'function prepare(){let first=1,second=2;[first,second]=[second,first];return 1}',
+      'prepare()',
+    ),
+    expected: undefined,
+  },
 ] as const;
 
 describe('constructor argument patterns', () => {
