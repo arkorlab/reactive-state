@@ -183,6 +183,35 @@ describe('the built site', () => {
     expect(moduleLines).toStrictEqual([]);
     expect(script.trimEnd().endsWith('start();\n})();')).toBe(true);
   });
+
+  it('builds again into the directory it wrote, clearing what it no longer writes', () => {
+    writeFileSync(path.join(out, 'stale.html'), 'stale');
+    buildSite({ docs: DOCS, out });
+
+    expect(existsSync(path.join(out, 'stale.html'))).toBe(false);
+    expect(existsSync(path.join(out, 'index.html'))).toBe(true);
+  });
+});
+
+describe('a build into a directory no build wrote', () => {
+  let out: string;
+
+  beforeAll(() => {
+    out = mkdtempSync(path.join(tmpdir(), 'docs-foreign-'));
+    writeFileSync(path.join(out, 'kept.txt'), 'kept');
+  });
+
+  afterAll(() => {
+    rmSync(out, { recursive: true, force: true });
+  });
+
+  it('refuses to clear it, and leaves its files', () => {
+    expect(() => buildSite({ docs: DOCS, out })).toThrow(
+      `${out} holds files that no build of the documentation wrote`,
+    );
+    expect(readFileSync(path.join(out, 'kept.txt'), 'utf8')).toBe('kept');
+    expect(existsSync(path.join(out, 'index.html'))).toBe(false);
+  });
 });
 
 describe('a build of broken documentation', () => {

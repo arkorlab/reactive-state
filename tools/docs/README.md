@@ -7,6 +7,10 @@ pnpm docs:build                 # into dist/docs
 pnpm docs:build --out <dir>     # anywhere else
 ```
 
+A build clears its directory first, so it writes only into a new or empty directory, or one an
+earlier build wrote (which holds the `.docs-build` file every build leaves). Any other directory is
+refused, its files kept.
+
 The pages link to each other relatively, so the built site opens from the file system
 (`dist/docs/index.html`) as well as from any static server. Nothing is fetched, at build time or
 when a page is read: search loads its index as a script, and the fonts are the site's own files.

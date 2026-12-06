@@ -179,7 +179,8 @@ function onTabKey(event: KeyboardEvent): void {
   const next = tabs.at((tabs.indexOf(target) + step) % tabs.length);
   if (next === undefined) return;
   event.preventDefault();
-  selectTab(next);
+  selectTabsLabelled(next.textContent);
+  storageSet(STORAGE.tabs, next.textContent);
   next.focus();
 }
 
@@ -421,6 +422,7 @@ class Search {
   }
 
   onKey(event: KeyboardEvent): void {
+    if (event.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       this.#move(event.key === 'ArrowDown' ? 1 : -1);
@@ -430,6 +432,8 @@ class Search {
     const option = this.#results.querySelector<HTMLAnchorElement>(`:scope ${chosen}`);
     if (option === null || event.key !== 'Enter') return;
     event.preventDefault();
+    // A result on this page only moves to its heading, and the page stays: close the dialog first.
+    this.#dialog.close();
     location.assign(option.href);
   }
 
@@ -452,6 +456,12 @@ function isTyping(target: EventTarget | null): boolean {
   );
 }
 
+/** A click that follows a link in this tab: not one that opens it in another tab or window. */
+function isPlainClick(event: MouseEvent): boolean {
+  const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+  return event.button === 0 && !modified;
+}
+
 function startSearch(): Search | undefined {
   const dialog = document.querySelector<HTMLDialogElement>('[data-search]');
   const input = document.querySelector<HTMLInputElement>(SELECTORS.input);
@@ -470,7 +480,8 @@ function startSearch(): Search | undefined {
     search.onKey(event);
   });
   dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) dialog.close();
+    const followed = closestTo(event, SELECTORS.option) !== undefined && isPlainClick(event);
+    if (followed || event.target === dialog) dialog.close();
   });
   if (/mac|iphone|ipad/iu.test(navigator.userAgent)) {
     for (const kbd of document.querySelectorAll('[data-shortcut]')) kbd.textContent = '⌘K';

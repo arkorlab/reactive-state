@@ -73,7 +73,7 @@ function topbar(page: Page): string {
     '<header class="topbar">',
     `<button type="button" class="icon-button menu-button" data-menu aria-controls="sidebar" aria-expanded="false" aria-label="Open the navigation">${ICONS.menu}</button>`,
     `<a class="brand" href="${home}"><span class="brand-name">${SITE_NAME}</span><span class="brand-tag">Docs</span></a>`,
-    `<button type="button" class="search-button" data-search-open aria-haspopup="dialog">${ICONS.search}<span class="search-label">Search</span><kbd class="search-kbd" data-shortcut>Ctrl K</kbd></button>`,
+    `<button type="button" class="search-button" data-search-open aria-haspopup="dialog" aria-label="Search the documentation">${ICONS.search}<span class="search-label">Search</span><kbd class="search-kbd" data-shortcut>Ctrl K</kbd></button>`,
     '<div class="topbar-end">',
     `<a class="icon-button" href="${REPOSITORY}" rel="noopener" aria-label="reactive-state on GitHub">${ICONS.github}</a>`,
     `<button type="button" class="icon-button theme-button" data-theme-toggle aria-label="Switch between light and dark">${ICONS.sun}${ICONS.moon}</button>`,

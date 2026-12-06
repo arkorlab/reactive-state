@@ -1,4 +1,12 @@
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 
 import ts from 'typescript';
@@ -31,7 +39,10 @@ export const REPO_ROOT = path.resolve(TOOL_ROOT, '../..');
 export interface BuildOptions {
   /** Where the Markdown is read: the repository's `docs/`. */
   readonly docs: string;
-  /** Where the site is written; what was there before is removed. */
+  /**
+   * Where the site is written: a new or empty directory, or one an earlier build wrote, whose files
+   * are removed first.
+   */
   readonly out: string;
 }
 
@@ -133,11 +144,33 @@ class Writer {
   }
 }
 
+/**
+ * The file every build writes into its output. A build clears a directory only when it holds this
+ * file, or nothing: any other is someone else's (the repository, a home directory), and a build
+ * that was pointed at it by mistake must not delete it.
+ */
+const BUILT_MARK = '.docs-build';
+
+/** Clears `out` for the build, unless it holds files no build wrote: then it throws. */
+function clearOut(out: string): void {
+  if (!existsSync(out)) return;
+  const held = readdirSync(out);
+  if (held.length > 0 && !held.includes(BUILT_MARK)) {
+    throw new Error(
+      `${out} holds files that no build of the documentation wrote, and the build would delete them. Name a new or empty directory, or one an earlier build wrote.`,
+    );
+  }
+  rmSync(out, { recursive: true, force: true });
+}
+
 function asset(file: string): string {
   return readFileSync(path.join(TOOL_ROOT, 'assets', file), 'utf8');
 }
 
-/** Reads, checks and writes the site. Throws, writing nothing, when a check fails. */
+/**
+ * Reads, checks and writes the site. Throws, writing nothing, when a check fails or `out` holds
+ * files no build wrote.
+ */
 export function buildSite(options: BuildOptions): Built {
   const order = pagesInOrder();
   const problems = missingFromNav(markdownFiles(options.docs), order);
@@ -148,8 +181,12 @@ export function buildSite(options: BuildOptions): Built {
     throw new Error(`The documentation does not build:\n${lines.join('\n')}`);
   }
   const site: Site = { titles: new Map(pages.map((page) => [page.path, page.title])), order };
-  rmSync(options.out, { recursive: true, force: true });
+  clearOut(options.out);
   const writer = new Writer(options.out);
+  writer.write(
+    BUILT_MARK,
+    'Written by `pnpm docs:build`, which clears this directory each time.\n',
+  );
   for (const page of pages) {
     writer.write(htmlPathOf(page.path), layoutPage(page, site));
     writer.write(page.path, page.markdown);

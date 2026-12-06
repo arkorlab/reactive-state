@@ -65,7 +65,7 @@ export function llmsText(pages: readonly Page[]): string {
     '',
     '## Optional',
     '',
-    `- [All pages in one file](${REPOSITORY}/tree/main/docs): every page of this list, in order, is in \`llms-full.txt\` beside this file.`,
+    '- [All pages in one file](./llms-full.txt): every page of this list, in order.',
     '',
   ].join('\n');
 }
