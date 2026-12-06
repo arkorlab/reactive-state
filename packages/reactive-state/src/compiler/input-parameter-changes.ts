@@ -3,6 +3,7 @@ import {
   type ConstructorDeclaration,
   type ComputedPropertyName,
   type Expression,
+  type CallExpression,
   type NewExpression,
   isArrayLiteralExpression,
   isSpreadAssignment,
@@ -130,17 +131,22 @@ function canRunWriter(node: Node, writes: (at: Node) => boolean): boolean {
         return executed !== undefined && executesWriter(executed, writes);
       });
     }
-    return callableMayWrite(target, writes);
+    return (
+      callableMayWrite(target, writes) ||
+      (target !== undefined &&
+        isAnswering(target) &&
+        constructionDefaultsWrite(node, target, writes))
+    );
   }
   if (isDecorator(node)) return callableMayWrite(metadataCallee(node.expression), writes);
   if (isTaggedTemplateExpression(node)) return callableMayWrite(metadataCallee(node.tag), writes);
   return true;
 }
 
-/** Check only defaults selected by the supplied constructor arguments, including binding patterns. */
+/** Check only defaults selected by the supplied arguments, and the patterns that read them. */
 function constructionDefaultsWrite(
-  call: NewExpression,
-  constructor: ConstructorDeclaration,
+  call: CallExpression | NewExpression,
+  callee: Pick<ConstructorDeclaration, 'parameters'>,
   writes: (at: Node) => boolean,
 ): boolean {
   const prefix = framedArgumentPrefix(call, call.arguments ?? [], Infinity);
@@ -158,7 +164,10 @@ function constructionDefaultsWrite(
     return hasMembers && !stableRestMember(argument, call) ? ['unknown'] : values;
   };
   const mayWrite = (value: Expression) => executesWriter(value, writes);
-  return constructor.parameters.some((parameter, index) => {
+  const parameters = callee.parameters.filter(
+    (each) => !isIdentifier(each.name) || each.name.text !== 'this',
+  );
+  return parameters.some((parameter, index) => {
     if (bindingKeyWrites(parameter.name, writes)) return true;
     if (unreachedDefaults(parameter.name).some((value) => selectedDefaultWrites(value, mayWrite)))
       return true;
