@@ -17,7 +17,7 @@ import { ANY, inElement, isItself, type Path, under, WITHIN } from './write-path
  * `errors`, an array made for it of the elements of what it is handed first, and of a
  * `SuppressedError`, its `error` and its `suppressed`, what it is handed first and second; nothing
  * else of it, its message text. A spread at or before the place of what it holds hands anything
- * within it.
+ * within it, and so may an argument after it, which the spread's length may bring to the place.
  */
 
 /** How the names a write reaches are read of an expression: `partsOf`, in turn. */
@@ -60,7 +60,9 @@ function membersOf(global: string): ReadonlyMap<string, number> | undefined {
 
 /**
  * What `given` holds at `place` where `path` lands within it: what stands there, of a member `name`
- * of options (`within` a member of it), or, of a spread at or before it, anything within the spread.
+ * of options (`within` a member of it), or, of a spread at or before it, anything within the spread
+ * and each argument after it that a spread's length may bring to the place — one stands as many
+ * places before its own as spreads stand before it.
  */
 function handedAt<Reach>(
   given: readonly Expression[],
@@ -68,12 +70,20 @@ function handedAt<Reach>(
   path: Path,
   parts: Parts<Reach>,
 ): readonly Reach[] {
-  const spread = given.slice(0, place + 1).find((each) => isSpreadElement(each));
-  if (spread !== undefined && isSpreadElement(spread)) {
-    return parts(spread.expression, WITHIN);
+  const first = given.findIndex((each, index) => index <= place && isSpreadElement(each));
+  if (first === -1) {
+    const at = given[place];
+    return at === undefined ? [] : parts(at, path);
   }
-  const at = given[place];
-  return at === undefined ? [] : parts(at, path);
+  const found: Reach[] = [];
+  let spreads = 0;
+  for (const [index, each] of given.entries()) {
+    if (index >= first && index - spreads <= place) {
+      found.push(...(isSpreadElement(each) ? parts(each.expression, WITHIN) : parts(each, path)));
+    }
+    spreads += isSpreadElement(each) ? 1 : 0;
+  }
+  return found;
 }
 
 /**
