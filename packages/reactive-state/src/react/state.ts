@@ -47,13 +47,9 @@ export interface Live {
    * on the server, where nothing is asked for.
    */
   readonly sites: ViewController<ReactNode> | null;
-  /**
-   * Of a root shown at a frame that says parts are still to come (`Frame['deferred']`): the frame a
-   * deferred part came with, the whole render's, which completes it (`PartFrame`); and that a part
-   * did not come, for the root to be rendered again (`PartResync`). None on the server, nor of a
-   * root of no session's.
-   */
+  /** Accepts a root's complete frame where the provider supports deferred rendering. */
   readonly complete?: ((frame: Frame) => void) | undefined;
+  /** Asks that provider to render the root again when a deferred part is missing. */
   readonly resync?: (() => void) | undefined;
 }
 

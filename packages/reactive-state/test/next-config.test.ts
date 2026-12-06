@@ -1,11 +1,20 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import type { NextConfig } from 'next';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
-import { LOADER, REACTIVE_SOURCES, withReactiveState } from '../src/next/config.ts';
+import { GENERATED } from '../src/compiler/app-route.ts';
+import { compileApp, writeOutputs } from '../src/compiler/index.ts';
+import { SHARED_CHILD } from '../src/compiler/shared-child.ts';
+import {
+  LOADER,
+  loaderOptionsOf,
+  REACTIVE_SOURCES,
+  withReactiveState,
+} from '../src/next/config.ts';
 
 /**
  * How an application connects to reactive state: `withReactiveState` in its `next.config.ts`, whose
@@ -26,6 +35,14 @@ function load(file: string, options: Readonly<Record<string, string>> = {}): str
     getOptions: () => ({ out: '.reactive', root: ROOT, src: 'src', ...options }),
     resourcePath: file,
   });
+}
+
+function loadConfigured(file: string, config: NextConfig): string {
+  const rule = config.turbopack?.rules?.[REACTIVE_SOURCES];
+  assert(rule !== undefined);
+  const options = loaderOptionsOf(rule);
+  assert(options !== undefined);
+  return load(file, options);
 }
 
 describe('withReactiveState', () => {
@@ -85,6 +102,125 @@ describe('withReactiveState', () => {
     const rule = withReactiveState().turbopack?.rules?.[REACTIVE_SOURCES];
 
     expect(rule).toMatchObject({ loaders: [{ options: { root: process.cwd() } }] });
+  });
+
+  it('accepts a prefetch configuration before any cache output exists', () => {
+    expect(
+      withReactiveState({ cacheComponents: false }, { prefetch: 'minutes', root: ROOT }),
+    ).toMatchObject({ cacheComponents: false });
+  });
+
+  it('loads the requested root with unused cached output and an older manifest', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'reactive-state-cache-config-'));
+    try {
+      const srcDir = path.join(root, 'src');
+      const appDir = path.join(srcDir, 'app');
+      const outDir = path.join(root, '.reactive');
+      const entry = path.join(outDir, 'components/status.root.tsx');
+      const status = 'src/components/status.reactive.tsx';
+      const exported = 'export { default } from "../../.reactive/components/status.root.tsx";\n';
+      const page = path.join(appDir, 'status', '[name]');
+      const component = path.join(srcDir, 'components');
+      mkdirSync(page, { recursive: true });
+      mkdirSync(component);
+      writeFileSync(
+        path.join(page, 'page.tsx'),
+        [
+          "import Status from '@/components/status.reactive';",
+          'export default async function Page({ params }: { params: Promise<{ name: string }> }) {',
+          '  const { name } = await params;',
+          '  return <Status name={name} />;',
+          '}',
+        ].join('\n'),
+      );
+      writeFileSync(
+        path.join(component, 'status.reactive.tsx'),
+        [
+          "import Badge from '@/components/badge.reactive';",
+          'export default function Status({ name }: { readonly name: string }) {',
+          '  return <p>{name} is ready <Badge /></p>;',
+          '}',
+        ].join('\n'),
+      );
+      writeFileSync(
+        path.join(component, 'badge.reactive.tsx'),
+        'export default function Badge() { return <span>Online</span>; }\n',
+      );
+      writeFileSync(
+        path.join(root, 'tsconfig.json'),
+        JSON.stringify({ compilerOptions: { jsx: 'react-jsx', paths: { '@/*': ['./src/*'] } } }),
+      );
+      const options = { appDir, outDir, prefetch: 'minutes', srcDir };
+      const config = { cacheComponents: false };
+      const shared = compileApp(options);
+
+      expect(shared.refusals).toStrictEqual([]);
+      expect(shared.manifest?.routes).toMatchObject([{ route: '/status/[name]', shared: true }]);
+      expect(shared.outputs.get(entry)).not.toContain('use cache');
+      expect(shared.outputs.get(path.join(outDir, 'components/badge.root.tsx'))).toContain(
+        "'use cache: private'",
+      );
+
+      writeOutputs(shared.outputs, outDir);
+
+      const wrapped = withReactiveState(config, { prefetch: 'minutes', root });
+
+      expect(loadConfigured(status, wrapped)).toBe(exported);
+
+      const privateRoot = compileApp({ ...options, share: false });
+
+      expect(privateRoot.refusals).toStrictEqual([]);
+      expect(privateRoot.outputs.get(entry)).toContain("'use cache: private'");
+
+      writeOutputs(privateRoot.outputs, outDir);
+      writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(shared.manifest));
+
+      expect(loadConfigured(status, withReactiveState(config, { root }))).toBe(exported);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('checks a cached shared child even without a configured prefetch', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'reactive-state-cache-config-'));
+    try {
+      const out = path.join(root, '.reactive');
+      mkdirSync(out);
+      writeFileSync(
+        path.join(out, `${SHARED_CHILD}.tsx`),
+        `${GENERATED}\nexport default async function SharedChild() { 'use cache'; return null; }\n`,
+      );
+      const legacy = { cacheComponents: false, experimental: { useCache: true } };
+
+      expect(() => withReactiveState({ cacheComponents: false }, { root })).toThrow(
+        'generated a cached shared child',
+      );
+      expect(withReactiveState({ cacheComponents: false }, { root, share: false })).toMatchObject({
+        cacheComponents: false,
+      });
+      expect(withReactiveState(legacy, { root })).toMatchObject(legacy);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  it('loads a custom output directory with a handwritten shared-child module', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'reactive-state-cache-config-'));
+    try {
+      const out = path.join('src', 'generated');
+      const directory = path.join(root, out);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(
+        path.join(directory, `${SHARED_CHILD}.tsx`),
+        'export default function SharedChild() { return null; }\n',
+      );
+
+      expect(withReactiveState({ cacheComponents: false }, { root, out })).toMatchObject({
+        cacheComponents: false,
+      });
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
   });
 
   it('refuses a config of page extensions other than Next.js’s own, which the compile reads an app directory by, and takes them in any order', () => {

@@ -4,6 +4,7 @@ import {
   type VariableDeclaration,
   isBlock,
   isExpression,
+  isForStatement,
   isIdentifier,
   isSourceFile,
   isTypeNode,
@@ -65,14 +66,15 @@ function localAlias(name: Identifier): VariableDeclaration | undefined {
     parent.initializer !== at ||
     !isIdentifier(parent.name) ||
     !isVariableDeclarationList(parent.parent) ||
-    !/^const\b/u.test(parent.parent.getText(parent.getSourceFile())) ||
-    !isVariableStatement(parent.parent.parent) ||
-    (!isBlock(parent.parent.parent.parent) &&
-      (!isSourceFile(parent.parent.parent.parent) ||
-        parent.parent.parent.modifiers?.some(
-          (modifier) => modifier.kind === SyntaxKind.ExportKeyword,
-        ) === true))
+    !/^const\b/u.test(parent.parent.getText(parent.getSourceFile()))
   )
     return undefined;
-  return parent;
+  const statement = parent.parent.parent;
+  if (isForStatement(statement)) return parent;
+  if (!isVariableStatement(statement)) return undefined;
+  if (isBlock(statement.parent)) return parent;
+  const exported = statement.modifiers?.some(
+    (modifier) => modifier.kind === SyntaxKind.ExportKeyword,
+  );
+  return exported !== true && isSourceFile(statement.parent) ? parent : undefined;
 }

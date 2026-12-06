@@ -4,22 +4,39 @@ import {
   type Identifier,
   isArrayLiteralExpression,
   isClassExpression,
+  isArrowFunction,
+  isFunctionDeclaration,
+  isFunctionExpression,
   isIdentifier,
+  isMethodDeclaration,
   isObjectLiteralExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
+  isSpreadAssignment,
   type NewExpression,
   type Node,
+  type ObjectLiteralElementLike,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { type Answering, parametersOf } from './answers.ts';
+import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { prototypeInitializer } from './exported-prototypes.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { declarationOf } from './framed.ts';
 import { targetsOf } from './kept-code.ts';
-import { middlewareCallbackHandoff } from './middleware-callback-handoffs.ts';
+import {
+  callbackParameterRetained,
+  callbackReadsArguments,
+  middlewareCallbackHandoff,
+} from './middleware-callback-handoffs.ts';
 import { selectedValue } from './middleware-selections.ts';
 import { bindingIdentifiers } from './scope.ts';
+import { calleeMutatesThis } from './settled-calls.ts';
+import { assignedTo, declaringOf } from './write-declarations.ts';
+import { memberName } from './write-member-names.ts';
 import { writtenBy } from './written.ts';
 
 /** The existing middleware identity and parameter-write proofs a serialization uses. */
@@ -43,9 +60,8 @@ export function callbackMutation(call: CallExpression, reading: SerializationRea
   if (value === undefined || fn?.body === undefined || replacedReplacer(value) || replacerThis(fn))
     return true;
   return parametersOf(fn).some((parameter, index) => {
-    const rest = parameter.dotDotDotToken !== undefined;
-    const handed = rest ? given.slots.some((slot) => slot >= index) : given.slots.includes(index);
-    if (!handed || (!rest && given.primitiveItems && index !== given.arraySlot)) return false;
+    if (!callbackParameterRetained(given, fn, index, parameter.dotDotDotToken !== undefined))
+      return false;
     return bindingIdentifiers(parameter.name).some((name) => reading.mutates(name, fn));
   });
 }
@@ -69,7 +85,58 @@ export function serializationMutation(
   const given = framedArgumentPrefix(call);
   const value = given.values[0];
   if (value === undefined || !reading.retains(value)) return false;
-  return given.unknown || !readonlyReplacer(given.values[1], reading);
+  return (
+    given.unknown ||
+    serializationReceiverWrites(selectedValue(value) ?? value, reading.primitives) ||
+    !readonlyReplacer(given.values[1], reading)
+  );
+}
+
+/** Serialization looks up the receiver's effective hook before invoking its replacer. */
+export function serializationReceiverWrites(
+  source: Expression,
+  primitives: ReadonlySet<SyntaxKind>,
+): boolean {
+  const receiver = unwrapped(source);
+  if (!isObjectLiteralExpression(receiver)) return false;
+  for (const property of receiver.properties.toReversed()) {
+    if (isSpreadAssignment(property)) return true;
+    const name = memberName(property.name);
+    if (name === undefined) return true;
+    if (name !== 'toJSON') continue;
+    return ownHookWrites(property, primitives);
+  }
+  const prototype = prototypeInitializer(receiver);
+  return prototype !== undefined && unwrapped(prototype).kind !== SyntaxKind.NullKeyword;
+}
+
+/** An own method runs with the receiver. An accessor can supply an unknown callable. */
+function ownHookWrites(
+  property: ObjectLiteralElementLike,
+  primitives: ReadonlySet<SyntaxKind>,
+): boolean {
+  if (isMethodDeclaration(property)) return calleeMutatesThis(property);
+  if (isPropertyAssignment(property)) return hookValueWrites(property.initializer, primitives);
+  if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
+    return hookValueWrites(property.name, primitives);
+  return true;
+}
+
+/** Only an unchanged, known function body or a noncallable value proves a hook harmless. */
+function hookValueWrites(expression: Expression, primitives: ReadonlySet<SyntaxKind>): boolean {
+  const value = framedQuietSource(expression);
+  if (value === undefined) return true;
+  if (nonCallback(value, primitives)) return false;
+  if (isFunctionExpression(value) || isArrowFunction(value)) return calleeMutatesThis(value);
+  if (!isIdentifier(value)) return true;
+  const own = declaringOf(value)?.own;
+  return (
+    own === undefined ||
+    !isFunctionDeclaration(own) ||
+    own.body === undefined ||
+    assignedTo(own).length > 0 ||
+    calleeMutatesThis(own)
+  );
 }
 
 /** A literal noncallback is ignored or lists properties; a local callback must keep its inputs. */
@@ -88,7 +155,7 @@ function readonlyReplacer(
   )
     return true;
   const fn = reading.functionOf(expression);
-  if (fn?.body === undefined || replacerThis(fn)) return false;
+  if (fn?.body === undefined || replacerThis(fn) || callbackReadsArguments(fn)) return false;
   if (replacedReplacer(value)) return false;
   return parametersOf(fn).every((parameter) =>
     bindingIdentifiers(parameter.name).every((name) => !reading.mutates(name, fn)),
@@ -117,7 +184,7 @@ function replacedReplacer(value: Expression): boolean {
 }
 
 /** A native replacer's supplied receiver remains opaque rather than inventing a readonly proof. */
-function replacerThis(fn: Answering): boolean {
+export function replacerThis(fn: Answering): boolean {
   const pending: Node[] = [fn];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (node.kind === SyntaxKind.ThisKeyword) return true;

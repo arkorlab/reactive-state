@@ -101,10 +101,8 @@ function fixedHolders(value: Expression): readonly string[] | undefined {
   if (value.kind === SyntaxKind.NullKeyword) return [NULL];
   if (isTypeOfExpression(value)) return ['String'];
   if (isDeleteExpression(value)) return ['Boolean'];
-  if (isPrefixUnaryExpression(value)) {
-    if (value.operator === SyntaxKind.ExclamationToken) return ['Boolean'];
-    if (value.operator === SyntaxKind.PlusToken) return ['Number'];
-  }
+  if (isPrefixUnaryExpression(value) && value.operator === SyntaxKind.ExclamationToken)
+    return ['Boolean'];
   if (!isBinaryExpression(value)) return undefined;
   if (BOOLEAN.has(binaryOperator(value))) return ['Boolean'];
   if (binaryOperator(value) === SyntaxKind.GreaterThanGreaterThanGreaterThanToken)
@@ -128,8 +126,14 @@ function computedHolders(
   value: Expression,
   results: ReadonlyMap<Expression, readonly string[]>,
 ): readonly string[] {
-  if (isPrefixUnaryExpression(value) || isPostfixUnaryExpression(value))
-    return coercionHolders(results.get(unwrapped(value.operand)) ?? [], false);
+  if (isPrefixUnaryExpression(value) || isPostfixUnaryExpression(value)) {
+    const operand = results.get(unwrapped(value.operand)) ?? [];
+    if (isPrefixUnaryExpression(value) && value.operator === SyntaxKind.PlusToken)
+      return operand.length === 0 || operand.some((holder) => holder !== 'BigInt')
+        ? ['Number']
+        : [];
+    return coercionHolders(operand, false);
+  }
   if (!isBinaryExpression(value)) return [];
   const right = results.get(unwrapped(value.right)) ?? [];
   const operator = binaryOperator(value);

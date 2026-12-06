@@ -12,6 +12,7 @@ import {
   isNewExpression,
   isPropertyAccessExpression,
   isReturnStatement,
+  isSpreadElement,
   isVariableDeclaration,
   isVariableStatement,
   type Node,
@@ -23,8 +24,9 @@ import { useOf } from './code-globals.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { frameBindingOf, frameMemberName, frameTypeOf } from './framed-bindings.ts';
-import { framedNativeConstructor } from './framed-sources.ts';
+import { constantInitializer, framedNativeConstructor } from './framed-sources.ts';
 import { namesLocalMemberType } from './local-type-reading.ts';
+import { constantValue } from './numbers.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 
 /** Known native pattern receivers and closed source-written own methods. */
@@ -43,7 +45,7 @@ export function framedOwnRegExpMethod(call: CallExpression, selectedResult = fal
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   const method = frameMemberName(member);
-  const source = patternSource(member.expression);
+  const source = freshPatternSource(member.expression);
   const { at, parent } = callUse(call, selectedResult);
   if (
     method === undefined ||
@@ -105,6 +107,24 @@ function patternSource(expression: Expression): Expression | undefined {
       framedNativeConstructor(value.expression, PATTERN))
     ? value
     : undefined;
+}
+
+/** A closed own-method proof needs a fresh pattern because calling RegExp may return its input. */
+function freshPatternSource(expression: Expression): Expression | undefined {
+  const source = patternSource(expression);
+  if (source === undefined || !isCallExpression(source)) return source;
+  return freshPatternCall(source) ? source : undefined;
+}
+
+/** A known primitive source or known flags make a native call construct a new pattern. */
+function freshPatternCall(call: CallExpression): boolean {
+  if (call.arguments.some((value) => isSpreadElement(value))) return false;
+  const [source, flags] = call.arguments;
+  return (
+    source === undefined ||
+    constantValue(source, constantInitializer) !== undefined ||
+    (flags !== undefined && constantValue(flags, constantInitializer) !== undefined)
+  );
 }
 
 /** Earlier reads and references in other execution owners invalidate a closed own-method proof. */

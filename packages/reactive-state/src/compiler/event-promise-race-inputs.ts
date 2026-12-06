@@ -3,12 +3,15 @@ import {
   type Expression,
   isElementAccessExpression,
   isPropertyAccessExpression,
-  isSpreadElement,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import {
+  framedAppliedArguments,
+  framedArgumentPrefix,
+  framedPossibleArguments,
+} from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
@@ -40,9 +43,7 @@ export function eventPromiseRaceInputs(call: CallExpression): readonly Expressio
   if (entries === undefined) return [];
   const prefix = framedArgumentPrefix(call, entries, Infinity);
   if (!prefix.unknown && (prefix.alternatives?.length ?? 0) === 0) return prefix.values;
-  return [
-    ...prefix.values,
-    ...(prefix.alternatives ?? []),
-    ...entries.filter((value) => !isSpreadElement(value)),
-  ];
+  const named = new Set(prefix.values);
+  for (const value of framedPossibleArguments(prefix)) named.add(value);
+  return [...named];
 }
