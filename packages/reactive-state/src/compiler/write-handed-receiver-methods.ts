@@ -15,9 +15,11 @@ import {
   isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
+  isSpreadElement,
   isStringLiteral,
   isTemplateExpression,
   type Node,
+  type ParameterDeclaration,
   type PropertyAccessExpression,
 } from 'typescript/ast';
 
@@ -29,7 +31,7 @@ import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
 import { isListingMethod } from './native-member-values.ts';
 import { callableAnswers } from './write-call-returns.ts';
 import { boundActuals } from './write-handed-bound.ts';
-import type { Callees } from './write-handed-formals.ts';
+import { type Callees, formalsOf, isCallable } from './write-handed-formals.ts';
 import { objectCallbackMayWrite } from './write-handed-object-callbacks.ts';
 import { rootAndKeys } from './write-handed-syntax.ts';
 import { membersGiven, prototypesGiven } from './write-members.ts';
@@ -103,8 +105,25 @@ function openCallbackPrototype(name: string, callees: Callees): boolean {
   );
 }
 
-/** A method on an unbound formal follows the language's reading until its source shows a replacement. */
-function unboundNativeReceiver(receiver: Expression, callees: Callees): boolean {
+/**
+ * What the calls a walk followed into helpers handed each formal of the function they ran: the
+ * arguments as written, and the formal's own default.
+ */
+type HandedFormals = Map<ParameterDeclaration, readonly Expression[]>;
+
+type Handed = ReadonlyMap<ParameterDeclaration, readonly Expression[]>;
+
+const UNHANDED: Handed = new Map();
+
+/**
+ * A method on an unbound formal follows the language's reading until its source shows a replacement;
+ * a formal of a helper the walk followed is bound by that call (`handed`), and is not unbound.
+ */
+function unboundNativeReceiver(
+  receiver: Expression,
+  callees: Callees,
+  handed: Handed = UNHANDED,
+): boolean {
   let current = unwrapped(receiver);
   while (!isIdentifier(current)) {
     if (isCallExpression(current)) {
@@ -119,6 +138,7 @@ function unboundNativeReceiver(receiver: Expression, callees: Callees): boolean 
   return (
     binding !== undefined &&
     isParameterDeclaration(binding) &&
+    !handed.has(binding) &&
     boundActuals(binding, callees) === undefined &&
     prototypesGiven(current).length === 0 &&
     membersGiven(current).length === 0
@@ -165,13 +185,14 @@ function projectedReceiverInputs(
   receiver: Expression,
   name: string,
   callees: Callees,
+  handed: Handed = UNHANDED,
 ): readonly Expression[] | undefined {
-  if (isIdentifier(receiver)) return receiverInputs(receiver, name, callees);
+  if (isIdentifier(receiver)) return receiverInputs(receiver, name, callees, handed);
   const { root, keys } = rootAndKeys(receiver);
   if (!isIdentifier(root)) return undefined;
   const target = [...keys, name];
   if (changedReceiverPath(root, target)) return undefined;
-  const inputs = receiverInputs(root, keys[0] ?? name, callees);
+  const inputs = receiverInputs(root, keys[0] ?? name, callees, handed);
   if (inputs === undefined) return undefined;
   const values: Expression[] = [];
   for (let value of inputs) {
@@ -191,6 +212,7 @@ function receiverInputs(
   receiver: Identifier,
   name: string,
   callees: Callees,
+  handed: Handed = UNHANDED,
 ): readonly Expression[] | undefined {
   if (prototypesGiven(receiver).length > 0) return undefined;
   const replaced = membersGiven(receiver).some(({ path }) => {
@@ -200,7 +222,7 @@ function receiverInputs(
   if (replaced) return undefined;
   const binding = frameDeclarationOf(receiver);
   if (binding !== undefined && isParameterDeclaration(binding)) {
-    const actuals = boundActuals(binding, callees);
+    const actuals = handed.get(binding) ?? boundActuals(binding, callees);
     if (actuals !== undefined && actuals.length > 0) return actuals;
   }
   const constant = constantInitializer(receiver) ?? callees.importedReceiver?.(receiver, name);
@@ -237,16 +259,17 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
   const seen = new Map<Expression, Set<string>>();
   const roots = new Set<Expression>();
   const methods = new Set<string>();
+  const handed: HandedFormals = new Map();
   for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
     const value = unwrapped(source.value);
     const checked = seen.get(value) ?? new Set<string>();
     if (checked.has(source.name)) continue;
     seen.set(value, checked.add(source.name));
     methods.add(source.name);
-    if (unboundNativeReceiver(value, callees)) {
+    if (unboundNativeReceiver(value, callees, handed)) {
       roots.add(value);
     } else if (receiverReference(value)) {
-      const inputs = projectedReceiverInputs(value, source.name, callees);
+      const inputs = projectedReceiverInputs(value, source.name, callees, handed);
       const { root, keys } = rootAndKeys(value);
       if (
         inputs === undefined ||
@@ -256,7 +279,7 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
         return false;
       pending.push(...inputs.map((input) => ({ value: input, name: source.name })));
     } else {
-      const behind = receiversBehind(value, source.name, callees);
+      const behind = receiversBehind(value, source.name, callees, handed);
       if (behind === undefined) roots.add(value);
       else pending.push(...behind);
     }
@@ -289,20 +312,42 @@ function receiversBehind(
   value: Expression,
   name: string,
   callees: Callees,
+  handed: HandedFormals,
 ): readonly MethodReceiver[] | undefined {
   const input = copyInput(value);
   if (input !== undefined) return [input];
-  const behind = receiverAlternatives(value) ?? helperAnswers(value, callees);
+  const behind = receiverAlternatives(value) ?? helperAnswers(value, callees, handed);
   return behind?.map((each) => ({ value: each, name }));
 }
 
-/** What a call of a function the compile reads, and reads alone, answers: each of its returns. */
-function helperAnswers(value: Expression, callees: Callees): readonly Expression[] | undefined {
-  if (!isCallExpression(value)) return undefined;
+/**
+ * What a call of a function the compile reads, and reads alone, answers: each of its returns, where
+ * the formals they name stand for what this call hands them (`handed`). None where the call spreads
+ * its arguments, which hides what each formal is.
+ */
+function helperAnswers(
+  value: Expression,
+  callees: Callees,
+  handed: HandedFormals,
+): readonly Expression[] | undefined {
+  if (!isCallExpression(value) || value.arguments.some((each) => isSpreadElement(each)))
+    return undefined;
   const { functions, unread } = callees.functionsOf(value.expression, []);
   if (unread || functions.length === 0) return undefined;
   const answers = functions.flatMap((fn) => callableAnswers(fn, false));
-  return answers.length === 0 ? undefined : answers;
+  if (answers.length === 0) return undefined;
+  for (const fn of functions) {
+    if (!isCallable(fn)) continue;
+    for (const [index, formal] of formalsOf(fn).entries()) {
+      if (!isIdentifier(formal.name) || formal.dotDotDotToken !== undefined) continue;
+      const given = [value.arguments[index], formal.initializer];
+      handed.set(formal, [
+        ...(handed.get(formal) ?? []),
+        ...given.filter((each) => each !== undefined),
+      ]);
+    }
+  }
+  return answers;
 }
 
 /** Which receiver must supply the particular native copying method that produced this value. */

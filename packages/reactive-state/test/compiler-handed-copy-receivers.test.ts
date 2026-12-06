@@ -130,4 +130,50 @@ describe('callback receivers that are answers of a helper', () => {
   ] as const)('reads the receiver in %s', (source, expected) => {
     expect(readWritten({ 'app.ts': source })).toBe(expected);
   });
+
+  // A function a name holds has no call sites the compile lists, but the call it follows hands the
+  // formal its argument: what the helper answers of it is what that argument is.
+  it.each([
+    [
+      'class Rows extends Array{forEach(){this.changed=true;}} const same=(x)=>x; function read(rows){same(rows).forEach(r=>r.id);} read(new Rows());',
+      true,
+    ],
+    [
+      'const same=(x)=>x; function read(rows){same(rows).forEach(r=>r.id);} read({forEach(){this.changed=true;}});',
+      true,
+    ],
+    [
+      'class Rows extends Array{forEach(){this.changed=true;}} const same=(x)=>Array.isArray(x)?x:[x]; function read(rows){same(rows).forEach(r=>r.id);} read(new Rows());',
+      true,
+    ],
+    [
+      'class Rows extends Array{forEach(){this.changed=true;}} const same=function(x){return x.slice();}; function read(rows){same(rows).forEach(r=>r.id);} read(new Rows());',
+      true,
+    ],
+    [
+      'const rowsOf=(o)=>o.rows; function read(options){rowsOf(options).forEach(r=>r.id);} read({rows:{forEach(){this.changed=true;}}});',
+      true,
+    ],
+    ['const same=(x)=>x; function read(rows){same(rows).forEach(r=>r.id);} read(custom);', true],
+    ['const same=(x)=>x; function read(rows){same(...rows).forEach(r=>r.id);} read([]);', true],
+    [
+      'const same=(x)=>x; function read(rows){same(rows).forEach(r=>r.id++);} read([{id:1}]);',
+      true,
+    ],
+    ['const same=(x)=>x; function read(rows){same(rows).forEach(r=>r.id);} read([]);', false],
+    [
+      'const same=(x)=>Array.isArray(x)?x:[x]; function read(rows){same(rows).map(r=>r.id);} read([]);',
+      false,
+    ],
+    [
+      'const same=(x=[])=>x; function read(rows){same().forEach(r=>r.id);} read({forEach(){this.changed=true;}});',
+      false,
+    ],
+    [
+      'const same=(x)=>x; function read(rows){same([]).forEach(r=>r.id);} read({forEach(){this.changed=true;}});',
+      false,
+    ],
+  ] as const)('reads the formal of a helper as its argument in %s', (source, expected) => {
+    expect(readWritten({ 'app.ts': source })).toBe(expected);
+  });
 });
