@@ -25,6 +25,7 @@ import {
   isDeleteExpression,
   isArrayLiteralExpression,
   isObjectLiteralExpression,
+  isOmittedExpression,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -113,10 +114,12 @@ export function implicitOperandMayInvoke(node: Node): boolean {
   if (isComputedPropertyName(node)) return !quietConversion(node.expression);
   if (isForOfStatement(node)) {
     const value = framedQuietSource(node.expression, true);
-    return (
-      value === undefined ||
-      (!isArrayLiteralExpression(value) && !primitiveResult(value) && !framedQuietPrimitive(value))
-    );
+    if (value !== undefined && isArrayLiteralExpression(value))
+      return (
+        node.awaitModifier !== undefined &&
+        value.elements.some((item) => !isOmittedExpression(item) && adoptionReadsGetter(item))
+      );
+    return value === undefined || (!primitiveResult(value) && !framedQuietPrimitive(value));
   }
   return false;
 }
