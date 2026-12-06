@@ -35,6 +35,25 @@ describe('installed methods whose reachable callables are only partly shown', ()
       changed: true,
     },
     {
+      name: 'a callback given to a local template tag as a substitution',
+      setup:
+        'const key = "x"; function inspect(o) { o[key](); } function use(strings, fn, o) { fn(o); }',
+      method: `function () { use\`\${inspect}\${this}\`; }`,
+      changed: true,
+    },
+    {
+      name: 'a quiet callback given to a local template tag as a substitution',
+      setup: 'function inspect(o) { return o.fixed; } function use(strings, fn, o) { fn(o); }',
+      method: `function () { use\`\${inspect}\${this}\`; }`,
+      changed: false,
+    },
+    {
+      name: 'a template tag given only text and plain values',
+      setup: 'function use(strings, value) { return strings[0] + value; }',
+      method: `function () { use\`a\${1}b\`; }`,
+      changed: false,
+    },
+    {
       name: 'a quiet instance method handed on as a callback',
       setup:
         'class Reader { run(o) { return o.fixed; } } const reader = new Reader(); function use(fn, o) { fn(o); }',

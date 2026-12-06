@@ -4,9 +4,11 @@ import {
   isCallExpression,
   isConstructorDeclaration,
   isIdentifier,
+  isTemplateExpression,
   type NewExpression,
   type Node,
   type ParameterDeclaration,
+  type TaggedTemplateExpression,
 } from 'typescript/ast';
 
 import { isAnswering, parametersOf } from './answers.ts';
@@ -44,6 +46,16 @@ export function dispatchArgumentFunctions(
       )
     : usedPrefix(call, uses);
   return values === undefined ? undefined : callbackFunctions(values, factoryFunctions);
+}
+
+/** A template tag may call any callable among its substitutions, whatever formals it names. */
+export function substitutionFunctions(
+  tag: TaggedTemplateExpression,
+  factoryFunctions: FactoryFunctions,
+): readonly Node[] | undefined {
+  if (!isTemplateExpression(tag.template)) return [];
+  const values = tag.template.templateSpans.map((span) => span.expression);
+  return callbackFunctions(values, factoryFunctions);
 }
 
 /** An unknown spread only obscures inputs that can still reach a read formal. */

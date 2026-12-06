@@ -36,7 +36,7 @@ import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { candidatesOf, extendedValues, selectionOf } from './class-candidates.ts';
 import { borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
-import { dispatchArgumentFunctions } from './cross-dispatch-arguments.ts';
+import { dispatchArgumentFunctions, substitutionFunctions } from './cross-dispatch-arguments.ts';
 import {
   constructedDispatch,
   constructedMemberDispatch,
@@ -215,7 +215,13 @@ function dispatchFunctions(
     if (steps === undefined) return undefined;
     functions.push(...steps);
   }
-  if (!isCallExpression(call)) return functions;
+  if (!isCallExpression(call)) {
+    const callbacks = substitutionFunctions(call, installedFunctions);
+    if (callbacks === undefined) return undefined;
+    for (const node of callbacks)
+      functions.push(isArrowFunction(node) ? { ...context, node } : { node });
+    return functions;
+  }
   return withArgumentCallbacks(
     functions,
     direct ? functions.map((step) => step.node) : [],
