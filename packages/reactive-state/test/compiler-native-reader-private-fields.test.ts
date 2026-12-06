@@ -22,6 +22,16 @@ describe('a body consumer that answers from a private primitive field', () => {
       consumes: true,
     },
     {
+      name: 'a nested class that declares the name but writes the outer field in its extends expression',
+      made: "new (class extends Response { #message = 'fixed'; prime(value) { class Inner extends (this.#message = value, Object) { #message = 'x'; } return Inner; } text() { return Promise.resolve(this.#message); } })('payload')",
+      consumes: true,
+    },
+    {
+      name: 'a nested class that does not declare the name and writes the outer field in its extends expression',
+      made: "new (class extends Response { #message = 'fixed'; prime(value) { class Inner extends (this.#message = value, Object) {} return Inner; } text() { return Promise.resolve(this.#message); } })('payload')",
+      consumes: true,
+    },
+    {
       name: 'a method of the class that writes the field',
       made: "new (class extends Response { #message = 'fixed'; set(value) { this.#message = value; } text() { return Promise.resolve(this.#message); } })('payload')",
       consumes: true,

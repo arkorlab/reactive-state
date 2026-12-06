@@ -9,6 +9,7 @@ import {
   isObjectLiteralExpression,
   isReturnStatement,
   isExpressionStatement,
+  isHeritageClause,
   isVariableStatement,
   type Node,
   isCallExpression,
@@ -214,14 +215,20 @@ function primitivePrivateFields(owner: Node): ReadonlySet<string> {
   return fields;
 }
 
-/** A write of a private name reaches the owner's field unless a class nested inside it declares the name. */
+/**
+ * A write of a private name reaches the owner's field unless a class nested inside it declares the
+ * name; the `extends` expression of that class is outside its private names, so a write there does.
+ */
 function writesOwnerField(write: Node, name: PrivateIdentifier, owner: Node): boolean {
+  let inner = write;
   for (let at = write.parent; at !== owner; at = at.parent) {
     if (
       (isClassDeclaration(at) || isClassExpression(at)) &&
+      !isHeritageClause(inner) &&
       at.members.some((member) => declaresPrivate(member, name))
     )
       return false;
+    inner = at;
   }
   return true;
 }
