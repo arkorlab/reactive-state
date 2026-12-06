@@ -159,9 +159,9 @@ function callbackFunctions(
     if (sources === undefined) return undefined;
     values.push(...sources);
   }
-  const steps = [...found].map((node): DispatchStep => {
-    return isArrowFunction(node) ? { ...context, node } : { node };
-  });
+  const steps = [...found].map((node): DispatchStep =>
+    isArrowFunction(node) ? { ...context, node } : { node },
+  );
   return [...steps, ...members];
 }
 

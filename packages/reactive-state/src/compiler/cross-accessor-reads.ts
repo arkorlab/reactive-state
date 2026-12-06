@@ -62,6 +62,12 @@ function isWrapper(parent: Node, child: Node): boolean {
   );
 }
 
+/** What an assignment operator does to its left side: a plain `=` runs its setter, a compound one both. */
+function assignmentKind(kind: SyntaxKind, direct: boolean): 'get' | 'set' | 'both' {
+  if (kind === SyntaxKind.EqualsToken) return direct ? 'set' : 'both';
+  return kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment ? 'both' : 'get';
+}
+
 /**
  * Which accessors an access runs: the getter where it only reads the member, the setter where a plain
  * `=` assigns it, and both elsewhere (a compound assignment, an update, a pattern or loop head target).
@@ -71,15 +77,13 @@ function accessorKind(access: Node): 'get' | 'set' | 'both' {
   while (isWrapper(at.parent, at)) at = at.parent;
   const { parent } = at;
   if (isBinaryExpression(parent) && parent.left === at) {
-    const kind = parent.operatorToken.kind;
-    if (kind === SyntaxKind.EqualsToken) return at === access ? 'set' : 'both';
-    return kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment ? 'both' : 'get';
+    return assignmentKind(parent.operatorToken.kind, at === access);
   }
   if (isPrefixUnaryExpression(parent) || isPostfixUnaryExpression(parent)) {
-    return parent.operator === SyntaxKind.PlusPlusToken ||
-      parent.operator === SyntaxKind.MinusMinusToken
-      ? 'both'
-      : 'get';
+    const update =
+      parent.operator === SyntaxKind.PlusPlusToken ||
+      parent.operator === SyntaxKind.MinusMinusToken;
+    return update ? 'both' : 'get';
   }
   return (isForInStatement(parent) || isForOfStatement(parent)) && parent.initializer === at
     ? 'both'

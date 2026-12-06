@@ -37,6 +37,7 @@ import { unknownMethod } from './method-uncertainty.ts';
 import { superMethodsOf } from './super-methods.ts';
 import { receiverRoot } from './this-aliases.ts';
 import { declaringOf } from './write-declarations.ts';
+import { formalsOf, isCallable } from './write-handed-formals.ts';
 import { membersGiven } from './write-members.ts';
 
 /** An instance or object, or a class, whose static members a call on the class name selects. */
@@ -122,9 +123,12 @@ function answerChanged(answer: Expression, call: CallExpression, key: string | u
   if (!isIdentifier(name)) return false;
   const declared = declaringOf(name)?.variable;
   if (declared !== undefined && isParameterDeclaration(declared)) {
+    const owner = declared.parent;
+    const at = isCallable(owner) ? formalsOf(owner).indexOf(declared) : -1;
     const supplied =
-      call.arguments.length > declared.parent.parameters.indexOf(declared) ||
-      call.arguments.some(isSpreadElement);
+      at < 0 ||
+      call.arguments.length > at ||
+      call.arguments.some((argument) => isSpreadElement(argument));
     return declared.initializer !== undefined && supplied;
   }
   return (
@@ -256,12 +260,15 @@ function constructionCanReplace(instance: NewExpression, key: string): boolean {
  */
 function replacedInstance(instance: NewExpression): boolean {
   const classes = new Set(candidatesOf(instance.expression).values);
-  return (constructedDispatch(instance) ?? []).some(
-    (root) =>
-      isConstructorDeclaration(root) &&
-      answersOf(root).some((answer) => unwrapped(answer).kind !== SyntaxKind.ThisKeyword) &&
-      !(classes.has(root.parent) && returnedObject(root.parent) !== undefined),
-  );
+  return (constructedDispatch(instance) ?? []).some((root) => {
+    if (!isConstructorDeclaration(root)) return false;
+    if (answersOf(root).every((answer) => unwrapped(answer).kind === SyntaxKind.ThisKeyword))
+      return false;
+    const declared = root.parent;
+    return (
+      !isClassValue(declared) || !classes.has(declared) || returnedObject(declared) === undefined
+    );
+  });
 }
 
 /** A source receiver's own or inherited method, including object methods and instance fields. */

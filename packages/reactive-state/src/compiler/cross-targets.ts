@@ -37,7 +37,7 @@ import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { candidatesOf, extendedValues, selectionOf } from './class-candidates.ts';
 import { accessorsRead } from './cross-accessor-reads.ts';
-import { borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
+import { type BorrowedCall, borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
 import { dispatchArgumentFunctions, substitutionFunctions } from './cross-dispatch-arguments.ts';
 import {
   accessorSteps,
@@ -208,31 +208,35 @@ function dispatchFunctions(
   const forwarded = isCallExpression(call) ? borrowedCallsOf(call) : [];
   const bound = isCallExpression(call) ? boundCallOf(call) : undefined;
   const direct = forwarded.length === 0 && bound === undefined;
-  const functions: DispatchStep[] = [];
-  if (forwarded.length > 0) {
-    for (const entry of forwarded) {
-      const steps = dispatchTarget({ value: entry.source, keys: entry.sourceKeys }, false, context);
-      if (steps === undefined) return undefined;
-      const receiver = selectionOf({ value: entry.receiver, keys: entry.receiverKeys });
-      functions.push(...forwardedSteps(steps, receiver, context));
-    }
-  } else {
-    const steps = directOrBoundSteps(callee, bound, context);
-    if (steps === undefined) return undefined;
-    functions.push(...steps);
-  }
+  const found =
+    forwarded.length > 0
+      ? forwardedTargets(forwarded, context)
+      : directOrBoundSteps(callee, bound, context);
+  if (found === undefined) return undefined;
+  const functions = [...found];
   if (!isCallExpression(call)) return withSubstitutionCallbacks(functions, call, context);
   const known = direct && !chosenCallee(callee);
-  const steps = withArgumentCallbacks(
-    functions,
-    known ? functions.map((step) => step.node) : [],
-    call,
-    context,
-  );
+  const targets = known ? functions.map((step) => step.node) : [];
+  const read = withArgumentCallbacks(functions, targets, call, context);
   // The arguments a bind wrapper keeps ahead of the call are inputs of the helper it wraps as well.
-  return steps === undefined || bound === undefined
-    ? steps
+  return read === undefined || bound === undefined
+    ? read
     : withArgumentCallbacks(functions, [], bound.binding, context);
+}
+
+/** The steps of each source function a native `call` or `apply` runs, on the receiver it names. */
+function forwardedTargets(
+  forwarded: readonly BorrowedCall[],
+  context: DispatchContext,
+): DispatchStep[] | undefined {
+  const functions: DispatchStep[] = [];
+  for (const entry of forwarded) {
+    const steps = dispatchTarget({ value: entry.source, keys: entry.sourceKeys }, false, context);
+    if (steps === undefined) return undefined;
+    const receiver = selectionOf({ value: entry.receiver, keys: entry.receiverKeys });
+    functions.push(...forwardedSteps(steps, receiver, context));
+  }
+  return functions;
 }
 
 function directOrBoundSteps(

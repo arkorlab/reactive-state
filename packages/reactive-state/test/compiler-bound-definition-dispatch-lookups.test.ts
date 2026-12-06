@@ -108,6 +108,7 @@ describe('installed methods whose accesses meet accessors of the same name', () 
     'const key = "x"; const box = { value: 1 }; const other = { set value(v) { this.owner[key](); } };';
   const getter =
     'const key = "x"; const box = { value: 1 }; const other = { get value() { return this.owner[key](); } };';
+
   it.each<Row>([
     {
       name: 'a property read of a name that a setter of the file declares',
@@ -178,6 +179,7 @@ describe('installed methods whose accesses meet accessors of the same name', () 
 describe('installed methods that call a helper with arguments bound ahead', () => {
   const inspect =
     'const key = "x"; function inspect(o) { o[key](); } function use(fn, o) { fn(o); }';
+
   it.each<Row>([
     {
       name: 'a helper bound ahead with a callback that dispatches by a computed key',
@@ -220,6 +222,7 @@ describe('installed methods that call a helper with arguments bound ahead', () =
 describe('installed methods that hand an arrow field of an instance to a helper', () => {
   const reader =
     'const key = "x"; class Reader { run = (o) => this.inspect(o); inspect(o) { o[key](); } } function use(fn, o) { fn(o); }';
+
   it.each<Row>([
     {
       name: 'an arrow field of a fresh instance that delegates to a method through this',
