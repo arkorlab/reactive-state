@@ -30,7 +30,7 @@ import { keyOf, thisOwner } from './class-member-entries.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { type HeldMethods, methodsOf, receiverMethods } from './held-methods.ts';
+import { type HeldMethods, methodsOf, receiverMethods, returnedObject } from './held-methods.ts';
 import { answersOf, isInstanceField } from './kept-code.ts';
 import { methodBodies } from './method-bodies.ts';
 import { unknownMethod } from './method-uncertainty.ts';
@@ -249,6 +249,21 @@ function constructionCanReplace(instance: NewExpression, key: string): boolean {
   );
 }
 
+/**
+ * Whether a constructor of the class or a base may answer an object other than the instance, and
+ * `methodsOf` does not follow it: it follows only the one unconditional literal that the constructed
+ * class itself returns.
+ */
+function replacedInstance(instance: NewExpression): boolean {
+  const classes = new Set(candidatesOf(instance.expression).values);
+  return (constructedDispatch(instance) ?? []).some(
+    (root) =>
+      isConstructorDeclaration(root) &&
+      answersOf(root).some((answer) => unwrapped(answer).kind !== SyntaxKind.ThisKeyword) &&
+      !(classes.has(root.parent) && returnedObject(root.parent) !== undefined),
+  );
+}
+
 /** A source receiver's own or inherited method, including object methods and instance fields. */
 export function constructedMemberDispatch(
   callee: Expression,
@@ -290,8 +305,9 @@ function unreadHome(
     constructionCanReplace(early, key)
   )
     return true;
-  const classes = isNewExpression(home) ? candidatesOf(home.expression) : undefined;
-  return classes !== undefined && (classes.unresolved || classes.values.length > 1);
+  if (!isNewExpression(home)) return false;
+  const classes = candidatesOf(home.expression);
+  return classes.unresolved || classes.values.length > 1 || replacedInstance(home);
 }
 
 function selectedSteps(

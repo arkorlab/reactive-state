@@ -259,6 +259,63 @@ describe('installed methods that hand an arrow field of an instance to a helper'
   });
 });
 
+/** A constructor may answer another object than its instance, whose methods then are the ones called. */
+describe('installed methods that call a method of a constructed instance', () => {
+  it.each<Row>([
+    {
+      name: 'a constructor that conditionally answers an object with a method of its own',
+      setup:
+        'const key = "x"; class Reader { constructor(active) { if (active) return { run(o) { o[key](); } }; } run(o) { return o.fixed; } }',
+      method: 'function () { new Reader(true).run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a constructor that answers an object the module keeps',
+      setup:
+        'const key = "x"; const cache = { run(o) { o[key](); } }; class Reader { constructor() { return cache; } run(o) { return o.fixed; } }',
+      method: 'function () { new Reader().run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a base constructor that conditionally answers an object with a method of its own',
+      setup:
+        'const key = "x"; class Base { constructor(active) { if (active) return { run(o) { o[key](); } }; } } class Reader extends Base { run(o) { return o.fixed; } }',
+      method: 'function () { new Reader(true).run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a constructor whose one unconditional answer is a quiet object',
+      setup:
+        'const key = "x"; class Reader { constructor() { return { run(o) { return o.fixed; } }; } run(o) { o[key](); } }',
+      method: 'function () { new Reader().run(this); }',
+      changed: false,
+    },
+    {
+      name: 'a constructor whose one unconditional answer is an object with a loud method',
+      setup:
+        'const key = "x"; class Reader { constructor() { return { run(o) { o[key](); } }; } run(o) { return o.fixed; } }',
+      method: 'function () { new Reader().run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a constructor that answers its own instance or nothing',
+      setup:
+        'class Reader { constructor(active) { if (active) return; return this; } run(o) { return o.fixed; } other(o) { o[name](); } }',
+      method: 'function () { new Reader(true).run(this); }',
+      changed: false,
+    },
+    {
+      name: 'a class whose constructor answers nothing, with a loud method elsewhere',
+      setup:
+        'class Reader { constructor(active) { this.active = active; } run(o) { return o.fixed; } other(o) { o[name](); } }',
+      method: 'function () { new Reader(true).run(this); }',
+      changed: false,
+    },
+  ])('$name', ({ setup, method, changed }) => {
+    expect(installedChange(setup, method)).toBe(changed);
+  });
+});
+
 /** Whether installing `method` on a fresh array through a bound native definition changes it. */
 function installedChange(setup: string, method: string): boolean {
   using api = openTypeScript();
