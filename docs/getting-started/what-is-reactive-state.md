@@ -1,0 +1,121 @@
+# What is reactive-state?
+
+reactive-state lets a Next.js page show and edit server data as if it were `useState`, while the
+server stays in charge of who may see and change it, and every open page stays up to date on its
+own.
+
+## The problem
+
+A page that shows shared data and lets people change it usually needs all of this:
+
+- an API route or Server Action for each read and each write;
+- the same permission checks written again in every one of them;
+- a client cache, loading and error states, and optimistic updates that roll back on failure;
+- a way to tell every other open page that something changed (polling, websockets, a realtime
+  service), and to keep that channel from leaking data a viewer may not see.
+
+Each of those is a place where the read check and the write check drift apart, or where a page
+shows something stale.
+
+## What reactive-state does instead
+
+You write one component, in ordinary React and TypeScript, in a file named `*.reactive.tsx`:
+
+```tsx title="src/components/todo-title.reactive.tsx"
+import { useReactiveState } from 'framework/react';
+
+import { requireUser } from '@/auth';
+import { db } from '@/db';
+import { assertCanEditTodo } from '@/permissions';
+
+export default async function TodoTitle({ id }: { id: string }) {
+  const user = await requireUser(); // who is asking
+  await assertCanEditTodo(user, id); // your own rule, as plain code
+
+  const [title, setTitle] = useReactiveState(db.todos.ref(id).title);
+
+  return <input value={title} onChange={(event) => setTitle(event.currentTarget.value)} />;
+}
+```
+
+From that one file:
+
+- **The read is checked.** The authority runs `requireUser` and `assertCanEditTodo` before it
+  renders the component. A session that fails them sees nothing of it.
+- **The write is checked by the same code.** When someone types, the authority runs those same two
+  lines again, as they are now, before it accepts the new title. There is no second permission check
+  to forget.
+- **The page feels local.** The input shows the new value at once; the authority confirms it a moment
+  later.
+- **Every page stays current.** Every other page showing that title, in any tab, for any user who may
+  see it, shows the new value without a reload.
+- **Nothing private reaches the browser.** `user`, the permission check and `db` run on the
+  authority only. The compiler refuses a component whose browser code would read them.
+
+A page renders the component like any other: `<TodoTitle id="t1" />`.
+
+## The model in one paragraph
+
+A compiler splits each `.reactive.tsx` component into a **server part** (your checks and reads, run
+by the authority), the **states** it binds, and a **Client Component** that holds nothing of the
+server's. The **authority** is one server process (in development a Node process, in production a
+Durable Object) that owns the data, runs the server parts, and renders a page's whole tree of
+reactive components in one call. It answers with a **frame**: the rendered tree and the values at one
+revision. The page shows the frame, sends writes back, and follows an event stream that tells it when
+a newer frame would show something else.
+
+Read [How it works](../concepts/how-it-works.md) for the full picture.
+
+## When to use it
+
+reactive-state fits pages where several people see and change the same records, and where who may do
+what matters:
+
+- team dashboards, admin panels and back offices;
+- settings and permission screens shared by a team;
+- boards, lists and status pages that several people watch at once;
+- forms over records that someone else may be editing too;
+- public pages that show a live subset of private data.
+
+## When not to use it
+
+- **Rich collaborative text.** A field holds a whole value (text, integer or boolean). Two people
+  typing in the same field do not merge keystroke by keystroke; the authority applies each write in
+  turn.
+- **High-frequency realtime** such as cursors, games or audio. Writes go through the authority and
+  its checks; that is the point, and it is not a 60-per-second channel.
+- **Offline-first apps.** The authority decides. A page that cannot reach it waits, and says so
+  (see [Errors and status](../guides/errors-and-status.md)).
+- **Anything but Next.js with the App Router and Turbopack.** Other frameworks, the Pages Router and
+  webpack builds are not supported.
+- **State that is only the browser's.** A modal's open flag needs plain `useState`, not a reactive
+  component. (Reactive components can hold such state too; see
+  [State and updates](../concepts/state.md#local-states).)
+
+## How it compares
+
+|                             | Server Actions and revalidation | A client cache over API routes | A realtime database SDK | reactive-state                   |
+| --------------------------- | ------------------------------- | ------------------------------ | ----------------------- | -------------------------------- |
+| Where access rules live     | each action and each page       | each route                     | separate rules language | the component's own code         |
+| Read rule = write rule      | by discipline                   | by discipline                  | by discipline           | by construction (replayed)       |
+| Optimistic writes           | by hand                         | by hand or by library          | built in                | built in                         |
+| Other open pages update     | on their next navigation        | by polling or a socket         | built in                | built in, per viewer's access    |
+| What the browser may import | anything                        | anything                       | the database client     | only what the compiler can check |
+
+## What you need
+
+- Next.js 16 with the App Router, building with Turbopack.
+- React 19.3.
+- Node.js 24.15 or later (the repository itself develops on Node 26).
+- TypeScript. The compiler reads your sources with TypeScript 7.1's syntax API, which the package
+  brings itself; your own project's TypeScript version is your choice.
+
+## Next steps
+
+<!-- cards -->
+
+- [Quickstart](quickstart.md) — From an empty Next.js app to a value that updates live in two tabs.
+- [Tutorial](tutorial.md) — A shared to-do list with members, permissions and server operations.
+- [How it works](../concepts/how-it-works.md) — Compile, authority, frames and writes.
+
+<!-- /cards -->
