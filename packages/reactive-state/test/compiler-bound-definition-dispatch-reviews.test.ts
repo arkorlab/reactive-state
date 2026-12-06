@@ -20,6 +20,27 @@ describe('installed methods whose reachable callables are only partly shown', ()
       method: 'function () { new Reader().run(this); }',
       changed: false,
     },
+    {
+      name: 'an instance method of a fresh construction handed on as a callback',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } function use(fn, o) { fn(o); }',
+      method: 'function () { use(new Reader().run, this); }',
+      changed: true,
+    },
+    {
+      name: 'an instance method of a constant instance handed on as a callback',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } const reader = new Reader(); function use(fn, o) { fn(o); }',
+      method: 'function () { use(reader.run, this); }',
+      changed: true,
+    },
+    {
+      name: 'a quiet instance method handed on as a callback',
+      setup:
+        'class Reader { run(o) { return o.fixed; } } const reader = new Reader(); function use(fn, o) { fn(o); }',
+      method: 'function () { use(reader.run, this); }',
+      changed: false,
+    },
   ])('$name', ({ setup, method, changed }) => {
     expect(installedChange(setup, method)).toBe(changed);
   });

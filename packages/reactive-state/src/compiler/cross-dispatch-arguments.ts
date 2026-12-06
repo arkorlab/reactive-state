@@ -11,6 +11,7 @@ import {
 
 import { isAnswering, parametersOf } from './answers.ts';
 import { unwrapped } from './bounded.ts';
+import { constructedMemberDispatch } from './cross-dispatch-constructions.ts';
 import { containedFunctionSources } from './cross-functions.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
@@ -94,7 +95,10 @@ function formalRead(formal: ParameterDeclaration, fn: Node): boolean {
   );
 }
 
-/** A reachable local factory contributes the callable it returns, as well as functions stored in data. */
+/**
+ * A reachable local factory contributes the callable it returns, as well as functions stored in data,
+ * and a member of a constructed instance the method it selects, or an unresolved answer.
+ */
 function callbackFunctions(
   values: Expression[],
   factoryFunctions: FactoryFunctions,
@@ -108,6 +112,9 @@ function callbackFunctions(
     if (handed.imports.length > 0) return undefined;
     for (const fn of handed.functions) found.add(fn);
     const value = constantOrigin(next) ?? unwrapped(next);
+    const method = handed.functions.length === 0 ? constructedMemberDispatch(value, {}) : null;
+    if (method === undefined) return undefined;
+    for (const step of method ?? []) found.add(step.node);
     const sources = isCallExpression(value)
       ? factoryCallbacks(value, found, factoryFunctions)
       : (framedSourceValues(value) ?? []);
