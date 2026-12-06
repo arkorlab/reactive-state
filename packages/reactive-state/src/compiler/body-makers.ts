@@ -12,9 +12,10 @@ import {
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { framedNativeConstructor } from './framed-sources.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { isTypeOnly } from './scope.ts';
-import { nativePairArguments, nativePrefixArguments } from './write-prototype-arguments.ts';
+import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 /** Native body-maker presence has a context-free local cache and a separate program-local imported cache. */
 
@@ -76,7 +77,7 @@ function bodyMakerAt(
   if (!isNewExpression(node) && !isCallExpression(node)) return false;
   if (BODY_MAKERS.has(nativePathOf(node.expression) ?? '')) return true;
   if (isNewExpression(node)) return bodyCallable(node.expression, nativePathOf, BODY_CONSTRUCTORS);
-  const target = nativePairArguments(node, CONSTRUCTS)?.[0];
+  const target = makerWrapperTarget(node, nativePathOf, CONSTRUCTS, 2);
   if (target !== undefined && bodyCallable(target, nativePathOf, BODY_CONSTRUCTORS)) return true;
   return bodyFactory(node, nativePathOf);
 }
@@ -91,7 +92,7 @@ export function bodyFactory(
     FACTORY_CALLERS.has(nativePathOf(call.expression) ?? '')
   )
     return true;
-  const target = nativePrefixArguments(call, APPLIES, 1)?.[0];
+  const target = makerWrapperTarget(call, nativePathOf, APPLIES, 1);
   if (target !== undefined && bodyCallable(target, nativePathOf, BODY_FACTORIES)) return true;
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
@@ -100,6 +101,20 @@ export function bodyFactory(
     (method === 'call' || method === 'apply') &&
     bodyCallable(member.expression, nativePathOf, BODY_FACTORIES)
   );
+}
+
+/** Local and imported reflection wrappers both retain their original target position. */
+function makerWrapperTarget(
+  call: CallExpression,
+  nativePathOf: (source: Expression) => string | undefined,
+  names: ReadonlySet<string>,
+  count: number,
+): Expression | undefined {
+  return nativePrefixArguments(
+    call,
+    (source) => names.has(nativePathOf(source) ?? '') || framedNativeConstructor(source, names),
+    count,
+  )?.[0];
 }
 
 /** Whole bound aliases retain possible native makers without proving their bind history quiet. */

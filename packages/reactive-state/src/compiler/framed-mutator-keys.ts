@@ -56,7 +56,11 @@ export function isSymbolKey(key: Expression): boolean {
     const made = globalPathOf(unwrapped(value.expression))?.join('.');
     return made === 'Symbol' || made === 'Symbol.for';
   }
-  const path = globalPathOf(value);
+  return isWellKnownSymbolPath(globalPathOf(value));
+}
+
+/** Whether a native path names a value provided by the well-known symbol registry. */
+export function isWellKnownSymbolPath(path: readonly string[] | undefined): boolean {
   return path?.length === 2 && path[0] === 'Symbol' && WELL_KNOWN_SYMBOLS.has(path[1] ?? '');
 }
 

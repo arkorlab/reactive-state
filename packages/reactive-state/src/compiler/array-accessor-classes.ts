@@ -24,7 +24,10 @@ export function accessorClassRoots(defined: Node, limit: number): readonly Acces
   const phases: readonly (readonly Node[])[] = [
     expressions.filter((value) => !isPropertyDeclaration(value.parent)),
     eager.keys,
-    [...expressions.filter((value) => isPropertyDeclaration(value.parent)), ...eager.blocks],
+    [
+      ...expressions.filter((value) => isPropertyDeclaration(value.parent)),
+      ...eager.blocks,
+    ].toSorted((left, right) => left.pos - right.pos),
   ];
   const current = phases.find((roots) =>
     roots.some((root) => root.pos <= limit && limit < root.end),
