@@ -13,6 +13,7 @@ import { inputMetadata } from '../src/compiler/input-metadata.ts';
 const FROZEN_REASON =
   "calls `Object.isFrozen()` on what may be an input, whose flags differ between the browser's mutable value and the authority's frozen copy";
 
+const INNER = 'class Inner { constructor(value: unknown = []) { return value as Inner; } }';
 const BOX = 'class Box{constructor(_,second=[]){return second}}';
 
 const CASES = [
@@ -84,6 +85,31 @@ const CASES = [
   {
     id: 'loop: unwritten array keeps its tuple',
     body: `class Box{constructor(first){return first}} class Outer{constructor(){const args:unknown[]=[[]];let again=true;do{if(!again)return new Box(...args)}while(again&&((again=false),true));return {} as Outer}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'loop: omitted value, call before site',
+    body: `${INNER} function prepare(){return 1} class Outer{constructor(value?:object){for(let i=0;i<2;i++){prepare();if(i===1)return new Inner(value);value=input}return {} as Outer}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'loop: omitted value, rebound after site',
+    body: `${INNER} class Outer{constructor(value?:object){for(let i=0;i<2;i++){if(i===1)return new Inner(value);value=input}return {} as Outer}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'loop: omitted value, while condition',
+    body: `${INNER} class Outer{constructor(value?:object){let i=0;while(i++<2&&((value=input),true)){if(i===2)return new Inner(value)}return {} as Outer}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'loop: omitted value, never rebound',
+    body: `${INNER} function prepare(){return 1} class Outer{constructor(value?:object){for(let i=0;i<2;i++){prepare();if(i===1)return new Inner(value)}return {} as Outer}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'loop: omitted value, rebound before site',
+    body: `${INNER} class Outer{constructor(value?:object){for(let i=0;i<2;i++){value=[];if(i===1)return new Inner(value)}return {} as Outer}}return Object.isFrozen(new Outer());`,
     expected: undefined,
   },
 ] as const;

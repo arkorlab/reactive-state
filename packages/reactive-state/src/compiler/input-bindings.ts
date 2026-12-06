@@ -6,6 +6,9 @@ import {
   isBlock,
   isConditionalExpression,
   isExpressionStatement,
+  isForInStatement,
+  isForOfStatement,
+  isForStatement,
   isIdentifier,
   isSignatureDeclaration,
   isSourceFile,
@@ -17,6 +20,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { loopBody } from './framed-writes.ts';
 import { declarationOf } from './framed.ts';
 import { metadataInitializer } from './input-callees.ts';
 import { mayReassignParameter } from './input-parameter-changes.ts';
@@ -402,10 +406,16 @@ function selectedArrayEntry(
   return value === 'unknown' ? UNKNOWN_SELECTION : { unknown: false, value };
 }
 
-/** An unconditional preceding assignment, unless later branches or calls can change the binding. */
+/**
+ * An unconditional preceding assignment, unless later branches or calls can change the binding, or
+ * a loop around the read comes round to it again after code that may change it.
+ */
 function reassigned(name: Identifier, parameter: ParameterDeclaration): LiteralSelection {
   let at: Node = name;
   while (at !== parameter.parent && !isSourceFile(at)) {
+    if (repeatsRead(at, name) && mayReassignParameter(at, parameter, name.text, parameterOf)) {
+      return UNKNOWN_SELECTION;
+    }
     if (isBlock(at.parent)) {
       const previous = previousAssignment(at, name.text, parameter);
       if (previous.unknown || previous.value !== undefined || previous.assigned === true) {
@@ -415,6 +425,17 @@ function reassigned(name: Identifier, parameter: ParameterDeclaration): LiteralS
     at = at.parent;
   }
   return { unknown: false, value: undefined };
+}
+
+/** A loop's next pass comes round to a read in its body, condition or update, but not to one in a part that runs once. */
+function repeatsRead(loop: Node, read: Node): boolean {
+  if (loopBody(loop) === undefined) return false;
+  const once = isForStatement(loop) ? loop.initializer : iteratedExpression(loop);
+  return once === undefined || read.pos < once.pos || read.end > once.end;
+}
+
+function iteratedExpression(loop: Node): Expression | undefined {
+  return isForOfStatement(loop) || isForInStatement(loop) ? loop.expression : undefined;
 }
 
 /** The latest unconditional assignment before one statement, with later effects taking precedence. */
