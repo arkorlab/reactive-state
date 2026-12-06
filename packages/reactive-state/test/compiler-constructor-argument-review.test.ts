@@ -36,6 +36,26 @@ const CASES = [
     body: `${BOX} class Outer{constructor(value){const item='x';const lookup=async()=>\`\${item}\`;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
     expected: undefined,
   },
+  {
+    id: 'decorator: member of defined class',
+    body: `${BOX} class Outer{constructor(value){function change(){value=input} return new Box(...[class { @change method(){} }, value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'decorator: class defined in spread',
+    body: `${BOX} class Outer{constructor(value){function change(){value=input} return new Box(...[@change class {}, value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'decorator: property of defined class',
+    body: `${BOX} class Outer{constructor(value){function change(){value=input} return new Box(...[class { @change field = 1 }, value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'decorator: uncalled method is quiet',
+    body: `${BOX} class Outer{constructor(value){function change(){value=input} return new Box(...[class { method(){change()} }, value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
 ] as const;
 
 describe('constructor argument review', () => {

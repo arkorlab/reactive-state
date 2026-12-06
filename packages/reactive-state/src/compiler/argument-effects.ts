@@ -10,9 +10,9 @@ import {
   isClassStaticBlockDeclaration,
   isComputedPropertyName,
   isConstructorDeclaration,
+  isDecorator,
   isFunctionDeclaration,
   isFunctionExpression,
-  isGetAccessorDeclaration,
   isObjectLiteralExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
@@ -20,7 +20,6 @@ import {
   isMethodDeclaration,
   isNewExpression,
   isPropertyDeclaration,
-  isSetAccessorDeclaration,
   isSpreadElement,
   isJsxSpreadAttribute,
   isSpreadAssignment,
@@ -45,7 +44,7 @@ import { globalPathOf } from './code-globals.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedQuietSource, framedQuietData } from './framed-native-evaluation.ts';
-import { forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
+import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 import { writtenBy } from './written.ts';
 
 interface Execution {
@@ -98,6 +97,10 @@ export function argumentChanges(
     const status = { changed: false };
     const visit = (node: Node): void => {
       if (status.changed) {
+        return;
+      }
+      if (isDecorator(node)) {
+        status.changed = true;
         return;
       }
       if (isClassDeclaration(node) || isClassExpression(node)) {
@@ -322,17 +325,18 @@ function generator(node: Node): boolean {
   );
 }
 
-/** Class definition evaluates names and static members while deferring instance bodies. */
+/**
+ * Class definition applies decorators and evaluates names and static members while deferring
+ * instance bodies. A decorator is source code the compile does not follow, so it counts as a change.
+ */
 function definedClass(node: ClassLikeDeclaration, visit: (node: Node) => void): void {
   evaluatedBases(node, visit);
+  forEachDecorator(node.modifiers, visit);
   for (const member of node.members) {
-    const named =
-      isPropertyDeclaration(member) ||
-      isMethodDeclaration(member) ||
-      isGetAccessorDeclaration(member) ||
-      isSetAccessorDeclaration(member);
-    if (named && isComputedPropertyName(member.name)) {
-      visit(member.name);
+    if (isDeferredMember(member)) forEachHeaderNode(member, visit);
+    else if (isPropertyDeclaration(member)) {
+      forEachDecorator(member.modifiers, visit);
+      if (isComputedPropertyName(member.name)) visit(member.name);
     }
     if (isPropertyDeclaration(member) && member.initializer !== undefined && isStatic(member)) {
       visit(member.initializer);
