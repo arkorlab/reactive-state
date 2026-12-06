@@ -1,0 +1,113 @@
+import {
+  type CallExpression,
+  isCallExpression,
+  isIdentifier,
+  isPropertyAccessExpression,
+  type Node,
+} from 'typescript/ast';
+import { API } from 'typescript/sync';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { inputMetadata } from '../src/compiler/input-metadata.ts';
+
+const FROZEN_REASON =
+  "calls `Object.isFrozen()` on what may be an input, whose flags differ between the browser's mutable value and the authority's frozen copy";
+
+const INNER = 'class Inner { constructor(value: unknown = []) { return value as Inner; } }';
+
+/** A loop that forwards the omitted `value` and, later in its body, rebinds it. */
+function looped(loop: string): string {
+  return `${INNER} class Outer{constructor(value?:object){${loop}return {} as Outer}}return Object.isFrozen(new Outer());`;
+}
+
+const CASES = [
+  {
+    id: 'one pass: for…of over a one-element array',
+    body: looped('for(const each of [1]){if(maybe)return new Inner(value);value=input}'),
+    expected: undefined,
+  },
+  {
+    id: 'one pass: for…of over a one-element array in parentheses',
+    body: looped('for(const each of ([1])){if(maybe)return new Inner(value);value=input}'),
+    expected: undefined,
+  },
+  {
+    id: 'one pass: do while a constant false',
+    body: looped('do{if(maybe)return new Inner(value);value=input}while(false)'),
+    expected: undefined,
+  },
+  {
+    id: 'more passes: for…of over two elements',
+    body: looped('for(const each of [1,2]){if(each===2)return new Inner(value);value=input}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'more passes: for…of over a spread array',
+    body: looped(
+      'const many=[1,2];for(const each of [...many]){if(each===2)return new Inner(value);value=input}',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'more passes: do while a constant true',
+    body: looped(
+      'let first=true;do{if(!first)return new Inner(value);first=false;value=input}while(true)',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'more passes: do while an unknown condition',
+    body: looped(
+      'let first=true;do{if(!first)return new Inner(value);first=false;value=input}while(!first)',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'more passes: a one-element loop inside a repeating loop',
+    body: looped(
+      'for(let i=0;i<2;i++){for(const each of [1]){if(i===1)return new Inner(value)}value=input}',
+    ),
+    expected: FROZEN_REASON,
+  },
+] as const;
+
+describe('forwarding an omitted argument from a loop that cannot repeat', () => {
+  let api: API;
+
+  beforeAll(() => {
+    api = new API({ cwd: process.cwd() });
+  });
+
+  afterAll(() => {
+    api[Symbol.dispose]();
+  });
+
+  function metadataOf(body: string): string | undefined {
+    using parsed = api.createSourceFile(
+      'forward-single-pass-loops.ts',
+      `declare const kept: { n: number } | undefined;\nexport function check(input: { n: number }, maybe?: number): boolean { ${body} }\n`,
+    );
+    let target: CallExpression | undefined;
+    const pending: Node[] = [parsed.sourceFile];
+    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+      if (
+        isCallExpression(at) &&
+        isPropertyAccessExpression(at.expression) &&
+        isIdentifier(at.expression.expression) &&
+        at.expression.expression.text === 'Object' &&
+        at.expression.name.text === 'isFrozen'
+      ) {
+        target = at;
+      }
+      at.forEachChild((child) => {
+        pending.push(child);
+      });
+    }
+    if (target === undefined) throw new Error(`No Object.isFrozen call found in ${body}.`);
+    return inputMetadata(target);
+  }
+
+  it.each(CASES)('$id', ({ body, expected }) => {
+    expect(metadataOf(body)).toBe(expected);
+  });
+});

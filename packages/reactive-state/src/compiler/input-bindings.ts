@@ -20,7 +20,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { loopBody } from './framed-writes.ts';
+import { canRepeat, loopBody } from './framed-writes.ts';
 import { declarationOf } from './framed.ts';
 import { metadataInitializer } from './input-callees.ts';
 import { mayReassignParameter } from './input-parameter-changes.ts';
@@ -427,9 +427,12 @@ function reassigned(name: Identifier, parameter: ParameterDeclaration): LiteralS
   return { unknown: false, value: undefined };
 }
 
-/** A loop's next pass comes round to a read in its body, condition or update, but not to one in a part that runs once. */
+/**
+ * A loop's next pass comes round to a read in its body, condition or update, but not to one in a
+ * part that runs once, and no loop that cannot repeat has a next pass.
+ */
 function repeatsRead(loop: Node, read: Node): boolean {
-  if (loopBody(loop) === undefined) return false;
+  if (loopBody(loop) === undefined || !canRepeat(loop)) return false;
   const once = isForStatement(loop) ? loop.initializer : iteratedExpression(loop);
   return once === undefined || read.pos < once.pos || read.end > once.end;
 }
