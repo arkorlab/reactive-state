@@ -45,7 +45,17 @@ type Scene = Map<Node, Set<string>> & {
 
 type Hold = (value: Expression, keys: readonly string[], seen: Scene) => readonly HeldImport[];
 
-const LIMIT = { paths: 8 } as const;
+const LIMIT = { paths: 8, repeats: 16 } as const;
+
+/**
+ * How often each call has been followed while the outermost call being read is, and how deep the
+ * calls being followed stand. A scene is copied for each function a call is followed into, and a
+ * copy keeps none of the calls it follows past its return, so a helper two branches both call is
+ * followed again for each: with each of a chain of helpers calling the next from both arms of a
+ * conditional, the reads double at every level. Past `LIMIT.repeats` follows of one call the call
+ * is taken to answer what the code does not show (`unresolvedOrigin`) rather than read again.
+ */
+const FOLLOWING = { depth: 0, calls: new Map<Node, number>() };
 
 /** Async returns supply a holder only after await; generator calls retain their wrapper. */
 export function callableAnswers(fn: Node, awaited = false): readonly Expression[] {
@@ -430,6 +440,34 @@ export function heldByCall(
   const by = followed.size < LIMIT.paths ? path : [];
   followed.add(originQuery(by, scene));
   scene.set(call, followed);
+  const repeats = (FOLLOWING.calls.get(call) ?? 0) + 1;
+  FOLLOWING.calls.set(call, repeats);
+  if (repeats > LIMIT.repeats) return [unresolvedOrigin(call)];
+  FOLLOWING.depth += 1;
+  try {
+    return followedCall(call, { path, by }, scene, held);
+  } finally {
+    FOLLOWING.depth -= 1;
+    if (FOLLOWING.depth === 0) FOLLOWING.calls.clear();
+  }
+}
+
+/** What a call answers whose callee, or whose many follows, the reader does not follow whole. */
+function unresolvedOrigin(call: CallExpression | TaggedTemplateExpression): HeldImport {
+  return {
+    imported: { name: '*', specifier: call.getSourceFile().fileName },
+    path: [],
+    unresolved: true,
+  };
+}
+
+/** What `call` answers of the keys `by` reads off it (`heldByCall`), of each function it may run. */
+function followedCall(
+  call: CallExpression | TaggedTemplateExpression,
+  { path, by }: { readonly path: readonly string[]; readonly by: readonly string[] },
+  scene: Scene,
+  held: Hold,
+): readonly HeldImport[] {
   const sources = [
     {
       ...functionSources(isCallExpression(call) ? call.expression : call.tag),
@@ -446,13 +484,7 @@ export function heldByCall(
   ];
   // What a call answers whose callee the code does not follow whole may be any holder in reach.
   const unresolved: readonly HeldImport[] = sources.some((source) => source.opaque)
-    ? [
-        {
-          imported: { name: '*', specifier: call.getSourceFile().fileName },
-          path: [],
-          unresolved: true,
-        },
-      ]
+    ? [unresolvedOrigin(call)]
     : [];
   const answered = sources
     .flatMap(({ functions, imports, caller, returnCall }) => {
