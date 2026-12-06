@@ -174,6 +174,48 @@ describe('installed methods whose accesses meet accessors of the same name', () 
   });
 });
 
+/** A helper bound ahead of its call keeps the callbacks bound to it, which the call then runs. */
+describe('installed methods that call a helper with arguments bound ahead', () => {
+  const inspect =
+    'const key = "x"; function inspect(o) { o[key](); } function use(fn, o) { fn(o); }';
+  it.each<Row>([
+    {
+      name: 'a helper bound ahead with a callback that dispatches by a computed key',
+      setup: `${inspect} const invoke = use.bind(null, inspect);`,
+      method: 'function () { invoke(this); }',
+      changed: true,
+    },
+    {
+      name: 'a helper bound and called in one expression, with such a callback',
+      setup: inspect,
+      method: 'function () { use.bind(null, inspect)(this); }',
+      changed: true,
+    },
+    {
+      name: 'a helper bound ahead with an arrow callback that dispatches by a computed key',
+      setup:
+        'const key = "x"; function use(fn, o) { fn(o); } const invoke = use.bind(null, (o) => o[key]());',
+      method: 'function () { invoke(this); }',
+      changed: true,
+    },
+    {
+      name: 'a helper bound ahead with a quiet callback',
+      setup:
+        'function inspect(o) { return o.fixed; } function use(fn, o) { fn(o); } const invoke = use.bind(null, inspect);',
+      method: 'function () { invoke(this); }',
+      changed: false,
+    },
+    {
+      name: 'a helper bound ahead with a receiver only',
+      setup: 'const key = "x"; function use(o) { return o.fixed; } const invoke = use.bind(null);',
+      method: 'function () { invoke(this); }',
+      changed: false,
+    },
+  ])('$name', ({ setup, method, changed }) => {
+    expect(installedChange(setup, method)).toBe(changed);
+  });
+});
+
 /** Whether installing `method` on a fresh array through a bound native definition changes it. */
 function installedChange(setup: string, method: string): boolean {
   using api = openTypeScript();

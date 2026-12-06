@@ -223,12 +223,16 @@ function dispatchFunctions(
   }
   if (!isCallExpression(call)) return withSubstitutionCallbacks(functions, call, context);
   const known = direct && !chosenCallee(callee);
-  return withArgumentCallbacks(
+  const steps = withArgumentCallbacks(
     functions,
     known ? functions.map((step) => step.node) : [],
     call,
     context,
   );
+  // The arguments a bind wrapper keeps ahead of the call are inputs of the helper it wraps as well.
+  return steps === undefined || bound === undefined
+    ? steps
+    : withArgumentCallbacks(functions, [], bound.binding, context);
 }
 
 function directOrBoundSteps(
