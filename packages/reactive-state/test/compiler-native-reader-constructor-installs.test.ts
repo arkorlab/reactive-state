@@ -22,6 +22,31 @@ describe('selecting a body consumer a constructor installs on the instance', () 
       consumes: true,
     },
     {
+      name: 'a quiet method the constructor replaces through an assigned literal',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor() { super('payload'); Object.assign(this, { text: Response.prototype.text }); } })()",
+      consumes: true,
+    },
+    {
+      name: 'a quiet method the constructor may replace through assigned options',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor(options: object) { super('payload'); Object.assign(this, options); } })({})",
+      consumes: true,
+    },
+    {
+      name: 'a quiet method the constructor may replace through an assigned spread',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor(extra: object) { super('payload'); Object.assign(this, { ...extra }); } })({})",
+      consumes: true,
+    },
+    {
+      name: 'a quiet method the constructor leaves alone while it assigns another member',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor() { super('payload'); Object.assign(this, { label: 'audit' }); } })()",
+      consumes: false,
+    },
+    {
+      name: 'a quiet method and an assignment into another object',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor(options: object) { super('payload'); Object.assign(options, { text: Response.prototype.text }); } })({})",
+      consumes: false,
+    },
+    {
       name: 'a quiet field the constructor leaves alone while it sets another member',
       made: "new (class extends Response { text = () => Promise.resolve('cached'); label = ''; constructor() { super('payload'); this.label = 'audit'; } })()",
       consumes: false,

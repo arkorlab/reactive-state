@@ -1,4 +1,5 @@
 import {
+  type CallExpression,
   type ClassElement,
   type ClassLikeDeclaration,
   type Expression,
@@ -13,10 +14,12 @@ import {
   isElementAccessExpression,
   isGetAccessorDeclaration,
   isMethodDeclaration,
+  isObjectLiteralExpression,
   isPrivateIdentifier,
   isPropertyAccessExpression,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
+  isSpreadAssignment,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -26,6 +29,7 @@ import { frameMemberName } from './framed-bindings.ts';
 import { framedPossibleSubclassChain } from './framed-constructors.ts';
 import { isAssignmentOperator } from './framed-template-argument-spreads.ts';
 import { BODY_TYPES } from './native-body-consumers.ts';
+import { nativeCallableSource } from './native-out-writes.ts';
 import { memberName } from './write-member-names.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
@@ -113,7 +117,7 @@ function runtimeMember(
   );
 }
 
-/** Whether a constructor of the classes assigns the member `key`, or one the code does not name, of its instance. */
+/** Whether a constructor of the classes assigns the member `key`, or one the code does not name, of its instance, directly or through `Object.assign`. */
 export function constructorInstalls(
   classes: readonly ClassLikeDeclaration[],
   key: string,
@@ -132,9 +136,31 @@ export function constructorInstalls(
         if (name === undefined || name === key) return true;
       }
     }
+    if (isCallExpression(node) && assignsToThis(node, key)) return true;
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
   return false;
+}
+
+/** `Object.assign(this, …)` copies each own member of its sources: those a literal names, and any a spread or another value may carry. */
+function assignsToThis(call: CallExpression, key: string): boolean {
+  const [target, ...sources] = call.arguments;
+  if (
+    target === undefined ||
+    unwrapped(target).kind !== SyntaxKind.ThisKeyword ||
+    nativeCallableSource(call.expression).path?.join('.') !== 'Object.assign'
+  )
+    return false;
+  return sources.some((source) => {
+    const literal = unwrapped(source);
+    return (
+      !isObjectLiteralExpression(literal) ||
+      literal.properties.some((property) => {
+        const name = isSpreadAssignment(property) ? undefined : memberName(property.name);
+        return name === undefined || name === key;
+      })
+    );
+  });
 }
