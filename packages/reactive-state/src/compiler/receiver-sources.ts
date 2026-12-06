@@ -23,7 +23,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { arrayIndex } from './array-indexes.ts';
+import { arrayIndex } from './array-index.ts';
 import { unwrapped } from './bounded.ts';
 import { initializerOf } from './framed-declarations.ts';
 import { framedOwnObjectSources } from './framed-object-members.ts';

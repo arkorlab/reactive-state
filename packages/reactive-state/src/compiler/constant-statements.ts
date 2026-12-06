@@ -1,6 +1,6 @@
 import { NodeFlags, type SourceFile, type VariableStatement } from 'typescript/ast';
 
-/** Whether a statement declares with `const`. */
+/** The const flag on a variable statement, excluding using and await using. */
 export function isConstant(statement: VariableStatement, sourceFile?: SourceFile): boolean;
 export function isConstant(statement: VariableStatement): boolean {
   const { flags } = statement.declarationList;

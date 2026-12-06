@@ -92,7 +92,7 @@ const EQUALITY_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.ExclamationEqualsToken,
 ]);
 
-export { arrayIndex } from './array-indexes.ts';
+export { arrayIndex } from './array-index.ts';
 
 /** Filters array or rest elements by `at.excluded` when spread into an object literal. */
 export function spreadElementOrigins(elements: readonly Origin[], at: Origin): readonly Origin[] {
