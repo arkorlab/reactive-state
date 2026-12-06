@@ -218,6 +218,8 @@ function returnedDefault(
   let origin: Origin | undefined;
   while (!seen.has(parameter)) {
     seen.add(parameter);
+    // A name a pattern binds selects a member of the actual or of the initializer, not the whole.
+    if (!isIdentifier(parameter.name)) return UNKNOWN;
     const index = parameters.indexOf(parameter);
     if (index === -1 || (prefix.unknown && index >= (prefix.knownLength ?? prefix.values.length)))
       return UNKNOWN;
