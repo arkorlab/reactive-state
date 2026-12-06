@@ -109,12 +109,12 @@ export function spreadMapperPrefix(
       );
     },
     construct: (prior) => quietNativeCreation(prior, natives),
-    spread: (input) => {
+    spread: (input, iterated) => {
       const value = framedWrittenSource(input);
       return (
         value !== undefined &&
         (isArrayLiteralExpression(value) ||
-          copiesData(value) ||
+          (!iterated && copiesData(value)) ||
           literalMapperText(value) !== undefined)
       );
     },
@@ -137,7 +137,7 @@ function quietNativeCreation(
   );
 }
 
-/** An object literal of plain members, whose spread reads no getter: copying it runs nothing. */
+/** An object literal of plain members, whose object spread reads no getter: copying it runs nothing. */
 function copiesData(value: Expression): boolean {
   return (
     isObjectLiteralExpression(value) &&

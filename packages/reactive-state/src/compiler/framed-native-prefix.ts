@@ -54,7 +54,8 @@ export interface FramedOwnerPrefixProof {
   readonly value?: (value: Expression) => boolean;
   readonly call?: ((node: CallExpression) => boolean) | undefined;
   readonly construct?: (node: NewExpression) => boolean;
-  readonly spread?: (value: Expression) => boolean;
+  /** Whether spreading `value` is quiet; `iterated` for an array or argument spread, which runs the iterator. */
+  readonly spread?: (value: Expression, iterated: boolean) => boolean;
   readonly deferredBinding?: (declaration: VariableDeclaration) => boolean;
   /**
    * Whether work in what a destructuring pattern around the consumer destructures — which runs
@@ -206,7 +207,7 @@ function quietPrefixNode(node: Node, completed: boolean, proof: FramedOwnerPrefi
   if (isPropertyAccessExpression(node) || isElementAccessExpression(node))
     return quietMember(node, proof);
   if (isSpreadAssignment(node) || isSpreadElement(node))
-    return proof.spread?.(node.expression) === true;
+    return proof.spread?.(node.expression, isSpreadElement(node)) === true;
   if (isComputedPropertyName(node)) return proof.primitive(node.expression);
   return quietConversion(node, proof);
 }
