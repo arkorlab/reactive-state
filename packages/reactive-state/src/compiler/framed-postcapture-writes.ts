@@ -77,6 +77,11 @@ function selectedWrites(
   const compared = { ...site, path, changes };
   const detached = new Map<Node, Write>();
   const savedPath = path.slice(0, site.prefix);
+  const restoring = reattachingOwners(
+    writes,
+    (write) => receiverRelation(write, binding, objects, compared),
+    { prefix: site.prefix, objects, savedPath },
+  );
   let prefixChanged = false;
   const values: Change[] = [];
   const foreign: Change[] = [];
@@ -85,7 +90,7 @@ function selectedWrites(
     const on = receiverRelation(write, binding, objects, compared);
     if (on === 'separate') continue;
     if (write.path.length <= site.prefix) {
-      markReplacement(detached, write, objects, { same: on !== 'possible', savedPath });
+      markReplacement(detached, write, objects, { same: on !== 'possible', savedPath, restoring });
       prefixChanged = true;
       continue;
     }
@@ -234,32 +239,69 @@ function reachesSavedPath(write: Write, path: readonly string[], site: Capture):
   return write.path.every((options, index) => options?.includes(path[index] ?? '') !== false);
 }
 
+/** A helper can run between any two writes of another owner, so its possible reattachment holds for their whole order. */
+function reattachingOwners(
+  writes: readonly Write[],
+  relation: (write: Write) => ReturnType<typeof receiverRelation>,
+  site: {
+    readonly prefix: number;
+    readonly objects: (depth: number) => readonly Expression[];
+    readonly savedPath: readonly string[];
+  },
+): ReadonlySet<Node> {
+  const owners = new Set<Node>();
+  for (const write of writes) {
+    if (write.path.length > site.prefix || laterAlternative(write)) continue;
+    const on = relation(write);
+    if (on !== 'separate' && !detaches(write, site.objects, { ...site, same: on !== 'possible' }))
+      owners.add(executionOwner(write.node));
+  }
+  return owners;
+}
+
 /** A fresh replacement detaches the former identity in its block. A possible reattachment clears that proof. */
 function markReplacement(
   detached: Map<Node, Write>,
   write: Write,
   objects: (depth: number) => readonly Expression[],
-  { same, savedPath }: { readonly same: boolean; readonly savedPath: readonly string[] },
+  {
+    restoring,
+    ...options
+  }: {
+    readonly same: boolean;
+    readonly savedPath: readonly string[];
+    readonly restoring: ReadonlySet<Node>;
+  },
 ): void {
-  const { definedValues } = write;
-  if (definedValues !== undefined && write.value !== definedValues[0]) return;
+  if (laterAlternative(write)) return;
+  const owner = executionOwner(write.node);
+  const same = options.same && [...restoring].every((each) => each === owner);
+  if (detaches(write, objects, { ...options, same })) detached.set(write.node.parent.parent, write);
+  else detached.clear();
+}
+
+/** A later descriptor alternative of one `Object.defineProperty` call, judged with its first. */
+function laterAlternative({ definedValues, value }: Write): boolean {
+  return definedValues !== undefined && value !== definedValues[0];
+}
+
+/** An own data replacement whose every alternative is a separate allocation down to the saved depth. */
+function detaches(
+  write: Write,
+  objects: (depth: number) => readonly Expression[],
+  { same, savedPath }: { readonly same: boolean; readonly savedPath: readonly string[] },
+): boolean {
   const depth = write.path.length;
-  const replaces =
+  return (
     same &&
     (depth === 0 ||
-      replacesCapturedSlot(objects(depth - 1), { ...write, path: write.path.slice(-1) }));
-  if (
-    replaces &&
+      replacesCapturedSlot(objects(depth - 1), { ...write, path: write.path.slice(-1) })) &&
     separateDescendants(
-      definedValues ?? [write.value],
+      write.definedValues ?? [write.value],
       savedPath.slice(depth),
       objects(savedPath.length),
     )
-  ) {
-    detached.set(write.node.parent.parent, write);
-  } else {
-    detached.clear();
-  }
+  );
 }
 
 /** Follow every own data alternative to the saved depth before establishing detachment. */
