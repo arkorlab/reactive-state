@@ -98,6 +98,7 @@ interface Parsed {
 
 /** A program made of the session's texts under one `tsconfig.json`, and what it was made of. */
 interface Checked {
+  readonly revision: number;
   readonly dispose: () => void;
   readonly program: Program | undefined;
   readonly checker: Checker | undefined;
@@ -118,6 +119,7 @@ export class TypeSession implements Disposable {
   readonly #texts = new Map<string, string>();
   readonly #configs = new Map<string, string>();
   readonly #programs = new Map<string, Checked>();
+  readonly #revisions = new Map<string, number>();
   /** What the programs read that no parse of the session's did, with its text as read. */
   readonly #reads = new Map<string, string>();
   /** The directory the compile writes into, whose files are no input of it. */
@@ -126,7 +128,8 @@ export class TypeSession implements Disposable {
   readonly #resolving: RecordResolution | undefined;
   /** The files whose imports were recorded, each once: a text is the same in every program. */
   readonly #resolved = new Set<string>();
-
+  /** Incremented on every `checked()` call so callers can tell if an analysis queried the checker. */
+  #queries = 0;
   constructor(api: API, written?: string, resolving?: RecordResolution) {
     this.#api = api;
     this.#written = written === undefined ? undefined : `${path.resolve(written)}${path.sep}`;
@@ -153,7 +156,7 @@ export class TypeSession implements Disposable {
    * whose program, or whose `Error`, TypeScript cannot give answers nothing, and every question of
    * it admits an Error.
    */
-  #made(config: string): Checked {
+  #made(config: string, revision: number): Checked {
     const texts = new Map([...this.#texts].filter(([file]) => this.#configOf(file) === config));
     const files = new Map<string, SourceFile | undefined>();
     try {
@@ -173,9 +176,18 @@ export class TypeSession implements Disposable {
       const dispose = (): void => {
         snapshot.dispose();
       };
-      return { dispose, program, checker, globals: checker && globalsOf(checker), texts, files };
+      return {
+        revision,
+        dispose,
+        program,
+        checker,
+        globals: checker && globalsOf(checker),
+        texts,
+        files,
+      };
     } catch {
       return {
+        revision,
         dispose: keep,
         program: undefined,
         checker: undefined,
@@ -235,8 +247,32 @@ export class TypeSession implements Disposable {
   /** Records what a parse of the session's was made of. */
   add(sourceFile: SourceFile, fileName: string, text: string): void {
     const file = path.resolve(this.#api.getCurrentDirectory(), fileName);
-    this.#texts.set(file, text);
+    if (this.#texts.get(file) !== text) {
+      this.#texts.set(file, text);
+      if (this.#programs.size > 0) {
+        const config = this.#configOf(file);
+        const known = this.#programs.get(config);
+        if (
+          known !== undefined &&
+          known.texts.get(file) !== text &&
+          known.program?.getSourceFile(file)?.text !== text
+        ) {
+          this.#revisions.set(config, (this.#revisions.get(config) ?? 0) + 1);
+        }
+      }
+    }
     PARSED.set(sourceFile, { session: this, file, text });
+  }
+
+  /** Monotonic count of `checked()` calls made against this session. */
+  queries(): number {
+    return this.#queries;
+  }
+
+  /** The config and monotonic revision of the checker program for `file`. */
+  revision(file: string): readonly [string, number] {
+    const config = this.#configOf(file);
+    return [config, this.#revisions.get(config) ?? 0];
   }
 
   /**
@@ -244,12 +280,16 @@ export class TypeSession implements Disposable {
    * `tsconfig.json`, made again where the file was read since it was made.
    */
   checked(file: string, text: string): Checked {
+    this.#queries += 1;
     const config = this.#configOf(file);
     const known = this.#programs.get(config);
-    if (known?.texts.get(file) === text) return known;
+    const revision = this.#revisions.get(config) ?? 0;
+    if (known?.revision === revision && known.texts.get(file) === text) return known;
     known?.dispose();
-    const made = this.#made(config);
+    const nextRevision = revision + 1;
+    const made = this.#made(config, nextRevision);
     this.#programs.set(config, made);
+    this.#revisions.set(config, nextRevision);
     return made;
   }
 
