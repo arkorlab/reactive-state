@@ -5,6 +5,7 @@ import {
   type Identifier,
   isArrayLiteralExpression,
   isBinaryExpression,
+  isBindingElement,
   isCallExpression,
   isConditionalExpression,
   isNewExpression,
@@ -18,6 +19,8 @@ import {
   isSpreadElement,
   isStringLiteral,
   isTemplateExpression,
+  isVariableDeclaration,
+  isVariableStatement,
   type Node,
   type ParameterDeclaration,
   type PropertyAccessExpression,
@@ -29,7 +32,10 @@ import { constantInitializer, framedSourceValues } from './framed-sources.ts';
 import { selected } from './input-selections.ts';
 import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
 import { isListingMethod } from './native-member-values.ts';
+import { bindingIdentifiers } from './scope.ts';
+import { takenApart } from './write-binding-paths.ts';
 import { callableAnswers } from './write-call-returns.ts';
+import type { Given, Keys } from './write-declarations.ts';
 import { boundActuals } from './write-handed-bound.ts';
 import { type Callees, formalsOf, isCallable } from './write-handed-formals.ts';
 import { objectCallbackMayWrite } from './write-handed-object-callbacks.ts';
@@ -187,8 +193,18 @@ function projectedReceiverInputs(
   callees: Callees,
   handed: Handed = UNHANDED,
 ): readonly Expression[] | undefined {
-  if (isIdentifier(receiver)) return receiverInputs(receiver, name, callees, handed);
-  const { root, keys } = rootAndKeys(receiver);
+  return pathInputs(rootAndKeys(receiver), name, callees, handed);
+}
+
+/** The values a member path off a root may be: the root's own where the path is none. */
+function pathInputs(
+  { root, keys }: { readonly root: Expression; readonly keys: Keys },
+  name: string,
+  callees: Callees,
+  handed: Handed,
+): readonly Expression[] | undefined {
+  if (keys.length === 0)
+    return isIdentifier(root) ? receiverInputs(root, name, callees, handed) : [root];
   if (!isIdentifier(root)) return undefined;
   const target = [...keys, name];
   if (changedReceiverPath(root, target)) return undefined;
@@ -226,7 +242,65 @@ function receiverInputs(
     if (actuals !== undefined && actuals.length > 0) return actuals;
   }
   const constant = constantInitializer(receiver) ?? callees.importedReceiver?.(receiver, name);
-  return constant === undefined ? undefined : [constant];
+  return constant === undefined ? patternInputs(receiver, name, callees, handed) : [constant];
+}
+
+/**
+ * What a name the pattern of a whole `const` takes apart holds: what each source of the pattern
+ * holds at the keys it takes the name by. A source that is itself taken apart by a pattern is not
+ * followed, which keeps a chain of patterns that names itself from looping.
+ */
+function patternInputs(
+  receiver: Identifier,
+  name: string,
+  callees: Callees,
+  handed: Handed,
+): readonly Expression[] | undefined {
+  const sources = patternSources(receiver);
+  if (sources === undefined) return undefined;
+  const values: Expression[] = [];
+  for (const { value, keys } of sources) {
+    const at = rootAndKeys(value);
+    if (isIdentifier(at.root) && patternSources(at.root) !== undefined) return undefined;
+    const inputs = pathInputs(
+      { root: at.root, keys: [...at.keys, ...keys] },
+      name,
+      callees,
+      handed,
+    );
+    if (inputs === undefined) return undefined;
+    values.push(...inputs);
+  }
+  return values;
+}
+
+/**
+ * Where a name the pattern of a whole `const` takes apart comes from: the initializer, with the keys
+ * the pattern takes the name by, and each default along them, with the keys left below it. None of
+ * another name, of one taken past a rest, or by a key the compile cannot read.
+ */
+function patternSources(name: Identifier): readonly Given[] | undefined {
+  const declared = frameDeclarationOf(name);
+  if (declared === undefined || !isVariableDeclaration(declared)) return undefined;
+  const { initializer } = declared;
+  const statement = declared.parent.parent;
+  if (
+    initializer === undefined ||
+    isIdentifier(declared.name) ||
+    !isVariableStatement(statement) ||
+    !/^const\s/u.test(statement.declarationList.getText(statement.getSourceFile()))
+  )
+    return undefined;
+  const taken = takenApart(declared.name, name.text);
+  let at: Node | undefined = bindingIdentifiers(declared.name).find(
+    (each) => each.text === name.text,
+  )?.parent;
+  for (; at !== undefined && at !== declared; at = at.parent)
+    if (isBindingElement(at) && at.dotDotDotToken !== undefined) return undefined;
+  if (at === undefined) return undefined;
+  return taken.keys.includes(undefined)
+    ? undefined
+    : [{ value: initializer, keys: taken.keys }, ...taken.defaults];
 }
 
 function literalMethodMayWrite(receiver: Expression, name: string, callees: Callees): boolean {

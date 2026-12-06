@@ -177,3 +177,131 @@ describe('callback receivers that are answers of a helper', () => {
     expect(readWritten({ 'app.ts': source })).toBe(expected);
   });
 });
+
+describe('callback receivers that are names a pattern takes apart', () => {
+  it.each([
+    [
+      'function read(options){const {rows}=options; rows.forEach(row=>row.id);} read({rows:[]});',
+      false,
+    ],
+    [
+      'function read(options){const {rows=[]}=options; rows.forEach(row=>row.id);} read({rows:[]});',
+      false,
+    ],
+    [
+      'function read(options){const {list:rows}=options; rows.map(row=>row.id);} read({list:[]});',
+      false,
+    ],
+    [
+      'function read(options){const {a:{rows}}=options; rows.forEach(row=>row.id);} read({a:{rows:[]}});',
+      false,
+    ],
+    ['function read(pair){const [rows]=pair; rows.forEach(row=>row.id);} read([[]]);', false],
+    [
+      'function read(options){const {rows}=options; rows.filter(x=>true).map(x=>x.id);} read({rows:[]});',
+      false,
+    ],
+    [
+      'function read(options){const {rows}=options; (rows??[]).forEach(row=>row.id);} read({rows:[]});',
+      false,
+    ],
+    [
+      'const options={rows:[]}; function read(){const {rows}=options; rows.forEach(row=>row.id);} read();',
+      false,
+    ],
+    [
+      'function read(options){const {rows}=options; const {first}=options; rows.forEach(row=>row.id);} read({rows:[]});',
+      false,
+    ],
+    [
+      'function read(options){const {rows}=options; rows.forEach(row=>row.id);} read({rows:{forEach(){this.changed=true;}}});',
+      true,
+    ],
+    [
+      'class Rows extends Array{forEach(){this.changed=true;}} function read(options){const {rows}=options; rows.filter(x=>true).forEach(row=>row.id);} read({rows:new Rows()});',
+      true,
+    ],
+    [
+      'function read(options){const {rows=custom}=options; rows.forEach(row=>row.id);} read({rows:[]});',
+      true,
+    ],
+    [
+      'function read(options){const {rows={forEach(){this.changed=true;}}}=options; rows.forEach(row=>row.id);} read({rows:[]});',
+      true,
+    ],
+    [
+      'function read(options){const {a}=options; a.rows.forEach(row=>row.id);} read({a:{rows:[]}});',
+      false,
+    ],
+    [
+      'function read(options){const {a}=options; a.rows.forEach(row=>row.id);} read({a:{rows:custom}});',
+      true,
+    ],
+    [
+      'function read(options){const {rows}=options; rows.forEach(row=>row.id);} read(custom);',
+      true,
+    ],
+    [
+      'function read(options){const {rows}=options; rows.forEach(row=>row.id);} read({rows:custom});',
+      true,
+    ],
+    [
+      'function read(options){const {rows}=options; rows.forEach(row=>row.id);} read({...custom});',
+      true,
+    ],
+    [
+      'function read(options){const {rows}=options; rows.forEach(row=>row.id++);} read({rows:[{id:1}]});',
+      true,
+    ],
+    [
+      'function read(options){const {...rest}=options; rest.rows.forEach(row=>row.id);} read({rows:[]});',
+      true,
+    ],
+    [
+      'function read(options){let {rows}=options; rows.forEach(row=>row.id);} read({rows:[]});',
+      true,
+    ],
+    [
+      'function read(options){for (const {rows} of [options]) rows.forEach(row=>row.id);} read({rows:[]});',
+      true,
+    ],
+    [
+      'function read(options){const {a}=options; const {rows}=a; rows.forEach(row=>row.id);} read({a:{rows:[]}});',
+      true,
+    ],
+    [
+      'function read(options){const {rows}=options; options.rows.forEach=function(){this.changed=true;}; rows.forEach(row=>row.id);} read({rows:[]});',
+      true,
+    ],
+  ] as const)('reads the receiver in %s', (source, expected) => {
+    expect(readWritten({ 'app.ts': source })).toBe(expected);
+  });
+
+  // A name a pattern takes apart from itself, or two that take each other apart, end the walk, and
+  // the formal that flows into them stays read as written.
+  it.each([
+    'function read(options){const {a=options}=a; a.forEach(x=>x.id);} read([]);',
+    'function read(options){const {a=options}=b; const {b=options}=a; a.forEach(x=>x.id);} read([]);',
+    'function read(options){const {a=options}=b; const {b}=a; a.filter(x=>x).map(x=>x.id);} read([]);',
+    'function read(options){const {a=options}=a; a.filter(x=>x).map(x=>x.id);} read([]);',
+  ])('ends on %s', (source) => {
+    expect(readWritten({ 'app.ts': source })).toBe(true);
+  });
+
+  it.each([
+    ['{rows:entries}', false],
+    ['{rows:flag?entries:[]}', false],
+    ['{rows:unknownRows}', true],
+  ] as const)('follows an imported array handed as %s', (actual, expected) => {
+    const modules = {
+      'values.ts': 'export const entries=[{id:1}];',
+      'app.ts': [
+        "import { entries } from './values.ts';",
+        'function read(options){const {rows}=options;rows.forEach(x=>x.id);}',
+        `read(${actual});`,
+      ].join(''),
+    };
+
+    expect(readWritten(modules)).toBe(expected);
+  });
+});
