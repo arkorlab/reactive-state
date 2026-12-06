@@ -110,7 +110,6 @@ export function implicitOperandMayInvoke(node: Node): boolean {
   const adoption = adoptedValue(node);
   if (adoption !== undefined && adoptionReadsGetter(adoption)) return true;
   if (isBinaryExpression(node)) return binaryMayInvokeConversion(node);
-  if (adoption !== undefined) return false;
   if (isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node))
     return node.operator !== SyntaxKind.ExclamationToken && !quietConversion(node.operand);
   if (isTemplateExpression(node))

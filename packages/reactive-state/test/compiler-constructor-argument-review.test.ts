@@ -1,0 +1,80 @@
+import {
+  type CallExpression,
+  isCallExpression,
+  isIdentifier,
+  isPropertyAccessExpression,
+  type Node,
+} from 'typescript/ast';
+import { API } from 'typescript/sync';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { inputMetadata } from '../src/compiler/input-metadata.ts';
+
+const FROZEN_REASON =
+  "calls `Object.isFrozen()` on what may be an input, whose flags differ between the browser's mutable value and the authority's frozen copy";
+
+const BOX = 'class Box{constructor(_,second=[]){return second}}';
+
+const CASES = [
+  {
+    id: 'arrow unary body: spread operand',
+    body: `${BOX} class Outer{constructor(value){const item={valueOf(){value=input;return 1}};const lookup=async()=>+item;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'arrow template body: spread operand',
+    body: `${BOX} class Outer{constructor(value){const item={toString(){value=input;return 'x'}};const lookup=async()=>\`\${item}\`;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'arrow unary body: constant is quiet',
+    body: `${BOX} class Outer{constructor(value){const item=1;const lookup=async()=>+item;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'arrow template body: constant is quiet',
+    body: `${BOX} class Outer{constructor(value){const item='x';const lookup=async()=>\`\${item}\`;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+] as const;
+
+describe('constructor argument review', () => {
+  let api: API;
+
+  beforeAll(() => {
+    api = new API({ cwd: process.cwd() });
+  });
+
+  afterAll(() => {
+    api[Symbol.dispose]();
+  });
+
+  function metadataOf(body: string): string | undefined {
+    using parsed = api.createSourceFile(
+      'constructor-argument-review.ts',
+      `declare const kept: { n: number } | undefined;\nexport function check(input: { n: number }, maybe?: number): boolean { ${body} }\n`,
+    );
+    let target: CallExpression | undefined;
+    const pending: Node[] = [parsed.sourceFile];
+    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+      if (
+        isCallExpression(at) &&
+        isPropertyAccessExpression(at.expression) &&
+        isIdentifier(at.expression.expression) &&
+        at.expression.expression.text === 'Object' &&
+        at.expression.name.text === 'isFrozen'
+      ) {
+        target = at;
+      }
+      at.forEachChild((child) => {
+        pending.push(child);
+      });
+    }
+    if (target === undefined) throw new Error(`No Object.isFrozen call found in ${body}.`);
+    return inputMetadata(target);
+  }
+
+  it.each(CASES)('$id', ({ body, expected }) => {
+    expect(metadataOf(body)).toBe(expected);
+  });
+});
