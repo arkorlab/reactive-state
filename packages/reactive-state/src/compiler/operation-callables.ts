@@ -54,7 +54,7 @@ export function operationCallables(parsed: ParsedModule): ReadonlyMap<string, Op
     )
       continue;
     if (isFunctionDeclaration(statement)) {
-      rejectReceiver(signatureParameters(statement), statement, fail);
+      valueParameters(statement, fail);
       continue;
     }
     for (const declaration of statement.declarationList.declarations) {
@@ -76,15 +76,15 @@ function describeCallable(
   const generic = signatures.some((signature) => (signature.typeParameters?.length ?? 0) > 0);
   const written: OperationSignature[] = [];
   for (const signature of signatures) {
-    const parameters = signatureParameters(signature);
-    rejectReceiver(parameters, signature, fail);
-    if (!generic) continue;
-    if (!movableGeneric(signature))
-      fail(
-        'A generic server-operation signature uses a type form the asynchronous stub cannot preserve in its written scope. Use its own generic parameters and unshadowed built-in types in the callable annotation.',
-        signature,
-      );
-    written.push(genericSignature(signature, parameters));
+    const parameters = valueParameters(signature, fail);
+    if (generic) {
+      if (!movableGeneric(signature))
+        fail(
+          'A generic server-operation signature uses a type form the asynchronous stub cannot preserve in its written scope. Use its own generic parameters and unshadowed built-in types in the callable annotation.',
+          signature,
+        );
+      written.push(genericSignature(signature, parameters));
+    }
   }
   if (generic) return { count: signatures.length, written };
   return signatures.length > 1 ? { count: signatures.length } : undefined;
@@ -113,28 +113,27 @@ function writtenSignatures(initial: TypeNode): readonly CallSignatureDeclaration
   return undefined;
 }
 
-/** Direct parameter children remain available when the API omits an empty parameters array. */
-function signatureParameters(signature: Node): readonly ParameterDeclaration[] {
+/** A void receiver is erased. The stub transports the remaining positional parameters. */
+function valueParameters(
+  signature: Node,
+  fail: ReturnType<typeof failIn>,
+): readonly ParameterDeclaration[] {
   const parameters: ParameterDeclaration[] = [];
   signature.forEachChild((node) => {
-    if (isParameterDeclaration(node)) parameters.push(node);
+    if (!isParameterDeclaration(node)) return;
+    if (!isIdentifier(node.name) || node.name.text !== 'this') {
+      parameters.push(node);
+      return;
+    }
+    let type = node.type;
+    while (type !== undefined && isParenthesizedTypeNode(type)) type = type.type;
+    if (type?.kind !== SyntaxKind.VoidKeyword)
+      fail(
+        'A callable server operation with a written receiver cannot carry that receiver through its asynchronous stub. Declare its value inputs as ordinary parameters.',
+        signature,
+      );
   });
   return parameters;
-}
-
-/** A written receiver is not one of the value arguments the operation transports. */
-function rejectReceiver(
-  parameters: readonly ParameterDeclaration[],
-  at: Node,
-  fail: ReturnType<typeof failIn>,
-): void {
-  if (
-    parameters.some((parameter) => isIdentifier(parameter.name) && parameter.name.text === 'this')
-  )
-    fail(
-      'A callable server operation with a written receiver cannot carry that receiver through its asynchronous stub. Declare its value inputs as ordinary parameters.',
-      at,
-    );
 }
 
 /** A copied generic member names only binders it carries with it and unchanged global type names. */

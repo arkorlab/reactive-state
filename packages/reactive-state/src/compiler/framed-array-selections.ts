@@ -478,7 +478,7 @@ function arrayReadingError(reading: ElementReading, context: ReadingContext): bo
   if (framedCopiedUnread({ ...reading, value })) return true;
   pending.push(...nestedArrayReadings({ ...reading, value }));
   if (typedError(value, reading, proof)) return true;
-  if (insertedErrors({ ...reading, value }, reading.capture ?? read, proof, pending)) return true;
+  if (insertedErrors({ ...reading, value }, read, proof, pending)) return true;
   const selected = priorReorderedView(reading, read, proof.mutatorResults === true);
   pending.push(
     ...assignedArrays(value, selected.index).map((source) => ({ ...selected, ...source })),

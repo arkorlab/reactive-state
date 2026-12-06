@@ -1,25 +1,34 @@
 import {
   type CallExpression,
+  type ClassLikeDeclaration,
   type Expression,
   type Identifier,
+  isArrayLiteralExpression,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
+  isClassStaticBlockDeclaration,
+  isComputedPropertyName,
+  isDecorator,
   isElementAccessExpression,
   isExpression,
   isExpressionStatement,
   isFunctionDeclaration,
   isFunctionExpression,
+  isHeritageClause,
   isIdentifier,
   isMethodDeclaration,
   isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
+  isPropertyAssignment,
+  isPropertyDeclaration,
   isSetAccessorDeclaration,
   isSourceFile,
   isVariableDeclaration,
   isVariableDeclarationList,
   type Node,
+  SyntaxKind,
   type VariableDeclaration,
 } from 'typescript/ast';
 
@@ -42,6 +51,7 @@ import {
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
+import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 
 /**
  * What a native Promise executor's settlement walk (`event-promise-executors.ts`) reads past its
@@ -154,7 +164,21 @@ function heldToRun(node: Node, check: RunCheck): boolean {
     return mayRunAt(parent, { ...check, generator: false });
   if (plainVariable(parent, at))
     return readsOf(parent, parent.name, check).some((each) => mayRunAt(each, check));
+  const container = literalContainer(parent, at);
+  if (container !== undefined) return mayRunAt(container, { ...check, generator: false });
   return true;
+}
+
+/** The container whose live use may execute a callable stored in a literal entry. */
+function literalContainer(parent: Node, at: Node): Node | undefined {
+  if (isArrayLiteralExpression(parent)) return parent;
+  if (
+    isPropertyAssignment(parent) &&
+    parent.initializer === at &&
+    isObjectLiteralExpression(parent.parent)
+  )
+    return parent.parent;
+  return undefined;
 }
 
 /** Whether the read `node` of a function, iterator or class may run it (`heldToRun`), once. */
@@ -342,10 +366,39 @@ function generatorExecutorBodies(
   });
 }
 
+/** Code run when defining a class, even if an instance or method never runs. */
+function visitClassDefinition(node: ClassLikeDeclaration, pending: Node[]): void {
+  node.forEachChild((child) => {
+    if (
+      isDecorator(child) ||
+      (isHeritageClause(child) && child.token === SyntaxKind.ExtendsKeyword)
+    )
+      pending.push(child);
+  });
+  for (const member of node.members) {
+    if (isClassStaticBlockDeclaration(member)) pending.push(member);
+    if (
+      isPropertyDeclaration(member) &&
+      member.initializer !== undefined &&
+      member.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true
+    )
+      pending.push(member.initializer);
+    member.forEachChild((child) => {
+      if (isComputedPropertyName(child) || isDecorator(child)) pending.push(child);
+      else if (isParameterDeclaration(child)) {
+        forEachDecorator(child.modifiers, (decorator) => {
+          pending.push(decorator);
+        });
+      }
+    });
+  }
+}
+
 /** One step of `executorWalk`: `node` recorded, or a callable or class held until a live use. */
 function visitExecutorNode(node: Node, state: WalkState): void {
   if (state.followed.has(node) || isTypeOnly(node)) return;
   if (isDeferred(node) && !mayRun(node, state.followed)) {
+    if (!state.deferred.has(node)) visitDeferredDefinition(node, state.pending);
     state.deferred.add(node);
     return;
   }
@@ -359,6 +412,17 @@ function visitExecutorNode(node: Node, state: WalkState): void {
   node.forEachChild((child) => {
     state.pending.push(child);
   });
+}
+
+/** Computed names and decorators run before a deferred member's body is called. */
+function visitDeferredDefinition(node: Node, pending: Node[]): void {
+  if (isClassDeclaration(node) || isClassExpression(node)) {
+    visitClassDefinition(node, pending);
+  } else if (isDeferredMember(node)) {
+    forEachHeaderNode(node, (header) => {
+      pending.push(header);
+    });
+  }
 }
 
 /** Any deferred callable, class or generator call that newly reached live code runs, queued. */

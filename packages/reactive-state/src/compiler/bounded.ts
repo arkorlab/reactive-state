@@ -425,7 +425,7 @@ function isWritten(node: Expression): boolean {
 }
 
 /** Whether `node` is a number the code writes of its sign: `-1`, `+1`. */
-function isSignedNumber(node: Expression): boolean {
+export function isSignedNumber(node: Expression): boolean {
   return (
     isPrefixUnaryExpression(node) &&
     (node.operator === SyntaxKind.MinusToken || node.operator === SyntaxKind.PlusToken) &&

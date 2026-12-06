@@ -92,11 +92,7 @@ const EQUALITY_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.ExclamationEqualsToken,
 ]);
 
-/** Parses a canonical non-negative integer property key (`'0'`, `'1'`, ...) into an index. */
-export function arrayIndex(key: string): number | undefined {
-  const index = Number(key);
-  return Number.isSafeInteger(index) && index >= 0 && String(index) === key ? index : undefined;
-}
+export { arrayIndex } from './array-index.ts';
 
 /** Filters array or rest elements by `at.excluded` when spread into an object literal. */
 export function spreadElementOrigins(elements: readonly Origin[], at: Origin): readonly Origin[] {

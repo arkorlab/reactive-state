@@ -46,9 +46,8 @@ export interface Given {
   readonly value: Expression;
   readonly keys: Keys;
   /**
-   * The name is a rest of the loop's head, a fresh shell given the element only by its members: the
-   * name is assigned, as every reader of what a name is given reads it, while the origins of what
-   * it holds read it by the member selected (`heldByIterationRest`).
+   * The name receives a fresh rest shell, of a plain assignment or a loop head. The source
+   * supplies the contents of that shell.
    */
   readonly rest?: true;
 }
@@ -109,7 +108,7 @@ function givingsOf(node: Node): readonly Giving[] {
       const given =
         target === unwrapped(node.left)
           ? [{ keys: [], value: node.right }]
-          : takenInto(target, node.left, node.right);
+          : takenInto(target, node.left, node.right, restOf(target, node.left));
       return { target, given };
     });
   }
@@ -156,10 +155,20 @@ function loopGivings(node: Node): readonly Giving[] {
   });
 }
 
-/** Whether a name of a pattern is a rest, or lies within one: `...local`, `...[local]`. */
-function restOf(target: Identifier, head: Node): boolean {
-  for (let at: Node = target; at !== head; at = at.parent)
-    if (isSpreadElement(at.parent) || isSpreadAssignment(at.parent)) return true;
+/** Whether a name itself receives a fresh rest shell before any member selection. */
+export function restOf(target: Identifier, head: Node): boolean {
+  for (let at: Node = target; at !== head; at = at.parent) {
+    const { parent } = at;
+    if (isSpreadElement(parent) || isSpreadAssignment(parent)) return true;
+    if (isBindingElement(parent) && parent.dotDotDotToken !== undefined) return true;
+    if (
+      isArrayBindingPattern(parent) ||
+      isArrayLiteralExpression(parent) ||
+      isObjectBindingPattern(parent) ||
+      isObjectLiteralExpression(parent)
+    )
+      return false;
+  }
   return false;
 }
 
@@ -183,10 +192,29 @@ export function assignmentsIn(scope: Node): ReadonlyMap<string, readonly Giving[
   return assignments;
 }
 
+const PLACES = new WeakMap<Node, ReadonlyMap<Node, string>>();
+
 /** The place `element` stands at among the elements of `array`, as text: `'1'` of `[a, element]`. */
 function placeOf(array: ArrayLiteralExpression | ArrayBindingPattern, element: Node): string {
-  const elements: readonly Node[] = array.elements;
-  return String(elements.indexOf(element));
+  let places = PLACES.get(array);
+  if (places === undefined) {
+    places = new Map(array.elements.map((each, index) => [each, String(index)]));
+    PLACES.set(array, places);
+  }
+  return places.get(element) ?? '-1';
+}
+
+/** A selected member of a fresh rest array does not keep its exact source position. */
+function arrayStep(
+  array: ArrayLiteralExpression | ArrayBindingPattern,
+  child: Node,
+  below: (string | undefined)[],
+): void {
+  if (isSpreadElement(child) || (isBindingElement(child) && child.dotDotDotToken !== undefined)) {
+    if (below.length > 0) below[below.length - 1] = undefined;
+    return;
+  }
+  below.push(placeOf(array, child));
 }
 
 /** A declaration binding selects its own key and retains every written default below it. */
@@ -212,6 +240,7 @@ export function takenInto(
   target: Identifier,
   pattern: Node,
   assigned: Expression | undefined,
+  rest = false,
 ): readonly Given[] {
   const below: (string | undefined)[] = [];
   const given: Given[] = [];
@@ -227,17 +256,12 @@ export function takenInto(
       below.push(memberName(at.name));
     } else if (isBindingElement(at)) {
       bindingStep(at, below, given);
-    } else if (
-      (isArrayLiteralExpression(at) || isArrayBindingPattern(at)) &&
-      !isSpreadElement(child) &&
-      (!isBindingElement(child) || child.dotDotDotToken === undefined)
-    ) {
-      below.push(placeOf(at, child));
+    } else if (isArrayLiteralExpression(at) || isArrayBindingPattern(at)) {
+      arrayStep(at, child, below);
     }
     child = at;
   }
-  return [
-    ...(assigned === undefined ? [] : [{ keys: below.toReversed(), value: assigned }]),
-    ...given,
-  ];
+  if (assigned === undefined) return given;
+  const source = { keys: below.toReversed(), value: assigned };
+  return [rest ? { ...source, rest: true } : source, ...given];
 }

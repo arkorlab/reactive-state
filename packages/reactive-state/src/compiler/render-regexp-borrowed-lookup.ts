@@ -1,5 +1,6 @@
 import {
   isElementAccessExpression,
+  isIdentifier,
   isPropertyAccessExpression,
   isSpreadElement,
   type CallExpression,
@@ -12,6 +13,7 @@ import { borrowedTextCall } from './framed-array-borrowing.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { framedAssignedValues } from './framed-writes.ts';
 
 /** Original receiver and first key of a borrowed native legacy getter lookup. */
 export interface BorrowedLookup {
@@ -63,7 +65,9 @@ function boundLookup(call: CallExpression): BorrowedLookup | undefined {
   let unknown = false;
   const seen = new Set<CallExpression>();
   for (;;) {
-    const bound = boundCallOf({ expression: current });
+    const callee = unwrapped(current);
+    if (isIdentifier(callee) && framedAssignedValues(callee).length > 0) return undefined;
+    const bound = boundCallOf({ expression: callee });
     if (bound === undefined || seen.has(bound.binding)) return undefined;
     seen.add(bound.binding);
     const prefix = framedArgumentPrefix(bound.binding, bound.binding.arguments, 2);

@@ -55,6 +55,7 @@ export interface FramedOwnerPrefixProof {
   readonly call?: ((node: CallExpression) => boolean) | undefined;
   readonly construct?: (node: NewExpression) => boolean;
   readonly spread?: (value: Expression) => boolean;
+  /** The consumer runs inside this initializer, before the pattern's property reads or defaults. */
   readonly deferredBinding?: (declaration: VariableDeclaration) => boolean;
   /**
    * Whether work in what a destructuring pattern around the consumer destructures — which runs

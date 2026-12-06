@@ -1,18 +1,24 @@
 import {
   type CallExpression,
   type Expression,
+  type Identifier,
   isArrayLiteralExpression,
   isArrayTypeNode,
   isArrowFunction,
+  isBinaryExpression,
+  isBlock,
   isComputedPropertyName,
   isElementAccessExpression,
+  isExpressionStatement,
   isFunctionExpression,
   isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
   isOmittedExpression,
+  isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
+  isReturnStatement,
   isShorthandPropertyAssignment,
   isSpreadElement,
   isTupleTypeNode,
@@ -21,10 +27,12 @@ import {
   isVariableDeclaration,
   isVariableDeclarationList,
   type Node,
+  type ParameterDeclaration,
   type TypeNode,
   SyntaxKind,
 } from 'typescript/ast';
 
+import { type Answering, parametersOf } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
 import {
@@ -33,11 +41,13 @@ import {
   frameTypeOf,
   type FrameBinding,
 } from './framed-bindings.ts';
+import { framedGroupByOwnedInput } from './framed-groupby-inputs.ts';
 import { framedMapKey } from './framed-map-keys.ts';
 import { framedPrefixSameOwner } from './framed-native-prefix.ts';
 import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedOriginPrefix } from './framed-origin-prefix.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { framedAssignedSources } from './framed-writes.ts';
 import { localTypeBinding } from './local-type-aliases.ts';
 import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 
@@ -66,6 +76,54 @@ export function quietFlatMapReturn(
     quietInputs([receiver, ...call.arguments, returned]) &&
     quietTarget(call.expression)
   );
+}
+
+/** A direct return of the third formal flattens the receiver, or its definite written replacement. */
+export function flatMapReturnSource(
+  value: Expression,
+  owner: Answering | undefined,
+  receiver: Expression,
+): Expression | undefined {
+  const name = framedGroupByOwnedInput(value, value);
+  if (owner === undefined || !isIdentifier(name)) return undefined;
+  const formal = parametersOf(owner)[2];
+  if (
+    formal === undefined ||
+    formal.dotDotDotToken !== undefined ||
+    !isIdentifier(formal.name) ||
+    frameBindingOf(name)?.binding !== formal
+  )
+    return undefined;
+  const assigned = framedAssignedSources(name);
+  if (assigned.length === 0) return receiver;
+  const [replacement] = assigned;
+  if (assigned.length !== 1 || replacement?.keys.length !== 0) return undefined;
+  return immediatelyReturnedReplacement(name, formal, replacement.value);
+}
+
+function immediatelyReturnedReplacement(
+  name: Identifier,
+  formal: ParameterDeclaration,
+  value: Expression,
+): Expression | undefined {
+  const assignment = value.parent;
+  const statement = assignment.parent;
+  const returned = useOf(name).parent;
+  if (
+    !isBinaryExpression(assignment) ||
+    assignment.operatorToken.kind !== SyntaxKind.EqualsToken ||
+    assignment.right !== value ||
+    !isIdentifier(assignment.left) ||
+    frameBindingOf(assignment.left)?.binding !== formal ||
+    !isExpressionStatement(statement) ||
+    statement.expression !== assignment ||
+    !isReturnStatement(returned) ||
+    !isBlock(returned.parent) ||
+    statement.parent !== returned.parent
+  )
+    return undefined;
+  const statements = returned.parent.statements;
+  return statements[statements.indexOf(returned) - 1] === statement ? value : undefined;
 }
 
 /** A mapper-local whole const forwards its original input after the callback prefix was proved quiet. */
@@ -242,4 +300,20 @@ function callbackSource(source: Expression, returned?: Expression): Expression |
     value = unwrapped(binding.initializer);
   }
   return value;
+}
+
+/**
+ * A direct first-parameter return is native identity flattening rather than array text conversion.
+ * The parameter is the callback's own: a value a return reaches through a constant stands where that
+ * constant does, so its owner is the callback the return belongs to, not the function it is written in.
+ */
+export function directMappedInput(returned: Expression, owner: Answering | undefined): boolean {
+  const value = unwrapped(returned);
+  if (!isIdentifier(value)) return false;
+  const binding = frameBindingOf(value);
+  return (
+    binding?.keys.length === 0 &&
+    isParameterDeclaration(binding.binding) &&
+    binding.binding === owner?.parameters[0]
+  );
 }

@@ -3,6 +3,8 @@ import {
   isArrayLiteralExpression,
   isArrowFunction,
   isBinaryExpression,
+  isClassExpression,
+  isRegularExpressionLiteral,
   isFunctionExpression,
   isNewExpression,
   isObjectLiteralExpression,
@@ -43,6 +45,8 @@ export function framedLogicalValues(value: Expression): readonly Expression[] | 
     return framedSourceValues(value);
   const left = unwrapped(value.left);
   if (
+    isClassExpression(left) ||
+    isRegularExpressionLiteral(left) ||
     isObjectLiteralExpression(left) ||
     isArrayLiteralExpression(left) ||
     isArrowFunction(left) ||

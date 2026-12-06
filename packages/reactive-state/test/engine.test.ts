@@ -8,6 +8,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { digest } from '../src/authority/canonical.ts';
 import { type CommitEvent, Engine, type EngineOptions } from '../src/authority/index.ts';
 import { fieldOperationOf, rootOf } from '../src/authority/requests.ts';
+import { SCHEMA_VERSION } from '../src/authority/schema.ts';
 import {
   actionRef,
   type ComponentProgram,
@@ -1506,14 +1507,22 @@ describe('the authority’s database', () => {
     await expect(second.logout(sessionId)).resolves.toBeUndefined();
   });
 
-  it('gives a database of schema 6 its ended keys’ table, empty, and leaves it schema 6', async () => {
+  it.each([
+    { description: 'without an ended-keys table', sql: 'DROP TABLE ended', keys: [] },
+    {
+      description: 'with an ended key',
+      sql: "INSERT INTO ended VALUES ('revoked', 9007199254740991)",
+      keys: [{ key: 'revoked', until: Number.MAX_SAFE_INTEGER }],
+    },
+  ])('migrates schema 5 $description', async ({ keys, sql }) => {
     const filename = await databaseFile();
     const first = new Engine({ ...application, filename });
     const { sessionId } = await first.login('alice');
     await first.close();
     const sqlite = new DatabaseSync(filename);
-    // As an authority before asserted sessions left a database: no table of ended keys.
-    sqlite.exec('DROP TABLE ended');
+    sqlite.exec('DROP TABLE children');
+    sqlite.exec("UPDATE meta SET value = '5' WHERE key = 'schema'");
+    sqlite.exec(sql);
     sqlite.close();
 
     const second = new Engine({ ...application, filename });
@@ -1525,9 +1534,14 @@ describe('the authority’s database', () => {
       kept.close();
     });
 
-    // Schema 6 still, which an authority before this one opens as it left it.
     expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe('6');
-    expect(kept.prepare('SELECT COUNT(*) AS kept FROM ended').get()?.['kept']).toBe(0);
+    expect(kept.prepare('SELECT COUNT(*) AS kept FROM children').get()?.['kept']).toBe(0);
+    expect(
+      kept
+        .prepare('SELECT key, until FROM ended')
+        .all()
+        .map((row) => ({ ...row })),
+    ).toStrictEqual(keys);
     // The rest as it was: Alice's session, signed in before.
     await expect(second.logout(sessionId)).resolves.toBeUndefined();
   });
@@ -1556,7 +1570,9 @@ describe('the authority’s database', () => {
       kept.close();
     });
 
-    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe('6');
+    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe(
+      String(SCHEMA_VERSION),
+    );
     expect(kept.prepare('SELECT COUNT(*) AS kept FROM artifacts').get()?.['kept']).toBe(0);
     expect(
       kept
@@ -1588,7 +1604,9 @@ describe('the authority’s database', () => {
       kept.close();
     });
 
-    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe('6');
+    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe(
+      String(SCHEMA_VERSION),
+    );
 
     // Alice's session, signed in before, sees p1 as it left it — by title: the to-do it made, t1
     // retitled, and the seed t2 deleted and not made again.

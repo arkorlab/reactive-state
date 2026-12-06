@@ -72,6 +72,8 @@ interface CopyWalk {
   readonly anyEntry: boolean;
   readonly identity: (node: Expression) => MapReading | undefined;
   overflow: boolean;
+  /** Whether each copied source's selected entries were proved complete. */
+  complete: boolean;
   /** Whether a write of a copied source stores a value the compile cannot read. */
   unread: boolean;
 }
@@ -160,6 +162,7 @@ function certainResult(read: MapRead): boolean | undefined {
     anyEntry: own.entries || unseen,
     identity: read.identity,
     overflow: false,
+    complete: true,
     unread: false,
   };
   const reading = mapValues(call, selected, walk.anyEntry ? undefined : selection.key, walk);
@@ -201,6 +204,7 @@ function elsewhereResult(read: MapRead): boolean | undefined {
     anyEntry: true,
     identity: read.identity,
     overflow: false,
+    complete: true,
     unread: false,
   };
   const reading = mapValues(call, selected, undefined, walk);
@@ -263,8 +267,7 @@ function mapValues(
   const entries = selected.construction?.arguments?.[0];
   const written = entries === undefined ? undefined : selectedValues(entries, key, walk);
   const initial = written ?? copiedWrittenValues(call, entries, key, walk);
-  const reading = mapValuesWithInitial(call, selected, { ...walk, key, initial });
-  return reading !== undefined && walk.unread ? { ...reading, unread: true } : reading;
+  return mapValuesWithInitial(call, selected, { ...walk, key, initial });
 }
 
 /** Apply source-known writes after a copied source's initial values have been collected. */
@@ -275,6 +278,8 @@ function mapValuesWithInitial(
     readonly key: Expression | undefined;
     readonly initial: readonly Expression[] | undefined;
     readonly anyEntry: boolean;
+    readonly complete: boolean;
+    readonly unread: boolean;
     readonly identity: (node: Expression) => MapReading | undefined;
   },
 ): MapValueReading | undefined {
@@ -288,15 +293,15 @@ function mapValuesWithInitial(
           values: framedMapChainValues(call, selected.sets),
           complete: false,
           sameReceiver: chain.certain,
-          unread: false,
+          unread: context.unread,
         }
       : undefined;
   }
   return {
     values: mutation?.values ?? initial,
-    complete: mutation === undefined || mutation.complete,
+    complete: context.complete && (mutation === undefined || mutation.complete),
     sameReceiver: mutation?.sameReceiver ?? true,
-    unread: mutation?.unread === true,
+    unread: context.unread || mutation?.unread === true,
   };
 }
 
@@ -314,6 +319,7 @@ function copiedWrittenValues(
   for (let inner = chain.maps.pop(); inner !== undefined; inner = chain.maps.pop()) {
     const reading = mapValuesWithInitial(call, inner, { ...walk, key, initial });
     initial = reading?.values;
+    walk.complete &&= reading?.complete === true;
     walk.unread ||= reading?.unread === true;
   }
   return initial;

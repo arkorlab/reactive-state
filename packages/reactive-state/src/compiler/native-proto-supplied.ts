@@ -1,5 +1,6 @@
 import {
   type ElementAccessExpression,
+  type ExportDeclaration,
   type Expression,
   type Identifier,
   type Node,
@@ -9,21 +10,21 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isExportAssignment,
-  isExportSpecifier,
+  isExportDeclaration,
   isExpression,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
+  isNamedExports,
   isSpreadElement,
-  isTypeNode,
   isVariableDeclaration,
   isVariableStatement,
   SyntaxKind,
 } from 'typescript/ast';
 
-import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
 import { type FrameDeclaration, frameDeclarationOf } from './framed-bindings.ts';
+import { isTypeSyntax } from './type-syntax.ts';
 
 /**
  * What a module hands a local function's parameter: the arguments of its direct calls, whether the
@@ -59,7 +60,10 @@ export function suppliedArguments(parameter: ParameterDeclaration): SuppliedArgu
   const fn = parameter.parent;
   if (!isFunctionDeclaration(fn) && !isFunctionExpression(fn) && !isArrowFunction(fn))
     return undefined;
-  const index = fn.parameters.indexOf(parameter);
+  const parameters = fn.parameters.filter(
+    (each) => !isIdentifier(each.name) || each.name.text !== 'this',
+  );
+  const index = parameters.indexOf(parameter);
   const declaration = callableDeclarationOf(fn);
   if (index === -1 || declaration === undefined) return undefined;
   const found = referencesTo(fn.getSourceFile(), declaration, index);
@@ -73,11 +77,13 @@ export function elementAccessesOf(file: SourceFile): readonly ElementAccessExpre
   const accesses: ElementAccessExpression[] = [];
   const pending: Node[] = [file];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
+    if (isTypeSyntax(node)) continue;
     if (isElementAccessExpression(node)) accesses.push(node);
+    const children: Node[] = [];
     node.forEachChild((child) => {
-      pending.push(child);
+      children.push(child);
     });
+    for (const child of children.toReversed()) pending.push(child);
   }
   ELEMENT_ACCESSES.set(file, accesses);
   return accesses;
@@ -111,7 +117,11 @@ function referencesTo(
   let opaque = false;
   const pending: Node[] = [file];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
+    if (isTypeSyntax(node)) continue;
+    if (isExportDeclaration(node)) {
+      external ||= exportsLocalValue(node, declaration);
+      continue;
+    }
     if (
       isIdentifier(node) &&
       node !== declaration.name &&
@@ -119,7 +129,7 @@ function referencesTo(
     ) {
       const given = callArgumentsFor(node, index);
       if (given !== undefined) values.push(...given);
-      else if (exportedReference(node)) external = true;
+      else if (isExportAssignment(useOf(node).parent)) external = true;
       else opaque = true;
     }
     node.forEachChild((child) => {
@@ -131,10 +141,10 @@ function referencesTo(
 
 /** The argument a direct call gives parameter `index`, none when it passes fewer, `undefined` otherwise. */
 function callArgumentsFor(calleeId: Identifier, index: number): readonly Expression[] | undefined {
-  const { parent } = calleeId;
-  if (!isCallExpression(parent) || unwrapped(parent.expression) !== calleeId) return undefined;
-  for (let at = 0; at <= index; at += 1) {
-    const each = parent.arguments[at];
+  const { at, parent } = useOf(calleeId);
+  if (!isCallExpression(parent) || !isExpression(at) || parent.expression !== at) return undefined;
+  for (let slot = 0; slot <= index; slot += 1) {
+    const each = parent.arguments[slot];
     if (each === undefined) return [];
     if (isSpreadElement(each)) return undefined;
   }
@@ -142,6 +152,19 @@ function callArgumentsFor(calleeId: Identifier, index: number): readonly Express
   return argument === undefined ? [] : [argument];
 }
 
-function exportedReference(name: Identifier): boolean {
-  return isExportSpecifier(name.parent) || isExportAssignment(useOf(name).parent);
+function exportsLocalValue(node: ExportDeclaration, declaration: FrameDeclaration): boolean {
+  const clause = node.exportClause;
+  if (
+    clause === undefined ||
+    node.isTypeOnly ||
+    node.moduleSpecifier !== undefined ||
+    !isNamedExports(clause)
+  )
+    return false;
+  return clause.elements.some((specifier) => {
+    const local = specifier.propertyName ?? specifier.name;
+    return (
+      !specifier.isTypeOnly && isIdentifier(local) && frameDeclarationOf(local) === declaration
+    );
+  });
 }
