@@ -1,6 +1,10 @@
 import {
+  type ClassElement,
   type Expression,
   type ConstructorDeclaration,
+  type PrivateIdentifier,
+  isClassDeclaration,
+  isClassExpression,
   isArrayLiteralExpression,
   isObjectLiteralExpression,
   isReturnStatement,
@@ -194,7 +198,12 @@ function primitivePrivateFields(owner: Node): ReadonlySet<string> {
   });
   const pending: Node[] = [owner];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isPropertyAccessExpression(node) && isPrivateIdentifier(node.name) && writtenTarget(node))
+    if (
+      isPropertyAccessExpression(node) &&
+      isPrivateIdentifier(node.name) &&
+      writtenTarget(node) &&
+      writesOwnerField(node, node.name, owner)
+    )
       writes.add(node.name.text);
     node.forEachChild((child) => {
       pending.push(child);
@@ -203,6 +212,29 @@ function primitivePrivateFields(owner: Node): ReadonlySet<string> {
   for (const key of writes) fields.delete(key);
   PRIVATE_PRIMITIVES.set(owner, fields);
   return fields;
+}
+
+/** A write of a private name reaches the owner's field unless a class nested inside it declares the name. */
+function writesOwnerField(write: Node, name: PrivateIdentifier, owner: Node): boolean {
+  for (let at = write.parent; at !== owner; at = at.parent) {
+    if (
+      (isClassDeclaration(at) || isClassExpression(at)) &&
+      at.members.some((member) => declaresPrivate(member, name))
+    )
+      return false;
+  }
+  return true;
+}
+
+function declaresPrivate(member: ClassElement, name: PrivateIdentifier): boolean {
+  return (
+    (isPropertyDeclaration(member) ||
+      isMethodDeclaration(member) ||
+      isGetAccessorDeclaration(member) ||
+      isSetAccessorDeclaration(member)) &&
+    isPrivateIdentifier(member.name) &&
+    member.name.text === name.text
+  );
 }
 
 /** A straight-line constructor that returns a fresh body or literal always replaces its super receiver. */
