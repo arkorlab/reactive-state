@@ -255,9 +255,9 @@ function withSubstitutionCallbacks(
   tag: TaggedTemplateExpression,
   context: DispatchContext,
 ): readonly DispatchStep[] | undefined {
-  const functions = substitutionFunctions(tag, installedFunctions);
+  const functions = substitutionFunctions(tag, installedFunctions, context);
   if (functions === undefined) return undefined;
-  return [...steps, ...stepsOf(functions, context)];
+  return [...steps, ...functions];
 }
 
 /** Skip only callable inputs untouched by every known implementation. */
@@ -267,9 +267,9 @@ function withArgumentCallbacks(
   call: CallExpression | NewExpression,
   context: DispatchContext,
 ): readonly DispatchStep[] | undefined {
-  const functions = dispatchArgumentFunctions(call, targets, installedFunctions);
+  const functions = dispatchArgumentFunctions(call, targets, installedFunctions, context);
   if (functions === undefined) return undefined;
-  for (const node of functions) steps.push(isArrowFunction(node) ? { ...context, node } : { node });
+  steps.push(...functions);
   return steps;
 }
 

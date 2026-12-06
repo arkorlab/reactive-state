@@ -216,6 +216,49 @@ describe('installed methods that call a helper with arguments bound ahead', () =
   });
 });
 
+/** An arrow field handed on keeps the instance it was made in as its `this`, not its caller's. */
+describe('installed methods that hand an arrow field of an instance to a helper', () => {
+  const reader =
+    'const key = "x"; class Reader { run = (o) => this.inspect(o); inspect(o) { o[key](); } } function use(fn, o) { fn(o); }';
+  it.each<Row>([
+    {
+      name: 'an arrow field of a fresh instance that delegates to a method through this',
+      setup: reader,
+      method: 'function () { use(new Reader().run, this); }',
+      changed: true,
+    },
+    {
+      name: 'an arrow field of a constant instance that delegates to a method through this',
+      setup: `${reader} const reader = new Reader();`,
+      method: 'function () { use(reader.run, this); }',
+      changed: true,
+    },
+    {
+      name: 'an arrow field that delegates to a quiet method through this',
+      setup:
+        'class Reader { run = (o) => this.inspect(o); inspect(o) { return o.fixed; } other(o) { o[name](); } } function use(fn, o) { fn(o); }',
+      method: 'function () { use(new Reader().run, this); }',
+      changed: false,
+    },
+    {
+      name: 'a method that is taken off its instance and delegates through this',
+      setup:
+        'const key = "x"; class Reader { run(o) { return this.inspect(o); } inspect(o) { o[key](); } } function use(fn, o) { fn(o); }',
+      method: 'function () { use(new Reader().run, this); }',
+      changed: false,
+    },
+    {
+      name: 'an arrow field that dispatches by a computed key itself',
+      setup:
+        'const key = "x"; class Reader { run = (o) => { o[key](); }; } function use(fn, o) { fn(o); }',
+      method: 'function () { use(new Reader().run, this); }',
+      changed: true,
+    },
+  ])('$name', ({ setup, method, changed }) => {
+    expect(installedChange(setup, method)).toBe(changed);
+  });
+});
+
 /** Whether installing `method` on a fresh array through a bound native definition changes it. */
 function installedChange(setup: string, method: string): boolean {
   using api = openTypeScript();
