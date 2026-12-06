@@ -41,10 +41,23 @@ export function regexpRejectionAnswers(call: CallExpression): readonly Expressio
   return functionSources(handler).functions.flatMap((fn) => callableAnswers(fn, true));
 }
 
+/** `finally`, and `then` given no rejection handler, pass their receiver's rejection on. */
+function passedRejection(call: CallExpression): Expression | undefined {
+  const method = unwrapped(call.expression);
+  if (!isPropertyAccessExpression(method) && !isElementAccessExpression(method)) return undefined;
+  const name = frameMemberName(method);
+  const passes = name === 'finally' || (name === 'then' && call.arguments.length < 2);
+  return passes && regexpPromiseReceiver(method.expression) ? method.expression : undefined;
+}
+
 /** Original synchronous answers, lexical aliases and branch inputs can carry a rejection. */
 function rejectionInputs(value: Expression): readonly Expression[] {
   const found: Expression[] = [];
-  if (isCallExpression(value)) found.push(...eventHelperAnswers(value));
+  if (isCallExpression(value)) {
+    found.push(...eventHelperAnswers(value));
+    const passed = passedRejection(value);
+    if (passed !== undefined) found.push(passed);
+  }
   if (isIdentifier(value)) {
     const initial = initializerOf(value);
     if (initial !== undefined) found.push(initial);
