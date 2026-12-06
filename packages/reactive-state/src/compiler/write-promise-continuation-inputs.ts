@@ -119,7 +119,7 @@ function continuationInput(
 }
 
 /** A quiet omitted rejection handler retains the root rejection through finite native chains. */
-function forwardedRejection(source: CallExpression): Expression | undefined {
+export function forwardedRejection(source: CallExpression): Expression | undefined {
   let current = source;
   const seen = new Set<CallExpression>();
   while (seen.size < MAX_CHAIN && !seen.has(current)) {
