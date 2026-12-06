@@ -29,9 +29,13 @@ changed and the commands you ran.
 You need:
 
 - a Next.js 16 app that uses the App Router and builds with Turbopack (the default for `next dev`
-  and `next build` in Next.js 16);
-- React 19.3;
+  and `next build` in Next.js 16). The package is tested with Next.js 16.4.5;
+- React 19.3 (tested with 19.3.1);
 - Node.js 24.15 or later;
+- your code under `src/`, with `@/*` pointing at `./src/*` (another folder is
+  [configurable](../reference/configuration.md));
+- Cache Components: `reactive dev` and the build turn `cacheComponents` on, and refuse a config that
+  sets it `false`. Routes that read the request then render inside `<Suspense>`;
 - the default `pageExtensions` (`tsx`, `ts`, `jsx`, `js`). The compiler reads your app directory by
   those, and refuses a config that changes them.
 
@@ -69,11 +73,14 @@ schema](../guides/drizzle.md).
 
 Reactive components import `useReactiveState` from `framework/react`. The compiler replaces that
 import in what it writes; your editor and `tsc` find its types through a path. Components also
-import your own modules through `@/`, which the compiler resolves with the same file.
+import your own modules through `@/`: the compiler resolves those through the same `paths` entry.
+The package ships its TypeScript sources, which import `.ts` paths: `allowImportingTsExtensions` lets
+`tsc` read them (it needs `noEmit`, which Next.js's tsconfig already sets).
 
 ```json title="tsconfig.json"
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "paths": {
       "@/*": ["./src/*"],
       "framework/*": ["./node_modules/@arkorlab/reactive-state/src/framework/*.ts"]
@@ -111,7 +118,8 @@ See [Database](../guides/database.md) for every field type and option.
 ### Add sign-in
 
 Until you [connect your own sign-in](../guides/authentication.md), reactive-state brings a demo
-one: a session that the authority opens for any user name. It is for development only.
+one: a session the authority opens, without a password, for one of three demo users, `alice`, `bob`
+or `carol`. It is for development only.
 
 ```ts title="src/auth.ts"
 // The demo sign-in. Replace it before you deploy: see the authentication guide.
@@ -119,7 +127,7 @@ export { requireUser, currentUser } from '@arkorlab/reactive-state/server';
 ```
 
 The compiler writes a route at `/api/reactive-state/[...path]`, which includes the demo's
-`POST /api/reactive-state/session`. Add two buttons that call it:
+`POST /api/reactive-state/session`. Add buttons that call it:
 
 ```tsx title="src/app/sign-in.tsx"
 'use client';
@@ -143,6 +151,9 @@ export function SignIn() {
       </button>
       <button type="button" onClick={() => signIn('bob')}>
         Sign in as Bob
+      </button>
+      <button type="button" onClick={() => signIn('carol')}>
+        Sign in as Carol
       </button>
     </p>
   );
@@ -261,7 +272,8 @@ The compile writes into `.reactive/` beside `src/`, and one route into your app 
 | `.reactive/durable-object.mjs`                  | The authority as a Cloudflare Durable Object, for a deployment.                         |
 | `src/app/api/reactive-state/[...path]/route.ts` | The route a page follows its roots by and signs in with. Generated: do not edit it.     |
 
-Commit both. Add what the compile and the local authority keep beside them to `.gitignore`:
+Commit `.reactive/` and the generated route. Add what the compile and the local authority keep for
+themselves to `.gitignore`:
 
 ```gitignore title=".gitignore"
 # What a compile keeps beside its output.

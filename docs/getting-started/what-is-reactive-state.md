@@ -58,8 +58,8 @@ A page renders the component like any other: `<TodoTitle id="t1" />`.
 
 A compiler splits each `.reactive.tsx` component into a **server part** (your checks and reads, run
 by the authority), the **states** it binds, and a **Client Component** that holds nothing of the
-server's. The **authority** is one server process (in development a Node process, in production a
-Durable Object) that owns the data, runs the server parts, and renders a page's whole tree of
+server's. The **authority** is one server process (a Node process in development; in production a
+Node process or a Cloudflare Durable Object) that owns the data, runs the server parts, and renders a page's whole tree of
 reactive components in one call. It answers with a **frame**: the rendered tree and the values at one
 revision. The page shows the frame, sends writes back, and follows an event stream that tells it when
 a newer frame would show something else.
@@ -104,11 +104,14 @@ what matters:
 
 ## What you need
 
-- Next.js 16 with the App Router, building with Turbopack.
-- React 19.3.
+- Next.js 16 with the App Router, building with Turbopack, and Cache Components on (tested with
+  Next.js 16.4.5).
+- React 19.3 (tested with 19.3.1).
 - Node.js 24.15 or later (the repository itself develops on Node 26).
+- Your code under `src/`, unless you [configure another folder](../reference/configuration.md).
 - TypeScript. The compiler reads your sources with TypeScript 7.1's syntax API, which the package
-  brings itself; your own project's TypeScript version is your choice.
+  brings itself. Your project's own `tsc` reads the package's sources with
+  `allowImportingTsExtensions` (see the [quickstart](quickstart.md#point-typescript-at-the-frameworks-hook)).
 
 ## Next steps
 

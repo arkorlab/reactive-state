@@ -19,13 +19,14 @@ Read these pages first, in this order, and follow them rather than your memory:
 - https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/reference/compiler-rules.md
 
 Then:
-1. Check the requirements on the quickstart page (Next.js 16 with Turbopack, React 19.3, Node 24.15
-   or later, the App Router, default page extensions). If something does not match, stop and tell
+1. Check the requirements on the quickstart page (Next.js 16 with Turbopack and Cache Components,
+   React 19.3, Node 24.15 or later, the App Router, code under `src/`, default page extensions). If something does not match, stop and tell
    me what differs instead of changing it.
 2. Check whether @arkorlab/reactive-state can be installed from the registry. It is pre-release; if
    it cannot, stop and tell me, and do not vendor or copy the package's sources.
-3. Follow the quickstart: install it, add the tsconfig path for `framework/*`, declare the database
-   in `src/db.ts`, write one `.reactive.tsx` component, render it from a page, and start the app
+3. Follow the quickstart: install it, add the tsconfig `paths` for `@/*` and `framework/*` and
+   `allowImportingTsExtensions`, declare the database in `src/db.ts`, add the demo sign-in in
+   `src/auth.ts`, write one `.reactive.tsx` component, render it from a page, and start the app
    with `pnpm exec reactive dev`.
 4. Run the compile and fix every refusal it reports by changing my component, as the compiler
    rules page explains. Never silence a refusal.
@@ -104,5 +105,5 @@ Then:
 
 Every page that asks you to do something has a **Copy prompt** button. Paste the prompt into Claude
 Code, Cursor, Codex or any other coding agent: it names the pages to read, the steps, the checks to
-run and what to report. Every page is also available as Markdown, and the whole site as
-[`llms.txt`](ai/agents.md#llmstxt). See [Build with an AI agent](ai/agents.md).
+run and what to report. Every page is also available as Markdown; [`llms.txt`](ai/agents.md#llmstxt)
+indexes them, and `llms-full.txt` holds every page in one file. See [Build with an AI agent](ai/agents.md).

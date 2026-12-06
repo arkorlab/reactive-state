@@ -9,8 +9,8 @@ You are working in my existing Next.js app. Add reactive-state to it and convert
 https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/guides/adopt-in-existing-app.md
 
 Steps:
-1. Check the requirements in the guide (Next.js 16 App Router, Turbopack, React 19.3, Node 24.15 or
-   later). If one is not met, stop and tell me what would have to change.
+1. Check the requirements in the guide (Next.js 16 App Router, Turbopack, Cache Components,
+   React 19.3, Node 24.15 or later). If one is not met, stop and tell me what would have to change.
 2. Ask me which screen to convert first, unless I already said. Suggest one that shows data people
    edit and that others should see change live.
 3. Ask me whether the screen's data should move into tables the authority keeps, or stay in my
@@ -35,8 +35,8 @@ other. Report each file you changed or added, and anything you could not convert
 | Node.js 24.15+         | the compiler and the local authority run TypeScript directly                                                   |
 | TypeScript paths       | the compiler reads `@/…` imports; relative imports are refused in compiled modules                             |
 
-If your app has a `proxy.ts` (formerly a root `middleware.ts`), it keeps working, but the compiler
-then shares no route: every root renders for its request. See
+If your app has a Next.js proxy (`proxy.ts`, or `middleware.ts` by its older name, beside your `app`
+directory), it keeps working, but the compiler then shares no route: every root renders for its request. See
 [Sharing and caching](../concepts/sharing-and-caching.md).
 
 ## Install and configure
@@ -71,6 +71,7 @@ yarn add @arkorlab/reactive-state
 ```json title="tsconfig.json"
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "paths": {
       "@/*": ["./src/*"],
       "framework/*": ["./node_modules/@arkorlab/reactive-state/src/framework/*.ts"]

@@ -25,7 +25,7 @@ Rules:
   and fix the component; never work around a refusal.
 
 Finish by running `pnpm exec reactive dev` and walking through the "Try it" section: Alice and Bob
-see each other's edits live, and Carol is refused. Report what you built and anything that behaved
+see each other's edits live, and Carol sees no board. Report what you built and anything that behaved
 differently from the tutorial.
 ```
 
@@ -86,8 +86,8 @@ that would break it with `UNIQUE_VIOLATION`.
 
 This replaces the quickstart's `src/db.ts`. Delete the quickstart's
 `src/components/board.reactive.tsx` and `board-editor.reactive.tsx`, and the `<Board>` in
-`src/app/page.tsx`, which read the `boards` table. Then delete `.data/authority`, so the local
-authority starts again from the new seed.
+`src/app/page.tsx`, which read the `boards` table. Then stop `reactive dev` and delete
+`.data/authority`, so the local authority starts again from the new seed.
 
 ### Write the permission helpers
 
@@ -140,7 +140,7 @@ Keep `src/auth.ts` from the quickstart: it exports the demo `requireUser`.
 
 An update runs twice: once in the browser, to show the result at once, and once on the authority, to
 decide it. Code an update calls must therefore be a **shared module**: one that imports nothing but
-other shared modules and types, and answers the same everywhere.
+other shared modules and types, so that the browser and the authority can both run it.
 
 ```ts title="src/estimate.ts"
 /** The next estimate: never below 0 nor above 1,000,000, as the field allows. */
@@ -410,16 +410,22 @@ export default async function ProjectBoard({ projectId }: { projectId: string })
 }
 ```
 
+The page renders the quickstart's sign-in buttons above the board, so you can switch users there:
+
 ```tsx title="src/app/projects/[projectId]/page.tsx"
 import { Suspense } from 'react';
 
+import { SignIn } from '@/app/sign-in';
 import ProjectBoard from '@/components/project-board.reactive';
 
 export default function Page({ params }: { params: Promise<{ projectId: string }> }) {
   return (
-    <Suspense fallback={<p>Loading the project…</p>}>
-      <ProjectRoute params={params} />
-    </Suspense>
+    <>
+      <SignIn />
+      <Suspense fallback={<p>Loading the project…</p>}>
+        <ProjectRoute params={params} />
+      </Suspense>
+    </>
   );
 }
 
@@ -478,7 +484,9 @@ commits, and reads as `refused`: the operation definitely did not run.
    `addEstimate` on its own current value, not on what each page last saw.
 5. Choose **Done** as Bob. Only Bob's list changes; the filter is Bob's page's own.
 6. Add a to-do as Bob. It appears in Alice's list.
-7. Sign in as Carol. The page refuses her: `requireProjectAccess` called `forbidden()`.
+7. Sign in as Carol. Her page shows no board: `requireProjectAccess` called `forbidden()`, and a
+   root the session may not see renders nothing. Before anyone signs in, the board is empty too:
+   `requireUser()` found no session.
 
 ## Where to go from here
 

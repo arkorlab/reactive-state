@@ -15,7 +15,7 @@ Rules:
 - Give every text field a `maxLength` that fits its use, and every integer a `min` and `max`.
 - Declare a `unique` group wherever two records must never hold the same values.
 - Add a `seed` with a few records for local development.
-- Leave `public` out unless a page without a session must show a field; ask me first.
+- Leave `public` out unless the app reads records with `publicView`; ask me first.
 
 Then delete `.data/authority`, run `pnpm exec reactive dev`, and report the tables you declared.
 ```
@@ -82,8 +82,11 @@ number that is not an integer or is out of range, a value of another type.
   names its own.
 - **`unique`** lists groups of fields no two records may hold alike: `[['projectId', 'userId']]`. A
   write that would break one is refused with `UNIQUE_VIOLATION`.
-- **`public`** lists fields that a page rendered without a session may show. Leave it out unless a
-  public page needs a field.
+- **`public`** lists the fields `publicView(table, id)` answers for anyone, and whose changes the
+  authority delivers to your app. It does not limit what a component shows: a component that reads no
+  session shows every visitor what it reads (see
+  [Authorization](../concepts/authorization.md#public-fields)). Leave it out unless you call
+  `publicView`.
 
 Table names follow the same rule as field names, and may not be `session` or `transaction`.
 

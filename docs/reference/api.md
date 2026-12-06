@@ -71,14 +71,14 @@ See [Server operations](../concepts/server-operations.md) and
 
 ### The database
 
-| Export                       | Does                                                                                                                                      |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `database(tables, options?)` | declares the authority's tables; `options.seed` names the first records                                                                   |
-| `table(fields, options?)`    | a table; `options.unique` lists groups of fields no two records hold alike; `options.public` the fields a page without a session may show |
-| `text(options?)`             | well-formed text; `maxLength` (up to `MAX_TEXT_LENGTH`), `default`                                                                        |
-| `integer(options?)`          | a safe integer; `min`, `max`, `default`                                                                                                   |
-| `boolean(options?)`          | `true` or `false`; `default`                                                                                                              |
-| `MAX_TEXT_LENGTH`            | `2000`, in UTF-16 units                                                                                                                   |
+| Export                       | Does                                                                                                                                                                                                                            |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `database(tables, options?)` | declares the authority's tables; `options.seed` names the first records                                                                                                                                                         |
+| `table(fields, options?)`    | a table; `options.unique` lists groups of fields no two records hold alike; `options.public` the fields `publicView` answers for anyone, and whose changes are delivered to your app (it does not limit what a component shows) |
+| `text(options?)`             | well-formed text; `maxLength` (up to `MAX_TEXT_LENGTH`), `default`                                                                                                                                                              |
+| `integer(options?)`          | a safe integer; `min`, `max`, `default`                                                                                                                                                                                         |
+| `boolean(options?)`          | `true` or `false`; `default`                                                                                                                                                                                                    |
+| `MAX_TEXT_LENGTH`            | `2000`, in UTF-16 units                                                                                                                                                                                                         |
 
 A database answers a handle for each table:
 

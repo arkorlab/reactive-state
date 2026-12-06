@@ -3,9 +3,13 @@
 **Shared, permission-checked server data in Next.js, written like `useState`, live on every open
 page.**
 
-You write one React component. Its own code says who may see a value and who may change it. A
-server runs that code on every render and on every write, and every page showing the value updates
-on its own. You don't write an API route, a second permission check, a client cache, optimistic
+> [!NOTE]
+> Pre-release: not on npm yet. See [Try it](#try-it) for how to follow along with the example app in
+> this repository.
+
+You write one React component. Its own code says who may see a value and who may change it. A server
+process, the _authority_, runs that code on every render and on every write, and every page showing
+the value updates on its own. You don't write an API route, a second permission check, a client cache, optimistic
 rollback, or a websocket channel.
 
 ```tsx
@@ -39,7 +43,8 @@ That file is the whole feature:
 - **Nothing private reaches the browser.** `user`, the check and `db` stay on the server. The
   compiler refuses a component whose browser code would read them.
 
-A page renders it like any other component: `<TodoTitle id="t1" />`.
+A page renders it like any other component, inside `<Suspense>` as it reads the session:
+`<TodoTitle id="t1" />`.
 
 ## What it is for
 
@@ -98,7 +103,12 @@ other than Next.js with the App Router and Turbopack.
 > requests, nothing is published to npm yet, and the compiled subset and the protocol may change
 > before `1.0`.
 
-Requirements: Next.js 16 (App Router, Turbopack), React 19.3, Node.js 24.15 or later.
+Requirements:
+
+- Next.js 16 with the App Router, Turbopack and Cache Components (tested with 16.4.5);
+- React 19.3 (tested with 19.3.1);
+- Node.js 24.15 or later;
+- your code under `src/`, unless you configure another folder.
 
 - **[Quickstart](docs/getting-started/quickstart.md)**: from a Next.js app to a value that
   updates live in two tabs.

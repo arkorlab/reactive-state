@@ -55,6 +55,7 @@ See [Sharing and caching](../concepts/sharing-and-caching.md) before you set `pr
 ```json title="tsconfig.json"
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "paths": {
       "@/*": ["./src/*"],
       "framework/*": ["./node_modules/@arkorlab/reactive-state/src/framework/*.ts"]
@@ -66,6 +67,8 @@ See [Sharing and caching](../concepts/sharing-and-caching.md) before you set `pr
 - `@/*` is how components import your modules. The compiler refuses relative imports in what it
   compiles.
 - `framework/*` gives `useReactiveState` its types.
+- `allowImportingTsExtensions` lets `tsc` read the package's TypeScript sources, which import `.ts`
+  paths. It needs `noEmit`, which Next.js's own tsconfig sets.
 
 The compiler parses your code with TypeScript 7.1 but runs no type checker: it knows only the types
 your code writes out. Where it needs one (a state's, a value an update captures), write it, or let it

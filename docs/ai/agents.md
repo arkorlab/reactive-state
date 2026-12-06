@@ -14,7 +14,8 @@ Each one:
 - states the rules the agent must keep, above all where permission checks go;
 - tells the agent to ask you before decisions that are yours (which screen, which database, which
   sign-in);
-- ends with a check to run (`pnpm exec reactive dev`, two tabs) and what to report back.
+- ends with a check to run (for most, `pnpm exec reactive dev` and two tabs) and what to report
+  back.
 
 Read a prompt before you paste it: open **Show prompt** under the button.
 
