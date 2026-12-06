@@ -39,6 +39,8 @@ export const TERMS: readonly Term[] = [
     ],
     passes: [
       'x-arkor-edge',
+      'x-arkor-capture',
+      'x-arkor-gate-resume',
       '.arkor/bundle.json',
       "'.arkor'",
       '__arkor',
@@ -158,8 +160,9 @@ export const TERMS: readonly Term[] = [
 
 /**
  * What is said under the name of the company that publishes this repository and is no mention of a
- * host, blanked out of a file before it is searched, column for column: the header the edge this
- * framework runs behind publishes (`x-arkor-edge`), that edge's build directory (`.arkor`) and its
+ * host, blanked out of a file before it is searched, column for column: the headers the edge this
+ * framework runs behind publishes or reads (`x-arkor-edge`, and the shell's `x-arkor-capture` and
+ * `x-arkor-gate-resume`), that edge's build directory (`.arkor`) and its
  * marker (`__arkor`), the organization's own name (`arkorlab`), the security contact, and the
  * copyright holder. Each is blanked only where nothing of a name — a letter or a digit of any script,
  * `_` or `-` — stands on either side of it, so another name made from it is still searched as any
@@ -168,7 +171,7 @@ export const TERMS: readonly Term[] = [
  * sentence's full stop after it does not. An addition here is reviewed as a change of its own.
  */
 export const ALLOWED: readonly RegExp[] = [
-  /(?<![\p{L}\p{N}_-])x-arkor-edge(?![\p{L}\p{N}_-])/giu,
+  /(?<![\p{L}\p{N}_-])x-arkor-(?:edge|capture|gate-resume)(?![\p{L}\p{N}_-])/giu,
   /(?<![\p{L}\p{N}_-])\.arkor(?![\p{L}\p{N}_-])/gu,
   /(?<![\p{L}\p{N}_-])__arkor(?![\p{L}\p{N}_-])/gu,
   /(?<![\p{L}\p{N}_-])arkorlab(?![\p{L}\p{N}_-])/gu,
