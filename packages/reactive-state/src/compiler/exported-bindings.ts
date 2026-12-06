@@ -26,6 +26,7 @@ import {
 } from 'typescript/ast';
 
 import { globalOf, unwrapped } from './bounded.ts';
+import { isConstant } from './constant-statements.ts';
 import {
   EXPORTED_UNKNOWN,
   type ExportLookup,
@@ -38,7 +39,6 @@ import {
 import { holdsValues } from './local-type-namespaces.ts';
 import type { Modules } from './modules.ts';
 import { bindingIdentifiers } from './scope.ts';
-import { isConstant } from './statements.ts';
 
 /** A value a module declares: a function's or a class's declaration, or a constant's initializer. */
 export type DeclaredValue = ClassDeclaration | Expression | FunctionDeclaration;

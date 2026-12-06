@@ -329,6 +329,25 @@ describe('a root the deployment’s cache keeps', () => {
   });
 
   describe('renderRoot of a session the entry read', () => {
+    it('asks a cached routed render for a complete response', async () => {
+      const shared = vi.fn(() => {
+        return Promise.resolve({
+          ok: true,
+          value: { kind: 'session', result: { frame: FRAME, status: 'rendered', tree: null } },
+        });
+      });
+      hoisted.client['renderShared'] = shared;
+
+      await renderRoot({ ...ROSTER, prefetchable: true, route: '/roster', session: ALICE });
+
+      expect(shared).toHaveBeenCalledExactlyOnceWith(ALICE, {
+        build: BUILD,
+        props: {},
+        route: '/roster',
+        site: { basePath: '', trailingSlash: false },
+      });
+    });
+
     it('reads no cookie, and asks the authority for that session', async () => {
       const root = await renderRoot({
         component: 'components/roster',

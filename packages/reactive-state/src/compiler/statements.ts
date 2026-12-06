@@ -19,7 +19,6 @@ import {
   isTypeAssertion,
   isVariableStatement,
   type Node,
-  NodeFlags,
   type SourceFile,
   type Statement,
   type VariableDeclaration,
@@ -27,9 +26,12 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isConstant } from './constant-statements.ts';
 import type { Fail } from './errors.ts';
 import { INTRINSIC } from './imports.ts';
 import { forEachSynchronousCall } from './statement-calls.ts';
+
+export { isConstant } from './constant-statements.ts';
 
 /**
  * The statements that declare state, in a component or in a custom hook: `useReactiveState` itself,
@@ -192,14 +194,6 @@ function declaredStateOf(
 
 function hookAlone(name: string): string {
   return `\`${name}\` is called on its own, with \`const\`, as state is declared: \`const [value, update] = ${name}(…)\`.`;
-}
-
-/** Whether a statement declares with `const`. */
-export function isConstant(statement: VariableStatement, sourceFile?: SourceFile): boolean;
-export function isConstant(statement: VariableStatement): boolean {
-  const { flags } = statement.declarationList;
-  // eslint-disable-next-line no-bitwise -- TypeScript says `const` in these flags (`AwaitUsing` sets `Const | Using`).
-  return (flags & NodeFlags.Const) !== 0 && (flags & NodeFlags.Using) === 0;
 }
 
 function pairOf(

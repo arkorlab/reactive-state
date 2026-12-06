@@ -2,11 +2,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { isCallExpression, isExpressionStatement } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { decodeEntities, jsxAttributeString, jsxTextChild } from '../src/compiler/entities.ts';
+import { emptyFromMapperInput } from '../src/compiler/framed-array-from-mapper.ts';
+import { arrayProjectedViews } from '../src/compiler/framed-array-projections.ts';
+import { framedDescriptorDataCandidates } from '../src/compiler/framed-descriptor-entries.ts';
 import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+import { parseModule } from '../src/compiler/typescript.ts';
 import {
   application,
   type Application,
@@ -1480,6 +1485,27 @@ describe('the compiler, beyond the application as it is written', () => {
     expect(program).toContain("assigned: first === '' ? (Object.assign(");
     expect(program).toContain('Object.assign(target, source)');
     expect(program).toContain('Object.assign({}, earlier, later)');
+  });
+
+  it('takes a replacement of an own data field above an inherited accessor', async () => {
+    const { app, compiled } = await compiling({
+      'domain/todo-filter.ts': file(
+        "import type { TodoFilter } from '@/navigation';",
+        'function frames(error: Error) {',
+        '  const defaults = { get value() { return error; }, set value(_value) {} };',
+        '  const box = { __proto__: defaults, value: error as { stack?: string } };',
+        "  box.value = { stack: 'fixed' };",
+        '  return box.value.stack;',
+        '}',
+        'export function normalizeFilter(value: string): TodoFilter {',
+        "  return (frames(new Error(value))?.length ?? 0) > 0 ? 'all' : 'done';",
+        '}',
+      ),
+    });
+
+    expect(output(compiled, app, 'components/project-workspace.authority.mts')).toContain(
+      'normalizeFilter',
+    );
   });
 
   it('takes a shared helper that clones without transferring kept buffers, and transfers only buffers made within each call', async () => {
@@ -4462,10 +4488,15 @@ describe('dynamic sites, and the nodes a component is given', () => {
         '  return { n: 1, read() { return this.n; } };',
         '}',
         'const holder = makeHolder();',
+        'function makeChoice() {',
+        '  let count = 0;',
+        "  return { ['option' + ++count]() { return 't1'; }, pick(text: string) { return text; } };",
+        '}',
+        'const choice = makeChoice();',
         '',
         'export function settle(text: string): string {',
         '  const next = makeCounter();',
-        '  return text + String(FILTERS.includes(text)) + Object.freeze({ text }).text + helpers.pick.name + String(text) + sourceOf(text) + String(next()) + String(read()) + String(has(text)) + String(holder.read()) + String(INDEX[text]);',
+        '  return choice.pick(text) + String(FILTERS.includes(text)) + Object.freeze({ text }).text + helpers.pick.name + String(text) + sourceOf(text) + String(next()) + String(read()) + String(has(text)) + String(holder.read()) + String(INDEX[text]);',
         '}',
       ),
     });
@@ -6539,6 +6570,63 @@ describe('unguarded not-found boundary root', () => {
   });
 });
 
+describe('projection inputs written directly in the source', () => {
+  it('projects a function callback only when it does not read its receiver', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'mappers.ts',
+      file(
+        "['ready'].map(function (value) { return value; });",
+        "['ready'].map(function (value) { this.label = value; return value; }, { label: '' });",
+      ),
+    );
+    const views = parsed.sourceFile.statements.flatMap((statement) => {
+      if (!isExpressionStatement(statement) || !isCallExpression(statement.expression)) return [];
+      return [
+        arrayProjectedViews(statement.expression, 0, () => true)?.map((view) =>
+          view.value.getText(),
+        ),
+      ];
+    });
+
+    expect(views).toStrictEqual([["['ready']"], undefined]);
+  });
+
+  it('recognizes a zero-length array without losing sparse input slots', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'arrays.ts',
+      file('[];', 'Array(0);', 'new Array(0);', 'new Array(1);', '[,];', 'Array("0");'),
+    );
+    const empty = parsed.sourceFile.statements.flatMap((statement) =>
+      isExpressionStatement(statement) ? [emptyFromMapperInput(statement.expression)] : [],
+    );
+
+    expect(empty).toStrictEqual([true, true, true, false, false, false]);
+  });
+
+  it('keeps a computed prototype name as data and excludes a literal prototype entry', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'descriptors.ts',
+      file('({ __proto__: inherited });', '({ ["__proto__"]: written });'),
+    );
+    const payloads = parsed.sourceFile.statements.flatMap((statement) => {
+      if (!isExpressionStatement(statement)) return [];
+      return [
+        framedDescriptorDataCandidates(statement.expression, ['__proto__'])?.map((value) =>
+          value.getText(),
+        ),
+      ];
+    });
+
+    expect(payloads).toStrictEqual([[], ['written']]);
+  });
+});
+
 describe('sparse Array.from identity undefined', () => {
   const { apps, compile } = compilerApplications();
 
@@ -6580,6 +6668,57 @@ describe('omitted Map set replacement', () => {
     const app = await application({
       'domain/todo-filter.ts':
         'import type { TodoFilter } from \'@/navigation\';\nfunction frames(error:Error){const map=new Map([["key",error]]);(map.set as (key:string)=>unknown)("key");return map.get("key")?.stack??"fixed";}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error("ours"))).length>40?\'all\':value===\'active\'||value===\'done\'?value:\'all\';}',
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+});
+
+describe('native parameter text inputs', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each([
+    {
+      input: 'input: Record<string, string>',
+      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
+      given: '{ search: value }',
+      what: 'a string record spread',
+    },
+    {
+      declaration: 'type QueryParams = (Record<string, string>);',
+      input: 'input: QueryParams',
+      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
+      given: '{ search: value }',
+      what: 'an aliased string record spread',
+    },
+    {
+      input: 'options: { query: Record<string, string> }',
+      expression: 'new URLSearchParams({ ...options.query, page: "1" }).toString()',
+      given: '{ query: { search: value } }',
+      what: 'a string record spread from a named member',
+    },
+    {
+      input: 'input: Record<string | number, string>',
+      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
+      given: '{ search: value, 0: "first" }',
+      what: 'a string-covering record spread',
+    },
+    {
+      input: 'unused: Error',
+      expression:
+        'Reflect.construct(URLSearchParams, [{ unused, *[Symbol.iterator]() { yield ["query", "ready"]; } }]).toString()',
+      given: 'new Error("unused")',
+      what: 'a reflected primitive entry iterator',
+    },
+  ])('keeps $what', async ({ declaration = '', input, expression, given }) => {
+    const app = await application({
+      'domain/todo-filter.ts': file(
+        "import type { TodoFilter } from '@/navigation';",
+        declaration,
+        `function query(${input}): string { return ${expression}; }`,
+        `export function normalizeFilter(value: string): TodoFilter { return query(${given}).length === 0 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }`,
+      ),
     });
     apps.push(app);
 
@@ -6955,6 +7094,148 @@ describe('readonly native search middleware', () => {
 
     expect(compile(app).refusals).toStrictEqual([]);
   });
+});
+
+describe('middleware rest copies', () => {
+  const { apps, compile } = compilerApplications();
+
+  it('keeps a write to the rest shell itself', async () => {
+    const app = await application({
+      'app/boards/[projectId]/middleware.ts': file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const decision = { allowed: false };',
+        '  const box = { category: "sample", decision };',
+        '  const { category, ...rest } = box;',
+        '  await requirePublishedProject(params.projectId);',
+        '  rest.decision = { allowed: true };',
+        '  const response = await next();',
+        "  response.headers.set('X-Decision', String(decision.allowed));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it('keeps a primitive snapshot taken before a guard write', async () => {
+    const app = await application({
+      'app/boards/[projectId]/middleware.ts': file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const decision = { allowed: false };',
+        '  const { category, ...rest } = { category: "sample", decision };',
+        '  const allowed = rest.decision.allowed;',
+        '  await requirePublishedProject(params.projectId);',
+        '  rest.decision.allowed = true;',
+        '  const response = await next();',
+        "  response.headers.set('X-Decision', String(allowed));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it.each([
+    {
+      spread: 'an object spread',
+      binding: 'const { decision: ignored, ...rest } = { ...{ decision }, category: "sample" };',
+    },
+    {
+      spread: 'an array spread with fixed indices',
+      binding:
+        'const { 1: ignored, ...rest } = { ...[...["label"], decision], category: "sample" };',
+    },
+    {
+      spread: 'a nested array spread with fixed indices',
+      binding:
+        'const { 1: ignored, ...rest } = { ...[...[...["label"]], decision], category: "sample" };',
+    },
+  ])('excludes a key in $spread selected beside the rest', async ({ binding }) => {
+    const app = await application({
+      'domain/change-category.ts':
+        'export function changeCategory(copy: { category: string }) { copy.category = "next"; }',
+      'app/boards/[projectId]/middleware.ts': file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { changeCategory } from '@/domain/change-category';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const decision = { allowed: false };',
+        `  ${binding}`,
+        '  await requirePublishedProject(params.projectId);',
+        '  changeCategory(rest);',
+        '  const response = await next();',
+        "  response.headers.set('X-Decision', String(decision.allowed));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it('keeps a primitive snapshot of a shifted array tail before a write', async () => {
+    const app = await application({
+      'app/boards/[projectId]/middleware.ts': file(
+        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+        "import { requirePublishedProject } from '@/publication';",
+        'export default (async ({ params }, next) => {',
+        '  const decision = { allowed: false };',
+        '  const [first, ...rest] = ["sample", decision] as const;',
+        '  const allowed = rest[0].allowed;',
+        '  await requirePublishedProject(params.projectId);',
+        '  rest[0].allowed = true;',
+        '  const response = await next();',
+        "  response.headers.set('X-Decision', String(allowed));",
+        '  return response;',
+        '}) satisfies RouteMiddleware<{ projectId: string }>;',
+      ),
+    });
+    apps.push(app);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+});
+
+describe('ordinary middleware primitive snapshots', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each([
+    { property: 'featured', destructured: false },
+    { property: '"featured"', destructured: false },
+    { property: '["featured"]', destructured: false },
+    { property: '["featured"]', destructured: true },
+  ])(
+    'keeps a snapshot of $property taken before a guard write ($destructured destructuring)',
+    async ({ property, destructured }) => {
+      const app = await application({
+        'app/boards/[projectId]/middleware.ts': file(
+          "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
+          "import { requirePublishedProject } from '@/publication';",
+          'export default (async ({ params }, next) => {',
+          `  const card = { ${property}: false };`,
+          destructured ? '  const { featured } = card;' : '  const featured = card.featured;',
+          '  const selected = (card.featured = params.projectId.length > 0);',
+          '  await requirePublishedProject(selected ? params.projectId : "");',
+          '  const response = await next();',
+          '  response.headers.set("X-Featured", String(featured));',
+          '  return response;',
+          '}) satisfies RouteMiddleware<{ projectId: string }>;',
+        ),
+      });
+      apps.push(app);
+
+      expect(compile(app).refusals).toStrictEqual([]);
+    },
+  );
 });
 
 describe('borrowed Date parser render admission', () => {

@@ -30,13 +30,14 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { callbackTakesList } from './framed-callback-lists.ts';
 import { type HeldWrite, heldMemberWrites, heldValue } from './framed-held-member-writes.ts';
 import { alternativesOf, returnedValues } from './framed-mutator-getters.ts';
-import { ANY_FIELD, fromKey, suffixStart } from './framed-pattern-members.ts';
+import { ANY_FIELD, fromKey, type MemberSource, suffixStart } from './framed-pattern-members.ts';
 import { isWrittenMember } from './framed-written-members.ts';
 import { outermost } from './framed-written-targets.ts';
 
@@ -78,6 +79,8 @@ interface Reading {
   readonly visited: Visited;
   /** A spread copies the own fields of what it spreads: a prototype it writes is none of them. */
   readonly own: boolean;
+  /** Deep rest origins keep the original opaque spread value available to their mutation reader. */
+  readonly preserveSpreads: boolean;
   /** Where the selection is consumed, which the writes to a constant's members must precede. */
   readonly at: Node | undefined;
   /** The values of the writes the selection is inside of, which it does not follow into again. */
@@ -95,14 +98,27 @@ export function selectedValues(
   value: Expression,
   keys: readonly string[],
   at?: Node,
+  rest?: { readonly without?: readonly string[] },
 ): readonly SelectedSource[] {
   return select(value, keys, {
     visited: new Map(),
-    own: false,
+    own: rest?.without !== undefined,
+    preserveSpreads: rest !== undefined,
     at,
     following: new Set(),
-    without: [],
+    without: rest?.without ?? [],
   });
+}
+
+/** A literal rest copy retains only its selected own values or its array suffix. */
+export function patternSourceValues(source: MemberSource, at: Node): readonly Expression[] {
+  const { value, keys, without, list } = source;
+  const literal = unwrapped(value);
+  if (list === true && keys.length === 1 && isArrayLiteralExpression(literal))
+    return selectedValues(literal, keys, at, {}).map((entry) => entry.value);
+  if (without !== undefined && keys.length === 0 && isObjectLiteralExpression(literal))
+    return selectedValues(literal, [ANY_FIELD], at, { without }).map((entry) => entry.value);
+  return [value];
 }
 
 function select(
@@ -113,7 +129,7 @@ function select(
   if (keys.length === 0) return [{ value, keys: [] }];
   const whole = [{ value, keys }];
   const names: Identifier[] = [];
-  const held = valueOf(value, names);
+  const held = reading.preserveSpreads ? unwrapped(value) : valueOf(value, names);
   if (isFunctionDeclaration(held)) return whole;
   const paths = reading.visited.get(held) ?? new Set<string>();
   const path = JSON.stringify([reading.own, uniqueSorted(reading.without), keys]);
@@ -479,9 +495,8 @@ function placeSpread(
   placing: Placing,
   position: number | undefined,
 ): number | undefined {
-  const names: Identifier[] = [];
-  const inner = valueOf(copied, names);
-  if (isArrayLiteralExpression(inner) && unchanged(names)) return place(inner, placing, position);
+  const inner = writtenList(copied);
+  if (inner !== undefined) return place(inner, placing, position);
   readAny(copied, placing);
   return undefined;
 }

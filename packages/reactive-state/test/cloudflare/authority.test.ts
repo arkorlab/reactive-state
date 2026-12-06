@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AuthorityEngine } from '../../src/authority/engine.ts';
 import { type AuthorityNamespace, bindingClient } from '../../src/client/index.ts';
+import { SCHEMA_VERSION } from '../../src/authority/schema.ts';
 import { authorityObject } from '../../src/cloudflare/index.ts';
 import { durableObjectSql, StorageFaultError } from '../../src/cloudflare/sql.ts';
 import { EventStreams } from '../../src/cloudflare/stream.ts';
@@ -628,7 +629,7 @@ describe('the object’s storage, as the authority before this one left it', () 
     });
 
     expect(kept).toStrictEqual({
-      schema: '6',
+      schema: String(SCHEMA_VERSION),
       tables: [
         { name: 'artifacts' },
         { name: 'children' },

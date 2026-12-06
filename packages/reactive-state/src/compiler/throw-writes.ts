@@ -286,7 +286,10 @@ function inheritedGetterBlocks(
 }
 
 /** A literal or Object.create prototype, followed through single-argument locking operations. */
-function prototypeOf(node: Expression, resolve: Resolve | undefined): Expression | undefined {
+export function prototypeOf(
+  node: Expression,
+  resolve: Resolve | undefined,
+): Expression | undefined {
   const seen = new Set<Expression>();
   let value = writtenOf(node, resolve);
   while (isCallExpression(value) && !seen.has(value)) {

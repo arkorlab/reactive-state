@@ -207,6 +207,7 @@ export async function renderRoot(options: RenderRootOptions): Promise<ReactNode>
       elements,
       events: eventsUrl(),
       live,
+      prefetchable,
       props,
       route,
       session: options.session,

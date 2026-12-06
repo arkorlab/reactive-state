@@ -2,6 +2,7 @@ import {
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
+  isArrowFunction,
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
@@ -10,9 +11,7 @@ import {
   isCallExpression,
   isClassExpression,
   isSetAccessorDeclaration,
-  isSpreadElement,
   isTaggedTemplateExpression,
-  isTemplateExpression,
   type TaggedTemplateExpression,
   type CallExpression,
   isNewExpression,
@@ -31,17 +30,18 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { mayMakeCollection } from './collection-values.ts';
 import { memberPath } from './exported-values.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { declarationOf, initializerOf } from './framed.ts';
 import { targetsOf } from './kept-code.ts';
 import { readsOf } from './local-module-reads.ts';
 import { writesOf } from './local-writes.ts';
 import { middlewareArrayComparison } from './middleware-array-elements.ts';
+import { callbackReadsArguments } from './middleware-callback-handoffs.ts';
 import { middlewareCopiedCollections } from './middleware-enumerations.ts';
 import { middlewareLiteralCollection } from './middleware-literal-containers.ts';
-import { copiedBelow, restElementOf } from './middleware-rest-copies.ts';
+import { copiedBelow, restElementOf, restSourceSelection } from './middleware-rest-copies.ts';
 import {
+  middlewareArgumentsMayWrite,
   middlewareCollectionArgument,
   middlewareHeldArgument,
   middlewareSelectedMutation,
@@ -49,7 +49,9 @@ import {
 import {
   copiedBinding,
   literalSelection,
+  primitiveSnapshotValue,
   selectedValue,
+  unchangedSnapshotSelection,
   unreadReaches,
 } from './middleware-selections.ts';
 import { callbackMutation, serializationMutation } from './middleware-serialization-writes.ts';
@@ -74,6 +76,8 @@ const PRIMITIVES = new Set([
   SyntaxKind.StringLiteral,
   SyntaxKind.TrueKeyword,
 ]);
+
+const OWN_ARGUMENT_READS = new WeakMap<Answering, boolean>();
 
 const READ_ONLY_CALLS = new Set([
   'Boolean',
@@ -224,9 +228,8 @@ function constantDeclarations(
 }
 
 /**
- * A pattern's selected literal data and written defaults, without retaining unrelated entries; of
- * the host's identities (`whole`), a given value the compile cannot select through literal own
- * properties — a call's answer, an object spread — stands whole in its place.
+ * A pattern's selected literal data and written defaults keep only current identities. When the
+ * compile cannot prove the selection, the host still reads the original value (`whole`).
  */
 function bindingValues(
   declaration: VariableDeclaration,
@@ -237,10 +240,20 @@ function bindingValues(
   if (initializer === undefined) return [];
   if (isIdentifier(declaration.name)) return [initializer];
   const apart = takenApart(declaration.name, name.text);
+  const rest = restElementOf(name);
+  const location = rest === undefined ? undefined : restSourceSelection(rest, []);
   const values: Expression[] = [];
-  for (const given of [{ value: initializer, keys: apart.keys }, ...apart.defaults]) {
-    const selected = selectedValue(given.value, knownKeys(given.keys));
-    if (selected !== undefined) values.push(selected);
+  for (const given of [
+    { value: initializer, keys: location?.keys ?? apart.keys },
+    ...apart.defaults,
+  ]) {
+    const selected = literalSelection(given.value, knownKeys(given.keys));
+    const stale =
+      selected !== undefined &&
+      (mayMakeCollection(selected.value) ||
+        (whole && primitiveSnapshotValue(selected.value, PRIMITIVES))) &&
+      !unchangedSnapshotSelection(given.value, selected.references);
+    if (selected !== undefined && !stale) values.push(selected.value);
     else if (whole) values.push(given.value);
   }
   return values;
@@ -338,16 +351,11 @@ function unsafeCall(
   )
     return true;
   const fn = isNewExpression(call) ? undefined : sourceFunction(expression);
-  const retains = (argument: Expression): boolean =>
-    collectionArgument(argument, declared, collection);
-  const writes = (index: number): boolean => writtenParameter(fn, index, visiting);
-  if (isTaggedTemplateExpression(call))
-    return tagSubstitutions(call).some((argument, index) => retains(argument) && writes(index + 1));
-  const given = call.arguments ?? [];
-  const prefix = framedArgumentPrefix(call, given, Infinity);
-  if (!prefix.unknown && (prefix.alternatives?.length ?? 0) === 0)
-    return prefix.values.some((argument, index) => retains(argument) && writes(index));
-  return possibleArguments(call).some((argument) => retains(argument));
+  return middlewareArgumentsMayWrite(
+    call,
+    (argument) => collectionArgument(argument, declared, collection),
+    (index) => writtenParameter(fn, index, visiting),
+  );
 }
 
 /** A source parameter is read-only only where its bound names retain the existing local proof. */
@@ -356,29 +364,25 @@ function writtenParameter(
   index: number,
   visiting: ReadonlySet<Identifier>,
 ): boolean {
-  const parameter = fn === undefined ? undefined : parametersOf(fn)[index];
+  if (fn === undefined) return true;
+  const parameter = parametersOf(fn)[index];
   return (
     parameter === undefined ||
+    readsOwnArguments(fn) ||
     bindingIdentifiers(parameter.name).some((name) =>
-      unsafeCollection(name, undefined, fn ?? ownerOf(name), visiting),
+      unsafeCollection(name, undefined, fn, visiting),
     )
   );
 }
 
-/** Unknown callable positions retain spread containers and their existing written tuple candidates. */
-function possibleArguments(call: CallExpression | NewExpression): readonly Expression[] {
-  return (call.arguments ?? []).flatMap((argument) => {
-    if (!isSpreadElement(argument)) return [argument];
-    const prefix = framedArgumentPrefix(call, [argument], Infinity);
-    return [argument.expression, ...prefix.values, ...(prefix.alternatives ?? [])];
-  });
-}
-
-/** A tag's substitutions start after its native strings argument, without fabricating that array. */
-function tagSubstitutions(tag: TaggedTemplateExpression): readonly Expression[] {
-  return isTemplateExpression(tag.template)
-    ? tag.template.templateSpans.map((span) => span.expression)
-    : [];
+/** An ordinary helper can reach its inputs through its implicit arguments object. */
+function readsOwnArguments(fn: Answering): boolean {
+  if (isArrowFunction(fn)) return false;
+  const known = OWN_ARGUMENT_READS.get(fn);
+  if (known !== undefined) return known;
+  const reads = callbackReadsArguments(fn);
+  OWN_ARGUMENT_READS.set(fn, reads);
+  return reads;
 }
 
 /**
@@ -547,16 +551,12 @@ function sourceFunction(callee: Expression): Answering | undefined {
 /** A literal or selected literal member that is already a primitive when the constant is declared. */
 function primitiveSnapshot(expression: Expression): boolean {
   const selected = literalSelection(expression);
-  if (selected === undefined) return false;
+  if (selected === undefined || !primitiveSnapshotValue(selected.value, PRIMITIVES)) return false;
   if (
     selected.reflected &&
     (!selected.quiet ||
       selected.references.some((reference) => framedQuietSource(reference) === undefined))
   )
     return false;
-  const { value } = selected;
-  return (
-    PRIMITIVES.has(value.kind) ||
-    (isIdentifier(value) && value.text === 'undefined' && declarationOf(value) === undefined)
-  );
+  return unchangedSnapshotSelection(expression, selected.references);
 }

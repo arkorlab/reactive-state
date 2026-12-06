@@ -24,6 +24,7 @@ import { type Page, page } from '../runtime/page.ts';
 import { refreshExpired } from '../runtime/refresh.ts';
 import type { StoreStatus } from '../runtime/store.ts';
 import { type ViewAnswer, ViewController, type ViewHost } from '../runtime/view.ts';
+import { BUILD_MISMATCH } from '../status.ts';
 import { type Denial, shows, useDenied } from './root-denial.ts';
 import {
   type Ending,
@@ -552,6 +553,10 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
           const ending = endingOf(rootKey, session, revision, runtime.newest);
           setState((prior) => ended(prior, ending));
           runtime.refresh(seen.current, session, ending.before);
+        }
+        // An older root still needs the page's deduplicated route refresh.
+        if (code !== BUILD_MISMATCH && session !== runtime.store.session) {
+          runtime.refresh(seen.current, session);
         }
       },
       url: () => subscriptionUrl(events, latest.current.subscription),
