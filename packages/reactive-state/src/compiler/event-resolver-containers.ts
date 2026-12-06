@@ -165,29 +165,41 @@ function alreadyVisited(
   return false;
 }
 
-/** A parameter's selected fields retain their source-written argument values. */
+/**
+ * A parameter's selected fields retain their source-written argument values, and its written
+ * default beside them: a call that omits the argument, or passes `undefined`, selects the default.
+ */
 function parameterValues(
   binding: ParameterDeclaration,
   keys: readonly (string | undefined)[],
   inputs: ReadonlyMap<ParameterDeclaration, Set<Expression>>,
   restInputs: RestInputs,
 ): readonly ContainerInput[] {
-  if (binding.dotDotDotToken !== undefined) {
-    if (keys.length === 0) return [];
-    const [slot, ...tail] = keys;
-    const all = restInputs.get(binding);
-    if (all === undefined) return [];
-    if (slot !== undefined && !isArrayIndexKey(slot)) return [];
-    const sources =
-      slot === undefined
-        ? [...all.fixed.values()].flatMap((values) => [...values])
-        : [...(all.fixed.get(slot) ?? [])];
-    for (const [value, first] of all.shifted) {
-      if (slot === undefined || Number(slot) >= first) sources.push(value);
-    }
-    return sources.map((value) => ({ value, keys: tail }));
+  if (binding.dotDotDotToken !== undefined) return restValues(binding, keys, restInputs);
+  const supplied = [...(inputs.get(binding) ?? [])];
+  if (binding.initializer !== undefined) supplied.push(binding.initializer);
+  return supplied.map((value) => ({ value, keys }));
+}
+
+/** A rest formal's selected slot retains the arguments that can reach it. */
+function restValues(
+  binding: ParameterDeclaration,
+  keys: readonly (string | undefined)[],
+  restInputs: RestInputs,
+): readonly ContainerInput[] {
+  if (keys.length === 0) return [];
+  const [slot, ...tail] = keys;
+  const all = restInputs.get(binding);
+  if (all === undefined) return [];
+  if (slot !== undefined && !isArrayIndexKey(slot)) return [];
+  const sources =
+    slot === undefined
+      ? [...all.fixed.values()].flatMap((values) => [...values])
+      : [...(all.fixed.get(slot) ?? [])];
+  for (const [value, first] of all.shifted) {
+    if (slot === undefined || Number(slot) >= first) sources.push(value);
   }
-  return [...(inputs.get(binding) ?? [])].map((value) => ({ value, keys }));
+  return sources.map((value) => ({ value, keys: tail }));
 }
 
 /** Follow only a whole constant alias, never a mutable binding. */
