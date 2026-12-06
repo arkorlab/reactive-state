@@ -69,3 +69,48 @@ describe('callback receivers that are alternatives of the formal', () => {
     expect(readWritten(modules)).toBe(expected);
   });
 });
+
+describe('callback receivers that are answers of a helper', () => {
+  it.each([
+    [
+      'function same(x){return x;} function read(rows){same(rows).forEach(r=>r.id);} read([]);',
+      false,
+    ],
+    ['const same=(x)=>x; function read(rows){same(rows).forEach(r=>r.id);} read([]);', false],
+    [
+      'function same(x){return Array.isArray(x)?x:[x];} function read(rows){same(rows).map(r=>r.id);} read([]);',
+      false,
+    ],
+    [
+      'function same(x){return x;} function read(rows){const shown=same(rows);shown.map(r=>r.id);} read([]);',
+      false,
+    ],
+    [
+      'function same(x){return x;} function read(rows){same(rows).filter(r=>true).map(r=>r.id);} read([]);',
+      false,
+    ],
+    [
+      'function same(x){return x;} function read(rows){same(rows).forEach(r=>r.id++);} read([{id:1}]);',
+      true,
+    ],
+    [
+      'function same(x){return x;} function read(rows){same(rows).forEach(r=>r.id);} read(custom);',
+      true,
+    ],
+    [
+      'function same(x){x.pop();return x;} function read(rows){same(rows).forEach(r=>r.id);} read([]);',
+      true,
+    ],
+    [
+      'function same(x){return custom;} function read(rows){same(rows).forEach(r=>r.id);} read([]);',
+      false,
+    ],
+    // A helper that only calls itself answers nothing the walk can follow, and the walk ends.
+    [
+      'function loop(x){return loop(x);} function read(rows){loop(rows).forEach(r=>r.id);} read([]);',
+      false,
+    ],
+  ] as const)('reads the receiver in %s', (source, expected) => {
+    expect(readWritten({ 'app.ts': source })).toBe(expected);
+  });
+});

@@ -27,6 +27,7 @@ import { constantInitializer, framedSourceValues } from './framed-sources.ts';
 import { selected } from './input-selections.ts';
 import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
 import { isListingMethod } from './native-member-values.ts';
+import { callableAnswers } from './write-call-returns.ts';
 import { boundActuals } from './write-handed-bound.ts';
 import type { Callees } from './write-handed-formals.ts';
 import { objectCallbackMayWrite } from './write-handed-object-callbacks.ts';
@@ -255,7 +256,7 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
         return false;
       pending.push(...inputs.map((input) => ({ value: input, name: source.name })));
     } else {
-      const behind = receiversBehind(value, source.name);
+      const behind = receiversBehind(value, source.name, callees);
       if (behind === undefined) roots.add(value);
       else pending.push(...behind);
     }
@@ -281,14 +282,27 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
 
 /**
  * The receivers a value stands for where it passes another on: the one a native copying method was
- * called on, or an alternative of a condition or a logical operand. None where it is a receiver of
- * its own.
+ * called on, an alternative of a condition or a logical operand, or each answer of a function the
+ * compile reads that is called with it. None where it is a receiver of its own.
  */
-function receiversBehind(value: Expression, name: string): readonly MethodReceiver[] | undefined {
+function receiversBehind(
+  value: Expression,
+  name: string,
+  callees: Callees,
+): readonly MethodReceiver[] | undefined {
   const input = copyInput(value);
   if (input !== undefined) return [input];
-  const alternatives = receiverAlternatives(value);
-  return alternatives?.map((each) => ({ value: each, name }));
+  const behind = receiverAlternatives(value) ?? helperAnswers(value, callees);
+  return behind?.map((each) => ({ value: each, name }));
+}
+
+/** What a call of a function the compile reads, and reads alone, answers: each of its returns. */
+function helperAnswers(value: Expression, callees: Callees): readonly Expression[] | undefined {
+  if (!isCallExpression(value)) return undefined;
+  const { functions, unread } = callees.functionsOf(value.expression, []);
+  if (unread || functions.length === 0) return undefined;
+  const answers = functions.flatMap((fn) => callableAnswers(fn, false));
+  return answers.length === 0 ? undefined : answers;
 }
 
 /** Which receiver must supply the particular native copying method that produced this value. */
