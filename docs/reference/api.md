@@ -125,8 +125,9 @@ For the browser. A `'use client'` module.
 
 Types: `StoreStatus`, `OperationOutcome`, `OperationRefusal`, `LiveRootProps`.
 
-`useReactiveState`, `useSites`, `stateOf`, `localOf`, `slotOf` and their types are the compiled
-Client Components'. Write `useReactiveState` from `framework/react` in your sources.
+`useReactiveState`, `useSites`, `stateOf`, `localOf`, `slotOf` and their types (`StateInput`,
+`LocalStateInput`, `ReactiveSetter`, `ClientPartProps`, `Sites`) are what the compiled Client
+Components import. Write `useReactiveState` from `framework/react` in your sources.
 
 ## `/outcome`
 
@@ -168,6 +169,7 @@ See [Sharing and caching](../concepts/sharing-and-caching.md#keeping-roots-in-th
 | Export                    | Does                                                                        |
 | ------------------------- | --------------------------------------------------------------------------- |
 | `authorityRefusal(error)` | `{ status, code }` of a root's refused render, read from the error's digest |
+| `type AuthorityRefusal`   | `{ status: number; code: string }`: what `authorityRefusal` answers         |
 | `operationRefusal(error)` | as `/react`'s                                                               |
 | `OperationError`          | the class of an operation's failure the stubs throw                         |
 
@@ -184,7 +186,12 @@ function withReactiveState(nextConfig: NextConfig, options?: ReactiveStateOption
 ```
 
 Adds the Turbopack rule that hands a page the root entry for a `.reactive` import, and this package
-to what Next.js compiles. See [Configuration](configuration.md) for every option.
+to what Next.js compiles. `ReactiveStateOptions` is the type of its options; see
+[Configuration](configuration.md) for every one.
+
+The module's other exports (`loaderOptions`, `reactiveRule`, `withRule`, `requirePageExtensions`,
+`requirePrefetchLife`, `instantRule` and the like) are what the build adapter and the loader use to
+read and check the same configuration. An application does not call them.
 
 ## `/db`
 
@@ -193,8 +200,10 @@ to what Next.js compiles. See [Configuration](configuration.md) for every option
 | `reactiveDb(schema, options?)` | opens the database for the schema's dialect; answers `{ orm, db }` |
 | `migrate(db, folder)`          | runs Drizzle's migrations from `folder`, on Node                   |
 
-Options: `store` (`'sql'`), `namespace` (`'reactive_state'`, PostgreSQL), `binding` (D1, of several).
-Under the `workerd` export condition, `/db` opens the Worker's D1 binding. See
+Options (`ReactiveDbOptions`): `store` (`'sql'`), `namespace` (`'reactive_state'`, PostgreSQL alone)
+and `binding` (the D1 binding's name, where a deployment has several). It answers a `ReactiveDb`:
+`orm` reads and writes your tables with Drizzle, and `db` is what the authority is given. Under the
+`workerd` export condition, `/db` opens the Worker's D1 binding. See
 [Drizzle, PostgreSQL and D1](../guides/drizzle.md).
 
 ## `/drizzle`
@@ -204,9 +213,13 @@ Under the `workerd` export condition, `/db` opens the Worker's D1 binding. See
 | `followDrizzle(schema, options?)` | declares every table of a PostgreSQL or SQLite schema as followed |
 | `followedDb(follow)`              | the database the authority is given                               |
 
-A follow has `client(connection)` (wraps a PGlite or `pg.Pool` so renders note what they read),
-`captureSql()` (the change log's and triggers' statements), `channel` (PostgreSQL's notification
-channel) and `prune(client, before)`.
+Options (`FollowDrizzleOptions`): `store` and `namespace`, as `/db`'s. A PostgreSQL schema answers
+a `DrizzleFollow`: `client(connection)` wraps a PGlite or a `pg.Pool` so that renders note what they
+read, `captureSql()` lists the statements that make the change log and its triggers, `channel` is
+the notification channel, and `prune(client, before)` discards old log entries. A SQLite schema (D1)
+answers a `DrizzleD1Follow`, which has `client(binding)`, `captureSql()` (run its statements in one
+D1 batch) and `prune(binding, before)`, and no channel. `OfSqlite<S>` is the type that tells the two
+schemas apart.
 
 ## `/cloudflare`
 
@@ -245,3 +258,8 @@ Types and constants the protocol shares:
 | `REQUEST_LIMITS` | `{ arguments: 262144, captures: 4096 }`                                          |
 | `PREPARED_LIMIT` | `4096`: the bytes of a preparation's JSON                                        |
 | `SESSION_COOKIE` | `'reactive_session'`: the demo sessions' cookie                                  |
+
+The module's other exports (`Frame`, `ViewRequest`, `RootRequest`, `ComponentProgram`, `ChangeEvent`,
+`PROTOCOL_VERSION` and the rest) are the protocol between a page, your Next.js server and the
+authority, which the compile's output and the runtime are written in. They change with the protocol
+before `1.0`; an application does not need them.
