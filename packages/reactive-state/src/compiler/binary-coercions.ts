@@ -133,9 +133,11 @@ function adoptedValue(node: Node): Expression | undefined {
     : undefined;
 }
 
+/** Adopting a primitive result, such as `1 + 2`, fulfills the promise without reading any then property. */
 function adoptionReadsGetter(value: Expression): boolean {
   if (framedQuietData(value)) return false;
   const source = framedQuietSource(value, true);
+  if (source !== undefined && primitiveResult(source)) return false;
   if (source === undefined || !isObjectLiteralExpression(source)) return true;
   for (const property of source.properties.toReversed()) {
     if (isSpreadAssignment(property) || isSetAccessorDeclaration(property)) continue;
