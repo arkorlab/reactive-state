@@ -54,12 +54,12 @@ import {
 
 import { isSignedNumber, unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { isConstant } from './constant-statements.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedCondition } from './framed-sources.ts';
 import { jumpTarget, loopBody } from './framed-writes.ts';
 import { constantValue } from './numbers.ts';
-import { isConstant } from './statements.ts';
 
 interface Completion {
   readonly normal: boolean;
