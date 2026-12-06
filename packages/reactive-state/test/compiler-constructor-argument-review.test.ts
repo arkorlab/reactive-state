@@ -56,6 +56,21 @@ const CASES = [
     body: `${BOX} class Outer{constructor(value){function change(){value=input} return new Box(...[class { method(){change()} }, value])}}return Object.isFrozen(new Outer());`,
     expected: undefined,
   },
+  {
+    id: 'nested spread: iterable before operand',
+    body: `class Inner{constructor(_,value=[]){return value}} class Outer{constructor(value?:object){const items={*[Symbol.iterator](){value=input;yield 1}};return new Inner(...[[...items],value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'nested spread: literal array is quiet',
+    body: `class Inner{constructor(_,value=[]){return value}} class Outer{constructor(value?:object){const items=[1,2];return new Inner(...[[...items],value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'nested spread: call argument iterable',
+    body: `class Inner{constructor(_,value=[]){return value}} class Outer{constructor(value?:object){const items={*[Symbol.iterator](){value=input;yield 1}};function pick(...all){return all}return new Inner(...[pick(...items),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
 ] as const;
 
 describe('constructor argument review', () => {

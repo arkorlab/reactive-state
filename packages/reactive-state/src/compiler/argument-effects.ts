@@ -3,6 +3,7 @@ import {
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
   type Expression,
+  isArrayLiteralExpression,
   isBindingElement,
   isCallExpression,
   isClassDeclaration,
@@ -138,6 +139,7 @@ export function argumentChanges(
 /** Reading a known own data slot runs no getter between two constructor arguments. */
 export function opaqueOperandRead(node: Node): boolean {
   if (isSpreadAssignment(node)) return true;
+  if (isSpreadElement(node)) return !framedQuietSpread(node.expression);
   if (isJsxSpreadAttribute(node)) return !framedQuietData(node.expression);
   if (!isPropertyAccessExpression(node) && !isElementAccessExpression(node)) return false;
   if (wellKnownCoercionKey(node)) return false;
@@ -153,6 +155,12 @@ export function opaqueOperandRead(node: Node): boolean {
       return !isPropertyAssignment(property) && !isShorthandPropertyAssignment(property);
   }
   return true;
+}
+
+/** Spreading a written array, or data with no iterator hook, runs no source code. */
+function framedQuietSpread(expression: Expression): boolean {
+  const source = framedQuietSource(expression, true);
+  return (source !== undefined && isArrayLiteralExpression(source)) || framedQuietData(expression);
 }
 
 /** Calls, constructions and tags execute source code; a function merely passed as a value does not. */
