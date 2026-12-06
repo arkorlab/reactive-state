@@ -8,9 +8,10 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
  * A spread in the source of a native `Array.from` shifts every position written after it by a
  * length the compile does not know, and leaves the length itself unknown: an element written after
  * a spread may be the one a selector names, and a selector past the written elements may name a
- * mapped one. Positions before the first spread stay exact. A spread that may supply the selected
- * input is taken for an error, as the written elements after it are, where the program might read
- * an error out of it: that refuses more, never less.
+ * mapped one. Positions before the first spread stay exact, and so do those a finite spread of a
+ * known list places, which the identity mapper's reader expands. A spread it cannot expand that may
+ * supply the selected input is taken for an error, as the written elements after it are, where the
+ * program might read an error out of it: that refuses more, never less.
  */
 const CASES = [
   {
@@ -39,9 +40,9 @@ const CASES = [
     error: true,
   },
   {
-    id: 'spread-over-refuses-the-reviewed-example',
+    id: 'spread-of-a-known-list-keeps-the-slot-exact',
     source: 'Array.from([...[0, 0], new Error()], (value) => value)[1]',
-    error: true,
+    error: false,
   },
   {
     id: 'exact-slot-before-spread-error',
