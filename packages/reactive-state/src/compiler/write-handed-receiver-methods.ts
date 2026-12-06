@@ -4,6 +4,7 @@ import {
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
+  isBinaryExpression,
   isCallExpression,
   isConditionalExpression,
   isNewExpression,
@@ -77,11 +78,19 @@ function callbackReceiverInputs(
   name: string,
   callees: Callees,
 ): readonly Expression[] | undefined {
-  if (isConditionalExpression(receiver)) return framedSourceValues(receiver);
+  const alternatives = receiverAlternatives(receiver);
+  if (alternatives !== undefined) return alternatives;
   if (unboundNativeReceiver(receiver, callees))
     return openCallbackPrototype(name, callees) ? undefined : [];
   if (receiverReference(receiver)) return projectedReceiverInputs(receiver, name, callees);
   return literalMethodMayWrite(receiver, name, callees) ? undefined : [];
+}
+
+/** The values a condition, a logical operand or a comma picks among, each read as the receiver. */
+function receiverAlternatives(value: Expression): readonly Expression[] | undefined {
+  return isConditionalExpression(value) || isBinaryExpression(value)
+    ? framedSourceValues(value)
+    : undefined;
 }
 
 /** Whether a native prototype that implements this callback method may have been changed. */
@@ -246,9 +255,9 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
         return false;
       pending.push(...inputs.map((input) => ({ value: input, name: source.name })));
     } else {
-      const input = copyInput(value);
-      if (input === undefined) roots.add(value);
-      else pending.push(input);
+      const behind = receiversBehind(value, source.name);
+      if (behind === undefined) roots.add(value);
+      else pending.push(...behind);
     }
   }
   return (
@@ -268,6 +277,18 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
       );
     })
   );
+}
+
+/**
+ * The receivers a value stands for where it passes another on: the one a native copying method was
+ * called on, or an alternative of a condition or a logical operand. None where it is a receiver of
+ * its own.
+ */
+function receiversBehind(value: Expression, name: string): readonly MethodReceiver[] | undefined {
+  const input = copyInput(value);
+  if (input !== undefined) return [input];
+  const alternatives = receiverAlternatives(value);
+  return alternatives?.map((each) => ({ value: each, name }));
 }
 
 /** Which receiver must supply the particular native copying method that produced this value. */

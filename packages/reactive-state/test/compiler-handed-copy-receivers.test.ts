@@ -1,0 +1,71 @@
+import path from 'node:path';
+
+import { type SourceFile, isFunctionDeclaration } from 'typescript/ast';
+import { describe, expect, it, assert } from 'vitest';
+
+import type { WriteReading } from '../src/compiler/cross-writes.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { handedCallees } from '../src/compiler/write-handed-callees.ts';
+import { formalsWritten } from '../src/compiler/write-handed-uses.ts';
+
+/** Whether `read`, a function of `app.ts`, may write the first actual a call hands it, read as a module write reads it. */
+function readWritten(modules: Readonly<Record<string, string>>): boolean {
+  using api = openTypeScript();
+  using resources = new DisposableStack();
+  const files = new Map<string, SourceFile>();
+  for (const [name, source] of Object.entries(modules))
+    files.set(path.resolve(name), resources.use(parseModule(api, name, source)).sourceFile);
+  const reading: WriteReading = {
+    parse: (name) => {
+      const file = files.get(path.resolve(name));
+      assert.ok(file, name);
+      return file;
+    },
+    targetOf: (specifier, from) =>
+      specifier.startsWith('./') ? path.resolve(path.dirname(from), specifier) : undefined,
+    commits: () => false,
+    files: [...files.keys()],
+  };
+  const fn = reading
+    .parse('app.ts')
+    .statements.find((one) => isFunctionDeclaration(one) && one.name?.text === 'read');
+  assert.ok(fn);
+  return formalsWritten(fn, handedCallees(reading, reading.files)).positions.has(0);
+}
+
+describe('callback receivers that are alternatives of the formal', () => {
+  it.each([
+    ['function read(rows){(rows ?? []).map(x=>x.id);} read([]);', false],
+    ['function read(rows){(rows || []).forEach(x=>x.id);} read([]);', false],
+    ['function read(rows){(rows || []).filter(x=>x).map(x=>x.id);} read([]);', false],
+    ['function read(rows){(flag ? rows : []).filter(x=>x).map(x=>x.id);} read([]);', false],
+    ['function read(rows){rows.filter(x=>true).map(x=>x.id);} read(flag ? [] : [{id:1}]);', false],
+    ['function read(rows){(rows ?? []).map(x=>x.id++);} read([{id:1}]);', true],
+    ['function read(rows){(rows ?? custom).map(x=>x.id);} read([]);', true],
+    ['function read(rows){(rows ?? []).map(x=>x.id);} read(custom);', true],
+    ['function read(rows){rows.filter(x=>true).map(x=>x.id);} read(flag ? [] : custom);', true],
+    // A subclass of Array that the code shows keeps its own methods: its filtered copy is read as unknown.
+    [
+      'class Rows extends Array{forEach(){this.changed=true;}} function read(rows){rows.filter(x=>true).forEach(r=>r.id);} read(new Rows());',
+      true,
+    ],
+  ] as const)('reads the receiver in %s', (source, expected) => {
+    expect(readWritten({ 'app.ts': source })).toBe(expected);
+  });
+
+  it.each([
+    ['flag ? entries : []', false],
+    ['flag ? [] : entries', false],
+    ['flag ? entries : other ? [] : [{}]', false],
+    ['flag ? entries : unknownRows', true],
+    ['flag ? entries : {forEach(){this.changed=true;}}', true],
+    ['true ? entries : {filter(){return custom;}}', false],
+  ] as const)('follows an imported array copied from %s', (actual, expected) => {
+    const modules = {
+      'values.ts': 'export const entries=[{id:1}];',
+      'app.ts': `import { entries } from './values.ts';function read(rows){rows.filter(x=>true).map(x=>x.id);}read(${actual});`,
+    };
+
+    expect(readWritten(modules)).toBe(expected);
+  });
+});
