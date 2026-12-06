@@ -6,6 +6,7 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isExpression,
+  isMethodDeclaration,
   isNoSubstitutionTemplateLiteral,
   isObjectLiteralExpression,
   isOmittedExpression,
@@ -112,7 +113,9 @@ export function spreadMapperPrefix(
       const value = framedWrittenSource(input);
       return (
         value !== undefined &&
-        (isArrayLiteralExpression(value) || literalMapperText(value) !== undefined)
+        (isArrayLiteralExpression(value) ||
+          copiesData(value) ||
+          literalMapperText(value) !== undefined)
       );
     },
   };
@@ -131,6 +134,21 @@ function quietNativeCreation(
   return (
     framedNativeConstructor(node.expression, natives) &&
     (node.arguments ?? []).every((arg) => framedQuietData(arg))
+  );
+}
+
+/** An object literal of plain members, whose spread reads no getter: copying it runs nothing. */
+function copiesData(value: Expression): boolean {
+  return (
+    isObjectLiteralExpression(value) &&
+    value.properties.every((member) => {
+      return (
+        isPropertyAssignment(member) ||
+        isShorthandPropertyAssignment(member) ||
+        isMethodDeclaration(member) ||
+        isSpreadAssignment(member)
+      );
+    })
   );
 }
 

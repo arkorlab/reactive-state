@@ -26,6 +26,21 @@ const CASES: readonly Case[] = [
     body: 'return Array.from([...[{ stack: "fixed" }], Error("other")], (item) => item)[0]!.stack;',
     refused: false,
   },
+  {
+    id: 'plain-object-copy-after-error',
+    body: 'const plain = { label: "x" }; return Array.from([...[error], { ...plain }], (item) => item)[0]!.stack;',
+    refused: true,
+  },
+  {
+    id: 'plain-object-copy-after-record',
+    body: 'const plain = { label: "x" }; return Array.from([...[{ stack: "fixed" }], { ...plain }], (item) => item)[0]!.stack;',
+    refused: false,
+  },
+  {
+    id: 'object-literal-copy-after-error',
+    body: 'return Array.from([...[error], { ...{ label: "x" } }], (item) => item)[0]!.stack;',
+    refused: true,
+  },
 ];
 
 describe('identity-mapped Array.from spreads beside native work', () => {
