@@ -196,15 +196,20 @@ function projectedReceiverInputs(
   return pathInputs(rootAndKeys(receiver), name, callees, handed);
 }
 
-/** A name and the keys of the members read off it. */
+/**
+ * A name and the keys of the members read off it, with the names a walk of the path has entered (a
+ * walk that meets one again is on a cycle of formals handed their own members).
+ */
 interface MemberPath {
   readonly root: Expression;
   readonly keys: Keys;
+  readonly entered?: Set<Expression>;
 }
 
 /**
  * The values a member path off a root may be: the root's own where the path is none, and what a
- * literal root holds at the path, whose members the compile reads where it can.
+ * literal root holds at the path, whose members the compile reads where it can. A value that is
+ * itself a name or a path, as the actual a formal is handed, is followed at the keys left.
  */
 function pathInputs(
   path: MemberPath,
@@ -215,18 +220,34 @@ function pathInputs(
   const { root, keys } = path;
   if (keys.length === 0)
     return isIdentifier(root) ? receiverInputs(root, name, callees, handed) : [root];
+  const entered = path.entered ?? new Set<Expression>();
+  if (isIdentifier(root)) {
+    if (entered.has(root)) return undefined;
+    entered.add(root);
+  }
   const inputs = rootInputs(path, name, callees, handed);
   if (inputs === undefined) return undefined;
   const target = [...keys, name];
+  const valuesAt = (value: Expression, index: number): readonly Expression[] | undefined => {
+    if (index === keys.length) return [value];
+    if (changedReceiverPath(value, target.slice(index))) return undefined;
+    const member = selected(value, keys[index]);
+    if (!member.unknown) return member.value && valuesAt(member.value, index + 1);
+    const at = rootAndKeys(value);
+    return isIdentifier(at.root)
+      ? pathInputs(
+          { root: at.root, keys: [...at.keys, ...keys.slice(index)], entered },
+          name,
+          callees,
+          handed,
+        )
+      : undefined;
+  };
   const values: Expression[] = [];
-  for (let value of inputs) {
-    for (const [index, key] of keys.entries()) {
-      if (changedReceiverPath(value, target.slice(index))) return undefined;
-      const member = selected(value, key);
-      if (member.unknown || member.value === undefined) return undefined;
-      value = member.value;
-    }
-    values.push(value);
+  for (const input of inputs) {
+    const found = valuesAt(input, 0);
+    if (found === undefined) return undefined;
+    values.push(...found);
   }
   return values;
 }
