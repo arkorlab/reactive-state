@@ -166,10 +166,12 @@ describe('the built site', () => {
     const list = readFileSync(path.join(out, 'llms.txt'), 'utf8');
     const full = readFileSync(path.join(out, 'llms-full.txt'), 'utf8');
     const pages = built.pages.map((page) => page.path).filter((page) => page !== 'README.md');
+    const home = built.pages.find((page) => page.path === 'README.md');
 
     expect(pages.filter((page) => !list.includes(`/docs/${page})`))).toStrictEqual([]);
     expect(pages.filter((page) => !full.includes(`/docs/${page} -->`))).toStrictEqual([]);
-    expect(list.startsWith('# reactive-state\n\n> Server-owned React state')).toBe(true);
+    expect(home?.description).toMatch(/\S/u);
+    expect(list.startsWith(`# reactive-state\n\n> ${home?.description ?? ''}\n`)).toBe(true);
   });
 
   it('writes the search index and the script as scripts a page loads', () => {
