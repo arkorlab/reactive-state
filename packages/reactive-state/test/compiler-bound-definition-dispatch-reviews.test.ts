@@ -1,0 +1,46 @@
+import { isCallExpression, isExpressionStatement } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
+
+import { changedReferences } from '../src/compiler/cross-targets.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+
+/** A fresh array's installed method is followed through the callables it reaches. */
+describe('installed methods whose reachable callables are only partly shown', () => {
+  it.each([
+    {
+      name: 'a constructor binding given another class later',
+      setup:
+        'const key = "x"; class Quiet { run(o) { return o.fixed; } } class Loud { run(o) { o[key](); } } let Reader = Quiet; Reader = Loud;',
+      method: 'function () { new Reader().run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a constructor binding that is never reassigned',
+      setup: 'class Quiet { run(o) { return o.fixed; } } const Reader = Quiet;',
+      method: 'function () { new Reader().run(this); }',
+      changed: false,
+    },
+  ])('$name', ({ setup, method, changed }) => {
+    expect(installedChange(setup, method)).toBe(changed);
+  });
+});
+
+/** Whether installing `method` on a fresh array through a bound native definition changes it. */
+function installedChange(setup: string, method: string): boolean {
+  using api = openTypeScript();
+  using module = parseModule(
+    api,
+    'installed.ts',
+    [
+      setup,
+      'const receiver = []; const define = Object.defineProperty.bind(Object);',
+      `define(receiver, "edit", { value: ${method} });`,
+    ].join('\n'),
+  );
+  const last = module.sourceFile.statements.at(-1);
+  assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+  const call = last.expression;
+  const receiver = call.arguments[0];
+  assert(receiver !== undefined);
+  return changedReferences(call, receiver).includes(receiver);
+}

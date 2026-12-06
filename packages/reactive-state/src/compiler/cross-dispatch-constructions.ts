@@ -173,6 +173,8 @@ function selectedSteps(
     constructionCanReplace(early, key)
   )
     return undefined;
+  const classes = isNewExpression(home) ? candidatesOf(home.expression) : undefined;
+  if (classes !== undefined && (classes.unresolved || classes.values.length > 1)) return undefined;
   const methods = methodsOf(home);
   const found: DispatchStep[] = [];
   const lookups = superMethodsOf(methods, callee) ?? [methods];
