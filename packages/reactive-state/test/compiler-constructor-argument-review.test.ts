@@ -71,6 +71,21 @@ const CASES = [
     body: `class Inner{constructor(_,value=[]){return value}} class Outer{constructor(value?:object){const items={*[Symbol.iterator](){value=input;yield 1}};function pick(...all){return all}return new Inner(...[pick(...items),value])}}return Object.isFrozen(new Outer());`,
     expected: FROZEN_REASON,
   },
+  {
+    id: 'loop: do while condition rewrites array',
+    body: `class Box{constructor(first){return first}} class Outer{constructor(){const args:unknown[]=[[]];let again=true;do{if(!again)return new Box(...args)}while(again&&((again=false),(args[0]=input),true));return {} as Outer}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'loop: for update rewrites array',
+    body: `class Box{constructor(first){return first}} class Outer{constructor(){const args:unknown[]=[[]];for(let i=0;i<2;i++,args[0]=input){if(i===1)return new Box(...args)}return {} as Outer}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'loop: unwritten array keeps its tuple',
+    body: `class Box{constructor(first){return first}} class Outer{constructor(){const args:unknown[]=[[]];let again=true;do{if(!again)return new Box(...args)}while(again&&((again=false),true));return {} as Outer}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
 ] as const;
 
 describe('constructor argument review', () => {
