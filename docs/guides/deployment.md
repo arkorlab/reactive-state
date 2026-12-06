@@ -18,7 +18,10 @@ Check and fix, one by one:
 2. `.reactive/` is committed, except `.reactive/.input-digest` and `.reactive/.lock`, which are
    ignored.
 3. CI runs the compile with `--check`, so a stale `.reactive/` fails the build.
-4. Migrations and seeds run from the deploy, never from the app at startup.
+4. Migrations: on Node, the authority applies `drizzle/` and runs `src/seed.ts` as it starts (the
+   seed once, for a database of `reactiveDb`; for any other, make the seed add only what is
+   missing). On Cloudflare, the deploy runs `wrangler d1 migrations apply` before the new version
+   takes traffic.
 5. Every secret (`REACTIVE_SESSION_SECRET`, `DATABASE_URL`, `REACTIVE_ENGINE_TOKEN`) comes from the
    environment, is listed in `.env.example`, and is not committed.
 
@@ -36,9 +39,9 @@ The demo's sessions let anyone sign in as anyone. Name your own `session` source
 
 ### Commit the compile's output
 
-The compiler writes `.reactive/` and the route `src/app/api/reactive-state/[...path]/route.ts`.
-Commit both, so a reviewer sees what changed in the authority's code. Ignore only the two files the
-compile keeps for itself:
+The compiler writes `.reactive/` and the route `api/reactive-state/[...path]/route.ts` in your app
+directory. Commit both, so a reviewer sees what changed in the authority's code. Ignore only the
+digest file and the lock directory the compile keeps for itself, and the local data:
 
 ```gitignore title=".gitignore"
 .reactive/.input-digest
@@ -59,12 +62,14 @@ from what a compile would write now, or if a component is refused:
 Give it the same options as your config (`--session`, `--database`, `--prefetch` and so on). See
 [CLI](../reference/cli.md).
 
-### Run migrations from your deploy
+### Plan your migrations
 
-`reactive dev` migrates and seeds a local database for you. In production, these are your deploy's
-to run, before the new version takes traffic: `migrate(db, folder)` from `@arkorlab/reactive-state/db`
-on Node, or `wrangler d1 migrations apply` for D1. See
-[Drizzle, PostgreSQL and D1](drizzle.md#migrations-and-first-records).
+The Node authority (`authority.ts`, which `reactive dev` runs too) applies Drizzle's migrations from
+`drizzle/` and runs the `seed` of `src/seed.ts` each time it starts, in production as well: for a
+database of `reactiveDb`, the seed runs once. To migrate from your deploy instead, call
+`migrate(db, folder)` from `@arkorlab/reactive-state/db` there. On Cloudflare, a Worker neither
+migrates nor seeds: run `wrangler d1 migrations apply` from your deploy, before the new version takes
+traffic. See [Drizzle, PostgreSQL and D1](drizzle.md#migrations-and-first-records).
 
 <!-- /steps -->
 
@@ -86,7 +91,9 @@ to the build:
   ```
 
 - **`withReactiveState` alone.** Wrap your config yourself, run the compile before `next build`,
-  and set `cacheComponents: true`:
+  and set `cacheComponents: true`. Without the adapter, [route middleware](route-middleware.md) is
+  not run around page requests (its headers are not added), and pages that await their params
+  outside `<Suspense>` are not made to block: use the adapter if your app has a `middleware.ts`.
 
   ```ts title="next.config.ts"
   import { withReactiveState } from '@arkorlab/reactive-state/next/config';
@@ -94,21 +101,22 @@ to the build:
   export default withReactiveState({ cacheComponents: true }, { session: '@/session#session' });
   ```
 
-A config that turns Cache Components off, uses webpack, or adds page extensions other than Next.js's
-own is refused.
+A config that turns Cache Components off, or adds page extensions other than Next.js's own, is
+refused. A webpack build is not supported: it does not apply the package's Turbopack rule.
 
 ## Running the authority
 
 The Next.js server finds its authority when it makes a call, in this order:
 
-1. a Durable Object bound as `REACTIVE_AUTHORITY`, where the deployment publishes one;
+1. a Durable Object namespace `REACTIVE_AUTHORITY`, where the deployment's runtime publishes one to
+   the Function (a binding declared in a wrangler config alone is not read);
 2. otherwise, the Node authority at `REACTIVE_ENGINE_URL`, with `REACTIVE_ENGINE_TOKEN`;
 3. otherwise, none: every call answers `AUTHORITY_NOT_CONFIGURED` (503).
 
 | Authority          | What it is                                                                  | Data                                                              | Use for                                 |
 | ------------------ | --------------------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------------------------- |
 | **Node process**   | the process `reactive dev` starts, on a private port with an internal token | SQLite in `--state-dir` (`.data/authority` by default), or memory | development, tests, CI, a single server |
-| **Durable Object** | one object of the class `ReactiveAuthority`, over the object's own SQLite   | the object's storage, or your D1 or PostgreSQL                    | deployments on Cloudflare               |
+| **Durable Object** | one object of the class `ReactiveAuthority`, over the object's own SQLite   | the object's storage, or your D1                                  | deployments on Cloudflare               |
 
 ### The Node authority
 
@@ -137,7 +145,8 @@ It prints `authority <url>` once it listens. `SIGINT` and `SIGTERM` close it cle
 
 > [!WARNING]
 > `REACTIVE_ENGINE_TOKEN` is the only thing that keeps others from calling the Node authority as
-> your server. Listen on a private address, never expose the port, and keep the token secret.
+> your server. It listens on `127.0.0.1` alone, so run Next.js on the same machine. Never forward
+> its port, and keep the token secret.
 
 ### The Durable Object authority
 
@@ -158,14 +167,14 @@ What the deployment provides:
 - where your schema is SQLite, the D1 database your `reactiveDb` opens;
 - the object's variables, below.
 
-Where your host lets you name the object's module (it says so in `REACTIVE_AUTHORITY_MODULE` as it
-builds), you can export your own object instead, with options:
+A host that imports the object from a module of its own choosing names that module in
+`REACTIVE_AUTHORITY_MODULE` as it builds. The compile then writes a one-line module there, which
+re-exports `ReactiveAuthority`, and refuses to write over a file of yours at that path.
 
-```js title="src/authority-object.mjs"
-import { authorityObject } from '@arkorlab/reactive-state/cloudflare';
+The object the compile writes takes `authorityObject`'s defaults. `authorityObject(application,
+options)` takes these options:
 
-import * as application from '../.reactive/authority.mts';
-
+```js
 export const ReactiveAuthority = authorityObject(application, {
   onError(error, event, env) {
     console.error(event.kind, error);
@@ -187,21 +196,23 @@ every call reaches.
 
 ## Environment variables
 
-| Variable                          | Read by                                        | Holds                                                                                                 |
-| --------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `REACTIVE_ENGINE_URL`             | Next.js server                                 | the Node authority's address (`http://127.0.0.1:4011`)                                                |
-| `REACTIVE_ENGINE_TOKEN`           | Next.js server, Node authority, Durable Object | the internal token the authority's own routes take                                                    |
-| `REACTIVE_ENGINE_PORT`            | Node authority                                 | the port to listen on; `reactive dev` uses 4011 unless set                                            |
-| `REACTIVE_AUTHORITY_LOCATION`     | Next.js server                                 | where the Durable Object is placed when first made: near your data, if that is not near your visitors |
-| `REACTIVE_SITE_URL`               | Durable Object                                 | your app's origin, where the change log and a shared view's artifacts are delivered                   |
-| `REACTIVE_ACCESS_BYPASS`          | Durable Object                                 | a bypass of your site's access protection, if it has one                                              |
-| `REACTIVE_ACCESS_BYPASS_HEADER`   | Durable Object                                 | the header that bypass is sent in; without it, none is sent                                           |
-| `REACTIVE_DIAGNOSTICS`            | Durable Object                                 | `on` logs what the object follows, a minute apart                                                     |
-| `DATABASE_URL`                    | `reactiveDb`                                   | your PostgreSQL server; unset or blank opens PGlite in `.data/pglite`                                 |
-| `NEXT_ADAPTER_PATH`               | `next build`                                   | the build adapter's path: `node_modules/@arkorlab/reactive-state/src/next/adapter.ts`                 |
-| `REACTIVE_STATE_PLATFORM_ADAPTER` | the build adapter                              | your host's own Next.js adapter, which the build adapter wraps                                        |
-| `REACTIVE_STATE_EDGE_GATE`        | the build adapter                              | `1` where the host's edge binds the route gate, so shared routes are served as one artifact           |
-| `REACTIVE_AUTHORITY_MODULE`       | the compile                                    | where the host imports the Durable Object from, from the app's root                                   |
+| Variable                          | Read by                                        | Holds                                                                                                                                                                  |
+| --------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REACTIVE_ENGINE_URL`             | Next.js server                                 | the Node authority's address (`http://127.0.0.1:4011`)                                                                                                                 |
+| `REACTIVE_ENGINE_TOKEN`           | Next.js server, Node authority, Durable Object | the internal token the authority's own routes take; the Durable Object presents it to your app's routes, and delivers no change log without it and `REACTIVE_SITE_URL` |
+| `REACTIVE_ENGINE_PORT`            | Node authority                                 | the port to listen on; `reactive dev` uses 4011 unless set                                                                                                             |
+| `REACTIVE_AUTHORITY_LOCATION`     | Next.js server                                 | where the Durable Object is placed when first made: near your data, if that is not near your visitors                                                                  |
+| `REACTIVE_SITE_URL`               | Durable Object                                 | your app's origin, where the change log and a shared view's artifacts are delivered                                                                                    |
+| `REACTIVE_ACCESS_BYPASS`          | Durable Object                                 | a bypass of your site's access protection, if it has one                                                                                                               |
+| `REACTIVE_ACCESS_BYPASS_HEADER`   | Durable Object                                 | the header that bypass is sent in; without it, none is sent                                                                                                            |
+| `REACTIVE_DIAGNOSTICS`            | Durable Object, Node authority                 | `on` logs what the object follows, a minute apart                                                                                                                      |
+| `DATABASE_URL`                    | `reactiveDb`                                   | your PostgreSQL server; unset or empty opens PGlite, one process at a time                                                                                             |
+| `PGLITE_DIR`                      | `reactiveDb`                                   | PGlite's directory; `.data/pglite` unless set                                                                                                                          |
+| `D1_FILE`                         | `reactiveDb`, on Node                          | the SQLite file a D1 schema uses locally; `.data/d1.sqlite` unless set                                                                                                 |
+| `NEXT_ADAPTER_PATH`               | `next build`                                   | the build adapter's absolute path: `$PWD/node_modules/@arkorlab/reactive-state/src/next/adapter.ts`                                                                    |
+| `REACTIVE_STATE_PLATFORM_ADAPTER` | the build adapter                              | your host's own Next.js adapter, which the build adapter wraps                                                                                                         |
+| `REACTIVE_STATE_EDGE_GATE`        | the build adapter                              | `1` where the host's edge binds the route gate, so shared routes are served as one artifact                                                                            |
+| `REACTIVE_AUTHORITY_MODULE`       | the compile                                    | where the host imports the Durable Object from, from the app's root                                                                                                    |
 
 Your own secrets, such as the session secret, are yours to name.
 

@@ -2,21 +2,22 @@
 
 Things go wrong at four moments. Each has its own place to handle it:
 
-| When               | What fails                                                      | Where you handle it                                                                                     |
-| ------------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Compile            | a component the compiler cannot show safe                       | the refusal's message, printed as `file:line:column: reason`. See [Troubleshooting](troubleshooting.md) |
-| A root's render    | the authority refused it: `forbidden()`, no session, a bad prop | the route's `error.tsx`                                                                                 |
-| A setter's write   | the authority refused the value or the access                   | nothing to write: the page drops the pending value and shows the notice                                 |
-| A server operation | refused, or its outcome unknown                                 | `error.tsx`, or `try`/`catch` around the call, with `operationOutcome`                                  |
+| When               | What fails                                                    | Where you handle it                                                                                     |
+| ------------------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Compile            | a component the compiler cannot show safe                     | the refusal's message, printed as `file:line:column: reason`. See [Troubleshooting](troubleshooting.md) |
+| A root's render    | the session may not see it: `forbidden()`, no session         | nothing to catch: nothing renders in the root's place                                                   |
+| A root's render    | the authority could not render it: unreachable, another build | the route's `error.tsx`                                                                                 |
+| A setter's write   | the authority refused the value or the access                 | nothing to write: the page drops the pending value and shows the notice                                 |
+| A server operation | refused, or its outcome unknown                               | `error.tsx`, or `try`/`catch` around the call, with `operationOutcome`                                  |
 
 ```prompt title="Handle reactive-state errors and status in my app"
 You are working in my Next.js app that uses reactive-state. Make it handle failures well, following
 https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/guides/errors-and-status.md
 
 Do:
-1. Add or update `error.tsx` for the routes that render reactive roots: tell a refused render (401,
-   403) from a refused or unknown operation outcome, with `operationOutcome` and the digest, and
-   offer a retry.
+1. Add or update `error.tsx` for the routes that render reactive roots: tell a render the authority
+   refused (its digest, as the guide shows) from a refused or unknown operation outcome
+   (`operationOutcome`), and offer a retry.
 2. Show my own refusal codes from `refuse(...)` with messages of their own.
 3. Add a small saving indicator with `useReactiveStatus()` where people edit.
 4. Style `[data-reactive-state='notice']` in my global CSS to match my design.
@@ -24,12 +25,30 @@ Do:
 Keep my existing copy and styles. Report each file you changed.
 ```
 
-## A refused render
+## A render the session may not see
 
-A root's render is refused when its server part, or a permission helper it calls, throws
-`forbidden()` (403), when `requireUser()` finds no session (401), or when the authority refuses the
-request for its own reasons (a prop that is not JSON, a build the authority does not have). The page
-render throws, and the route's nearest `error.tsx` shows it.
+When a root's server part, or a permission helper it calls, throws `forbidden()`, or `requireUser()`
+finds no session, nothing is thrown to your page: the root renders nothing in its place.
+
+- After `forbidden()`, the page keeps following the root, and it appears on its own once the session
+  may see it.
+- With no session, the page does not follow it. It renders again once the reader signs in.
+
+To show a message in the root's place, say it in the component: read `currentUser()`, which answers
+`null` rather than refusing, and render your sign-in prompt for `null`.
+
+## A render the authority refused
+
+The page's render throws to the route's nearest `error.tsx` when the authority refuses the call
+itself:
+
+- it cannot be reached, or none is configured (`AUTHORITY_UNAVAILABLE`,
+  `AUTHORITY_NOT_CONFIGURED`, 503);
+- the page is of another build (`BUILD_MISMATCH`, 409), or names a component the build does not
+  have (`UNKNOWN_COMPONENT`, 404);
+- the root's props are too long to sign into the page's subscription (`TOO_LARGE`, 413).
+
+Props that are not JSON throw a `TypeError` on your server before any call, with no digest.
 
 The error's `digest` names the refusal, even in production, where Next.js hides the message:
 
@@ -57,9 +76,9 @@ export default function ErrorPage({
   return (
     <main>
       <p role="alert">
-        {refused && status === '401' && 'Sign in to see this project.'}
-        {refused && status === '403' && 'You do not have access to this project.'}
-        {!refused && 'Something went wrong.'}
+        {refused && status === '503' && 'The service is unavailable. Try again shortly.'}
+        {refused && status === '409' && 'This page was updated. Reload it.'}
+        {(!refused || (status !== '503' && status !== '409')) && 'Something went wrong.'}
       </p>
       <button type="button" onClick={() => retry()}>
         Try again

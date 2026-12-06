@@ -19,9 +19,10 @@ export default (async ({ params }, next) => {
 }) satisfies RouteMiddleware<{ projectId: string }>;
 ```
 
-This is not Next.js's `proxy.ts` (formerly the root `middleware.ts`): a route middleware covers only
-the routes of reactive roots under its directory, and runs **wherever the route's rule must hold**, not
-only on the page request.
+This is not Next.js's `proxy.ts` (formerly the root `middleware.ts`): a route middleware runs around
+every route under its directory (pages with or without a reactive root, and route handlers), and
+runs **wherever the route's rule must hold**, not only on the page request. It needs the
+[build adapter](deployment.md#building-the-nextjs-app).
 
 ```prompt title="Guard a section of my app with a route middleware"
 You are working in my Next.js app that uses reactive-state. Add a route middleware that guards the
@@ -102,7 +103,8 @@ leaves the route shared: see [Sharing and caching](../concepts/sharing-and-cachi
 
 The compiler refuses a middleware it cannot split so that the guard is never left out:
 
-- **Shape.** `export default (async (context, next) => { … }) satisfies RouteMiddleware<…>`. It takes
+- **Shape.** `export default (async (context, next) => { … }) satisfies RouteMiddleware<…>`, or
+  `export default async function (context, next) { … }`. It takes
   its context and `next` by names of its own, with no defaults and nothing more; no type parameters;
   no generator; `next()` called once, at the top level of the body. Nothing follows `return next()`.
   An arrow of one expression that only answers `next()` does nothing and is refused: write a body.
@@ -115,10 +117,12 @@ The compiler refuses a middleware it cannot split so that the guard is never lef
 - **No rendering code.** A middleware imports no component, Client Component or hook, and its guard
   reads nothing from React or Next.js (`redirect`, `notFound`, `headers`). It imports nothing at run
   time (`import()`), and does not read its own URL (`import.meta.url`).
-- **The page must be one root.** A route under a middleware must render one reactive root on every
-  path of its page (under no `&&`, in both branches of a `?:`, past no early `return`), given its
-  params as they are. Otherwise the root's entry would name no route, and the guard would be left
-  out where the root renders.
+- **A page renders one root, or none.** A page under a middleware that renders a reactive root must
+  render exactly one on every path of its page (under no `&&`, in both branches of a `?:`, past no
+  early `return`), given its params as they are. Otherwise the root's entry would name no route, and
+  the guard would be left out where the root renders.
+- **Routes a rewrite can place.** A catch-all, a parallel route's slot or an intercepting route
+  under a middleware is refused.
 
 ## Typing params
 

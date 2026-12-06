@@ -41,6 +41,12 @@ export const db = database(
       },
       { unique: [['projectId', 'userId']] },
     ),
+    todos: table({
+      projectId: text({ maxLength: 64 }),
+      title: text({ maxLength: 200 }),
+      completed: boolean(),
+      estimate: integer({ min: 0, max: 1_000_000 }),
+    }),
   },
   {
     seed: {
@@ -113,9 +119,10 @@ const choices = await db.todos.findMany({
 const remaining = await db.todos.count({ where: { projectId, completed: false } });
 ```
 
-- `where` compares each field it names for equality, `id` included, and all of them together.
+- `where` is required: it compares each field it names for equality, `id` included, and all of them
+  together. `{ where: {} }` reads every record.
 - `orderBy` sorts by each key in turn; the last tie is broken by `id`, ascending.
-- `limit` answers the first records in that order.
+- `limit`, a whole number of at least 1, answers the first records in that order.
 - `select` answers only the fields named (`id` among them where named).
 
 Reads are made by the authority alone, while it renders a component or runs an operation. Calling
@@ -130,8 +137,13 @@ const ref = db.todos.ref(id);
 const [title, setTitle] = useReactiveState(ref.title);
 ```
 
-A reference reads nothing by itself: the state's binding does. Use `get` to check that the record
-exists and belongs where you expect before binding it, as `assertCanEditTodo` does.
+A reference reads nothing by itself: the state's binding does. Check that the record exists and
+belongs where you expect before you bind it:
+
+```ts
+const todo = await db.todos.get(id);
+if (todo === null || todo.projectId !== projectId) forbidden();
+```
 
 ## Writing
 
@@ -145,12 +157,15 @@ await db.transaction(async () => {
 });
 ```
 
-| Method              | Does                                                                             |
-| ------------------- | -------------------------------------------------------------------------------- |
-| `insert(fields)`    | makes a record; the authority gives its `id`; a field left out holds its default |
-| `update(id, patch)` | changes the fields given; a record that is not there is not found                |
-| `delete(id)`        | deletes the record; a record that is not there is not found                      |
-| `transaction(body)` | runs `body` as the operation's one transaction                                   |
+| Method                         | Does                                                                              |
+| ------------------------------ | --------------------------------------------------------------------------------- |
+| `db.<table>.insert(fields)`    | makes a record; the authority gives its `id`; a field left out holds its default  |
+| `db.<table>.update(id, patch)` | changes the fields given; refused with `NOT_FOUND` (404) if no record has that id |
+| `db.<table>.delete(id)`        | deletes the record; refused with `NOT_FOUND` (404) if no record has that id       |
+| `db.transaction(body)`         | runs `body` as the operation's one transaction                                    |
+
+A write outside `db.transaction` is a fault, not a refusal: the operation's outcome is reported
+`unknown`.
 
 ## Types
 

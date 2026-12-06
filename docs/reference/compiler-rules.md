@@ -121,7 +121,7 @@ See [Route middleware](../guides/route-middleware.md#the-rules-the-compiler-hold
 
 ## The build
 
-- **Turbopack only.** A webpack build is refused.
+- **Turbopack only.** A webpack build is not supported: the `*.reactive.tsx` rule is Turbopack's.
 - **Next.js's own page extensions** only.
 - **Cache Components on**, where sharing needs it.
 - A `prepareOperation` needs your own `session`; `prefetchCache: 'remote'` needs `prefetch` and

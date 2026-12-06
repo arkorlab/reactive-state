@@ -27,19 +27,24 @@ other. Report each file you changed or added, and anything you could not convert
 
 ## Check the requirements
 
-| Requirement            | Why                                                                                             |
-| ---------------------- | ----------------------------------------------------------------------------------------------- |
-| Next.js 16, App Router | roots render from Server Components; Cache Components must be on                                |
-| Turbopack              | the loader that swaps a `.reactive` import for its root is a Turbopack rule; webpack is refused |
-| React 19.3             | the compiled Client Components use it                                                           |
-| Node.js 24.15+         | the compiler and the local authority run TypeScript directly                                    |
-| TypeScript paths       | the compiler reads `@/…` imports; relative imports are refused in compiled modules              |
+| Requirement            | Why                                                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Next.js 16, App Router | roots render from Server Components; Cache Components must be on                                               |
+| Turbopack              | the loader that swaps a `.reactive` import for its root is a Turbopack rule; a webpack build does not apply it |
+| React 19.3             | the compiled Client Components use it                                                                          |
+| Node.js 24.15+         | the compiler and the local authority run TypeScript directly                                                   |
+| TypeScript paths       | the compiler reads `@/…` imports; relative imports are refused in compiled modules                             |
 
 If your app has a `proxy.ts` (formerly a root `middleware.ts`), it keeps working, but the compiler
 then shares no route: every root renders for its request. See
 [Sharing and caching](../concepts/sharing-and-caching.md).
 
 ## Install and configure
+
+> [!NOTE]
+> The package is not on npm yet. The commands below are the ones you will run once it is; until
+> then, the [fixture application](../../fixtures/next-project-todo/) in the repository shows every
+> file of a working app.
 
 <!-- steps -->
 
@@ -74,8 +79,9 @@ yarn add @arkorlab/reactive-state
 }
 ```
 
-Keep your existing `@/*` alias if it already points at `src`. If your code is not under `src`, set the
-`src` option below.
+Keep your existing `@/*` alias if it already points at `src`. If your code is not under `src`, pass
+your folder as the `src` option of `withReactiveState` in the next step (`src: 'app'`), and point
+`@/*` at it.
 
 ### Wrap the config
 
@@ -134,11 +140,13 @@ authority never sees your cookies or tokens. See
 2. **Write the stateless root.** It reads the session, checks access, reads what the page shows, and
    renders the editors. Copy your check into its server part.
 3. **Write the editors.** Each binds the fields it edits with `useReactiveState(db.<table>.ref(id).<field>)`
-   and writes through the setters. Repeat the **write** check in its own server part: the authority
-   replays it for every write.
+   (for a Drizzle table, `db.<table>.where(eq(<table>.id, id)).<column>`) and writes through the
+   setters. Repeat the **write** check in its own server part: the authority replays it for every
+   write.
 4. **Move the other writes into server operations.** Creating and deleting records, and anything that
    changes several records, become `'use server'` functions that check access inside
-   `db.transaction`.
+   `db.transaction` (for Drizzle tables, in one statement whose `WHERE` holds the permission: see
+   [Drizzle](drizzle.md#writing)).
 5. **Render the root from your page**, in `<Suspense>`:
 
    ```tsx title="src/app/projects/[projectId]/page.tsx"

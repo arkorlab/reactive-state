@@ -54,8 +54,12 @@ export function SignIn() {
 ```
 
 - The users are `alice`, `bob` and `carol`; any other name is refused with `INVALID_USER`.
+- The sign-in and sign-out requests must carry the page's own `Origin` header, as a browser's
+  `fetch` does; one without it is refused with 403 (`ORIGIN_REJECTED`). A script or a test that
+  posts to it sends that header itself.
 - A demo session lasts a day, and is kept in the authority's database.
-- Once your app names its own `session` source, the demo sign-in answers `NO_DEMO_SESSIONS`.
+- Once your app names its own `session` source, `/api/reactive-state/session` is not served: it
+  answers 404 (`NOT_FOUND`).
 
 ## Your own sessions
 
@@ -263,7 +267,8 @@ export default withReactiveState(
 Rules:
 
 - The hook needs your own `session` source; it runs once per call, after the source authenticated the
-  request with an unexpired session.
+  request with an unexpired session. Once a hook is named, every operation needs a signed-in session,
+  even one the hook ignores: a call without one is refused with 401 (`UNAUTHENTICATED`).
 - It is handed `{ module, name, args }`: the operation's module (from `src`, without its extension),
   its export, and its arguments as the operation will read them (copies; a form as a `FormData` of its
   text fields).

@@ -112,8 +112,15 @@ it is missing.
 
 ### "The component imports nothing at run time"
 
-`import()` and `require` are refused in a component: the compiler must see every module the
-component reads. Import statically, at the top of the file.
+```text
+The component imports nothing at run time, nor reads its own URL: its outputs are written
+elsewhere, where a relative path names another module. Import the module beside the component.
+```
+
+`import()` and `import.meta` are refused in a component: its outputs are written in another
+directory, where the same path would name another module. `require`, `module`, `exports`,
+`__dirname` and `__filename` are refused too, as CommonJS's: the outputs are ES modules. Import
+statically, at the top of the file.
 
 ### "A component file holds one function"
 
@@ -212,16 +219,22 @@ The Next.js server found no authority: no `REACTIVE_AUTHORITY` binding, and no
 `REACTIVE_ENGINE_URL` and `REACTIVE_ENGINE_TOKEN`. Start the app with `pnpm exec reactive dev`, which
 starts the authority and sets both, rather than with `next dev`. See [Deployment](deployment.md).
 
-### Sign-in answers `NO_DEMO_SESSIONS`
+### The demo sign-in answers 404
 
-Your app names its own `session` source, so the demo sign-in is off. Sign in through your own
-sign-in. See [Authentication](authentication.md).
+Your app names its own `session` source, so `/api/reactive-state/session` is not served: it answers
+404 (`NOT_FOUND`). Sign in through your own sign-in. See [Authentication](authentication.md).
 
-### A page shows nothing for a root, or the error boundary says it was refused
+### A page shows nothing for a root
 
-The authority refused the root's render: `forbidden()` in its server part (403), no session for a
-`requireUser()` (401), or a prop that is not JSON. Read the error's digest: see
-[Errors and status](errors-and-status.md#a-refused-render).
+The session may not see it: its server part called `forbidden()`, or `requireUser()` found no
+session. Nothing is thrown; the root renders nothing in its place. See
+[Errors and status](errors-and-status.md#a-render-the-session-may-not-see).
+
+### The error boundary says the render was refused
+
+The authority refused the call itself: it is unreachable, the page is of another build, or the
+props are too long. Read the error's digest: see
+[Errors and status](errors-and-status.md#a-render-the-authority-refused).
 
 ### An edit snaps back
 
@@ -243,10 +256,13 @@ access in the component's server part no longer holds, the value breaks a field'
 A new build was deployed, and the page's code no longer matches the authority's. Reloading loads the
 new code. See [Deployment](deployment.md#a-new-version).
 
+### Components are not compiled in a webpack build
+
+Only Turbopack builds are supported: the `*.reactive.tsx` rule is a Turbopack rule, and a webpack
+build does not apply it. Remove `--webpack` from `next dev` and `next build`.
+
 ### The compile refuses the config
 
-- **webpack.** Only Turbopack builds are supported: remove `--webpack` from `next dev` and
-  `next build`.
 - **Page extensions.** A config that sets `pageExtensions` other than Next.js's own is refused.
 - **Cache Components off.** `cacheComponents: false` is refused: roots that read the request render
   in the holes of a page's static shell.

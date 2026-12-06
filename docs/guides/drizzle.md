@@ -7,7 +7,7 @@ usual; the authority follows their changes and renders again what read a changed
 | Schema of   | Where it runs                                                                                                                     |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | PostgreSQL  | the server `DATABASE_URL` names, through a `pg.Pool`; without it, [PGlite](https://pglite.dev/) in the process, in `.data/pglite` |
-| SQLite (D1) | the D1 your deployment publishes to its Function, or a Worker's D1 binding; locally, a file in D1's shape                         |
+| SQLite (D1) | the D1 your deployment publishes to its Function, or a Worker's D1 binding; locally, a file in D1's shape, `.data/d1.sqlite`      |
 
 ```prompt title="Move my reactive-state tables to my Drizzle schema"
 You are working in my Next.js app that uses reactive-state with tables the authority keeps
@@ -46,16 +46,28 @@ dialect and answers what your code reads and writes with (`orm`) and what the au
 (`db`):
 
 ```ts title="src/schema.ts"
-import { boolean, integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { boolean, check, integer, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
 
-export const tasks = pgTable('tasks', {
-  id: text().primaryKey(),
-  projectId: text('project_id').notNull(),
-  title: text().notNull().default(''),
-  done: boolean().notNull().default(false),
-  estimate: integer().notNull().default(0),
-});
+export const tasks = pgTable(
+  'tasks',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id').notNull(),
+    title: text().notNull().default(''),
+    done: boolean().notNull().default(false),
+    estimate: integer().notNull().default(0),
+  },
+  (t) => [
+    check('tasks_title_length', sql`length(${t.title}) <= 200`),
+    check('tasks_estimate_range', sql`${t.estimate} BETWEEN 0 AND 1000000`),
+    uniqueIndex('tasks_project_title').on(t.projectId, t.title),
+  ],
+);
 ```
+
+The checks and the unique index are the field limits and the `unique` group that tables the
+authority keeps declare with `text({ maxLength })`, `integer({ min, max })` and `unique`.
 
 ```ts title="src/db.ts"
 import { reactiveDb } from '@arkorlab/reactive-state/db';
@@ -68,19 +80,24 @@ export const { orm, db } = await reactiveDb(schema);
 What it opens:
 
 - **PostgreSQL schema on Node**: `DATABASE_URL`'s server through a `pg.Pool`. Where `DATABASE_URL`
-  is unset or blank, PGlite in this process, kept in `.data/pglite`.
+  is unset or empty, PGlite in this process, kept in `.data/pglite` (or the directory `PGLITE_DIR`
+  names). One process at a time may open it.
 - **SQLite schema on Node**: the D1 the deployment publishes to its Function, or locally a file in
-  D1's shape.
+  D1's shape, `.data/d1.sqlite` (or the file `D1_FILE` names).
 - **SQLite schema in a Worker** (the `workerd` export condition): the Worker's D1 binding, its only
   one or the one `options.binding` names.
 
-`options` takes `store` (the name of the change store, `sql` unless given; one per database the
-authority follows), `namespace` (PostgreSQL's schema for the change log, `reactive_state` unless
-given) and `binding` (D1's, of several).
+`options` takes:
+
+- `store`: the name of the change store, `sql` unless given; one for each database the authority
+  follows;
+- `namespace`: the PostgreSQL schema that holds the change log, `reactive_state` unless given;
+- `binding`: the name of the D1 binding to use, where a Worker has more than one.
 
 ## The pieces, by hand
 
-`reactiveDb` is three calls from `@arkorlab/reactive-state/drizzle`, which you may make yourself:
+`reactiveDb` is built from three calls of `@arkorlab/reactive-state/drizzle`, which you may make
+yourself:
 
 ```ts title="src/db.ts"
 import { followDrizzle, followedDb } from '@arkorlab/reactive-state/drizzle';
@@ -102,11 +119,16 @@ export const db = followedDb(follow);
 - `followedDb(follow)` is the database the authority is given.
 - `follow.captureSql()` answers the statements that make the change log and each table's triggers.
 
+`reactiveDb` also hosts the database, which these calls do not: it makes the change log and the
+triggers as the authority starts, listens for changes, prunes the log, and runs migrations and the
+seed once. With `followedDb`, run `follow.captureSql()`'s statements and prune with `follow.prune`
+yourself. No migrations run, and `src/seed.ts` runs at every start of the authority.
+
 ## The change log
 
 Each followed table gets triggers that log every statement that changed it, in a log the authority
-reads (a schema of its own in PostgreSQL, `reactive_state` unless named). The host makes the log and
-the triggers as it starts.
+reads (a schema of its own in PostgreSQL, `reactive_state` unless named). A database of `reactiveDb`
+makes the log and the triggers as the authority starts.
 
 A production role need not be allowed to make them. Where it is not, it reads the log an operator
 made, and says so: run the statements of `followDrizzle(schema).captureSql()` as the role that owns
@@ -147,29 +169,38 @@ component again.
 
 A followed table's handle has no `ref(id)`; a row is named by a condition instead:
 
-```tsx
+```tsx title="src/components/task-title.reactive.tsx"
 import { and, eq } from 'drizzle-orm';
 import { useReactiveState } from 'framework/react';
 
 import { db } from '@/db';
 import { tasks } from '@/schema';
 
-const row = db.tasks.where(and(eq(tasks.id, id), eq(tasks.projectId, projectId)));
-const [title, setTitle] = useReactiveState(row.title);
-const [done] = useReactiveState(db.tasks.where(eq(tasks.id, id)).done);
+export default function TaskTitle({ id, projectId }: { id: string; projectId: string }) {
+  const row = db.tasks.where(and(eq(tasks.id, id), eq(tasks.projectId, projectId)));
+  const [title, setTitle] = useReactiveState(row.title);
+  const [done] = useReactiveState(row.done);
+  return (
+    <label>
+      <input type="checkbox" checked={done} readOnly />
+      <input value={title} onChange={(event) => setTitle(event.currentTarget.value)} />
+    </label>
+  );
+}
 ```
 
 The condition is `eq`s, alone or under `and`, that hold a primary key or a unique index whole. Any
 other `eq` in it (`projectId` above) is held on every read and every write as well, as a tenant's
-would be. The setter writes through your own connection, and the database answers how it went:
+would be. The setter writes through your own connection. When the database does not take the write,
+the page drops the pending value and `useReactiveStatus().error` says why:
 
-| Answer    | Meaning                                                      |
-| --------- | ------------------------------------------------------------ |
-| `written` | the row took the value                                       |
-| `absent`  | no row is there, or none still holds what the condition asks |
-| `taken`   | another row holds that value of a unique key                 |
-| `invalid` | the database refuses the value (a CHECK, a type)             |
-| `denied`  | a privilege or a policy of the database refuses the write    |
+| Code               | Status | Why                                                          |
+| ------------------ | ------ | ------------------------------------------------------------ |
+| `NOT_FOUND`        | 404    | no row is there, or none still holds what the condition asks |
+| `UNIQUE_VIOLATION` | 409    | another row holds that value of a unique key                 |
+| `INVALID_VALUE`    | 422    | the database refuses the value (a CHECK, a type)             |
+| `FORBIDDEN`        | 403    | a privilege or a policy of the database refuses the write    |
+| `ROW_CHANGED`      | 409    | a computed update found the row changed three times running  |
 
 A row's limits are the database's: declare lengths and ranges as `CHECK` constraints and `unique`
 groups as unique indexes. A bound write is also held to the framework's cap of 2,000 UTF-16 units of
@@ -210,11 +241,13 @@ writes every operation this way.
 
 ## Migrations and first records
 
-`reactive dev`, before it starts the authority, for a database of `reactiveDb`:
+The Node authority (`reactive dev`'s, and the one you deploy) does this each time it starts, before it
+serves:
 
-1. runs Drizzle's migrations from `drizzle/` at your project's root, where `drizzle/meta/_journal.json`
-   says there are any;
-2. then runs the export `seed` of `src/seed.ts`, where there is one, once for that database.
+1. for a database of `reactiveDb`, runs Drizzle's migrations from `drizzle/` at your project's root,
+   where `drizzle/meta/_journal.json` says there are any (generate them with `drizzle-kit generate`);
+2. then runs the export `seed` of `src/seed.ts`, where there is one: once for a database of
+   `reactiveDb`, and at every start for any other database.
 
 ```ts title="src/seed.ts"
 import { orm } from '@/db';
@@ -225,9 +258,10 @@ export async function seed(): Promise<void> {
 }
 ```
 
-In production, these are your deploy's to run, never the Function's: `migrate(db, folder)` from
-`@arkorlab/reactive-state/db` on Node, or `wrangler d1 migrations apply` for D1. A Worker refuses to
-migrate or seed.
+To run migrations from your deploy instead, call `migrate(db, folder)` from
+`@arkorlab/reactive-state/db`. On Cloudflare, a Worker refuses to migrate or seed: run
+`wrangler d1 migrations apply` from your deploy, with `migrations_dir = "drizzle"` in your wrangler
+config's D1 binding, so it reads the folder drizzle-kit writes.
 
 ## D1 specifics
 
@@ -235,6 +269,7 @@ migrate or seed.
   your own that writes followed tables reads the same through `ownChanges(binding)` from the light
   `@arkorlab/reactive-state/own-changes` entry.
 - The log is pruned from the authority's alarm. A host that prunes it over its own connection calls
-  `pruneChanges` from `@arkorlab/reactive-state/d1` (or `/cloudflare`) with a `D1Executor`
-  (`d1Executor(env.DB)`).
+  `pruneChanges(executor, before)` from `@arkorlab/reactive-state/d1` (or `/cloudflare`), with a
+  `D1Executor` and a cutoff in epoch milliseconds:
+  `await pruneChanges(d1Executor(env.DB), Date.now() - 3_600_000)`.
 - Text in SQLite is counted in code points, and sorts by code point.
