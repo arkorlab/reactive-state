@@ -36,11 +36,13 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { GLOBAL_OBJECTS, KEY_READERS, patternKey } from './code-globals.ts';
+import { executionOwner } from './framed-array-mutations.ts';
 import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
-import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedCapturedValues } from './framed-captured-selections.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { constantOrigin, framedSourceValues } from './framed-sources.ts';
+import { lastDefiniteBindingWrite } from './multipart-held-bindings.ts';
 import { isBlockScoped, readsBinding } from './scope.ts';
 import { assignedTo, declaringOf, type Imported, readsGlobal } from './write-declarations.ts';
 
@@ -211,11 +213,30 @@ function addLoaderSources(value: Expression, role: LoaderRole, pending: LoaderRe
   }
 }
 
+/**
+ * What a name may hold at its read: the values assigned to it, and its declaration's initializer
+ * unless an assignment certainly replaced it first, which `framedHeldValues` does not tell for a
+ * destructured binding.
+ */
 function addLoaderBindings(value: Identifier, role: LoaderRole, pending: LoaderRead[]): void {
   const held = framedHeldValues(value, [], value);
   if (held === undefined) return;
-  const possible = held.initial === undefined ? held.held : [...held.held, held.initial];
+  const possible =
+    held.initial === undefined || replacedBeforeRead(value)
+      ? held.held
+      : [...held.held, held.initial];
   for (const candidate of possible) addLoaderSelection(candidate, candidate.value, role, pending);
+}
+
+/**
+ * Whether a plain assignment statement of the name, in a block around the read and after the
+ * declaration (a `var` may be assigned above it), runs before the read.
+ */
+function replacedBeforeRead(read: Identifier): boolean {
+  const declared = frameDeclarationOf(read);
+  if (declared === undefined || !isVariableDeclaration(declared)) return false;
+  const write = lastDefiniteBindingWrite(read, read, declared, executionOwner(read));
+  return write !== undefined && write.pos >= declared.end;
 }
 
 /** A holder member supplies its selected value. A native namespace supplies its named factory. */
