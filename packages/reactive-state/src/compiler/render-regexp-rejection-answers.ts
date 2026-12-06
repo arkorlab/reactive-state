@@ -6,7 +6,9 @@ import {
   isConditionalExpression,
   isElementAccessExpression,
   isIdentifier,
+  isOmittedExpression,
   isPropertyAccessExpression,
+  isVoidExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -14,7 +16,7 @@ import { functionSources } from './cross-functions.ts';
 import { eventHelperAnswers } from './event-helper-returns.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
-import { framedSourceValues } from './framed-sources.ts';
+import { constantInitializer, framedSourceValues } from './framed-sources.ts';
 import { isNullishExpression } from './framed-template-argument-receivers.ts';
 import { initializerOf } from './framed.ts';
 import { possiblePromiseThrows } from './multipart-promise-throws.ts';
@@ -45,12 +47,26 @@ export function regexpRejectionAnswers(call: CallExpression): readonly Expressio
 /**
  * Whether `then` may be given no rejection handler: its second argument, past the spreads the
  * compile reads, is absent or `undefined` or `null`, or a spread it cannot read may leave it out.
+ * A second argument that is a hole, `void 0` or a `const` alias of one of them supplies nothing.
  */
 function lacksRejectionHandler(call: CallExpression): boolean {
   const prefix = framedArgumentPrefix(call, call.arguments, 2);
   if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return true;
   const handler = prefix.values[1];
-  return handler === undefined || isNullishExpression(handler);
+  return handler === undefined || suppliesNothing(handler);
+}
+
+/** A hole, `void 0`, `null` and `undefined`, and a whole `const` alias of one of them. */
+function suppliesNothing(argument: Expression): boolean {
+  const passed = new Set<Expression>();
+  let value = unwrapped(argument);
+  while (isIdentifier(value) && !passed.has(value)) {
+    passed.add(value);
+    const held = constantInitializer(value);
+    if (held === undefined) break;
+    value = unwrapped(held);
+  }
+  return isOmittedExpression(value) || isVoidExpression(value) || isNullishExpression(value);
 }
 
 /** `finally`, and `then` given no rejection handler, pass their receiver's rejection on. */
