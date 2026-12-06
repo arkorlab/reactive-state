@@ -39,7 +39,7 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
-import { framedAssignedValues } from './framed-writes.ts';
+import { framedAssignedSources } from './framed-writes.ts';
 import { importedFetchArguments } from './imported-fetch-inputs.ts';
 import { runsPerCall } from './kept-code.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
@@ -176,7 +176,10 @@ function streamOwners(streams: readonly (Expression | undefined)[]): readonly Ex
     if (isIdentifier(value)) {
       const initial = initializerOf(value);
       if (initial !== undefined) pending.push(initial);
-      pending.push(...framedAssignedValues(value));
+      for (const source of framedAssignedSources(value)) {
+        if (source.keys.length === 0) pending.push(source.value);
+        else if (source.keys.length === 1 && source.keys[0] === 'body') owners.add(source.value);
+      }
     } else if (isConditionalExpression(value) || isBinaryExpression(value)) {
       pending.push(...(framedSourceValues(value) ?? []));
     }
