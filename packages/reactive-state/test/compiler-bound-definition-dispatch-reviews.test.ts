@@ -95,6 +95,24 @@ describe('installed methods whose reachable callables are only partly shown', ()
       changed: false,
     },
     {
+      name: 'a callee chosen between a local function that ignores the callback and an unknown one',
+      setup: 'const key = "x"; function quiet(fn) { return 1; }',
+      method: 'function () { (flag ? quiet : external.fn)(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a callee chosen by a nullish default, given a callback that dispatches',
+      setup: 'const key = "x"; function quiet(fn) { return 1; }',
+      method: 'function () { (external.fn ?? quiet)(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a callee chosen between a local function and an unknown one, given a quiet callback',
+      setup: 'function quiet(fn) { return 1; }',
+      method: 'function () { (flag ? quiet : external.fn)(() => 1); }',
+      changed: false,
+    },
+    {
       name: 'a quiet instance method handed on as a callback',
       setup:
         'class Reader { run(o) { return o.fixed; } } const reader = new Reader(); function use(fn, o) { fn(o); }',

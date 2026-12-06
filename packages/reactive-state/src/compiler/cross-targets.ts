@@ -7,6 +7,8 @@ import {
   isConstructorDeclaration,
   isArrowFunction,
   isArrayLiteralExpression,
+  isBinaryExpression,
+  isConditionalExpression,
   isArrayBindingPattern,
   isBindingElement,
   isAwaitExpression,
@@ -225,11 +227,26 @@ function dispatchFunctions(
       functions.push(isArrowFunction(node) ? { ...context, node } : { node });
     return functions;
   }
+  const known = direct && !chosenCallee(callee);
   return withArgumentCallbacks(
     functions,
-    direct ? functions.map((step) => step.node) : [],
+    known ? functions.map((step) => step.node) : [],
     call,
     context,
+  );
+}
+
+const CHOICES = new Set([
+  SyntaxKind.AmpersandAmpersandToken,
+  SyntaxKind.BarBarToken,
+  SyntaxKind.QuestionQuestionToken,
+]);
+
+/** A callee chosen among alternatives may be a branch the walk cannot follow, which may read any input. */
+function chosenCallee(callee: Expression): boolean {
+  return (
+    isConditionalExpression(callee) ||
+    (isBinaryExpression(callee) && CHOICES.has(callee.operatorToken.kind))
   );
 }
 
