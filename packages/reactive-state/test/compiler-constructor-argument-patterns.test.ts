@@ -128,6 +128,64 @@ const CASES = [
     body: forwarded('function prepare([entry=(value=input)]){return 1}', 'prepare([])'),
     expected: FROZEN_REASON,
   },
+  {
+    id: 'selected default: explicit undefined runs the default getter',
+    body: forwarded(
+      'function prepare({ready}={get ready(){value=input;return 1}}){return 1}',
+      'prepare(undefined)',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'selected default: a constant undefined runs the default getter',
+    body: forwarded(
+      'const none=undefined;function prepare({ready}={get ready(){value=input;return 1}}){return 1}',
+      'prepare(none)',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'selected default: void 0 runs the default getter',
+    body: forwarded(
+      'function prepare({ready}={get ready(){value=input;return 1}}){return 1}',
+      'prepare(void 0)',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'selected default: explicit undefined runs the default iterator',
+    body: forwarded(
+      'const items={*[Symbol.iterator](){value=input;yield 1}};function prepare([entry]=items){return 1}',
+      'prepare(undefined)',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'selected default: explicit undefined with a plain default',
+    body: forwarded('function prepare({ready}={ready:1}){return 1}', 'prepare(undefined)'),
+    expected: undefined,
+  },
+  {
+    id: 'selected default: explicit undefined with a written array default',
+    body: forwarded('function prepare([entry]=[input]){return 1}', 'prepare(undefined)'),
+    expected: undefined,
+  },
+  {
+    id: 'selected default: a supplied object skips the default getter',
+    body: forwarded(
+      'function prepare({ready}={get ready(){value=input;return 1}}){return 1}',
+      'prepare({ready:1})',
+    ),
+    expected: undefined,
+  },
+  {
+    id: 'selected default: an omitted argument runs the default getter',
+    body: forwarded(
+      'function prepare({ready}={get ready(){value=input;return 1}}){return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
 ] as const;
 
 describe('constructor argument patterns', () => {

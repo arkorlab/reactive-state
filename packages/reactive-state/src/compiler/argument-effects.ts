@@ -277,14 +277,13 @@ function queueDefaults(
     }
     const actual = given[index];
     shifted ||= actual !== undefined && isSpreadElement(actual);
-    if (
-      parameter.initializer !== undefined &&
-      (shifted || mayBeUndefined(actual, current.calleeOf))
-    ) {
+    const defaulted = shifted || mayBeUndefined(actual, current.calleeOf);
+    if (defaulted && parameter.initializer !== undefined) {
       pending.push({ ...current, root: parameter.initializer, fn });
     }
     if (!isIdentifier(parameter.name)) {
-      if (current.checksReads && destructuresOpaque(parameter, actual, shifted)) return false;
+      if (current.checksReads && (shifted || destructuresOpaque(parameter, actual, defaulted)))
+        return false;
       queuePattern(parameter.name, fn, current, pending);
     }
     index += 1;
@@ -292,15 +291,17 @@ function queueDefaults(
   return true;
 }
 
-/** Destructuring reads properties, so a value or default whose selected members are not plain data may run a getter. */
+/**
+ * Destructuring reads properties, so an actual value, or the default it may select, whose selected
+ * members are not plain data may run a getter.
+ */
 function destructuresOpaque(
   parameter: ParameterDeclaration,
   actual: Expression | undefined,
-  shifted: boolean,
+  defaulted: boolean,
 ): boolean {
-  if (shifted) return true;
-  const value = actual ?? parameter.initializer;
-  return value !== undefined && patternRuns(parameter.name, value);
+  const values = defaulted ? [actual, parameter.initializer] : [actual];
+  return values.some((value) => value !== undefined && patternRuns(parameter.name, value));
 }
 
 /**
