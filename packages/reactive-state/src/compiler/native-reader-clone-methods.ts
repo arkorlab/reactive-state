@@ -11,7 +11,8 @@ import {
 import { answersLater, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { keyOf } from './class-member-entries.ts';
-import { frameMemberName } from './framed-bindings.ts';
+import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedFactoryArguments } from './framed-factory-arguments.ts';
 import { answersOf } from './kept-code.ts';
 import { methodBodies } from './method-bodies.ts';
 
@@ -33,10 +34,30 @@ export function delegatedCloneAnswers(
     for (const answer of returned) {
       answers.push(answer);
       const delegated = receiverMethod(answer);
-      if (delegated !== undefined) pending.push(delegated);
+      if (delegated === undefined) continue;
+      pending.push(delegated);
+      answers.push(...passedArguments(answer, methods.get(delegated)));
     }
   }
   return answers;
+}
+
+/** A delegate that answers one of its parameters answers the argument its call gave that parameter. */
+function passedArguments(
+  answer: Expression,
+  entry: Node | readonly Node[] | undefined,
+): readonly Expression[] {
+  const call = unwrapped(answer);
+  if (entry === undefined || !isCallExpression(call)) return [];
+  return methodBodies(entry).flatMap((fn) => {
+    if (!isAnswering(fn) || answersLater(fn)) return [];
+    return answersOf(fn).flatMap((returned) => {
+      return framedFactoryArguments(returned, call, fn, {
+        given: call.arguments,
+        resolve: frameDeclarationOf,
+      }).filter((value) => value !== returned);
+    });
+  });
 }
 
 /** Only a direct call on the current receiver dispatches through this instance's effective methods. */
