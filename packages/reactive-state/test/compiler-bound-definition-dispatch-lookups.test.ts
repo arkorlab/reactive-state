@@ -1,0 +1,73 @@
+import { isCallExpression, isExpressionStatement } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
+
+import { changedReferences } from '../src/compiler/cross-targets.ts';
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+
+interface Row {
+  readonly name: string;
+  readonly setup: string;
+  readonly method: string;
+  readonly changed: boolean;
+}
+
+/** A callee chosen among alternatives is read as one whose implementation the walk cannot see. */
+describe('installed methods whose callee is chosen among names one pattern gives', () => {
+  it.each<Row>([
+    {
+      name: 'a callee chosen between two names of one object pattern, one of them unknown',
+      setup:
+        'const key = "x"; const { quiet, loud } = { quiet(fn) { return 1; }, loud: external.fn };',
+      method: 'function () { (flag ? quiet : loud)(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a named callee chosen between two names of one object pattern',
+      setup:
+        'const key = "x"; const { quiet, loud } = { quiet(fn) { return 1; }, loud: external.fn }; const selected = flag ? quiet : loud;',
+      method: 'function () { selected(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a callee chosen between two names of one array pattern',
+      setup: 'const key = "x"; const [quiet, loud] = [(fn) => 1, external.fn];',
+      method: 'function () { (flag ? quiet : loud)(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a name of an object pattern given another name of it later',
+      setup:
+        'const key = "x"; const { quiet, loud } = { quiet(fn) { return 1; }, loud: external.fn }; let selected = quiet; selected = loud;',
+      method: 'function () { selected(() => this[key]()); }',
+      changed: true,
+    },
+    {
+      name: 'a name of an object pattern that is the only callee, ignoring a callback',
+      setup: 'const key = "x"; const { quiet } = { quiet(fn) { return 1; } };',
+      method: 'function () { quiet(() => this[key]()); }',
+      changed: false,
+    },
+  ])('$name', ({ setup, method, changed }) => {
+    expect(installedChange(setup, method)).toBe(changed);
+  });
+});
+
+/** Whether installing `method` on a fresh array through a bound native definition changes it. */
+function installedChange(setup: string, method: string): boolean {
+  using api = openTypeScript();
+  using module = parseModule(
+    api,
+    'installed.ts',
+    [
+      setup,
+      'const receiver = []; const define = Object.defineProperty.bind(Object);',
+      `define(receiver, "edit", { value: ${method} });`,
+    ].join('\n'),
+  );
+  const last = module.sourceFile.statements.at(-1);
+  assert(last !== undefined && isExpressionStatement(last) && isCallExpression(last.expression));
+  const call = last.expression;
+  const receiver = call.arguments[0];
+  assert(receiver !== undefined);
+  return changedReferences(call, receiver).includes(receiver);
+}

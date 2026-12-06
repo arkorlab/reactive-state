@@ -63,8 +63,8 @@ export function constructionStep(node: Node, receiver: NewExpression): DispatchS
  * is given, may be a branch the walk cannot follow, which may read any input.
  */
 export function chosenCallee(callee: Expression): boolean {
-  const { values, unresolved } = candidatesOf(callee);
-  return unresolved || values.length > 1;
+  const { values, unresolved, branched } = candidatesOf(callee);
+  return unresolved || values.length > 1 || branched === true;
 }
 
 const COLLECTIONS = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);

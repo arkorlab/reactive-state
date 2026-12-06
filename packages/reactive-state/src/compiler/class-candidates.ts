@@ -30,10 +30,15 @@ import { assignedTo, declaringOf, type Given } from './write-declarations.ts';
  * a binding on the way a value the code does not show (`unresolved`).
  */
 
-/** The values a class value may be, and whether one a pattern gives a binding stays unread. */
+/**
+ * The values a class value may be, and whether one a pattern gives a binding stays unread. `branched`
+ * says that the walk passed a condition, a logical operand or a binding given more than its
+ * declaration's value, which may name one value twice: two names of one pattern give one initializer.
+ */
 export interface Candidates {
   readonly values: readonly Node[];
   readonly unresolved: boolean;
+  readonly branched?: boolean;
 }
 
 /** A binding an assignment may give another value. */
@@ -110,6 +115,7 @@ export function candidatesOf(value: Node): Candidates {
   const seen = new Set<Node>();
   const values: Node[] = [];
   let unresolved = false;
+  let branched = false;
   while (pending.length > 0) {
     const each = pending.pop();
     if (each === undefined) break;
@@ -118,16 +124,19 @@ export function candidatesOf(value: Node): Candidates {
     seen.add(at);
     const assigned = isBinding(at) ? assignedValues(at) : { values: [], unresolved: false };
     unresolved ||= assigned.unresolved;
+    branched ||= assigned.values.length > 0;
     if (isClassDeclaration(at) || isClassExpression(at) || isFunctionDeclaration(at)) {
       values.push(at);
       pending.push(...assigned.values);
       continue;
     }
-    const next = [...localValues(at), ...assigned.values];
+    const local = localValues(at);
+    branched ||= local.length > 1;
+    const next = [...local, ...assigned.values];
     if (next.length === 0) values.push(at);
     else pending.push(...next);
   }
-  return { values, unresolved };
+  return { values, unresolved, branched };
 }
 
 /** The possible class values of `candidatesOf`, whatever stays unread. */
