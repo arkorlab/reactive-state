@@ -27,6 +27,7 @@ import { arrayProjectedViews } from './framed-array-projections.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { argumentArrayExposed, selectedError } from './framed-array-selections.ts';
 import { frameBindingOf, frameMemberName, type FrameBinding } from './framed-bindings.ts';
+import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietData, framedQuietSource } from './framed-native-evaluation.ts';
@@ -195,9 +196,10 @@ function selectedProjection(
   const entries = framedNativeConstructor(call.expression, OBJECT_ENTRIES);
   if (entries && path[1] !== '1' && !(path[1] === undefined && scene.elements === true)) return [];
   const factory = arrayFromMapper(call) !== undefined && factoryEnvironment(call);
+  const origins = factory ? { heldValues: framedHeldValues } : undefined;
   const views = entries
     ? enumeratedArrayViews(call, index, true)
-    : arrayProjectedViews(call, index, () => false, factory);
+    : arrayProjectedViews(call, index, () => false, origins);
   if (views === undefined) return [];
   const tail = path.slice(entries ? 2 : 1);
   const mapper = mapperInputs(call);

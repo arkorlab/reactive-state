@@ -16,6 +16,7 @@ import {
 import { bodyOwner } from './body-owners.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
+import { isConstant } from './constant-statements.ts';
 import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
 import { framedOwnOutputMethod } from './framed-encoder-methods.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
@@ -65,7 +66,7 @@ export function nativePipeWrites(node: Node, forwarded?: PipeArguments): readonl
   if (!isCallExpression(node)) return [];
   const invoked =
     forwarded === undefined
-      ? (directPipeCall(node) ?? borrowedPipeCall(node) ?? invokedPipeCall(node))
+      ? (directPipeCall(node) ?? invokedPipeCall(node) ?? borrowedPipeCall(node))
       : boundPipeCall(node, forwarded);
   if (invoked === undefined) return [];
   if (invoked.given === undefined) return invoked.applied === undefined ? [] : [invoked.applied];
@@ -219,11 +220,7 @@ function readableConstruction(expression: Expression, reflected: boolean): Expre
     const { binding } = selected;
     if (!isVariableDeclaration(binding) || binding.initializer === undefined) return undefined;
     const statement = binding.parent.parent;
-    if (
-      !isVariableStatement(statement) ||
-      !/^const\s/u.test(statement.declarationList.getText(statement.getSourceFile()))
-    )
-      return undefined;
+    if (!isVariableStatement(statement) || !isConstant(statement)) return undefined;
     value = unwrapped(binding.initializer);
   }
   const target = nativeStreamTarget(value);
@@ -282,11 +279,7 @@ function readableProjectionBinding(
   if (keys.length > 1 || (keys[0] !== undefined && keys[0] !== 'readable')) return undefined;
   if (!isVariableDeclaration(binding) || binding.initializer === undefined) return undefined;
   const statement = binding.parent.parent;
-  if (
-    !isVariableStatement(statement) ||
-    !/^const\s/u.test(statement.declarationList.getText(statement.getSourceFile()))
-  )
-    return undefined;
+  if (!isVariableStatement(statement) || !isConstant(statement)) return undefined;
   return { source: unwrapped(binding.initializer), projected: keys.length === 1 };
 }
 
@@ -333,8 +326,7 @@ function pipeThroughInput(expression: Expression): Expression | undefined {
 
 /** A written own writable field selects its source; an unread pair stays a possible holder. */
 function writableTargets(pair: Expression): readonly Expression[] {
-  const selected = receiverSources(pair, ['writable']).filter((value): value is Expression =>
-    isExpression(value),
+  return receiverSources(pair, ['writable'], { opaqueHolders: true }).filter(
+    (value): value is Expression => isExpression(value),
   );
-  return selected.length > 0 ? selected : [pair];
 }

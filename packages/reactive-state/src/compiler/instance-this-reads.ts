@@ -5,6 +5,8 @@ import {
   isAsExpression,
   isBinaryExpression,
   isCallExpression,
+  isClassDeclaration,
+  isClassExpression,
   isConditionalExpression,
   isElementAccessExpression,
   isExpressionStatement,
@@ -26,6 +28,7 @@ import {
 } from 'typescript/ast';
 
 import { ownsThis } from './class-member-entries.ts';
+import { definedExpressions } from './held-class-methods.ts';
 import { isTypeOnly } from './scope.ts';
 
 /**
@@ -72,7 +75,6 @@ const SETTLING: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.PostfixUnaryExpression,
   SyntaxKind.PrefixUnaryExpression,
   SyntaxKind.SwitchStatement,
-  SyntaxKind.ThrowStatement,
   SyntaxKind.TypeOfExpression,
   SyntaxKind.VoidExpression,
   SyntaxKind.WhileStatement,
@@ -169,6 +171,10 @@ export function looseThis(fn: Node): boolean {
     pending.push(child);
   });
   for (let node = pending.pop(); node !== undefined && !found; node = pending.pop()) {
+    if (isClassDeclaration(node) || isClassExpression(node)) {
+      for (const expression of definedExpressions(node)) pending.push(expression);
+      continue;
+    }
     if (ownsThis(node) || isTypeOnly(node)) continue;
     if (node.kind === SyntaxKind.ThisKeyword || node.kind === SyntaxKind.SuperKeyword)
       found = standsLoose(node, fn);

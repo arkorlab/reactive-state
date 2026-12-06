@@ -1,5 +1,6 @@
 import type { Json } from '../program.ts';
 import type { GateRequest, SharedRenderRequest, SiteShape } from '../routing.ts';
+import { readSiteShape } from '../site-paths.ts';
 import { HTTP_BAD_REQUEST } from '../status.ts';
 import { canonicalJson, carried } from './canonical.ts';
 import { refusal } from './errors.ts';
@@ -64,21 +65,11 @@ function siteOf(value: unknown): SiteShape | undefined {
   if (value === undefined) {
     return undefined;
   }
-  const {
-    basePath,
-    skipTrailingSlashRedirect: skipped,
-    trailingSlash,
-  } = isObject(value) ? value : {};
-  if (
-    typeof basePath !== 'string' ||
-    typeof trailingSlash !== 'boolean' ||
-    (skipped !== undefined && typeof skipped !== 'boolean') ||
-    basePath.length > MAX_ROUTE ||
-    (basePath !== '' && (!basePath.startsWith('/') || basePath.endsWith('/')))
-  ) {
+  const shape = readSiteShape(value);
+  if (shape === undefined) {
     throw invalid('INVALID_SITE', 'A site is a base path, and whether its paths end with a slash.');
   }
-  return { basePath, trailingSlash, ...(skipped === true && { skipTrailingSlashRedirect: true }) };
+  return shape;
 }
 
 /** A shared render, as the page's server asks for one. */

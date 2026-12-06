@@ -411,7 +411,7 @@ function pendingFrom(write: Node, scope: Node, target: Node): number {
 }
 
 /** The loop, switch or labeled statement a break or continue leaves or goes round, if it is found. */
-function jumpTarget(jump: BreakOrContinueStatement): Node | undefined {
+export function jumpTarget(jump: BreakOrContinueStatement): Node | undefined {
   const breaks = isBreakStatement(jump);
   for (let at = jump.parent; !isSourceFile(at) && !isAnswering(at); at = at.parent) {
     if (jump.label === undefined) {
@@ -455,7 +455,7 @@ export function reachedLoopRead(reached: boolean | 'loops'): typeof repeatedFram
 }
 
 /** The written body of the language's loop forms, one of the parts each later pass repeats. */
-export function loopBody(node: Node): Node | undefined {
+export function loopBody(node: Node): Statement | undefined {
   return isForStatement(node) ||
     isForOfStatement(node) ||
     isForInStatement(node) ||

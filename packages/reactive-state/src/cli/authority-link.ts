@@ -1,5 +1,6 @@
 import type { Authority } from '../authority/start.ts';
 import type { SiteShape } from '../routing.ts';
+import { readSiteShape } from '../site-paths.ts';
 
 /**
  * What the authority's process and the one that started it say to each other, where that one holds
@@ -28,22 +29,6 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null;
 }
 
-/** Where a site serves its routes, as `value` says it whole; nothing where it does not. */
-function shapeOf(value: unknown): SiteShape | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  const { basePath, skipTrailingSlashRedirect, trailingSlash } = value;
-  if (typeof basePath !== 'string' || typeof trailingSlash !== 'boolean') {
-    return undefined;
-  }
-  return {
-    basePath,
-    trailingSlash,
-    ...(skipTrailingSlashRedirect === true && { skipTrailingSlashRedirect: true }),
-  };
-}
-
 /** What `message` tells of the site, or why it tells nothing the process takes. */
 function toldOf({
   shape,
@@ -52,7 +37,7 @@ function toldOf({
   if (site !== null && typeof site !== 'string') {
     return { refused: 'It names no site: an origin, or `null` for none.' };
   }
-  const read = shape === undefined ? undefined : shapeOf(shape);
+  const read = shape === undefined ? undefined : readSiteShape(shape);
   if (shape !== undefined && read === undefined) {
     return { refused: 'Its shape says no `basePath` and `trailingSlash`.' };
   }

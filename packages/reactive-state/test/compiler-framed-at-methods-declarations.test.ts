@@ -1,5 +1,11 @@
-import { type Expression, isBinaryExpression, isIdentifier, type Node } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import {
+  type Expression,
+  isBinaryExpression,
+  isFunctionDeclaration,
+  isIdentifier,
+  type Node,
+} from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
 import { framedAtMethod, framedOwnMethod } from '../src/compiler/framed-at-methods.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
@@ -66,6 +72,28 @@ describe('a method that names a function declaration', () => {
     expect(found.own).toBe(own);
     expect(found.result).toBe(result);
   });
+});
+
+describe('a method resolved directly to its declaration', () => {
+  it.each([
+    { assignment: '', own: true, result: false },
+    { assignment: 'at = () => "next";', own: false, result: undefined },
+  ])(
+    'keeps the callable proof only for an unchanged binding ($own)',
+    ({ assignment, own, result }) => {
+      using api = openTypeScript();
+      using parsed = parseModule(
+        api,
+        'at-methods-declarations.ts',
+        `function at() { return "first"; } ${assignment}`,
+      );
+      const declaration = parsed.sourceFile.statements[0];
+      assert(declaration !== undefined && isFunctionDeclaration(declaration));
+
+      expect(framedOwnMethod(declaration)).toBe(own);
+      expect(framedAtMethod(declaration, () => false)).toBe(result);
+    },
+  );
 });
 
 function methodValue(source: string): { own: boolean; result: boolean | undefined } {
