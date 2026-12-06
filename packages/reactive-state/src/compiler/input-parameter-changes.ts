@@ -41,6 +41,7 @@ import { isAnswering } from './answers.ts';
 import { opaqueOperandRead } from './argument-effects.ts';
 import { implicitOperandMayInvoke } from './binary-coercions.ts';
 import { unwrapped } from './bounded.ts';
+import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { originalPackedDefaults, originalParameterDefaults } from './framed-mapper-defaults.ts';
 import { mapperSlotAbsent, mapperSlotValues, type MapperSlot } from './framed-mapper-slots.ts';
@@ -159,6 +160,8 @@ function constructionDefaultsWrite(
   const mayWrite = (value: Expression) => executesWriter(value, writes);
   return constructor.parameters.some((parameter, index) => {
     if (bindingKeyWrites(parameter.name, writes)) return true;
+    if (unreachedDefaults(parameter.name).some((value) => selectedDefaultWrites(value, mayWrite)))
+      return true;
     if (parameter.dotDotDotToken !== undefined) {
       const slotsForKey = (key: string): MapperSlot[] => {
         if (key === 'length') return ['defined'];
@@ -214,6 +217,33 @@ function selectedDefaultWrites(
       !isIdentifier(owner.name) &&
       patternMayInvoke(owner.name, value))
   );
+}
+
+/**
+ * The defaults the paths to bound names never reach: one of a pattern that binds no name, and one
+ * below a computed key or a rest element whose name the compile cannot resolve. Which slot selects
+ * them is unproven, so they are taken to be selected.
+ */
+function unreachedDefaults(name: BindingName): readonly Expression[] {
+  const found: Expression[] = [];
+  const pending: { readonly pattern: BindingName; readonly resolved: boolean }[] = [
+    { pattern: name, resolved: true },
+  ];
+  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+    if (isIdentifier(at.pattern)) continue;
+    for (const element of at.pattern.elements) {
+      if (!isBindingElement(element) || element.name === undefined) continue;
+      const resolved =
+        at.resolved &&
+        element.dotDotDotToken === undefined &&
+        (isArrayBindingPattern(at.pattern) || frameMemberName(element) !== undefined);
+      const binds = isIdentifier(element.name) || bindingIdentifiers(element.name).length > 0;
+      if (element.initializer !== undefined && (!resolved || !binds))
+        found.push(element.initializer);
+      pending.push({ pattern: element.name, resolved });
+    }
+  }
+  return found;
 }
 
 /** Computed keys run during parameter initialization, even when a supplied value is plain data. */
