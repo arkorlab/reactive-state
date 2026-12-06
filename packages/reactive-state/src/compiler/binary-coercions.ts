@@ -40,6 +40,7 @@ import {
   framedQuietPrimitive,
   framedQuietSource,
 } from './framed-native-evaluation.ts';
+import { framedCondition } from './framed-sources.ts';
 import { isNullishExpression } from './framed-template-argument-receivers.ts';
 import { asyncNonGenerator } from './write-traced-native-calls.ts';
 
@@ -158,10 +159,20 @@ function adoptionReadsGetter(value: Expression): boolean {
     if (isBinaryExpression(part) && part.operatorToken.kind === SyntaxKind.CommaToken)
       pending.push(part.right);
     else if (isBinaryExpression(part) && SELECTING_OPERATORS.has(part.operatorToken.kind))
-      pending.push(part.left, part.right);
+      pending.push(...settlingOperands(part));
     else if (settledReadsGetter(at)) return true;
   }
   return false;
+}
+
+/** A constant condition on the left of `&&` or `||` skips one operand, which is then never settled with. */
+function settlingOperands(part: BinaryExpression): Expression[] {
+  const condition = framedCondition(part.left);
+  const operator = part.operatorToken.kind;
+  if (condition === false && operator === SyntaxKind.AmpersandAmpersandToken) return [part.left];
+  if (condition !== undefined && operator === SyntaxKind.BarBarToken)
+    return [condition ? part.left : part.right];
+  return [part.left, part.right];
 }
 
 /** Adopting a primitive result, such as `1 + 2`, fulfills the promise without reading any then property. */

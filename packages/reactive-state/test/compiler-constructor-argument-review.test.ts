@@ -257,6 +257,31 @@ const CASES = [
     body: `${INNER} class Outer{constructor(value?:object){function change(){value=input}function prepare(options){return 1}prepare(maybe);return new Inner(value)}}return Object.isFrozen(new Outer());`,
     expected: undefined,
   },
+  {
+    id: 'logical body: constant false and',
+    body: `${BOX} class Outer{constructor(value){const enabled=false;const item={get then(){value=input;return undefined}};const lookup=async()=>enabled&&item;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'logical body: constant true or',
+    body: `${BOX} class Outer{constructor(value){const enabled=true;const item={get then(){value=input;return undefined}};const lookup=async()=>enabled||item;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'logical body: unknown and still reads',
+    body: `${BOX} class Outer{constructor(value){const item={get then(){value=input;return undefined}};const lookup=async()=>maybe&&item;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'logical body: constant true and reads',
+    body: `${BOX} class Outer{constructor(value){const enabled=true;const item={get then(){value=input;return undefined}};const lookup=async()=>enabled&&item;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'logical body: constant false or reads',
+    body: `${BOX} class Outer{constructor(value){const enabled=false;const item={get then(){value=input;return undefined}};const lookup=async()=>enabled||item;return new Box(...[lookup(),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
 ] as const;
 
 describe('constructor argument review', () => {
