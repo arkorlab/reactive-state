@@ -1,5 +1,6 @@
 import {
   type CallExpression,
+  type ConstructorDeclaration,
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
@@ -11,6 +12,7 @@ import {
   isVariableDeclaration,
   isVariableStatement,
   isVoidExpression,
+  type NewExpression,
   type Node,
   type ParameterDeclaration,
   SyntaxKind,
@@ -30,8 +32,8 @@ type Resolve = (name: Identifier) => Node | undefined;
 /** A returned bare parameter or immutable alias keeps its call-site value and selected default. */
 export function framedFactoryArguments(
   returned: Expression,
-  call: CallExpression,
-  fn: Answering,
+  call: CallExpression | NewExpression,
+  fn: Answering | ConstructorDeclaration,
   context: Resolve | { readonly resolve: Resolve; readonly given: readonly Expression[] | null },
 ): readonly Expression[] {
   const { resolve, given } = argumentContext(call, context);
@@ -60,7 +62,7 @@ export function framedFactoryArguments(
 /** Immutable aliases retain the original read position; visible writes leave the prior proof opaque. */
 function returnedParameter(
   returned: Expression,
-  fn: Answering,
+  fn: Answering | ConstructorDeclaration,
   resolve: Resolve,
 ): ParameterDeclaration | undefined {
   let value = unwrapped(returned);
@@ -117,8 +119,10 @@ function presentValue(value: Expression): boolean {
 
 /** An ordinary invocation uses its own arguments; normalized wrappers retain that original call identity. */
 function argumentContext(
-  call: CallExpression,
+  call: CallExpression | NewExpression,
   context: Resolve | { readonly resolve: Resolve; readonly given: readonly Expression[] | null },
 ): { readonly resolve: Resolve; readonly given: readonly Expression[] | null } {
-  return typeof context === 'function' ? { resolve: context, given: call.arguments } : context;
+  return typeof context === 'function'
+    ? { resolve: context, given: call.arguments ?? [] }
+    : context;
 }

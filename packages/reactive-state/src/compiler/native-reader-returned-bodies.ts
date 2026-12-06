@@ -1,24 +1,30 @@
 import {
+  type CallExpression,
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
   type Expression,
+  type NewExpression,
   type PropertyDeclaration,
   isArrowFunction,
   isCallExpression,
   isConstructorDeclaration,
   isExpressionStatement,
   isFunctionExpression,
+  isNewExpression,
   isPrivateIdentifier,
   isReturnStatement,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import {
   framedConstructionTargets,
   framedPossibleSubclassChain,
   type SubclassChain,
 } from './framed-constructors.ts';
+import { framedFactoryArguments } from './framed-factory-arguments.ts';
+import { framedAppliedArguments } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
 import { answersOf, isInstanceField } from './kept-code.ts';
 import { BODY_TYPES } from './native-body-consumers.ts';
@@ -28,6 +34,7 @@ import { nativePairArguments } from './write-prototype-arguments.ts';
 
 const CONSTRUCT = new Set(['Reflect.construct']);
 type Selection = string | null | undefined;
+type Given = readonly Expression[] | null;
 interface BodyRead {
   readonly value: Expression;
   readonly selection: Selection;
@@ -43,23 +50,50 @@ export function bodyConstructionTargets(value: Expression): readonly Expression[
 
 /** A subclass applies its instance fields to a replacement returned by an ancestor's constructor. */
 export function returnedBodyValues(value: Expression, selection: Selection): readonly BodyRead[] {
+  if (!isNewExpression(value) && !isCallExpression(value)) return [];
   const found: BodyRead[] = [];
   for (const target of bodyConstructionTargets(value)) {
     const chain = framedPossibleSubclassChain(target, BODY_TYPES);
-    if (chain !== undefined) found.push(...replacementReads(chain, selection));
+    if (chain !== undefined) found.push(...replacementReads(chain, selection, value));
   }
   return found;
 }
 
-function replacementReads(chain: SubclassChain, method: Selection): readonly BodyRead[] {
+/** What a `new` hands the constructor, or a reflected construction's list, where the code shows it. */
+function constructionArguments(creation: CallExpression | NewExpression): Given {
+  if (isNewExpression(creation)) return creation.arguments ?? [];
+  const list = nativePairArguments(creation, CONSTRUCT)?.[1];
+  return list === undefined ? null : (framedAppliedArguments(creation, list) ?? null);
+}
+
+/** A constructor that answers one of its parameters answers the argument the construction gave it. */
+function constructorAnswers(
+  ctor: ConstructorDeclaration,
+  creation: CallExpression | NewExpression,
+  given: Given,
+): readonly Expression[] {
+  return answersOf(ctor).flatMap((returned) =>
+    framedFactoryArguments(returned, creation, ctor, { given, resolve: frameDeclarationOf }),
+  );
+}
+
+function replacementReads(
+  chain: SubclassChain,
+  method: Selection,
+  creation: CallExpression | NewExpression,
+): readonly BodyRead[] {
   const found: BodyRead[] = [];
   let selection = method;
+  // Only the first constructor reads the construction's own arguments; a base's reads what `super` gives it.
+  let given = constructionArguments(creation);
   for (const declared of chain.classes) {
     const ctor = declared.members
       .filter(isConstructorDeclaration)
       .find((member) => member.body !== undefined);
     if (ctor !== undefined) {
-      for (const value of answersOf(ctor)) found.push({ value, selection });
+      for (const value of constructorAnswers(ctor, creation, given))
+        found.push({ value, selection });
+      given = null;
       if (returnsReplacement(ctor)) break;
     }
     if (typeof selection !== 'string') continue;
