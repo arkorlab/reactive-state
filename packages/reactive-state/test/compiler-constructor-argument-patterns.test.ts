@@ -1,0 +1,117 @@
+import {
+  type CallExpression,
+  isCallExpression,
+  isIdentifier,
+  isPropertyAccessExpression,
+  type Node,
+} from 'typescript/ast';
+import { API } from 'typescript/sync';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import { inputMetadata } from '../src/compiler/input-metadata.ts';
+
+const FROZEN_REASON =
+  "calls `Object.isFrozen()` on what may be an input, whose flags differ between the browser's mutable value and the authority's frozen copy";
+
+const BOX = 'class Box{constructor(_,second=[]){return second}}';
+
+/** A helper called inside an expanded constructor spread, then the forwarded parameter `value`. */
+function forwarded(helper: string, call: string): string {
+  return `${BOX} class Outer{constructor(value?:object){${helper}return new Box(...[${call},value])}}return Object.isFrozen(new Outer());`;
+}
+
+const CASES = [
+  {
+    id: 'method member: a method is bound, not run',
+    body: forwarded('function prepare({onReady}){return 1}', 'prepare({onReady(){}})'),
+    expected: undefined,
+  },
+  {
+    id: 'method member: an async method is bound, not run',
+    body: forwarded('function prepare({onReady}){return 1}', 'prepare({async onReady(){}})'),
+    expected: undefined,
+  },
+  {
+    id: 'method member: a method is read, not run',
+    body: forwarded('const o={onReady(){}};', 'o.onReady'),
+    expected: undefined,
+  },
+  {
+    id: 'method member: a method replaces an earlier getter',
+    body: forwarded(
+      'function prepare({onReady}){return 1}',
+      'prepare({get onReady(){value=input;return 1},onReady(){}})',
+    ),
+    expected: undefined,
+  },
+  {
+    id: 'method member: a getter replaces an earlier method',
+    body: forwarded(
+      'function prepare({onReady}){return 1}',
+      'prepare({onReady(){},get onReady(){value=input;return 1}})',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'method member: a getter still runs',
+    body: forwarded(
+      'function prepare({onReady}){return 1}',
+      'prepare({get onReady(){value=input;return 1}})',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'method member: a getter and setter pair still runs',
+    body: forwarded(
+      'function prepare({onReady}){return 1}',
+      'prepare({get onReady(){value=input;return 1},set onReady(next){}})',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'method member: a getter read still runs',
+    body: forwarded('const o={get onReady(){value=input;return 1}};', 'o.onReady'),
+    expected: FROZEN_REASON,
+  },
+] as const;
+
+describe('constructor argument patterns', () => {
+  let api: API;
+
+  beforeAll(() => {
+    api = new API({ cwd: process.cwd() });
+  });
+
+  afterAll(() => {
+    api[Symbol.dispose]();
+  });
+
+  function metadataOf(body: string): string | undefined {
+    using parsed = api.createSourceFile(
+      'constructor-argument-patterns.ts',
+      `declare const kept: { n: number } | undefined;\nexport function check(input: { n: number }, maybe?: number): boolean { ${body} }\n`,
+    );
+    let target: CallExpression | undefined;
+    const pending: Node[] = [parsed.sourceFile];
+    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+      if (
+        isCallExpression(at) &&
+        isPropertyAccessExpression(at.expression) &&
+        isIdentifier(at.expression.expression) &&
+        at.expression.expression.text === 'Object' &&
+        at.expression.name.text === 'isFrozen'
+      ) {
+        target = at;
+      }
+      at.forEachChild((child) => {
+        pending.push(child);
+      });
+    }
+    if (target === undefined) throw new Error(`No Object.isFrozen call found in ${body}.`);
+    return inputMetadata(target);
+  }
+
+  it.each(CASES)('$id', ({ body, expected }) => {
+    expect(metadataOf(body)).toBe(expected);
+  });
+});

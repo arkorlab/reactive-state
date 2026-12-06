@@ -154,7 +154,10 @@ export function opaqueOperandRead(node: Node): boolean {
   return literalMemberRuns(literal, frameMemberName(node));
 }
 
-/** Reading a key of a written object runs code unless its last write of the key is plain data. */
+/**
+ * Reading a key of a written object runs code unless its last write of the key is plain data or a
+ * method, which is read as a function and not called.
+ */
 function literalMemberRuns(literal: ObjectLiteralExpression, key: string | undefined): boolean {
   if (key === undefined) return true;
   for (const property of literal.properties.toReversed()) {
@@ -162,7 +165,11 @@ function literalMemberRuns(literal: ObjectLiteralExpression, key: string | undef
     const name = writtenArrayKey(property.name);
     if (name === undefined) return true;
     if (name === key)
-      return !isPropertyAssignment(property) && !isShorthandPropertyAssignment(property);
+      return (
+        !isPropertyAssignment(property) &&
+        !isShorthandPropertyAssignment(property) &&
+        !isMethodDeclaration(property)
+      );
   }
   return true;
 }
