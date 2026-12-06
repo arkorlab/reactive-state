@@ -15,6 +15,7 @@ import {
   isSpreadAssignment,
   isSpreadElement,
   isStringLiteral,
+  type NewExpression,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
@@ -98,14 +99,15 @@ export function spreadMapperPrefix(
       );
     },
     value: (value) => framedNativeConstructor(value, natives) || ownDataSlot(value),
-    call: (prior) =>
-      prior === call || quietJsonParse(prior) || literalMapperText(prior) !== undefined,
-    construct: (prior) => {
+    call: (prior) => {
       return (
-        framedNativeConstructor(prior.expression, natives) &&
-        (prior.arguments ?? []).every((arg) => framedQuietData(arg))
+        prior === call ||
+        quietJsonParse(prior) ||
+        literalMapperText(prior) !== undefined ||
+        quietNativeCreation(prior, natives)
       );
     },
+    construct: (prior) => quietNativeCreation(prior, natives),
     spread: (input) => {
       const value = framedWrittenSource(input);
       return (
@@ -118,6 +120,17 @@ export function spreadMapperPrefix(
     call.arguments.every((argument) => framedQuietEvaluation(argument, proof)) &&
     framedQuietOwnerPrefix(call, proof) &&
     (!isExpression(point) || framedQuietOwnerPrefix(point, proof))
+  );
+}
+
+/** A native creation, `new Error('x')` or `Error('x')`, from fresh data runs no application code. */
+function quietNativeCreation(
+  node: CallExpression | NewExpression,
+  natives: ReadonlySet<string>,
+): boolean {
+  return (
+    framedNativeConstructor(node.expression, natives) &&
+    (node.arguments ?? []).every((arg) => framedQuietData(arg))
   );
 }
 
