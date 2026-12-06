@@ -24,6 +24,7 @@ import {
   isPropertyAccessExpression,
 } from 'typescript/ast';
 
+import { answersLater } from './answers.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { typeOnlyField } from './class-member-entries.ts';
@@ -36,6 +37,7 @@ import {
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietInputs, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { answersOf } from './kept-code.ts';
 import { nativeMemberValue } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import {
@@ -299,6 +301,7 @@ function ordinaryMember(value: Node, selected: string): boolean {
     nativeMemberValue(value, isWriterFactory)
   )
     return true;
+  if (delegatesToBase(value, selected)) return true;
   if (
     isPropertyDeclaration(value) &&
     value.initializer !== undefined &&
@@ -311,6 +314,25 @@ function ordinaryMember(value: Node, selected: string): boolean {
     name !== undefined &&
     (value.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true ||
       name !== selected)
+  );
+}
+
+/** A synchronous method or getter that answers only what the base class's member of the name answers. */
+function delegatesToBase(value: Node, selected: string): boolean {
+  if (!isMethodDeclaration(value) && !isGetAccessorDeclaration(value)) return false;
+  if (memberName(value.name) !== selected || answersLater(value)) return false;
+  const answers = answersOf(value);
+  return (
+    answers.length > 0 &&
+    answers.every((answer) => {
+      const inner = unwrapped(answer);
+      const read = isCallExpression(inner) ? unwrapped(inner.expression) : inner;
+      return (
+        (isPropertyAccessExpression(read) || isElementAccessExpression(read)) &&
+        read.expression.kind === SyntaxKind.SuperKeyword &&
+        frameMemberName(read) === selected
+      );
+    })
   );
 }
 
