@@ -196,20 +196,28 @@ function projectedReceiverInputs(
   return pathInputs(rootAndKeys(receiver), name, callees, handed);
 }
 
-/** The values a member path off a root may be: the root's own where the path is none. */
+/** A name and the keys of the members read off it. */
+interface MemberPath {
+  readonly root: Expression;
+  readonly keys: Keys;
+}
+
+/**
+ * The values a member path off a root may be: the root's own where the path is none, and what a
+ * literal root holds at the path, whose members the compile reads where it can.
+ */
 function pathInputs(
-  { root, keys }: { readonly root: Expression; readonly keys: Keys },
+  path: MemberPath,
   name: string,
   callees: Callees,
   handed: Handed,
 ): readonly Expression[] | undefined {
+  const { root, keys } = path;
   if (keys.length === 0)
     return isIdentifier(root) ? receiverInputs(root, name, callees, handed) : [root];
-  if (!isIdentifier(root)) return undefined;
-  const target = [...keys, name];
-  if (changedReceiverPath(root, target)) return undefined;
-  const inputs = receiverInputs(root, keys[0] ?? name, callees, handed);
+  const inputs = rootInputs(path, name, callees, handed);
   if (inputs === undefined) return undefined;
+  const target = [...keys, name];
   const values: Expression[] = [];
   for (let value of inputs) {
     for (const [index, key] of keys.entries()) {
@@ -221,6 +229,18 @@ function pathInputs(
     values.push(value);
   }
   return values;
+}
+
+/** What the root of a member path stands for: a literal is its own value, a name has its inputs. */
+function rootInputs(
+  { root, keys }: MemberPath,
+  name: string,
+  callees: Callees,
+  handed: Handed,
+): readonly Expression[] | undefined {
+  if (!isIdentifier(root)) return [root];
+  if (changedReceiverPath(root, [...keys, name])) return undefined;
+  return receiverInputs(root, keys[0] ?? name, callees, handed);
 }
 
 /** A receiver name keeps its inputs only while the chosen member has not been replaced. */
