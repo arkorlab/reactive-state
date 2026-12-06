@@ -14,6 +14,7 @@ import {
   isDecorator,
   isFunctionDeclaration,
   isFunctionExpression,
+  isObjectBindingPattern,
   isObjectLiteralExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
@@ -28,6 +29,8 @@ import {
   isElementAccessExpression,
   isTaggedTemplateExpression,
   type Node,
+  type ObjectLiteralExpression,
+  type ParameterDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -53,6 +56,7 @@ interface Execution {
   readonly fn: Node | undefined;
   readonly trail: ReadonlySet<Node>;
   readonly calleeOf: CalleeLookup;
+  readonly checksReads: boolean;
 }
 type Callable = Answering | ConstructorDeclaration;
 const DEFINED: ReadonlySet<SyntaxKind> = new Set([
@@ -83,7 +87,9 @@ export function argumentChanges(
   calleeOf: CalleeLookup,
   checksReads = false,
 ): boolean {
-  const pending: Execution[] = [{ root: argument, fn: undefined, trail: new Set(), calleeOf }];
+  const pending: Execution[] = [
+    { root: argument, fn: undefined, trail: new Set(), calleeOf, checksReads },
+  ];
   const walked = new Set<Node>();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     if (current.trail.has(current.root)) {
@@ -144,9 +150,13 @@ export function opaqueOperandRead(node: Node): boolean {
   if (!isPropertyAccessExpression(node) && !isElementAccessExpression(node)) return false;
   if (wellKnownCoercionKey(node)) return false;
   const literal = framedQuietSource(node.expression, true);
-  const key = frameMemberName(node);
-  if (key === undefined || literal === undefined || !isObjectLiteralExpression(literal))
-    return true;
+  if (literal === undefined || !isObjectLiteralExpression(literal)) return true;
+  return literalMemberRuns(literal, frameMemberName(node));
+}
+
+/** Reading a key of a written object runs code unless its last write of the key is plain data. */
+function literalMemberRuns(literal: ObjectLiteralExpression, key: string | undefined): boolean {
+  if (key === undefined) return true;
   for (const property of literal.properties.toReversed()) {
     if (isSpreadAssignment(property)) return true;
     const name = writtenArrayKey(property.name);
@@ -197,7 +207,7 @@ function queueNative(
     return false;
   }
   if (decision.kind === 'callback') {
-    queueDefaults(decision.fn, [], current, pending);
+    if (!queueDefaults(decision.fn, [], current, pending)) return false;
     if (!generator(decision.fn)) {
       pending.push({ ...current, root: decision.body, fn: decision.fn });
     }
@@ -223,7 +233,7 @@ function queueSource(
     return false;
   }
   const given = isTaggedTemplateExpression(node) ? tagArguments(node) : (node.arguments ?? []);
-  queueDefaults(fn, given, current, pending);
+  if (!queueDefaults(fn, given, current, pending)) return false;
   // A generator's call only acquires its iterator, but what consumes it within the argument
   // (`Array.from(gen())`, `[...gen()]`, `new Set(gen())`) runs the body: it is walked as any body.
   if (fn.body !== undefined) {
@@ -241,13 +251,16 @@ function queueFields(callee: ClassLikeDeclaration, current: Execution, pending: 
   }
 }
 
-/** Omitted, undefined, spread-shifted or unproven actual values may execute a parameter default. */
+/**
+ * Omitted, undefined, spread-shifted or unproven actual values may execute a parameter default. A
+ * walk that checks reads cannot follow a pattern that destructures what may hold a getter.
+ */
 function queueDefaults(
   fn: Callable,
   given: readonly Expression[],
   current: Execution,
   pending: Execution[],
-): void {
+): boolean {
   let index = 0;
   let shifted = false;
   for (const parameter of fn.parameters) {
@@ -263,10 +276,39 @@ function queueDefaults(
       pending.push({ ...current, root: parameter.initializer, fn });
     }
     if (!isIdentifier(parameter.name)) {
+      if (current.checksReads && destructuresOpaque(parameter, actual, shifted)) return false;
       queuePattern(parameter.name, fn, current, pending);
     }
     index += 1;
   }
+  return true;
+}
+
+/** Destructuring reads properties, so a value or default whose selected members are not plain data may run a getter. */
+function destructuresOpaque(
+  parameter: ParameterDeclaration,
+  actual: Expression | undefined,
+  shifted: boolean,
+): boolean {
+  if (shifted) return true;
+  const value = actual ?? parameter.initializer;
+  if (value === undefined || framedQuietData(value)) return false;
+  const source = framedQuietSource(value, true);
+  const pattern = parameter.name;
+  if (
+    source === undefined ||
+    !isObjectLiteralExpression(source) ||
+    !isObjectBindingPattern(pattern)
+  )
+    return true;
+  return pattern.elements.some((element) => {
+    return (
+      element.dotDotDotToken !== undefined ||
+      element.name === undefined ||
+      !isIdentifier(element.name) ||
+      literalMemberRuns(source, frameMemberName(element))
+    );
+  });
 }
 
 /** Binding-element defaults and computed keys inside a destructured parameter pattern. */

@@ -192,6 +192,46 @@ const CASES = [
     body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({item:{}={}}:any){}}new Prep({});return new Inner(value);}}return Object.isFrozen(new Outer());`,
     expected: undefined,
   },
+  {
+    id: 'helper pattern: getter, spread operand',
+    body: `${BOX} class Outer{constructor(value?:object){function prepare({ ready }){return 1}return new Box(...[prepare({get ready(){value=input;return 1}}),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'helper pattern: getter, empty helper',
+    body: `${BOX} class Outer{constructor(value?:object){function prepare({ ready }){}return new Box(...[prepare({get ready(){value=input;return 1}}),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'helper pattern: data, spread operand',
+    body: `${BOX} class Outer{constructor(value?:object){function change(){value=input}function prepare({ ready }){return 1}return new Box(...[prepare({ready:1}),value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'helper pattern: getter through a variable',
+    body: `${BOX} class Outer{constructor(value?:object){function prepare({ ready }){return 1}const opts={get ready(){value=input;return 1}};return new Box(...[prepare(opts),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'helper pattern: shorthand constant',
+    body: `${BOX} class Outer{constructor(value?:object){function prepare({ ready }){return 1}const ready=1;return new Box(...[prepare({ ready }),value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'helper pattern: shorthand parameter',
+    body: `${BOX} class Outer{constructor(value?:object){function prepare({ ready }){return 1}return new Box(...[prepare({ ready: maybe }),value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'helper pattern: default getter, omitted',
+    body: `${BOX} class Outer{constructor(value?:object){function prepare({ ready } = { get ready(){value=input;return 1} }){return 1}return new Box(...[prepare(),value])}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'helper pattern: default skipped, supplied',
+    body: `${BOX} class Outer{constructor(value?:object){function prepare({ ready } = { get ready(){value=input;return 1} }){return 1}return new Box(...[prepare({ ready: 1 }),value])}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
 ] as const;
 
 describe('constructor argument review', () => {
