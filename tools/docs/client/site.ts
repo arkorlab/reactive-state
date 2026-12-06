@@ -34,7 +34,11 @@ const SEARCH = {
 /** How far down the window, in pixels, a heading's top has to pass to be the one being read. */
 const SPY_LINE = 120;
 
-const ARIA = { expanded: 'aria-expanded', selected: 'aria-selected' } as const;
+const ARIA = {
+  activeDescendant: 'aria-activedescendant',
+  expanded: 'aria-expanded',
+  selected: 'aria-selected',
+} as const;
 
 const SELECTORS = {
   copy: '[data-copy-code],[data-copy-prompt],[data-copy-page]',
@@ -380,7 +384,8 @@ class Search {
       .slice(0, SEARCH.limit);
   }
 
-  #render(): void {
+  /** What the results show for the query: suggestions before one is typed, else what it finds. */
+  #shown(): HTMLElement[] {
     const query = this.#input.value;
     const terms = query
       .toLowerCase()
@@ -388,15 +393,32 @@ class Search {
       .filter((term) => term !== '');
     if (terms.length === 0) {
       const options = SUGGESTED.map((entry, position) => this.#option(entry, [], position));
-      this.#results.replaceChildren(element('p', 'search-hint', ['Suggested pages']), ...options);
-      return;
+      return [element('p', 'search-hint', ['Suggested pages']), ...options];
     }
     const found = this.#found(terms);
+    if (found.length > 0) {
+      return found.map((scored, position) => this.#option(scored.entry, terms, position));
+    }
     const empty = this.#index === undefined ? 'Loading…' : `No results for “${query}”.`;
-    const options = found.map((scored, position) => this.#option(scored.entry, terms, position));
-    this.#results.replaceChildren(
-      ...(options.length === 0 ? [element('p', 'search-empty', [empty])] : options),
-    );
+    return [element('p', 'search-empty', [empty])];
+  }
+
+  /**
+   * Points the input at the option Enter opens, which a screen reader announces as the one chosen;
+   * at none when the results show none.
+   */
+  #markActive(): void {
+    const id = `result-${String(this.#active)}`;
+    if (this.#results.querySelector(`:scope #${id}`) === null) {
+      this.#input.removeAttribute(ARIA.activeDescendant);
+      return;
+    }
+    this.#input.setAttribute(ARIA.activeDescendant, id);
+  }
+
+  #render(): void {
+    this.#results.replaceChildren(...this.#shown());
+    this.#markActive();
   }
 
   #move(step: number): void {
@@ -407,7 +429,7 @@ class Search {
       option.setAttribute(ARIA.selected, String(position === this.#active));
     }
     options[this.#active]?.scrollIntoView({ block: 'nearest' });
-    this.#input.setAttribute('aria-activedescendant', `result-${String(this.#active)}`);
+    this.#markActive();
   }
 
   async #load(): Promise<void> {
@@ -444,6 +466,7 @@ class Search {
     this.onInput();
     void this.#load().catch(() => {
       this.#results.replaceChildren(element('p', 'search-empty', ['Search could not load.']));
+      this.#markActive();
     });
   }
 }
