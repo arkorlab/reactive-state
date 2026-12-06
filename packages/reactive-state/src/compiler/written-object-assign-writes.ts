@@ -6,14 +6,11 @@ import {
   isCallExpression,
   isGetAccessorDeclaration,
   isIdentifier,
-  isNoSubstitutionTemplateLiteral,
-  isNumericLiteral,
   isObjectLiteralExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isSpreadAssignment,
   isSpreadElement,
-  isStringLiteral,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   SyntaxKind,
@@ -21,9 +18,9 @@ import {
 
 import { returnedBy } from './answers.ts';
 import { unwrapped } from './bounded.ts';
-import { globalPathOf } from './code-globals.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedAssignedSources } from './framed-writes.ts';
+import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
 import { readsBinding } from './scope.ts';
 import { type GlobalWriteContext } from './written-apply-slots.ts';
 import { asCallArguments, branchOperands, globalCallOf } from './written-arguments.ts';
@@ -102,19 +99,6 @@ export function propertyValueExpressions(prop: ObjectLiteralElementLike): readon
     return returnedBy(prop);
   }
   return [];
-}
-
-/** Whether `leaf` is a primitive literal or unshadowed `undefined` with no object properties. */
-export function isPrimitiveNonObjectLeaf(leaf: Expression): boolean {
-  return (
-    leaf.kind === SyntaxKind.NullKeyword ||
-    leaf.kind === SyntaxKind.TrueKeyword ||
-    leaf.kind === SyntaxKind.FalseKeyword ||
-    isNumericLiteral(leaf) ||
-    isStringLiteral(leaf) ||
-    isNoSubstitutionTemplateLiteral(leaf) ||
-    globalPathOf(leaf)?.join('.') === 'undefined'
-  );
 }
 
 /** Applies a single expanded `Object.assign` source `leaf` (object literal, array literal, opaque). */

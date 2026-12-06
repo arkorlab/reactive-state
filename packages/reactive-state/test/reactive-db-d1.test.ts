@@ -805,6 +805,21 @@ describe('reactiveDb of a schema of SQLite', () => {
   });
 
   describe('a server operation that writes through the file', () => {
+    it.each([
+      { code: 'NO_TASK', id: 'absent', status: 422 },
+      { code: 'OPERATION_FAILED', id: 'a', status: 500 },
+    ])('follows the write outcome of a batch with a read ($id)', async ({ code, id, status }) => {
+      const operate = await operating(async (orm) => {
+        await orm.batch([
+          orm.update(tasks).set({ title: 'two' }).where(eq(tasks.id, id)),
+          orm.select({ title: tasks.title }).from(tasks),
+        ]);
+        refuse('NO_TASK');
+      });
+
+      await expect(operate()).resolves.toMatchObject({ code, status });
+    });
+
     it('answers its own refusal after an update that matched no row', async () => {
       const operate = await operating(async (orm) => {
         await orm.update(tasks).set({ title: 'two' }).where(eq(tasks.id, 'absent'));

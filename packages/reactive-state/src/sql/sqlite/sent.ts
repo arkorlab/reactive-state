@@ -127,9 +127,8 @@ function answeredUnwritten(
 ): Promise<boolean> {
   const { name } = asked;
   const [text] = texts;
-  // Only the counts of a statement of rows mean anything, of every statement of a batch but its
-  // reads, which write nothing. A call of reads alone is told to no operation (`sentTo`), so a
-  // read is asked this beside a write alone: in a batch.
+  // A mixed batch can prove it wrote no rows. Read-only statements may accompany row writes, and
+  // every result must confirm the batch was unchanged. Reads alone never reach here (`sentTo`).
   const counted =
     texts.length > 0 &&
     texts.every((each) => each !== undefined && (countsRows(each) || readsOnly(each)));

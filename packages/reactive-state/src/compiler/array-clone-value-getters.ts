@@ -17,7 +17,7 @@ import type { Resolve } from './numbers.ts';
 import { enumerationKey } from './throw-keys.ts';
 import { writtenOf } from './throw-shapes.ts';
 
-/** Recursive native cloning may invoke getters in original literal fields and array elements. */
+/** Finds possible getters in recursively cloned literal values. Order is unspecified. */
 export function nestedCloneValueGetters(
   roots: readonly Expression[],
   resolve: Resolve,
@@ -48,7 +48,7 @@ export function nestedCloneValueGetters(
   return [...found];
 }
 
-/** Literal field traversal preserves its original order without changing the pending worklist. */
+/** Original literal values to add to the traversal's worklist. */
 function clonedLiteralValues(
   object: ObjectLiteralExpression,
   resolve: Resolve,

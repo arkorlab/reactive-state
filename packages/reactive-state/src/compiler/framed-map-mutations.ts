@@ -8,6 +8,7 @@ import {
   isElementAccessExpression,
   isIdentifier,
   isPropertyAccessExpression,
+  isSourceFile,
   isVariableDeclaration,
   type NewExpression,
   type Node,
@@ -552,6 +553,7 @@ function modeledUse(
 function possibleBefore(node: Node, read: Node, bindings: ReadonlySet<FrameBinding>): boolean {
   const owner = executionOwner(read);
   const writer = executionOwner(node);
+  if (node.getSourceFile() !== read.getSourceFile()) return foreignOwnerCanRun(writer);
   if (writer !== owner) return !unreferencedLocalFunction(writer, owner);
   if (
     node.pos < read.pos ||
@@ -563,4 +565,15 @@ function possibleBefore(node: Node, read: Node, bindings: ReadonlySet<FrameBindi
     if (repeatedFrameRead(node, read, binding, owner) || executionOwner(binding) !== owner)
       return true;
   return false;
+}
+
+/** A foreign module's writes remain possible unless an enclosing private function cannot run. */
+function foreignOwnerCanRun(owner: Node): boolean {
+  let value = owner;
+  while (!isSourceFile(value)) {
+    const scope = executionOwner(value);
+    if (unreferencedLocalFunction(value, scope, true)) return false;
+    value = scope;
+  }
+  return true;
 }
