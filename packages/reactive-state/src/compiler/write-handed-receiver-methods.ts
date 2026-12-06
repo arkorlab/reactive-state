@@ -329,11 +329,46 @@ interface MethodReceiver {
 
 /** A copy retains native methods when all its possible inputs are closed native arrays. */
 function closedArrayCopy(call: CallExpression, name: string, callees: Callees): boolean {
-  const pending: MethodReceiver[] = [{ value: call, name }];
+  const walk: CopyWalk = { callees, handed: new Map(), roots: new Set(), methods: new Set() };
+  const { roots, methods } = walk;
+  // A helper the walk follows twice hands its formal the arguments of the second call after the
+  // walk has read the formal by those of the first, so the walk runs again until the calls it
+  // follows hand nothing new.
+  for (let known = -1; known !== handedCount(walk.handed);) {
+    known = handedCount(walk.handed);
+    if (!followCopy({ value: call, name }, walk)) return false;
+  }
+  return (
+    roots.size > 0 &&
+    [...roots].every((value) => {
+      if (unboundNativeReceiver(value, callees))
+        return [...methods].every((method) => !openCallbackPrototype(method, callees));
+      if (isArrayLiteralExpression(value))
+        return (
+          !callees.nativeOpen('Array') &&
+          [...methods].every((method) => isListingMethod('Array', method))
+        );
+      if (!isCallExpression(value) && !isNewExpression(value)) return false;
+      const path = callees.nativePathOf(value.expression);
+      return [...methods].every((method) =>
+        nativeCallbackReceiver(path, method, isNewExpression(value), callees),
+      );
+    })
+  );
+}
+
+/** What the walks over a copy collect: the roots they end on and the methods asked of them. */
+interface CopyWalk {
+  readonly callees: Callees;
+  readonly handed: HandedFormals;
+  readonly roots: Set<Expression>;
+  readonly methods: Set<string>;
+}
+
+/** One walk from a copy's call over the receivers it may stand for; false where one cannot be read. */
+function followCopy(start: MethodReceiver, { callees, handed, roots, methods }: CopyWalk): boolean {
+  const pending: MethodReceiver[] = [start];
   const seen = new Map<Expression, Set<string>>();
-  const roots = new Set<Expression>();
-  const methods = new Set<string>();
-  const handed: HandedFormals = new Map();
   for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
     const value = unwrapped(source.value);
     const checked = seen.get(value) ?? new Set<string>();
@@ -358,23 +393,14 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
       else pending.push(...behind);
     }
   }
-  return (
-    roots.size > 0 &&
-    [...roots].every((value) => {
-      if (unboundNativeReceiver(value, callees))
-        return [...methods].every((method) => !openCallbackPrototype(method, callees));
-      if (isArrayLiteralExpression(value))
-        return (
-          !callees.nativeOpen('Array') &&
-          [...methods].every((method) => isListingMethod('Array', method))
-        );
-      if (!isCallExpression(value) && !isNewExpression(value)) return false;
-      const path = callees.nativePathOf(value.expression);
-      return [...methods].every((method) =>
-        nativeCallbackReceiver(path, method, isNewExpression(value), callees),
-      );
-    })
-  );
+  return true;
+}
+
+/** How many arguments and defaults the calls a walk followed have handed the formals so far. */
+function handedCount(handed: HandedFormals): number {
+  let count = 0;
+  for (const values of handed.values()) count += values.length;
+  return count;
 }
 
 /**
@@ -414,11 +440,11 @@ function helperAnswers(
     if (!isCallable(fn)) continue;
     for (const [index, formal] of formalsOf(fn).entries()) {
       if (!isIdentifier(formal.name) || formal.dotDotDotToken !== undefined) continue;
-      const given = [value.arguments[index], formal.initializer];
-      handed.set(formal, [
-        ...(handed.get(formal) ?? []),
-        ...given.filter((each) => each !== undefined),
-      ]);
+      const known = handed.get(formal) ?? [];
+      const given = [value.arguments[index], formal.initializer].filter(
+        (each): each is Expression => each !== undefined && !known.includes(each),
+      );
+      if (given.length > 0 || !handed.has(formal)) handed.set(formal, [...known, ...given]);
     }
   }
   return answers;
