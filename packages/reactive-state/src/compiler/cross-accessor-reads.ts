@@ -1,12 +1,29 @@
 import {
   type AccessorDeclaration,
   type ElementAccessExpression,
+  isArrayLiteralExpression,
+  isAsExpression,
+  isBinaryExpression,
+  isForInStatement,
+  isForOfStatement,
   isGetAccessorDeclaration,
+  isNonNullExpression,
+  isObjectLiteralExpression,
+  isParenthesizedExpression,
+  isPostfixUnaryExpression,
+  isPrefixUnaryExpression,
   isPropertyAccessExpression,
+  isPropertyAssignment,
+  isSatisfiesExpression,
   isSetAccessorDeclaration,
+  isShorthandPropertyAssignment,
+  isSpreadAssignment,
+  isSpreadElement,
+  isTypeAssertion,
   type Node,
   type PropertyAccessExpression,
   type SourceFile,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { keyOf } from './class-member-entries.ts';
@@ -28,6 +45,47 @@ function accessorsOf(file: SourceFile): readonly AccessorDeclaration[] {
   return found;
 }
 
+/** The syntax a pattern or a literal makes around an access it contains, past which a write is read. */
+function isWrapper(parent: Node, child: Node): boolean {
+  return (
+    isParenthesizedExpression(parent) ||
+    isAsExpression(parent) ||
+    isSatisfiesExpression(parent) ||
+    isNonNullExpression(parent) ||
+    isTypeAssertion(parent) ||
+    isArrayLiteralExpression(parent) ||
+    isObjectLiteralExpression(parent) ||
+    isSpreadElement(parent) ||
+    isSpreadAssignment(parent) ||
+    isShorthandPropertyAssignment(parent) ||
+    (isPropertyAssignment(parent) && parent.initializer === child)
+  );
+}
+
+/**
+ * Which accessors an access runs: the getter where it only reads the member, the setter where a plain
+ * `=` assigns it, and both elsewhere (a compound assignment, an update, a pattern or loop head target).
+ */
+function accessorKind(access: Node): 'get' | 'set' | 'both' {
+  let at = access;
+  while (isWrapper(at.parent, at)) at = at.parent;
+  const { parent } = at;
+  if (isBinaryExpression(parent) && parent.left === at) {
+    const kind = parent.operatorToken.kind;
+    if (kind === SyntaxKind.EqualsToken) return at === access ? 'set' : 'both';
+    return kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment ? 'both' : 'get';
+  }
+  if (isPrefixUnaryExpression(parent) || isPostfixUnaryExpression(parent)) {
+    return parent.operator === SyntaxKind.PlusPlusToken ||
+      parent.operator === SyntaxKind.MinusMinusToken
+      ? 'both'
+      : 'get';
+  }
+  return (isForInStatement(parent) || isForOfStatement(parent)) && parent.initializer === at
+    ? 'both'
+    : 'get';
+}
+
 /**
  * The accessors an access of a member may run: the getters and setters of its file that name it, or
  * every one of them for a key the code does not show. A getter's body runs where the property is
@@ -39,9 +97,10 @@ export function accessorsRead(
   const accessors = accessorsOf(access.getSourceFile());
   if (accessors.length === 0) return accessors;
   const key = isPropertyAccessExpression(access) ? keyOf(access.name) : frameMemberName(access);
-  if (key === undefined) return accessors;
+  const kind = accessorKind(access);
   return accessors.filter((accessor) => {
     const named = keyOf(accessor.name);
-    return named === undefined || named === key;
+    const runs = kind === 'both' || (kind === 'get') === isGetAccessorDeclaration(accessor);
+    return runs && (key === undefined || named === undefined || named === key);
   });
 }

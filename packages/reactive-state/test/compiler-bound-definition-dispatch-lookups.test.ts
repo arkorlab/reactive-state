@@ -102,6 +102,78 @@ describe('installed methods that call a method of what a local factory answers',
   });
 });
 
+/** A read runs a getter and an assignment a setter, so an access reaches the accessors it uses. */
+describe('installed methods whose accesses meet accessors of the same name', () => {
+  const setter =
+    'const key = "x"; const box = { value: 1 }; const other = { set value(v) { this.owner[key](); } };';
+  const getter =
+    'const key = "x"; const box = { value: 1 }; const other = { get value() { return this.owner[key](); } };';
+  it.each<Row>([
+    {
+      name: 'a property read of a name that a setter of the file declares',
+      setup: setter,
+      method: 'function () { return box.value; }',
+      changed: false,
+    },
+    {
+      name: 'a property read in an array literal and a call argument, beside a setter',
+      setup: setter,
+      method: 'function () { return [box.value, String(box.value), (box.value)]; }',
+      changed: false,
+    },
+    {
+      name: 'a plain assignment to a name that a getter of the file declares',
+      setup: getter,
+      method: 'function () { box.value = 2; }',
+      changed: false,
+    },
+    {
+      name: 'a property read of a name that a getter of the file declares',
+      setup: getter,
+      method: 'function () { return box.value; }',
+      changed: true,
+    },
+    {
+      name: 'a plain assignment to a name that a setter of the file declares',
+      setup: setter,
+      method: 'function () { box.value = 2; }',
+      changed: true,
+    },
+    {
+      name: 'a compound assignment beside a getter that dispatches by a computed key',
+      setup: getter,
+      method: 'function () { box.value += 1; }',
+      changed: true,
+    },
+    {
+      name: 'a logical assignment beside a getter that dispatches by a computed key',
+      setup: getter,
+      method: 'function () { box.value ||= 1; }',
+      changed: true,
+    },
+    {
+      name: 'an increment beside a getter that dispatches by a computed key',
+      setup: getter,
+      method: 'function () { box.value++; }',
+      changed: true,
+    },
+    {
+      name: 'a destructuring assignment target beside a setter that dispatches by a computed key',
+      setup: setter,
+      method: 'function () { [box.value] = [1]; }',
+      changed: true,
+    },
+    {
+      name: 'a loop head target beside a setter that dispatches by a computed key',
+      setup: setter,
+      method: 'function () { for (box.value of [1]) {} }',
+      changed: true,
+    },
+  ])('$name', ({ setup, method, changed }) => {
+    expect(installedChange(setup, method)).toBe(changed);
+  });
+});
+
 /** Whether installing `method` on a fresh array through a bound native definition changes it. */
 function installedChange(setup: string, method: string): boolean {
   using api = openTypeScript();
