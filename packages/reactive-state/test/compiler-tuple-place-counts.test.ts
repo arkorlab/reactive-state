@@ -121,7 +121,11 @@ const DECLARED = [
   },
 ] as const;
 
-/** What a count must keep: a rest of one kind of alternative, an empty one, and a cycle. */
+/**
+ * What a count must keep: a rest of one kind of alternative, an empty one, and a cycle. An empty
+ * one still gives the iteration the one place that stands for what the iterable holds, as its type
+ * does not prove it empty.
+ */
 const PINNED = [
   { id: 'array-rest', declarations: '', type: '[...Error[]]', sources: ['values.0'] },
   {
@@ -136,14 +140,14 @@ const PINNED = [
     type: '[...([string] | [string, Error])]',
     sources: ['values.0', 'values.1'],
   },
-  { id: 'empty-rest', declarations: '', type: '[...[]]', sources: [] },
+  { id: 'empty-rest', declarations: '', type: '[...[]]', sources: ['values.0'] },
   {
     id: 'empty-tuple-beside-array',
     declarations: '',
     type: '[...([] | string[])]',
     sources: ['values.0'],
   },
-  { id: 'empty-tuples', declarations: '', type: '[...([] | [])]', sources: [] },
+  { id: 'empty-tuples', declarations: '', type: '[...([] | [])]', sources: ['values.0'] },
   {
     id: 'array-beside-tuple',
     declarations: '',
