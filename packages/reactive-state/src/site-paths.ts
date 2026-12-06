@@ -12,6 +12,27 @@ import type { SiteShape } from './routing.ts';
 /** A site that serves its routes at their own paths: no base path, and no trailing slash. */
 export const PLAIN_SITE: SiteShape = Object.freeze({ basePath: '', trailingSlash: false });
 
+const MAX_BASE_PATH = 512;
+
+/** A site's path and slash rules as carried by a shared request or the authority's IPC channel. */
+export function readSiteShape(value: unknown): SiteShape | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const { basePath, trailingSlash, skipTrailingSlashRedirect } = value as Record<string, unknown>;
+  if (
+    typeof basePath !== 'string' ||
+    typeof trailingSlash !== 'boolean' ||
+    (skipTrailingSlashRedirect !== undefined && typeof skipTrailingSlashRedirect !== 'boolean') ||
+    basePath.length > MAX_BASE_PATH ||
+    (basePath !== '' && (!basePath.startsWith('/') || basePath.endsWith('/')))
+  )
+    return undefined;
+  return {
+    basePath,
+    trailingSlash,
+    ...(skipTrailingSlashRedirect === true && { skipTrailingSlashRedirect: true }),
+  };
+}
+
 /** Whether `known` says what `told` says: none says nothing. */
 export function sameSite(known: SiteShape | undefined, told: SiteShape): boolean {
   return (

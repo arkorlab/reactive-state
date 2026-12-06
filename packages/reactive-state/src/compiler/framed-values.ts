@@ -10,10 +10,12 @@ import {
   isBinaryExpression,
   isBindingElement,
   isBlock,
+  isCaseClause,
   isCatchClause,
   isClassDeclaration,
   isClassExpression,
   isClassStaticBlockDeclaration,
+  isDefaultClause,
   isElementAccessExpression,
   isForInStatement,
   isForOfStatement,
@@ -40,6 +42,7 @@ import {
   isVariableDeclarationList,
   isVariableStatement,
   type Node,
+  type SourceFile,
   SyntaxKind,
   type TypeNode,
   type VariableDeclarationList,
@@ -49,7 +52,7 @@ import {
 import { type Answering, answersLater, isAnswering, returnedBy } from './answers.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedFactoryArguments } from './framed-factory-arguments.ts';
-import { framedFactoryCall } from './framed-factory-calls.ts';
+import { type FactoryInvocation, framedFactoryCall } from './framed-factory-calls.ts';
 import { framedFactoryReturns } from './framed-factory-returns.ts';
 
 /** Written assertion types and synchronous local results, without a runtime type checker. */
@@ -59,6 +62,9 @@ interface Assertion {
   readonly keys: readonly string[];
 }
 type Resolve = (name: Identifier) => Node | undefined;
+
+const FACTORY_WRITES = new WeakMap<SourceFile, ReadonlyMap<string, readonly Identifier[]>>();
+const FACTORY_REDECLARATIONS = new WeakMap<FunctionDeclaration, boolean>();
 
 /** Transparent wrappers retain an assertion's written type before the receiver is unwrapped. */
 export function framedValueShape(node: Expression): {
@@ -87,25 +93,41 @@ export function framedValueShape(node: Expression): {
 }
 
 /** A proven source factory retains its original callable, finite input frame and returned syntax. */
-interface SourceCall {
-  readonly fn: Answering;
-  readonly given: readonly Expression[] | null;
+interface SourceCall extends FactoryInvocation {
   readonly returned: readonly Expression[];
 }
 
-/** Original source frames share their existing body, callable and native-invoker restrictions. */
-export function framedCallSource(call: CallExpression, resolve: Resolve): SourceCall | undefined {
-  const invocation = framedFactoryCall(call, (callee) => localFactory(callee, resolve), resolve);
+/** A creation frame follows preceding statements and keeps the complete arguments for later rest reads. */
+export function framedCallSource(
+  call: CallExpression,
+  resolve: Resolve,
+  creationFrame = false,
+): SourceCall | undefined {
+  const invocation = framedFactoryCall(
+    call,
+    (callee) => localFactory(callee, resolve),
+    resolve,
+    creationFrame,
+  );
   if (invocation === undefined) return undefined;
   const { fn } = invocation;
   if (answersLater(fn) || fn.body === undefined) return undefined;
   const returned = isBlock(fn.body)
-    ? framedFactoryReturns(fn.body, constantStatement)
+    ? framedFactoryReturns(fn.body, constantStatement, creationFrame)
     : returnedBy(fn);
   return returned === undefined ? undefined : { ...invocation, returned };
 }
 
 /** Source-written synchronous factories, excluding imported, async and generator results. */
+export function framedReturnArguments(
+  call: CallExpression,
+  { fn, given, returned }: SourceCall,
+  resolve: Resolve,
+): readonly Expression[] {
+  return returned.flatMap((value) => framedFactoryArguments(value, call, fn, { resolve, given }));
+}
+
+/** Resolve returned values, optionally selecting and projecting members in the same call frame. */
 export function framedCallReturns(
   call: CallExpression,
   resolve: Resolve,
@@ -113,10 +135,8 @@ export function framedCallReturns(
 ): readonly Expression[] | undefined {
   const invocation = framedCallSource(call, resolve);
   if (invocation === undefined) return undefined;
-  const { fn, given, returned } = invocation;
-  const projected = returned.flatMap((value) =>
-    framedFactoryArguments(value, call, fn, { resolve, given }),
-  );
+  const { fn, given } = invocation;
+  const projected = framedReturnArguments(call, invocation, resolve);
   if (select === undefined) return projected;
   const selected: Expression[] = [];
   for (const value of projected) {
@@ -182,31 +202,62 @@ function unchangedFactory(
 ): FunctionDeclaration | undefined {
   const name = declared.name?.text;
   if (name === undefined || redeclaredFactory(declared, name)) return undefined;
-  const pending: Node[] = [declared.getSourceFile()];
+  const writes = factoryWrites(declared.getSourceFile()).get(name) ?? [];
+  for (const written of writes) {
+    const target = resolve(written);
+    if (target === declared || (target !== undefined && sameVarBinding(target, declared)))
+      return undefined;
+  }
+  return declared;
+}
+
+/** Record the written syntax once; the caller still resolves each matching lexical binding. */
+function factoryWrites(source: SourceFile): ReadonlyMap<string, readonly Identifier[]> {
+  const cached = FACTORY_WRITES.get(source);
+  if (cached !== undefined) return cached;
+  const writes = new Map<string, Identifier[]>();
+  const pending: Node[] = [source];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isIdentifier(node) && node.text === name && reassignedName(node)) {
-      const target = resolve(node);
-      if (target === declared || (target !== undefined && sameVarBinding(target, declared)))
-        return undefined;
+    if (isIdentifier(node) && reassignedName(node)) {
+      const named = writes.get(node.text) ?? [];
+      named.push(node);
+      writes.set(node.text, named);
     }
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
-  return declared;
+  FACTORY_WRITES.set(source, writes);
+  return writes;
 }
 
 /** Whether a hoisted `var` write or second function implementation replaces `declared`. */
 function redeclaredFactory(declared: FunctionDeclaration, name: string): boolean {
-  const scope = factoryVarScope(declared);
+  const known = FACTORY_REDECLARATIONS.get(declared);
+  if (known !== undefined) return known;
+  const found = hasFactoryRedeclaration(declared, name);
+  FACTORY_REDECLARATIONS.set(declared, found);
+  return found;
+}
+
+function hasFactoryRedeclaration(declared: FunctionDeclaration, name: string): boolean {
+  const scope = factoryBindingScope(declared);
+  const ownsVar = scope === factoryVarScope(declared);
   const pending: Node[] = [scope];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (node !== scope && isFunctionDeclaration(node)) {
-      if (node !== declared && node.body !== undefined && node.name?.text === name) return true;
+      if (
+        node !== declared &&
+        node.body !== undefined &&
+        node.name?.text === name &&
+        factoryBindingScope(node) === scope
+      )
+        return true;
       continue;
     }
     if (node !== scope && opensOwnVarScope(node, name)) continue;
-    if (isIdentifier(node) && node.text === name && varInitializedName(node)) return true;
+    if (ownsVar && isIdentifier(node) && node.text === name && varInitializedName(node))
+      return true;
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -267,8 +318,14 @@ function sameVarBinding(target: Node, declared: FunctionDeclaration): boolean {
     isVariableDeclaration(target) &&
     isVariableDeclarationList(target.parent) &&
     varDeclarationList(target.parent) &&
-    factoryVarScope(target) === factoryVarScope(declared)
+    factoryVarScope(target) === factoryBindingScope(declared)
   );
+}
+
+/** A function declaration belongs to its immediate block, shared by the clauses of a switch. */
+function factoryBindingScope(node: FunctionDeclaration): Node {
+  const parent = node.parent;
+  return isCaseClause(parent) || isDefaultClause(parent) ? parent.parent : parent;
 }
 
 /** The function body, static block, namespace or source file that owns `node`'s `var` bindings. */

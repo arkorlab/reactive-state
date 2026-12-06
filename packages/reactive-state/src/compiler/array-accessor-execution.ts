@@ -6,37 +6,40 @@ import {
   type ElementAccessExpression,
   type PropertyAccessExpression,
   isArrowFunction,
-  isBlock,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
-  isConstructorDeclaration,
   isElementAccessExpression,
   isGetAccessorDeclaration,
   isPropertyAccessExpression,
-  isIfStatement,
   isNewExpression,
   isObjectLiteralExpression,
-  isReturnStatement,
-  isSetAccessorDeclaration,
   isSourceFile,
   isSpreadAssignment,
-  isThrowStatement,
+  isTaggedTemplateExpression,
+  isTemplateExpression,
   isVariableDeclaration,
   type NewExpression,
   type Node,
   type SourceFile,
   type SpreadAssignment,
+  type TaggedTemplateExpression,
   type VariableDeclaration,
-  SyntaxKind,
 } from 'typescript/ast';
 
 import { answersLater, isAnswering } from './answers.ts';
 import { accessorCallbacks } from './array-accessor-callbacks.ts';
 import { accessorClassRoots } from './array-accessor-classes.ts';
+import { accessorExpressionMayThrow } from './array-accessor-completion.ts';
 import { accessorConstructions } from './array-accessor-constructions.ts';
+import {
+  accessorChainReach,
+  accessorExecutionChildren,
+  accessorTargetMayThrow,
+} from './array-accessor-control.ts';
 import { accessorHelperDefaults } from './array-accessor-defaults.ts';
 import { accessorEnumerationGetters } from './array-accessor-enumerations.ts';
+import { childHandler, handlerAtOperation, type HandlerPath } from './array-accessor-handlers.ts';
 import { accessorJsonCallbacks } from './array-accessor-json.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
@@ -45,7 +48,7 @@ import { globalPathOf } from './code-globals.ts';
 import { functionNodes } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
-import { metadataInitializer } from './input-callees.ts';
+import { metadataCallee, metadataInitializer } from './input-callees.ts';
 import { isTypeOnly } from './scope.ts';
 import { possibleBindingGetters, possibleOwnReadGetter } from './throw-getters.ts';
 import { writtenOf } from './throw-shapes.ts';
@@ -64,19 +67,27 @@ interface Reading {
   readonly anchor: number | undefined;
   readonly complete: boolean;
   readonly eagerRoot?: true;
+  readonly caught?: boolean;
 }
 
 type ClassDefinition = ClassDeclaration | ClassExpression;
 type GetterRead = PropertyAccessExpression | ElementAccessExpression;
 type ExecutionAnchor =
   | CallExpression
+  | TaggedTemplateExpression
   | NewExpression
   | ClassDefinition
   | GetterRead
   | SpreadAssignment
   | VariableDeclaration;
 
-const CALLS = new WeakMap<Node, readonly ExecutionAnchor[]>();
+interface Site<T extends Node> {
+  readonly node: T;
+  readonly complete: boolean;
+  readonly path: HandlerPath;
+}
+
+const CALLS = new WeakMap<Node, readonly Site<ExecutionAnchor>[]>();
 const REACHED = new WeakMap<
   SourceFile,
   WeakMap<Node, ReadonlyMap<CallExpression, AccessorExecution>>
@@ -98,16 +109,19 @@ export function accessorExecutions(
   ];
   if (!isSourceFile(owner))
     pending.push({ owner: source, limit: Infinity, phase: 0, anchor: undefined, complete: true });
-  const seen = new Map<Node, Map<boolean | number, readonly number[]>>();
+  const ordinary = new Map<Node, Map<boolean | number, readonly number[]>>();
+  const protectedCalls = new Map<Node, Map<boolean | number, readonly number[]>>();
+  const observation = { source, canResume: handlerAtOperation(operation) };
   for (let reading = pending.pop(); reading !== undefined; reading = pending.pop()) {
     const order = reading.anchor === undefined ? [reading.phase] : [reading.phase, reading.anchor];
+    const seen = reading.caught === true ? protectedCalls : ordinary;
     const states = seen.get(reading.owner) ?? new Map<boolean | number, readonly number[]>();
     const state = reading.eagerRoot === true ? reading.limit : reading.complete;
     const old = states.get(state);
     if (old !== undefined && compareAccessorOrder(old, order) >= 0) continue;
     states.set(state, order);
     seen.set(reading.owner, states);
-    reachCalls(reading, source, found, pending);
+    reachCalls(reading, observation, found, pending);
   }
   cached.set(operation, found);
   REACHED.set(source, cached);
@@ -116,27 +130,77 @@ export function accessorExecutions(
 
 /** A reached source callee contributes its body, never an uninvoked function merely read here. */
 function reachCalls(
-  reading: Reading,
-  source: SourceFile,
+  parent: Reading,
+  {
+    source,
+    canResume,
+  }: { readonly source: SourceFile; readonly canResume: ReturnType<typeof handlerAtOperation> },
   found: Map<CallExpression, AccessorExecution>,
   pending: Reading[],
 ): void {
-  for (const call of callsOf(reading.owner)) {
-    if (isClassDefinition(call)) {
-      if (call.pos < reading.limit) reachEagerClass(call, reading, pending);
-      continue;
-    }
-    if (call.end > reading.limit && !isVariableDeclaration(call)) continue;
-    if (reachGetterInvocation(call, reading, pending)) continue;
-    const at = { order: [reading.phase, reading.anchor ?? call.end], complete: reading.complete };
-    if (isCallExpression(call)) {
-      recordExecution(found, call, at);
-      reachEnumerationGetters(call, reading, pending);
-    }
-    reachConstructions(call, reading, pending);
-    if (!isCallExpression(call)) continue;
-    reachHelpers(call, reading, source, pending);
+  const inherited = parent.caught === true;
+  for (const { node: call, complete, path } of callsOf(parent.owner)) {
+    const caught = canResume(path.handler, inherited);
+    const certain =
+      parent.complete &&
+      complete &&
+      (path.skippedBy === undefined || !canResume(path.skippedBy, inherited));
+    const reading = { ...parent, caught, complete: certain };
+    if (!reachedInvocation(call, reading, pending)) continue;
+    const invocation =
+      caught && reading.complete && invocationInputsMayThrow(call)
+        ? { ...reading, complete: false }
+        : reading;
+    if (!isTaggedTemplateExpression(call)) reachCall(call, invocation, found, pending);
+    if (!isNewExpression(call)) reachHelpers(call, invocation, source, pending);
   }
+}
+
+/** Each invocation evaluates its target and written arguments before entering the callee. */
+function invocationInputsMayThrow(
+  call: CallExpression | NewExpression | TaggedTemplateExpression,
+): boolean {
+  if (isTaggedTemplateExpression(call))
+    return (
+      accessorTargetMayThrow(call.tag) ||
+      (isTemplateExpression(call.template) &&
+        call.template.templateSpans.some((span) => accessorExpressionMayThrow(span.expression)))
+    );
+  return (
+    accessorTargetMayThrow(call.expression) ||
+    call.arguments?.some((argument) => accessorExpressionMayThrow(argument)) === true
+  );
+}
+
+/** Collect class and getter work at the cutoff and select invocations evaluated before it. */
+function reachedInvocation(
+  call: ExecutionAnchor,
+  reading: Reading,
+  pending: Reading[],
+): call is CallExpression | NewExpression | TaggedTemplateExpression {
+  if (isClassDefinition(call)) {
+    if (call.pos < reading.limit) reachEagerClass(call, reading, pending);
+    return false;
+  }
+  if (call.end > reading.limit && !isVariableDeclaration(call)) return false;
+  return !reachGetterInvocation(call, reading, pending);
+}
+
+/** Ordinary calls and constructions can enter constructors. Calls can also trigger enumeration. */
+function reachCall(
+  call: CallExpression | NewExpression,
+  reading: Reading,
+  found: Map<CallExpression, AccessorExecution>,
+  pending: Reading[],
+): void {
+  if (isCallExpression(call)) {
+    recordExecution(found, call, {
+      order: [reading.phase, reading.anchor ?? call.end],
+      complete: reading.complete,
+    });
+    reachEnumerationGetters(call, reading, pending);
+  }
+  reachConstructions(call, reading, pending);
 }
 
 /** Reached property reads and own-property copies add their getter bodies separately from calls. */
@@ -228,14 +292,15 @@ function reachSpreadGetters(spread: SpreadAssignment, reading: Reading, pending:
 
 /** Source-helper defaults remain possible separately from its original body completion. */
 function reachHelpers(
-  call: CallExpression,
+  call: CallExpression | TaggedTemplateExpression,
   reading: Reading,
   source: SourceFile,
   pending: Reading[],
 ): void {
-  for (const { fn, wrapped } of helperFunctions(call)) {
+  for (const { fn, wrapped, definite } of helperFunctions(call)) {
     if (!isAnswering(fn) || fn.body === undefined || fn.getSourceFile() !== source) continue;
-    for (const root of accessorHelperDefaults(call, fn, wrapped)) {
+    const defaults = accessorHelperDefaults(call, fn, wrapped);
+    for (const root of defaults) {
       pending.push({
         owner: root,
         limit: Infinity,
@@ -250,7 +315,12 @@ function reachHelpers(
       limit: Infinity,
       phase: reading.phase,
       anchor: reading.anchor ?? call.end,
-      complete: reading.complete && !wrapped && !answersLater(fn),
+      complete:
+        reading.complete &&
+        definite &&
+        !answersLater(fn) &&
+        !(reading.caught === true && defaults.some((value) => accessorExpressionMayThrow(value))),
+      caught: reading.caught === true,
     });
   }
 }
@@ -294,22 +364,30 @@ function reachConstructions(
 interface HelperFunction {
   readonly fn: Node;
   readonly wrapped: boolean;
+  readonly definite: boolean;
 }
 
-/** Source wrapper targets add candidates beside the original callable, never replacing its body. */
-function helperFunctions(call: CallExpression): readonly HelperFunction[] {
-  return [
-    ...functionNodes(call.expression).map((fn) => ({ fn, wrapped: false })),
-    ...wrappedSources(call).flatMap((source) =>
-      functionNodes(source).map((fn) => ({ fn, wrapped: true })),
-    ),
-    ...accessorCallbacks(call).flatMap((source) =>
-      functionNodes(source).map((fn) => ({ fn, wrapped: true })),
-    ),
-    ...accessorJsonCallbacks(call).flatMap((source) =>
-      functionNodes(source).map((fn) => ({ fn, wrapped: true })),
-    ),
+/** Possible helper sources keep their original arguments but establish completion only by identity. */
+function helperFunctions(
+  call: CallExpression | TaggedTemplateExpression,
+): readonly HelperFunction[] {
+  const target = isTaggedTemplateExpression(call) ? call.tag : call.expression;
+  const candidates = functionNodes(target);
+  const direct = candidates.length === 0 ? undefined : metadataCallee(target, 'captures');
+  const helpers: HelperFunction[] = candidates.map((fn) => {
+    const definite = fn === direct;
+    return { fn, wrapped: false, definite };
+  });
+  if (isTaggedTemplateExpression(call)) return helpers;
+  const wrapped = [
+    ...wrappedSources(call),
+    ...accessorCallbacks(call),
+    ...accessorJsonCallbacks(call),
   ];
+  for (const source of wrapped) {
+    for (const fn of functionNodes(source)) helpers.push({ fn, wrapped: true, definite: false });
+  }
+  return helpers;
 }
 
 /** Invoked native-shaped wrappers keep their source target without proving caller completion. */
@@ -358,61 +436,41 @@ export function compareAccessorOrder(left: readonly number[], right: readonly nu
 }
 
 /** A body index excludes deferred declarations and literal-false branches, never running code. */
-function callsOf(owner: Node): readonly ExecutionAnchor[] {
+function callsOf(owner: Node): readonly Site<ExecutionAnchor>[] {
   const cached = CALLS.get(owner);
   if (cached !== undefined) return cached;
   const body = isAnswering(owner) ? owner.body : owner;
-  const pending: Node[] = body === undefined ? [] : [body];
-  const found: ExecutionAnchor[] = [];
+  const pending: Site<Node>[] =
+    body === undefined ? [] : [{ node: body, complete: true, path: { handler: 'caller' } }];
+  const found: Site<ExecutionAnchor>[] = [];
   const skips = browserOnlyIn(owner.getSourceFile());
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (skips(node) || isTypeOnly(node) || deferred(node)) continue;
+  for (let site = pending.pop(); site !== undefined; site = pending.pop()) {
+    const { node, complete, path } = site;
+    if (skips(node) || isTypeOnly(node)) continue;
     if (isClassDefinition(node)) {
-      found.push(node);
-      continue;
-    }
-    const children = executingChildren(node);
-    if (children !== undefined) {
-      pending.push(...children);
+      found.push({ node, complete, path });
       continue;
     }
     if (
       isCallExpression(node) ||
+      isTaggedTemplateExpression(node) ||
       isNewExpression(node) ||
       isPropertyAccessExpression(node) ||
       isElementAccessExpression(node) ||
       isSpreadAssignment(node) ||
       isVariableDeclaration(node)
-    )
-      found.push(node);
-    node.forEachChild((child) => {
-      pending.push(child);
+    ) {
+      const reach = accessorChainReach(node);
+      if (reach !== 'never') found.push({ node, complete: complete && reach === 'always', path });
+    }
+    accessorExecutionChildren(node, (child, certain, afterPossibleThrow = false) => {
+      pending.push({
+        node: child,
+        complete: complete && certain,
+        path: childHandler(node, child, path, afterPossibleThrow),
+      });
     });
   }
   CALLS.set(owner, found);
   return found;
-}
-
-/** Literal branch selection and an unconditional completion retain the direct execution prefix. */
-function executingChildren(node: Node): readonly Node[] | undefined {
-  if (isIfStatement(node)) {
-    const children: Node[] = [node.expression];
-    const condition = unwrapped(node.expression).kind;
-    if (condition !== SyntaxKind.FalseKeyword) children.push(node.thenStatement);
-    if (condition !== SyntaxKind.TrueKeyword && node.elseStatement !== undefined)
-      children.push(node.elseStatement);
-    return children;
-  }
-  if (!isBlock(node) && !isSourceFile(node)) return undefined;
-  const statements: Node[] = [];
-  for (const statement of node.statements) {
-    statements.push(statement);
-    if (isReturnStatement(statement) || isThrowStatement(statement)) break;
-  }
-  return statements;
-}
-
-/** Creating a function or a class is not a call of its deferred bodies. */
-function deferred(node: Node): boolean {
-  return isAnswering(node) || isConstructorDeclaration(node) || isSetAccessorDeclaration(node);
 }

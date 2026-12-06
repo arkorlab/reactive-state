@@ -8,6 +8,9 @@ import {
   isElementAccessExpression,
   isExpression,
   isIdentifier,
+  isFunctionLikeDeclaration,
+  isPrefixUnaryExpression,
+  isForStatement,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
@@ -28,6 +31,7 @@ import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { tested as testedUse } from './framed-tested-uses.ts';
 
 /**
  * Where a native Promise executor's resolver is held past its own name — a `const` given it whole
@@ -44,7 +48,14 @@ const COMPARING: ReadonlySet<SyntaxKind> = new Set([
 ]);
 
 /** Whether what `parent` does of a value is only to test it: `typeof`, `void`, a comparison. */
-export function tested(parent: Node): boolean {
+export function tested(parent: Node, at?: Node): boolean {
+  if (
+    at !== undefined &&
+    (testedUse(at) || (isForStatement(parent) && isExpression(at) && parent.condition === at))
+  )
+    return true;
+  if (isPrefixUnaryExpression(parent) && parent.operator === SyntaxKind.ExclamationToken)
+    return true;
   if (isTypeOfExpression(parent) || isVoidExpression(parent)) return true;
   return isBinaryExpression(parent) && COMPARING.has(parent.operatorToken.kind);
 }
@@ -166,7 +177,7 @@ export function seenBinding(binding: CallExpression, followed: Followed): boolea
 /** Whether a read of a `const` given a `.bind` of a resolver is a plain call, a `.bind`, or a test. */
 export function seenBoundUse(name: Identifier, followed: Followed): boolean {
   const { at, parent } = useOf(name);
-  if (tested(parent) || calledPlainly(at, parent)) return true;
+  if (tested(parent, at) || calledPlainly(at, parent)) return true;
   if (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) return false;
   const bound = useOf(parent);
   return (
@@ -192,7 +203,7 @@ function seenLiteral(literal: Node, uses: ResolverUses, followed: Followed): boo
 function declaredWithin(declaration: Node, executor: Node): boolean {
   for (let at = declaration.parent; ; at = at.parent) {
     if (at === executor) return true;
-    if (isSourceFile(at)) return false;
+    if (isSourceFile(at) || isFunctionLikeDeclaration(at)) return false;
   }
 }
 
@@ -291,7 +302,7 @@ export function seenContainerUse(
   followed: Followed,
 ): boolean {
   const { at, parent } = useOf(name);
-  if (tested(parent)) return true;
+  if (tested(parent, at)) return true;
   if (isCallExpression(parent)) return handedContainer(parent, at, uses, followed);
   if (
     (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) ||
@@ -300,6 +311,7 @@ export function seenContainerUse(
     return false;
   const member = useOf(parent);
   return (
+    tested(member.parent, member.at) ||
     (isCallExpression(member.parent) && member.parent.expression === member.at) ||
     (isBinaryExpression(member.parent) &&
       member.parent.operatorToken.kind === SyntaxKind.EqualsToken &&

@@ -14,7 +14,6 @@ import {
   isForStatement,
   isIdentifier,
   isNonNullExpression,
-  isObjectBindingPattern,
   isObjectLiteralExpression,
   isParenthesizedExpression,
   isSatisfiesExpression,
@@ -34,6 +33,7 @@ import { globalPathOf, patternKey } from './code-globals.ts';
 import { declarationOf } from './framed.ts';
 import { readsOf } from './local-module-reads.ts';
 import { isTypeOnly } from './scope.ts';
+import { excludedObjectKeys } from './write-binding-paths.ts';
 
 /** Mutable walk state while stepping through destructuring bindings and chosen defaults. */
 export interface DefaultWalk {
@@ -301,23 +301,4 @@ function patternName(step: BindingElement): string | undefined {
   return isArrayBindingPattern(step.parent)
     ? String(step.parent.elements.indexOf(step))
     : patternKey(step);
-}
-
-/** Static sibling property keys excluded before `rest` in an object binding pattern. */
-function excludedObjectKeys(rest: BindingElement): ReadonlySet<string> | undefined {
-  if (!isObjectBindingPattern(rest.parent)) {
-    return undefined;
-  }
-  const excluded = new Set<string>();
-  for (const element of rest.parent.elements) {
-    if (element === rest) {
-      break;
-    }
-    const key = patternKey(element);
-    if (key === undefined) {
-      return undefined;
-    }
-    excluded.add(key);
-  }
-  return excluded;
 }
