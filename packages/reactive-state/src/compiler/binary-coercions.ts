@@ -16,6 +16,8 @@ import {
   isTemplateExpression,
   isTaggedTemplateExpression,
   isForOfStatement,
+  isFunctionLikeDeclaration,
+  isSourceFile,
   isIdentifier,
   isBigIntLiteral,
   isTypeOfExpression,
@@ -30,7 +32,6 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { isPrototypeEntry } from './exported-prototypes.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
-import { executionOwner } from './framed-array-mutations.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import {
   framedQuietData,
@@ -124,13 +125,20 @@ export function implicitOperandMayInvoke(node: Node): boolean {
 function adoptedValue(node: Node): Expression | undefined {
   if (isAwaitExpression(node)) return node.expression;
   if (isReturnStatement(node))
-    return asyncNonGenerator(executionOwner(node)) ? node.expression : undefined;
+    return asyncNonGenerator(returnOwner(node)) ? node.expression : undefined;
   return isExpression(node) &&
     isArrowFunction(node.parent) &&
     node.parent.body === node &&
     asyncNonGenerator(node.parent)
     ? node
     : undefined;
+}
+
+/** A return completes its nearest function, even a synchronous one invoked where it is written. */
+function returnOwner(node: Node): Node {
+  let at = node.parent;
+  while (!isSourceFile(at) && !isFunctionLikeDeclaration(at)) at = at.parent;
+  return at;
 }
 
 /** Adopting a primitive result, such as `1 + 2`, fulfills the promise without reading any then property. */
