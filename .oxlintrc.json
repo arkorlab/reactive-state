@@ -1993,6 +1993,495 @@
       }
     },
     {
+      "env": {
+        "browser": true
+      },
+      "files": [
+        "tools/docs/client/**/*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "assert"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:assert"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "assert/strict"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:assert/strict"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "async_hooks"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:async_hooks"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "buffer"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:buffer"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "child_process"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:child_process"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "cluster"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:cluster"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "console"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:console"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "constants"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:constants"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "crypto"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:crypto"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "dgram"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:dgram"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "diagnostics_channel"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:diagnostics_channel"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "dns"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:dns"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "dns/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:dns/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "domain"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:domain"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "events"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:events"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "fs"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:fs"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "fs/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:fs/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "http"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:http"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "http2"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:http2"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "https"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:https"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "inspector"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:inspector"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "inspector/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:inspector/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "module"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:module"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "net"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:net"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "os"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:os"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "path"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:path"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "path/posix"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:path/posix"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "path/win32"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:path/win32"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "perf_hooks"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:perf_hooks"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "process"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:process"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "punycode"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:punycode"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "querystring"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:querystring"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "readline"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:readline"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "readline/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:readline/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "repl"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:repl"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "stream"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:stream"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "stream/consumers"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:stream/consumers"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "stream/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:stream/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "stream/web"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:stream/web"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "string_decoder"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:string_decoder"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "sys"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:sys"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "timers"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:timers"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "timers/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:timers/promises"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "tls"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:tls"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "trace_events"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:trace_events"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "tty"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:tty"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "url"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:url"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "util"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:util"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "util/types"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:util/types"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "v8"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:v8"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "vm"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:vm"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "wasi"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:wasi"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "worker_threads"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:worker_threads"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "zlib"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:zlib"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:ffi"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:node:ffi"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:sea"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:node:sea"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:sqlite"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:node:sqlite"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:test"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:node:test"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:test/reporters"
+              },
+              {
+                "message": "The documentation site script runs in a browser: no Node.js built-ins.",
+                "name": "node:node:test/reporters"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": [
         "**/*.test.{ts,tsx}",
         "**/test/**/*.{ts,tsx}"

@@ -541,6 +541,26 @@ export default defineConfig([
       'n/no-unpublished-import': 'off',
     },
   },
+  {
+    // The documentation site's script, which the build hands to a browser as it is: the browser's
+    // globals, and none of Node's modules.
+    files: ['tools/docs/client/**/*.ts'],
+    languageOptions: { globals: { ...globals.browser } },
+    rules: {
+      'n/no-unsupported-features/node-builtins': 'off',
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: NODE_BUILTINS.map((name) => {
+            return {
+              name,
+              message: 'The documentation site script runs in a browser: no Node.js built-ins.',
+            };
+          }),
+        },
+      ],
+    },
+  },
 
   // 6. Tests.
   {
