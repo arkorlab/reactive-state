@@ -1,8 +1,9 @@
 import {
+  type AccessorDeclaration,
   type ElementAccessExpression,
-  type GetAccessorDeclaration,
   isGetAccessorDeclaration,
   isPropertyAccessExpression,
+  isSetAccessorDeclaration,
   type Node,
   type PropertyAccessExpression,
   type SourceFile,
@@ -11,35 +12,36 @@ import {
 import { keyOf } from './class-member-entries.ts';
 import { frameMemberName } from './framed-bindings.ts';
 
-const GETTERS = new WeakMap<SourceFile, readonly GetAccessorDeclaration[]>();
+const ACCESSORS = new WeakMap<SourceFile, readonly AccessorDeclaration[]>();
 
-/** The getters one source file declares, in a class or an object literal, listed once per file. */
-function gettersOf(file: SourceFile): readonly GetAccessorDeclaration[] {
-  const known = GETTERS.get(file);
+/** The getters and setters one source file declares, in a class or an object literal, listed once per file. */
+function accessorsOf(file: SourceFile): readonly AccessorDeclaration[] {
+  const known = ACCESSORS.get(file);
   if (known !== undefined) return known;
-  const found: GetAccessorDeclaration[] = [];
+  const found: AccessorDeclaration[] = [];
   const visit = (node: Node): void => {
-    if (isGetAccessorDeclaration(node)) found.push(node);
+    if (isGetAccessorDeclaration(node) || isSetAccessorDeclaration(node)) found.push(node);
     node.forEachChild(visit);
   };
   visit(file);
-  GETTERS.set(file, found);
+  ACCESSORS.set(file, found);
   return found;
 }
 
 /**
- * The getters a read of a member may run: those of its file that name it, or every one of them for a
- * key the code does not show. A getter's body runs where the property is read, though it is not called.
+ * The accessors an access of a member may run: the getters and setters of its file that name it, or
+ * every one of them for a key the code does not show. A getter's body runs where the property is
+ * read, and a setter's where it is assigned, though neither is called.
  */
-export function gettersRead(
+export function accessorsRead(
   access: PropertyAccessExpression | ElementAccessExpression,
-): readonly GetAccessorDeclaration[] {
-  const getters = gettersOf(access.getSourceFile());
-  if (getters.length === 0) return getters;
+): readonly AccessorDeclaration[] {
+  const accessors = accessorsOf(access.getSourceFile());
+  if (accessors.length === 0) return accessors;
   const key = isPropertyAccessExpression(access) ? keyOf(access.name) : frameMemberName(access);
-  if (key === undefined) return getters;
-  return getters.filter((getter) => {
-    const named = keyOf(getter.name);
+  if (key === undefined) return accessors;
+  return accessors.filter((accessor) => {
+    const named = keyOf(accessor.name);
     return named === undefined || named === key;
   });
 }

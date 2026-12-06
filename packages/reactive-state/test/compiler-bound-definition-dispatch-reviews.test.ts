@@ -179,6 +179,40 @@ describe('installed methods whose reachable callables are only partly shown', ()
       method: 'function () { selected(() => this[key]()); }',
       changed: false,
     },
+    {
+      name: 'a setter of a local object that dispatches by a computed key, run by an assignment',
+      setup: 'const key = "x";',
+      method:
+        'function () { const owner = this; const helper = { set value(v) { owner[key](); } }; helper.value = 1; }',
+      changed: true,
+    },
+    {
+      name: 'a setter of a constructed instance that dispatches by a computed key, run by an assignment',
+      setup:
+        'const key = "x"; class Holder { constructor(public owner: any) {} set value(v: number) { this.owner[key](); } }',
+      method: 'function () { const holder = new Holder(this); holder.value = 1; }',
+      changed: true,
+    },
+    {
+      name: 'a compound assignment that runs a setter dispatching by a computed key',
+      setup: 'const key = "x";',
+      method:
+        'function () { const owner = this; const helper = { get value() { return 1; }, set value(v) { owner[key](); } }; helper.value += 1; }',
+      changed: true,
+    },
+    {
+      name: 'a setter that dispatches by a computed key, for a property the method never writes',
+      setup: 'const key = "x";',
+      method:
+        'function () { const owner = this; const helper = { set other(v) { owner[key](); }, value: 1 }; helper.value = 2; }',
+      changed: false,
+    },
+    {
+      name: 'a setter that answers a constant, run by an assignment',
+      setup: '',
+      method: 'function () { const helper = { set value(v) { return 1; } }; helper.value = 1; }',
+      changed: false,
+    },
   ])('$name', ({ setup, method, changed }) => {
     expect(installedChange(setup, method)).toBe(changed);
   });
