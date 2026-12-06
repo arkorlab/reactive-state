@@ -9,6 +9,7 @@ import {
   isExpressionStatement,
   isFunctionExpression,
   isPrivateIdentifier,
+  isReturnStatement,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -103,10 +104,15 @@ function fieldObservation(
   return undefined;
 }
 
-/** Statements after super may replace a field that the derived class initialized. */
+/** Statements after super may replace a field that the derived class initialized, but a `return this` does not. */
 function constructorMayInstall(ctor: ConstructorDeclaration | undefined): boolean {
   return (
     ctor?.body?.statements.some((statement) => {
+      if (isReturnStatement(statement))
+        return (
+          statement.expression !== undefined &&
+          unwrapped(statement.expression).kind !== SyntaxKind.ThisKeyword
+        );
       return (
         !isExpressionStatement(statement) ||
         !isCallExpression(statement.expression) ||
