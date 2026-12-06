@@ -201,7 +201,7 @@ function memberReceiver(node: Node): node is Node & {
 }
 
 /** Direct, pattern, unary, loop and delete writes all replace the selected source value. */
-function writtenTarget(node: Node): boolean {
+export function writtenTarget(node: Node): boolean {
   let target = node;
   while (assignmentContainer(target)) target = target.parent;
   const parent = target.parent;
