@@ -15,6 +15,7 @@ import { eventHelperAnswers } from './event-helper-returns.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedSourceValues } from './framed-sources.ts';
+import { isNullishExpression } from './framed-template-argument-receivers.ts';
 import { initializerOf } from './framed.ts';
 import { possiblePromiseThrows } from './multipart-promise-throws.ts';
 import { regexpAssignments } from './render-regexp-assignments.ts';
@@ -41,12 +42,23 @@ export function regexpRejectionAnswers(call: CallExpression): readonly Expressio
   return functionSources(handler).functions.flatMap((fn) => callableAnswers(fn, true));
 }
 
+/**
+ * Whether `then` may be given no rejection handler: its second argument, past the spreads the
+ * compile reads, is absent or `undefined` or `null`, or a spread it cannot read may leave it out.
+ */
+function lacksRejectionHandler(call: CallExpression): boolean {
+  const prefix = framedArgumentPrefix(call, call.arguments, 2);
+  if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return true;
+  const handler = prefix.values[1];
+  return handler === undefined || isNullishExpression(handler);
+}
+
 /** `finally`, and `then` given no rejection handler, pass their receiver's rejection on. */
 function passedRejection(call: CallExpression): Expression | undefined {
   const method = unwrapped(call.expression);
   if (!isPropertyAccessExpression(method) && !isElementAccessExpression(method)) return undefined;
   const name = frameMemberName(method);
-  const passes = name === 'finally' || (name === 'then' && call.arguments.length < 2);
+  const passes = name === 'finally' || (name === 'then' && lacksRejectionHandler(call));
   return passes && regexpPromiseReceiver(method.expression) ? method.expression : undefined;
 }
 
