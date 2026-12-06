@@ -5,6 +5,7 @@ import {
   type ElementAccessExpression,
   type Expression,
   type Identifier,
+  type NewExpression,
   type Node,
   type SourceFile,
   type Statement,
@@ -88,6 +89,57 @@ interface Guard {
   readonly owner: Node;
   /** Earlier element access site (`const slot = bag[k]`) when checking guards around `writeSite`. */
   readonly earliest?: Node;
+}
+
+interface GuardSites {
+  readonly calls: readonly (CallExpression | NewExpression)[];
+  readonly mutations: readonly Node[];
+  readonly names: ReadonlyMap<string, readonly Identifier[]>;
+}
+
+const GUARD_SITES = new WeakMap<SourceFile, GuardSites>();
+
+/** Index the written binding and effect sites once for each immutable source tree. */
+function guardSites(file: SourceFile): GuardSites {
+  const known = GUARD_SITES.get(file);
+  if (known !== undefined) return known;
+  const calls: (CallExpression | NewExpression)[] = [];
+  const mutations: Node[] = [];
+  const names = new Map<string, Identifier[]>();
+  const pending: Node[] = [file];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeNode(node)) continue;
+    if (isIdentifier(node) && writtenName(node)) {
+      const writes = names.get(node.text) ?? [];
+      writes.push(node);
+      names.set(node.text, writes);
+    }
+    if (isCallExpression(node) || isNewExpression(node)) {
+      calls.push(node);
+      mutations.push(node);
+    } else if (mutationSyntax(node)) {
+      mutations.push(node);
+    }
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  const sites = { calls, mutations, names };
+  GUARD_SITES.set(file, sites);
+  return sites;
+}
+
+/** Member changes and spread copies retain the original nodes for each guard's origin proof. */
+function mutationSyntax(node: Node): boolean {
+  return (
+    isDeleteExpression(node) ||
+    isSpreadAssignment(node) ||
+    isForInStatement(node) ||
+    isForOfStatement(node) ||
+    isPrefixUnaryExpression(node) ||
+    isPostfixUnaryExpression(node) ||
+    (isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind))
+  );
 }
 
 /** Whether `declared` is reassigned anywhere after its initial binding. */
@@ -179,16 +231,7 @@ function unwrittenSince(check: Node, guard: Guard): boolean {
 
 function inPlaceKeyWrites(file: SourceFile, keyOrigins: ReadonlySet<Node>): readonly Node[] {
   if (keyOrigins.size === 0) return [];
-  const writes: Node[] = [];
-  const pending: Node[] = [file];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
-    if (mutatesKeyOrigin(node, keyOrigins)) writes.push(node);
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
-  }
-  return writes;
+  return guardSites(file).mutations.filter((node) => mutatesKeyOrigin(node, keyOrigins));
 }
 
 function mutatesKeyOrigin(node: Node, keyOrigins: ReadonlySet<Node>): boolean {
@@ -225,22 +268,8 @@ function isOriginMember(target: Expression, origins: ReadonlySet<Node>): boolean
 
 /** Where a name's binding is written: by an assignment of any operator, `++`, `--`, a pattern. */
 function bindingWrites(name: Identifier, declared: FrameDeclaration): readonly Node[] {
-  const writes: Node[] = [];
-  const pending: Node[] = [name.getSourceFile()];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
-    if (
-      isIdentifier(node) &&
-      node.text === name.text &&
-      writtenName(node) &&
-      frameDeclarationOf(node) === declared
-    )
-      writes.push(node);
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
-  }
-  return writes;
+  const written = guardSites(name.getSourceFile()).names.get(name.text) ?? [];
+  return written.filter((node) => frameDeclarationOf(node) === declared);
 }
 
 /** Whether a name is what an assignment, `++`/`--`, a destructuring or a `for` head writes. */
@@ -374,20 +403,9 @@ function ownCheck(call: CallExpression, guard: Guard, check: Node): boolean {
 
 function keyUnexposedExcept(ownCall: CallExpression, guard: Guard): boolean {
   if (hasProxyOrigin(guard.keyOrigins)) return false;
-  const pending: Node[] = [ownCall.getSourceFile()];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
-    if (
-      node !== ownCall &&
-      (isCallExpression(node) || isNewExpression(node)) &&
-      handsBagToUnknown(node, guard.keyOrigins)
-    )
-      return false;
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
-  }
-  return true;
+  return guardSites(ownCall.getSourceFile()).calls.every(
+    (node) => node === ownCall || !handsBagToUnknown(node, guard.keyOrigins),
+  );
 }
 
 function isStaticOwnCall(
@@ -465,9 +483,7 @@ function bagTreeUnchanged(
   bagCheck: BagCheck,
 ): boolean {
   const { bagDecl, bagOrigins, localBag, ownCall } = bagCheck;
-  const pending: Node[] = [file];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
+  for (const node of guardSites(file).mutations) {
     if (
       node !== ownCall &&
       (isCallExpression(node) || isNewExpression(node)) &&
@@ -478,9 +494,6 @@ function bagTreeUnchanged(
       const earlier = localBag && beforeCheck(node, cutoff, guard, bagDecl);
       if (!earlier) return false;
     }
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
   }
   return true;
 }

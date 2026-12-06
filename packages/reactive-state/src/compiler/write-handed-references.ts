@@ -1,7 +1,8 @@
-import { type Identifier, isIdentifier, isTypeNode, type Node } from 'typescript/ast';
+import { type Identifier, isIdentifier, type Node } from 'typescript/ast';
 
 import { type FrameDeclaration, frameDeclarationOf } from './framed-bindings.ts';
-import { readsBinding } from './scope.ts';
+import { isDeclaredName, readsBinding } from './scope.ts';
+import { isTypeSyntax } from './type-syntax.ts';
 
 /**
  * The reads of a name in the code of the scope that declares it (`referencesOf`), read once per
@@ -24,8 +25,8 @@ export function referencesOf(bound: Named): readonly Identifier[] {
   if (names === undefined) {
     const found = new Map<string, Identifier[]>();
     const visit = (node: Node): void => {
-      if (isTypeNode(node)) return;
-      if (isIdentifier(node)) {
+      if (isTypeSyntax(node)) return;
+      if (isIdentifier(node) && !isDeclaredName(node) && readsBinding(node)) {
         const same = found.get(node.text);
         if (same === undefined) found.set(node.text, [node]);
         else same.push(node);
@@ -36,9 +37,7 @@ export function referencesOf(bound: Named): readonly Identifier[] {
     names = found;
     NAMES.set(bound.scope, names);
   }
-  return (names.get(bound.name.text) ?? []).filter((each) => {
-    return (
-      each !== bound.name && readsBinding(each) && frameDeclarationOf(each) === bound.declaration
-    );
-  });
+  return (names.get(bound.name.text) ?? []).filter(
+    (each) => frameDeclarationOf(each) === bound.declaration,
+  );
 }

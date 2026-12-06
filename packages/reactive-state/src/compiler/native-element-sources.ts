@@ -58,7 +58,7 @@ export function nativeMemberSources(
     if (inheritedWrites && names.some((name) => inheritedSlot(access, name))) return undefined;
     return names.map((name) => ({ value: container, point, keys: [name, ...keys] }));
   }
-  if (inheritedWrites && mayInheritUnknownElement(access.getSourceFile(), keys)) return undefined;
+  if (inheritedWrites && mayInheritUnknownElement(access.getSourceFile())) return undefined;
   const members = framedSelectedMembers(container, [], point);
   return [
     { value: container, point, keys: [] },
@@ -66,12 +66,11 @@ export function nativeMemberSources(
   ];
 }
 
-/** Whether an unread element key in `source`, read on by `keys`, may select an inherited holder. */
-function mayInheritUnknownElement(source: SourceFile, keys: readonly string[]): boolean {
+/** An unread key may itself select any inherited name. */
+function mayInheritUnknownElement(source: SourceFile): boolean {
   if (prototypeSlotsWritten(source)) return true;
-  if (keys.length === 0) return false;
   const written = prototypeWrittenNames(source);
-  return written === undefined || keys.some((name) => written.has(name));
+  return written === undefined || written.size > 0;
 }
 
 /** A listed member read at `point`, read on by its own keys and then `keys`. */

@@ -5,6 +5,7 @@ import {
   isIdentifier,
   isSourceFile,
   type Node,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
@@ -14,9 +15,18 @@ import { frameDeclarationOf } from './framed-bindings.ts';
 
 const REFERENCES = new WeakMap<FunctionDeclaration, boolean>();
 
-/** Only an unreferenced declaration directly owned by this body proves its writes cannot run. */
-export function unreferencedLocalFunction(owner: Node, scope: Node): boolean {
-  if (!isFunctionDeclaration(owner) || owner.name === undefined || isSourceFile(scope))
+/** Only a private unreferenced declaration owned by this body proves its writes cannot run. */
+export function unreferencedLocalFunction(
+  owner: Node,
+  scope: Node,
+  includeModule = false,
+): boolean {
+  if (!isFunctionDeclaration(owner) || owner.name === undefined) return false;
+  if (
+    isSourceFile(scope) &&
+    (!includeModule ||
+      owner.modifiers?.some((each) => each.kind === SyntaxKind.ExportKeyword) === true)
+  )
     return false;
   if (frameDeclarationOf(owner.name) !== owner) return false;
   for (let at = owner.parent; at !== scope; at = at.parent) {

@@ -2,12 +2,13 @@ import {
   type CallExpression,
   type Expression,
   isCallExpression,
+  isIdentifier,
   isNewExpression,
-  type NewExpression,
   type Node,
 } from 'typescript/ast';
 
 import { boundCallOf, type BoundCall } from './bound-calls.ts';
+import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
@@ -34,12 +35,12 @@ export function nativeStreamLockWrites(
   pathOf?: ConstructorPath,
 ): readonly Expression[] {
   if (isNewExpression(node)) {
-    const target = lockingConstructor(node.expression, pathOf);
-    if (target === undefined) return [];
-    return boundConstructorStreams(node, target.bindings, node.arguments ?? []);
+    const streams = nativeArgumentAt(node, node.arguments ?? [], 0);
+    return constructorStreams(node.expression, streams, pathOf);
   }
   if (!isCallExpression(node)) return [];
-  const path = nativePathOf(node.expression, pathOf);
+  const callee = nativeCallableSource(node.expression);
+  const path = callee.path?.join('.') ?? pathOf?.(node.expression);
   if (path === REFLECT_CONSTRUCT) return reflectedArguments(node, node.arguments, pathOf);
   if (path === 'Reflect.construct.call')
     return reflectedStreams(
@@ -57,14 +58,33 @@ export function nativeStreamLockWrites(
     )
   )
     return appliedReflections(node, nativeArgumentAt(node, node.arguments, 2), pathOf);
-  const bound = boundCallOf(node);
-  if (bound === undefined || nativePathOf(bound.source, pathOf) !== REFLECT_CONSTRUCT) return [];
-  return reflectedStreams(
-    node,
-    boundReflectArgument(node, bound, 0),
-    boundReflectArgument(node, bound, 1),
-    pathOf,
-  );
+  return capturedBounds(callee.source).flatMap((bound) => {
+    if (nativePathOf(bound.source, pathOf) !== REFLECT_CONSTRUCT) return [];
+    return reflectedStreams(
+      node,
+      boundReflectArgument(node, bound, 0),
+      boundReflectArgument(node, bound, 1),
+      pathOf,
+    );
+  });
+}
+
+/** A mutable name supplies the callables it held when the call or its constant alias read it. */
+function capturedBounds(source: Expression): readonly BoundCall[] {
+  const held = isIdentifier(source) ? framedHeldValues(source, [], source) : undefined;
+  const choices = held?.initial === undefined ? (held?.held ?? []) : [held.initial, ...held.held];
+  const candidates = isIdentifier(source)
+    ? choices
+        .filter(({ keys }) => keys.length === 0)
+        .map(({ value }) => nativeCallableSource(value).source)
+    : [source];
+  const found = new Map<CallExpression, BoundCall>();
+  for (const expression of candidates) {
+    if (!isCallExpression(expression)) continue;
+    const bound = boundCallOf({ expression });
+    if (bound !== undefined) found.set(bound.binding, bound);
+  }
+  return [...found.values()];
 }
 
 /** An original construction argument list selects its target and list independently. */
@@ -100,56 +120,58 @@ function reflectedStreams(
   lists: readonly Expression[],
   pathOf?: ConstructorPath,
 ): readonly Expression[] {
-  return targets.flatMap((target) => {
-    const constructor = lockingConstructor(target, pathOf);
-    if (constructor === undefined) return [];
-    return lists.flatMap((list) => {
-      const given = framedAppliedArguments(call, list) ?? [list];
-      return boundConstructorStreams(call, constructor.bindings, given);
-    });
+  if (lists.length === 0) return [];
+  const streams = lists.flatMap((list) => {
+    const given = framedAppliedArguments(call, list) ?? [list];
+    return nativeArgumentAt(call, given, 0);
   });
+  return targets.flatMap((target) => constructorStreams(target, streams, pathOf));
 }
 
-/** Native constructor identity survives source-known bound layers and their immutable aliases. */
-function lockingConstructor(
-  expression: Expression,
+/** Follow possible bindings backwards: an earlier binding's first argument wins over a later one. */
+function constructorStreams(
+  target: Expression,
+  supplied: readonly Expression[],
   pathOf?: ConstructorPath,
-): { readonly bindings: readonly BoundCall[] } | undefined {
-  const bindings: BoundCall[] = [];
-  const seen = new Set<Expression>();
-  let target = expression;
-  while (!seen.has(target)) {
-    seen.add(target);
-    const source = nativeCallableSource(target);
-    const bound = boundCallOf({ expression: source.source });
-    if (bound === undefined) {
-      const path = nativePathOf(target, pathOf);
-      return LOCKING_CONSTRUCTORS.has(path ?? '') ? { bindings: bindings.toReversed() } : undefined;
+): readonly Expression[] {
+  const work = [{ target, streams: supplied }];
+  const found = new Set<Expression>();
+  const seen = new Map<Expression, Set<Expression>>();
+  for (let next = work.pop(); next !== undefined; next = work.pop()) {
+    const streams = unseenStreams(seen, next.target, next.streams);
+    if (streams === undefined) continue;
+    if (LOCKING_CONSTRUCTORS.has(nativePathOf(next.target, pathOf) ?? '')) {
+      for (const stream of streams) found.add(stream);
+      continue;
     }
-    bindings.push(bound);
-    target = bound.source;
+    const bounds = capturedBounds(nativeCallableSource(next.target).source);
+    for (const { source, binding } of bounds) {
+      const captured = nativeArgumentAt(binding, binding.arguments, 1);
+      const prefix = framedArgumentPrefix(binding, binding.arguments, 2);
+      const fixed =
+        !prefix.unknown &&
+        (prefix.alternatives?.length ?? 0) === 0 &&
+        prefix.values[1] !== undefined;
+      work.push({ target: source, streams: fixed ? captured : [...captured, ...streams] });
+    }
   }
-  return undefined;
+  return [...found];
 }
 
-/** Earlier bound arguments precede later bindings and the construction's own arguments. */
-function boundConstructorStreams(
-  call: CallExpression | NewExpression,
-  bindings: readonly BoundCall[],
-  given: readonly Expression[],
-): readonly Expression[] {
-  const streams: Expression[] = [];
-  for (const { binding } of bindings) {
-    streams.push(...nativeArgumentAt(binding, binding.arguments, 1));
-    const prefix = framedArgumentPrefix(binding, binding.arguments, 2);
-    if (
-      !prefix.unknown &&
-      (prefix.alternatives?.length ?? 0) === 0 &&
-      prefix.values[1] !== undefined
-    )
-      return streams;
+/** Revisit the same constructor only when another possible stream reaches it. */
+function unseenStreams(
+  seen: Map<Expression, Set<Expression>>,
+  target: Expression,
+  incoming: readonly Expression[],
+): readonly Expression[] | undefined {
+  const known = seen.get(target);
+  if (known === undefined) {
+    seen.set(target, new Set(incoming));
+    return incoming;
   }
-  return [...streams, ...nativeArgumentAt(call, given, 0)];
+  const fresh = incoming.filter((value) => !known.has(value));
+  for (const value of fresh) known.add(value);
+  return fresh.length === 0 ? undefined : fresh;
 }
 
 /** Captured positions use the binding context; supplied positions use the actual invocation. */

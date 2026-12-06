@@ -72,7 +72,7 @@ const TRANSFER_SPREAD_CASES: readonly TransferSpreadCase[] = [
   {
     id: 'pushed-local-array-spread-transfer',
     body: 'const args: unknown[] = [{ ok: true }]; args.push({ transfer: [sharedBuffer] }); structuredClone(...args);',
-    argumentRoots: ['args'],
+    argumentRoots: ['args', 'sharedBuffer'],
     changed: true,
   },
   {

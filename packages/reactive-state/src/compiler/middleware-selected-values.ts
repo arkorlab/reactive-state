@@ -1,15 +1,22 @@
 import {
+  type CallExpression,
   type Expression,
+  type NewExpression,
+  type TaggedTemplateExpression,
   type Identifier,
   isArrayLiteralExpression,
   isIdentifier,
   isObjectLiteralExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
+  isSpreadElement,
+  isTaggedTemplateExpression,
+  isTemplateExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { memberPath } from './exported-values.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
 import { middlewareLiteralContents } from './middleware-literal-containers.ts';
 import { middlewareLiteralReplacement } from './middleware-literal-replacements.ts';
 import { copiedBelow, restElementOf } from './middleware-rest-copies.ts';
@@ -23,6 +30,50 @@ interface CollectionReading {
   readonly reflected: (value: Expression) => boolean;
   readonly select: (value: Expression) => Expression | undefined;
   readonly alias: (name: Identifier) => boolean;
+}
+
+/** Written arguments use their known parameters; an unresolved spread leaves later positions open. */
+export function middlewareArgumentsMayWrite(
+  call: CallExpression | NewExpression | TaggedTemplateExpression,
+  retains: (argument: Expression) => boolean,
+  writes: (index: number) => boolean,
+): boolean {
+  const writesArgument = (argument: Expression, index: number): boolean =>
+    retains(argument) && writes(index);
+  if (isTaggedTemplateExpression(call))
+    return tagSubstitutions(call).some((argument, index) => writesArgument(argument, index + 1));
+  const given = call.arguments ?? [];
+  const prefix = framedArgumentPrefix(call, given, Infinity);
+  if (!prefix.unknown && (prefix.alternatives?.length ?? 0) === 0)
+    return prefix.values.some((argument, index) => writesArgument(argument, index));
+  // An exposed spread may suggest a first value without proving its position.
+  const firstSpread = Math.max(
+    0,
+    given.findIndex((argument) => isSpreadElement(argument)),
+  );
+  return (
+    given.slice(0, firstSpread).some((argument, index) => writesArgument(argument, index)) ||
+    possibleArguments(call, given.slice(firstSpread)).some((argument) => retains(argument))
+  );
+}
+
+/** Unknown callable positions retain spread containers and their existing written tuple candidates. */
+function possibleArguments(
+  call: CallExpression | NewExpression,
+  given: readonly Expression[],
+): readonly Expression[] {
+  return given.flatMap((argument) => {
+    if (!isSpreadElement(argument)) return [argument];
+    const prefix = framedArgumentPrefix(call, [argument], Infinity);
+    return [argument.expression, ...prefix.values, ...(prefix.alternatives ?? [])];
+  });
+}
+
+/** A tag's substitutions start after its native strings argument, without fabricating that array. */
+function tagSubstitutions(tag: TaggedTemplateExpression): readonly Expression[] {
+  return isTemplateExpression(tag.template)
+    ? tag.template.templateSpans.map((span) => span.expression)
+    : [];
 }
 
 /** A finite original-node worklist retains each direct proof before expanding literal contents. */

@@ -10,7 +10,6 @@ import {
   isImportEqualsDeclaration,
   isNamedExports,
   isNamespaceImport,
-  isNoSubstitutionTemplateLiteral,
   isStringLiteral,
   type Node,
   type SourceFile,
@@ -122,9 +121,7 @@ export function loadsUnnamed(sourceFile: SourceFile, skips?: (node: Node) => boo
     }
     if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
       const [specifier] = node.arguments;
-      found =
-        specifier === undefined ||
-        !(isStringLiteral(specifier) || isNoSubstitutionTemplateLiteral(specifier));
+      found = literalSpecifier(specifier) === undefined;
     }
     node.forEachChild(visit);
   };

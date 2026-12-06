@@ -240,6 +240,7 @@ function writtenFunctions(value: MethodValue): readonly Answering[] | undefined 
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
     if (at.seen.has(at.node)) return undefined;
     if (isAnswering(at.node)) {
+      if (isFunctionDeclaration(at.node) && writtenElsewhere(at.node)) return undefined;
       found.add(at.node);
       continue;
     }
@@ -267,8 +268,7 @@ function nextFunctions(value: Node): readonly Node[] | undefined {
 function nextFunction(value: Node): Node | undefined {
   if (isIdentifier(value)) {
     const declared = frameDeclarationOf(value);
-    if (declared !== undefined && isAnswering(declared))
-      return writtenElsewhere(declared) ? undefined : declared;
+    if (declared !== undefined && isAnswering(declared)) return declared;
     const initializer = constantInitializer(value);
     return initializer === undefined ? undefined : unwrapped(initializer);
   }
