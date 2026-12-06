@@ -10,7 +10,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { keyOf } from './decode-reads.ts';
-import { initializerOf, takenApartOf } from './framed.ts';
+import { initializerOf, takenApartOf } from './framed-declarations.ts';
 import { memberNameOf } from './written-arguments.ts';
 
 /** The platform's streams. */

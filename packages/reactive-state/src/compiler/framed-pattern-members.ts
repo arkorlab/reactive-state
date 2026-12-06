@@ -22,8 +22,10 @@ import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
 import {
   type AssignedFrameSource,
+  assignmentPatternDefault,
   assignmentPatternTargets,
   iteratedFrameSources,
+  type PatternWork,
 } from './framed-assignment-patterns.ts';
 import { framedKeyNames } from './framed-keys.ts';
 
@@ -51,22 +53,62 @@ export interface MemberSource extends AssignedFrameSource {
   readonly list?: boolean;
 }
 
+interface PatternWrites {
+  readonly members: readonly MemberWrite[];
+  readonly unusedDefaults: readonly Expression[];
+}
+
+const PATTERN_WRITES = new WeakMap<Node, PatternWrites>();
+const NO_DEFAULTS: readonly Expression[] = [];
+
 /**
  * The members a pattern writes: routed to the value each position selects, and a position the
  * routing does not select, a rest or a computed key, to any field of the values at its level.
  */
 export function patternMemberWrites(node: Node): readonly MemberWrite[] {
+  return patternWritesOf(node)?.members ?? [];
+}
+
+/** Only an assignment's selected values can prove that its nested defaults do not run. */
+export function unusedAssignmentDefaults(
+  node: Node,
+  quietSource: (source: Expression) => boolean,
+): readonly Expression[] {
+  if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken)
+    return NO_DEFAULTS;
+  const target = unwrapped(node.left);
+  if (
+    (!isArrayLiteralExpression(target) && !isObjectLiteralExpression(target)) ||
+    assignmentPatternDefault(node)
+  )
+    return NO_DEFAULTS;
+  const unused = patternWritesOf(node)?.unusedDefaults ?? NO_DEFAULTS;
+  return unused.length > 0 && quietSource(node.right) ? unused : NO_DEFAULTS;
+}
+
+/** Read member writes and their defaults once from the same pattern selection. */
+function patternWritesOf(node: Node): PatternWrites | undefined {
+  const known = PATTERN_WRITES.get(node);
+  if (known !== undefined) return known;
   const start = patternStart(node);
-  if (start === undefined) return [];
-  const found: MemberWrite[] = [];
-  const pending = [start];
+  if (start === undefined) return undefined;
+  const found = readPattern(start);
+  PATTERN_WRITES.set(node, found);
+  return found;
+}
+
+function readPattern(start: PatternWork): PatternWrites {
+  const members: MemberWrite[] = [];
+  const unusedDefaults: Expression[] = [];
+  const pending: PatternWork[] = [start];
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+    if (at.unusedDefault !== undefined) unusedDefaults.push(at.unusedDefault);
     const target = unwrapped(at.target);
     if (isPropertyAccessExpression(target) || isElementAccessExpression(target)) {
-      found.push({ member: target, values: at.sources });
+      members.push({ member: target, values: at.sources });
       continue;
     }
-    const routed = assignmentPatternTargets(target, at.sources);
+    const routed = assignmentPatternTargets(target, at.sources, at.missing);
     pending.push(...routed);
     const covered = new Set<Node>(routed.map((each) => each.target));
     for (const unrouted of unroutedChildren(target)) {
@@ -74,7 +116,7 @@ export function patternMemberWrites(node: Node): readonly MemberWrite[] {
       pending.push({ target: unrouted.child, sources: takenSources(at.sources, unrouted) });
     }
   }
-  return found;
+  return { members, unusedDefaults };
 }
 
 /** The pattern a node assigns, with the sources its right side or iterable hands it. */
@@ -83,8 +125,10 @@ function patternStart(
 ): { readonly target: Expression; readonly sources: readonly AssignedFrameSource[] } | undefined {
   if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken)
     return { target: node.left, sources: [{ value: node.right, keys: [] }] };
-  if (isForOfStatement(node) && isExpression(node.initializer))
-    return { target: node.initializer, sources: iteratedFrameSources(node.expression) };
+  if (isForOfStatement(node) && isExpression(node.initializer)) {
+    const sources = iteratedFrameSources(node.expression);
+    if (sources.length > 0) return { target: node.initializer, sources };
+  }
   return undefined;
 }
 

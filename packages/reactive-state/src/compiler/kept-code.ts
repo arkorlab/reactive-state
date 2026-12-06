@@ -7,7 +7,9 @@ import {
   isBinaryExpression,
   isBlock,
   isCallExpression,
+  isComputedPropertyName,
   isConstructorDeclaration,
+  isDecorator,
   isElementAccessExpression,
   isFunctionDeclaration,
   isFunctionExpression,
@@ -17,6 +19,7 @@ import {
   isNonNullExpression,
   isObjectLiteralExpression,
   isParenthesizedExpression,
+  isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
@@ -51,15 +54,20 @@ export function isFunctionCode(node: Node): boolean {
   );
 }
 
-/** Whether `child` belongs to deferred code rather than the field's class-definition expressions. */
-export function isCodeAt(node: Node, child: Node): boolean {
+/** Whether `child` runs in deferred code. Computed member names and decorators run at definition. */
+export function isCodeAt(node: Node, child: Node, grandchild: Node | undefined): boolean {
+  if (grandchild !== undefined && isParameterDeclaration(child) && isDecorator(grandchild)) {
+    return false;
+  }
   return (
     isFunctionCode(node) &&
+    !isComputedPropertyName(child) &&
+    !isDecorator(child) &&
     (!isPropertyDeclaration(node) || (Object.is(node.initializer, child) && !startupField(node)))
   );
 }
 
-/** Parentheses, type assertions and `!` preserve the runtime expression they wrap. */
+/** Parentheses, `as`, `satisfies` and `!` preserve the runtime expression they wrap. */
 export function isTypeWrapper(node: Node): node is Node & { readonly expression: Expression } {
   return (
     isParenthesizedExpression(node) ||
@@ -89,10 +97,12 @@ export function isInstanceField(node: Node): node is PropertyDeclaration {
 /** Whether `node` runs each time a function the module declares is called, not once as it loads. */
 export function runsPerCall(node: Node): boolean {
   let child = node;
+  let grandchild: Node | undefined;
   for (let at = node.parent; !isSourceFile(at); at = at.parent) {
-    if (isCodeAt(at, child) && !isCalledInPlace(at)) {
+    if (isCodeAt(at, child, grandchild) && !isCalledInPlace(at)) {
       return true;
     }
+    grandchild = child;
     child = at;
   }
   return false;

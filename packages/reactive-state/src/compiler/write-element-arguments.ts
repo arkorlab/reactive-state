@@ -24,6 +24,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 import { declaringOf, memberName } from './write-declarations.ts';
@@ -143,14 +144,20 @@ function objectMember(
   key: string,
 ): readonly Expression[] | undefined {
   let found: Expression | undefined;
+  let readsPrototype = false;
   for (const property of object.properties) {
+    if (isPrototypeEntry(property)) {
+      readsPrototype = unwrapped(property.initializer).kind !== SyntaxKind.NullKeyword;
+      continue;
+    }
     if (isPropertyAssignment(property) || isShorthandPropertyAssignment(property)) {
       const name = memberName(property.name);
       if (name === undefined) return undefined;
       if (name === key) found = fieldValue(property);
     } else return undefined;
   }
-  return found === undefined ? [] : [found];
+  if (found !== undefined) return [found];
+  return readsPrototype ? undefined : [];
 }
 
 /** What a field written by a name holds: its initializer, or what its shorthand name reads. */
@@ -299,15 +306,18 @@ function readsReceiver(fn: Node): boolean {
  */
 function handedValues(frame: ReturnCall, receiver: boolean): readonly Expression[] {
   const { call } = frame;
+  const actuals = handedArguments(call);
+  const callee = unwrapped(isTaggedTemplateExpression(call) ? call.tag : call.expression);
+  return receiver && (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
+    ? [...actuals, callee.expression]
+    : actuals;
+}
+
+/** Tags hand over their substitutions and calls hand over their argument or the value spread. */
+function handedArguments(call: ReturnCall['call']): readonly Expression[] {
   if (isTaggedTemplateExpression(call))
     return isTemplateExpression(call.template)
       ? call.template.templateSpans.map((span) => span.expression)
       : [];
-  const actuals = call.arguments.map((value) =>
-    isSpreadElement(value) ? value.expression : value,
-  );
-  const callee = unwrapped(call.expression);
-  return receiver && (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
-    ? [...actuals, callee.expression]
-    : actuals;
+  return call.arguments.map((value) => (isSpreadElement(value) ? value.expression : value));
 }
