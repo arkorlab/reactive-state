@@ -32,7 +32,7 @@ import { constructorCallables } from './held-class-methods.ts';
 import { objectMethods } from './held-object-methods.ts';
 import { BODY_CLONES, BODY_TYPES } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { delegatedCloneAnswers } from './native-reader-clone-methods.ts';
+import { delegatedCloneAnswers, inheritedMethods } from './native-reader-clone-methods.ts';
 import {
   explicitNativeReaderOwner,
   readsNativeBodyMember,
@@ -230,7 +230,10 @@ function constructedCloneAnswers(target: Expression, creation: Expression): read
     memberEntries(declared, methods, { statics: false, fields: true });
     constructorCallables(declared, methods);
   }
-  return delegatedCloneAnswers(methods);
+  return delegatedCloneAnswers(
+    methods,
+    replacement === -1 ? inheritedMethods(bodyPrototypeClasses(creation, classes)) : undefined,
+  );
 }
 
 /** A bound instance method borrows the same clone as its direct native constructor or factory. */
