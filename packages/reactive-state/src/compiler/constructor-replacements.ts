@@ -13,7 +13,7 @@ import { ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
 import type { HeldMethods } from './held-methods.ts';
 import { answersOf, targetsOf } from './kept-code.ts';
-import { uncertainMethods } from './method-uncertainty.ts';
+import { uncertainMethods, unknownMethod } from './method-uncertainty.ts';
 import { receiverOf } from './this-aliases.ts';
 import { receiverKey } from './this-defaults.ts';
 
@@ -45,17 +45,25 @@ function keepsReceiver(value: Expression): boolean {
   );
 }
 
+/** The methods of a replacement the code does not show: none is known, any name may be supplied. */
+export function opaqueTable(): HeldMethods {
+  const methods = new Map<string, Node>();
+  uncertainMethods(methods, new Set());
+  return methods;
+}
+
 /**
  * What a derived constructor that gives its receiver another prototype may make of it: an object
- * none of whose methods is known, since the public methods of its class may then answer on the
- * object `super()` returned, which the methods read of that object leave out. None of a constructor
- * that gives no prototype.
+ * that keeps the methods the receiver owns (`own`, a prototype takes none of them away) and whose
+ * other methods are unknown, since the public methods of its class may then answer on the object
+ * `super()` returned, which the methods read of that object leave out. None of a constructor that
+ * gives no prototype.
  */
-export function prototypeAlternatives(constructor: Node): readonly HeldMethods[] {
+export function prototypeAlternatives(constructor: Node, own: HeldMethods): readonly HeldMethods[] {
   if (!rewritesPrototype(constructor)) return [];
-  const unknown = new Map<string, Node>();
-  uncertainMethods(unknown, new Set());
-  return [unknown];
+  const methods = new Map(own);
+  uncertainMethods(methods, new Set([...own.keys()].filter((name) => !unknownMethod(own, name))));
+  return [methods];
 }
 
 /**

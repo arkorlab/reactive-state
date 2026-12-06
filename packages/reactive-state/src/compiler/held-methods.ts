@@ -32,7 +32,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { keyOf, memberEntries, ownsThis } from './class-member-entries.ts';
-import { prototypeAlternatives, replacementsOf } from './constructor-replacements.ts';
+import { opaqueTable, prototypeAlternatives, replacementsOf } from './constructor-replacements.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { constructorCallables, definedExpressions } from './held-class-methods.ts';
@@ -205,7 +205,7 @@ export function returnedInstanceMethods(
       memberEntries(child, methods, { statics: false, fields: false, privateOnly: true });
       memberEntries(child, methods, { statics: false, fields: true });
       constructorCallables(child, methods);
-      const alternatives = constructorAlternatives(child);
+      const alternatives = constructorAlternatives(child, methods);
       effective = alternatives.length === 0 ? methods : unionMethods([methods, ...alternatives]);
     }
     const unresolved = classes[0]?.heritageClauses?.some(
@@ -218,7 +218,10 @@ export function returnedInstanceMethods(
 }
 
 /** A descendant can return its own object on a path that does not keep the result of super(). */
-function constructorAlternatives(declared: ClassLikeDeclaration): readonly HeldMethods[] {
+function constructorAlternatives(
+  declared: ClassLikeDeclaration,
+  own: HeldMethods,
+): readonly HeldMethods[] {
   const constructor = declared.members.find(
     (each) => isConstructorDeclaration(each) && each.body !== undefined,
   );
@@ -228,12 +231,10 @@ function constructorAlternatives(declared: ClassLikeDeclaration): readonly HeldM
     if (isObjectLiteralExpression(value) && !unknownReplacement(value)) {
       found.push(objectMethods(value));
     } else {
-      const unknown = new Map<string, Node>();
-      uncertainMethods(unknown, new Set());
-      found.push(unknown);
+      found.push(opaqueTable());
     }
   }
-  return [...found, ...prototypeAlternatives(constructor)];
+  return [...found, ...prototypeAlternatives(constructor, own)];
 }
 
 /**
