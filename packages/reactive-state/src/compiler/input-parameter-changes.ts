@@ -33,6 +33,7 @@ import {
   type PropertyDeclaration,
   isIdentifier,
   isNewExpression,
+  isParameterDeclaration,
   isSignatureDeclaration,
 } from 'typescript/ast';
 
@@ -166,7 +167,7 @@ function constructionDefaultsWrite(
       if (packedPatternReads(parameter.name, slotsForKey)) return true;
       return bindingIdentifiers(parameter.name).some((bound) => {
         return originalPackedDefaults(bound, parameter, slotsForKey).some(({ value }) =>
-          mayWrite(value),
+          selectedDefaultWrites(value, mayWrite),
         );
       });
     }
@@ -192,10 +193,27 @@ function constructionDefaultsWrite(
       patternMayInvoke(parameter.name, parameter.initializer)
     )
       return true;
-    return bindingIdentifiers(parameter.name).some((bound) =>
-      originalParameterDefaults(bound, parameter, slots).some(({ value }) => mayWrite(value)),
-    );
+    return bindingIdentifiers(parameter.name).some((bound) => {
+      return originalParameterDefaults(bound, parameter, slots).some(({ value }) =>
+        selectedDefaultWrites(value, mayWrite),
+      );
+    });
   });
+}
+
+/** A selected default runs its own code, and then the pattern it initializes reads the value it gives. */
+function selectedDefaultWrites(
+  value: Expression,
+  mayWrite: (value: Expression) => boolean,
+): boolean {
+  const owner = value.parent;
+  return (
+    mayWrite(value) ||
+    ((isBindingElement(owner) || isParameterDeclaration(owner)) &&
+      owner.name !== undefined &&
+      !isIdentifier(owner.name) &&
+      patternMayInvoke(owner.name, value))
+  );
 }
 
 /** Computed keys run during parameter initialization, even when a supplied value is plain data. */

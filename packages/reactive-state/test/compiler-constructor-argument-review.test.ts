@@ -137,6 +137,26 @@ const CASES = [
     body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...{length:x=(value=input)}:any[]){}}new Prep(1,2);return new Inner(value);}}return Object.isFrozen(new Outer());`,
     expected: undefined,
   },
+  {
+    id: 'packed default: omitted element getter',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[{ ready }={get ready(){value=input;return 1}}]:any[]){}}new Prep();return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'packed default: supplied element',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor(...[{ ready }={get ready(){value=input;return 1}}]:any[]){}}new Prep({ready:1});return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
+  {
+    id: 'nested default: missing member getter',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({item:{ ready }={get ready(){value=input;return 1}}}:any){}}new Prep({});return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'nested default: supplied member',
+    body: `${INNER} class Outer{constructor(value?:object){class Prep{constructor({item:{ ready }={get ready(){value=input;return 1}}}:any){}}new Prep({item:{ready:1}});return new Inner(value);}}return Object.isFrozen(new Outer());`,
+    expected: undefined,
+  },
 ] as const;
 
 describe('constructor argument review', () => {
