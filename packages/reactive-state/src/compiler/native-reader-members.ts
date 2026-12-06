@@ -27,6 +27,7 @@ import { unwrapped } from './bounded.ts';
 import { typeOnlyField } from './class-member-entries.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedPossibleSubclassChain } from './framed-constructors.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { isAssignmentOperator } from './framed-template-argument-spreads.ts';
 import { BODY_TYPES } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
@@ -144,7 +145,7 @@ export function constructorInstalls(
   return false;
 }
 
-/** `Object.assign(this, …)` copies each own member of its sources: those a literal names, and any a spread or another value may carry. */
+/** `Object.assign(this, …)` copies each own member of its sources: those a literal, or a constant that holds one, names, and any a spread or another value may carry. */
 function assignsToThis(call: CallExpression, key: string): boolean {
   const [target, ...sources] = call.arguments;
   if (
@@ -154,7 +155,7 @@ function assignsToThis(call: CallExpression, key: string): boolean {
   )
     return false;
   return sources.some((source) => {
-    const literal = unwrapped(source);
+    const literal = constantOrigin(source) ?? unwrapped(source);
     return (
       !isObjectLiteralExpression(literal) ||
       literal.properties.some((property) => {

@@ -37,6 +37,31 @@ describe('selecting a body consumer a constructor installs on the instance', () 
       consumes: true,
     },
     {
+      name: 'a quiet method and a constant literal that names the member the constructor assigns',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor() { super('payload'); const members = { text: Response.prototype.text }; Object.assign(this, members); } })()",
+      consumes: true,
+    },
+    {
+      name: 'a quiet method and a constant literal that spreads what it may carry',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor(extra: object) { super('payload'); const members = { ...extra }; Object.assign(this, members); } })({})",
+      consumes: true,
+    },
+    {
+      name: 'a quiet method and a variable that is no constant',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor() { super('payload'); let members = { label: 'audit' }; Object.assign(this, members); } })()",
+      consumes: true,
+    },
+    {
+      name: 'a quiet method and a constant literal that names another member',
+      made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor() { super('payload'); const metadata = { cached: true }; Object.assign(this, metadata); } })()",
+      consumes: false,
+    },
+    {
+      name: 'a quiet field and a chain of constants that ends at a literal of another member',
+      made: "new (class extends Response { text = () => Promise.resolve('cached'); constructor() { super('payload'); const metadata = { cached: true }; const alias = metadata; Object.assign(this, alias); } })()",
+      consumes: false,
+    },
+    {
       name: 'a quiet method the constructor leaves alone while it assigns another member',
       made: "new (class extends Response { text() { return Promise.resolve('cached'); } constructor() { super('payload'); Object.assign(this, { label: 'audit' }); } })()",
       consumes: false,
