@@ -16,6 +16,7 @@ import {
 import { bodyOwner } from './body-owners.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
+import { isConstant } from './constant-statements.ts';
 import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
 import { framedOwnOutputMethod } from './framed-encoder-methods.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
@@ -27,7 +28,6 @@ import { nativeCallableSource } from './native-out-writes.ts';
 import { invokedPipeBinding, wrappedPipeInvocation } from './native-pipe-bindings.ts';
 import { nativeTeeReadableOwner } from './native-tee-sources.ts';
 import { receiverSources } from './receiver-sources.ts';
-import { isConstant } from './statements.ts';
 import { nativePairArguments } from './write-prototype-arguments.ts';
 
 /** Native pipe operations retain the writable destination whose writer they acquire. */
