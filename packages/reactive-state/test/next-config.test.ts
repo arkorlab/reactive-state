@@ -152,7 +152,8 @@ describe('withReactiveState', () => {
         JSON.stringify({ compilerOptions: { jsx: 'react-jsx', paths: { '@/*': ['./src/*'] } } }),
       );
       const options = { appDir, outDir, prefetch: 'minutes', srcDir };
-      const config = { cacheComponents: false };
+      // The shared compile writes the cached shared child, which Next.js builds with the option on.
+      const config = { cacheComponents: true };
       const shared = compileApp(options);
 
       expect(shared.refusals).toStrictEqual([]);
@@ -265,7 +266,7 @@ describe('withReactiveState, of an application built by hand', () => {
     const root = mkdtempSync(path.join(packageDir, '.reactive-state-config-'));
     made.push(root);
     mkdirSync(path.join(root, '.reactive'));
-    writeFileSync(path.join(root, '.reactive', 'shared-child.tsx'), "'use cache';\n");
+    writeFileSync(path.join(root, '.reactive', 'shared-child.tsx'), `${GENERATED}\n'use cache';\n`);
     return root;
   }
 
