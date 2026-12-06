@@ -53,6 +53,33 @@ describe('a member a factory answers on one branch that a function or a class an
     expect(values.includes('state')).toBe(expected);
   });
 
+  // The same where the other branch names a function or a class the code declares: its member is
+  // not one the compile can read, whether the declaration stands in the module or in the factory.
+  it.each([
+    ['function alt() {}', 'alt'],
+    ['class Alt {}', 'Alt'],
+    ['class Alt { static other() {} }', 'Alt'],
+    ['class Alt extends Base {}', 'Alt'],
+    ['async function alt() {}', 'alt'],
+    ['function* alt() {}', 'alt'],
+  ] as const)(
+    'reads the other branch %s as a declaration with Function.prototype open',
+    (declaration, name) => {
+      const factory = (inside: boolean): string =>
+        `function pick(flag) { ${inside ? declaration : ''} if (flag) return { run(s) {} }; return ${name}; }`;
+      for (const inside of [false, true]) {
+        const values = handed(
+          `Function.prototype.run = function (s) { s.n = 1; };
+         ${inside ? '' : declaration}
+         ${factory(inside)}
+         const state = {}; pick(flag).run(state);`,
+        );
+
+        expect(values).toContain('state');
+      }
+    },
+  );
+
   it('keeps the state out where Function.prototype holds no such method and no branch is a function', () => {
     const values = handed(
       `function pick(flag) { if (flag) return { run(s) {} }; return { run() {} }; }
