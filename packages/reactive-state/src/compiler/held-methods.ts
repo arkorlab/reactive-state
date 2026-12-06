@@ -32,6 +32,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { keyOf, memberEntries, ownsThis } from './class-member-entries.ts';
+import { replacementsOf } from './constructor-replacements.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { constructorCallables, definedExpressions } from './held-class-methods.ts';
@@ -223,9 +224,7 @@ function constructorAlternatives(declared: ClassLikeDeclaration): readonly HeldM
   );
   if (constructor === undefined) return [];
   const found: HeldMethods[] = [];
-  for (const answer of answersOf(constructor)) {
-    const value = unwrapped(answer);
-    if (value.kind === SyntaxKind.ThisKeyword || value.kind === SyntaxKind.VoidExpression) continue;
+  for (const value of replacementsOf(constructor)) {
     if (isObjectLiteralExpression(value) && !unknownReplacement(value)) {
       found.push(objectMethods(value));
     } else {
