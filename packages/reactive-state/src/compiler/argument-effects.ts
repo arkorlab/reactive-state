@@ -14,6 +14,7 @@ import {
   isDecorator,
   isFunctionDeclaration,
   isFunctionExpression,
+  isArrayBindingPattern,
   isObjectBindingPattern,
   isObjectLiteralExpression,
   isPropertyAssignment,
@@ -299,15 +300,23 @@ function destructuresOpaque(
 ): boolean {
   if (shifted) return true;
   const value = actual ?? parameter.initializer;
-  if (value === undefined || framedQuietData(value)) return false;
+  return value !== undefined && patternRuns(parameter.name, value);
+}
+
+/**
+ * Taking a value apart reads each selected member of an object, which may run a getter, and
+ * iterates an array, which runs no code for a written array unless an element is itself taken apart.
+ */
+function patternRuns(pattern: Node, value: Expression): boolean {
+  if (framedQuietData(value)) return false;
   const source = framedQuietSource(value, true);
-  const pattern = parameter.name;
-  if (
-    source === undefined ||
-    !isObjectLiteralExpression(source) ||
-    !isObjectBindingPattern(pattern)
-  )
-    return true;
+  if (source === undefined) return true;
+  if (isArrayBindingPattern(pattern))
+    return (
+      !isArrayLiteralExpression(source) ||
+      !pattern.elements.every((element) => boundDirectly(element))
+    );
+  if (!isObjectLiteralExpression(source) || !isObjectBindingPattern(pattern)) return true;
   return pattern.elements.some((element) => {
     return (
       element.dotDotDotToken !== undefined ||
@@ -316,6 +325,11 @@ function destructuresOpaque(
       literalMemberRuns(source, frameMemberName(element))
     );
   });
+}
+
+/** An array pattern's hole, or element that binds a name, whose value it never inspects. */
+function boundDirectly(element: Node): boolean {
+  return isBindingElement(element) && (element.name === undefined || isIdentifier(element.name));
 }
 
 /** Binding-element defaults and computed keys inside a destructured parameter pattern. */

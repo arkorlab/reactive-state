@@ -73,6 +73,61 @@ const CASES = [
     body: forwarded('const o={get onReady(){value=input;return 1}};', 'o.onReady'),
     expected: FROZEN_REASON,
   },
+  {
+    id: 'array pattern: a fresh array literal is bound, not read',
+    body: forwarded('function prepare([entry]){return 1}', 'prepare([input])'),
+    expected: undefined,
+  },
+  {
+    id: 'array pattern: holes, several elements and a rest',
+    body: forwarded(
+      'function prepare([first,,third,...rest]){return 1}',
+      'prepare([input,maybe,input,maybe])',
+    ),
+    expected: undefined,
+  },
+  {
+    id: 'array pattern: an array held in a constant',
+    body: forwarded(
+      'const list=[input,maybe];function prepare([entry]){return 1}',
+      'prepare(list)',
+    ),
+    expected: undefined,
+  },
+  {
+    id: 'array pattern: an iterable runs its iterator',
+    body: forwarded(
+      'const items={*[Symbol.iterator](){value=input;yield 1}};function prepare([entry]){return 1}',
+      'prepare(items)',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'array pattern: a spread in the literal runs its iterator',
+    body: forwarded(
+      'const items={*[Symbol.iterator](){value=input;yield 1}};function prepare([entry]){return 1}',
+      'prepare([...items])',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'array pattern: a nested pattern reads its element',
+    body: forwarded(
+      'function prepare([{ready}]){return 1}',
+      'prepare([{get ready(){value=input;return 1}}])',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'array pattern: a nested pattern of plain data',
+    body: forwarded('function prepare([{ready}]){return 1}', 'prepare([{ready:1}])'),
+    expected: undefined,
+  },
+  {
+    id: 'array pattern: an element default still runs',
+    body: forwarded('function prepare([entry=(value=input)]){return 1}', 'prepare([])'),
+    expected: FROZEN_REASON,
+  },
 ] as const;
 
 describe('constructor argument patterns', () => {
