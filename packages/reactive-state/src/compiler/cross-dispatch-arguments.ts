@@ -124,9 +124,7 @@ function callbackFunctions(
     if (handed.imports.length > 0) return undefined;
     for (const fn of handed.functions) found.add(fn);
     const value = constantOrigin(next) ?? unwrapped(next);
-    const method = handed.functions.length === 0 ? constructedMemberDispatch(value, {}) : null;
-    if (method === undefined) return undefined;
-    for (const step of method ?? []) found.add(step.node);
+    if (handed.functions.length === 0 && !memberMethods(value, found)) return undefined;
     const sources = isCallExpression(value)
       ? factoryCallbacks(value, found, factoryFunctions)
       : (framedSourceValues(value) ?? []);
@@ -134,6 +132,15 @@ function callbackFunctions(
     values.push(...sources);
   }
   return [...found];
+}
+
+/** The methods a member of a constructed instance selects, added to `found`; false where they are unknown. */
+function memberMethods(value: Expression, found: Set<Node>): boolean {
+  const method = constructedMemberDispatch(value, {});
+  if (method === undefined) return false;
+  if (method === null) return true;
+  for (const step of method) found.add(step.node);
+  return true;
 }
 
 /** A synchronous source factory keeps its argument frame; unresolved sources use the installed callable proof. */

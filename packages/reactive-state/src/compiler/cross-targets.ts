@@ -4,11 +4,10 @@ import {
   type ImportEqualsDeclaration,
   type ObjectLiteralExpression,
   type NewExpression,
+  type TaggedTemplateExpression,
   isConstructorDeclaration,
   isArrowFunction,
   isArrayLiteralExpression,
-  isBinaryExpression,
-  isConditionalExpression,
   isArrayBindingPattern,
   isBindingElement,
   isAwaitExpression,
@@ -41,6 +40,7 @@ import { gettersRead } from './cross-accessor-reads.ts';
 import { borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
 import { dispatchArgumentFunctions, substitutionFunctions } from './cross-dispatch-arguments.ts';
 import {
+  chosenCallee,
   constructedDispatch,
   constructedMemberDispatch,
   type DispatchStep,
@@ -220,33 +220,13 @@ function dispatchFunctions(
     if (steps === undefined) return undefined;
     functions.push(...steps);
   }
-  if (!isCallExpression(call)) {
-    const callbacks = substitutionFunctions(call, installedFunctions);
-    if (callbacks === undefined) return undefined;
-    for (const node of callbacks)
-      functions.push(isArrowFunction(node) ? { ...context, node } : { node });
-    return functions;
-  }
+  if (!isCallExpression(call)) return withSubstitutionCallbacks(functions, call, context);
   const known = direct && !chosenCallee(callee);
   return withArgumentCallbacks(
     functions,
     known ? functions.map((step) => step.node) : [],
     call,
     context,
-  );
-}
-
-const CHOICES = new Set([
-  SyntaxKind.AmpersandAmpersandToken,
-  SyntaxKind.BarBarToken,
-  SyntaxKind.QuestionQuestionToken,
-]);
-
-/** A callee chosen among alternatives may be a branch the walk cannot follow, which may read any input. */
-function chosenCallee(callee: Expression): boolean {
-  return (
-    isConditionalExpression(callee) ||
-    (isBinaryExpression(callee) && CHOICES.has(callee.operatorToken.kind))
   );
 }
 
@@ -262,6 +242,17 @@ function directOrBoundSteps(
   );
   if (steps === undefined || bound === undefined) return steps;
   return forwardedSteps(steps, framedArgumentPrefix(bound.binding).values[0], context);
+}
+
+/** A template tag may call any callable among its substitutions. */
+function withSubstitutionCallbacks(
+  steps: DispatchStep[],
+  tag: TaggedTemplateExpression,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined {
+  const functions = substitutionFunctions(tag, installedFunctions);
+  if (functions === undefined) return undefined;
+  return [...steps, ...stepsOf(functions, context)];
 }
 
 /** Skip only callable inputs untouched by every known implementation. */
@@ -286,8 +277,8 @@ function dispatchTarget(
   if (isCallExpression(target.value))
     return installedFunctions(target)?.map((node) => ({ node, receiver: undefined }));
   const member = constructedMemberDispatch(target.value, context);
-  const sources = functionSources(target.value, target.keys);
   if (member === undefined) return undefined;
+  const sources = functionSources(target.value, target.keys);
   if (member !== null) return [...member, ...stepsOf(sources.functions, context)];
   if ((!direct || isIdentifier(target.value)) && (sources.opaque || sources.imports.length > 0))
     return undefined;

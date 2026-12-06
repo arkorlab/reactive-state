@@ -6,6 +6,8 @@ import {
   type ObjectLiteralExpression,
   isObjectLiteralExpression,
   isArrowFunction,
+  isBinaryExpression,
+  isConditionalExpression,
   type Node,
   SyntaxKind,
   isClassDeclaration,
@@ -50,6 +52,20 @@ export function constructionStep(node: Node, receiver: NewExpression): DispatchS
     home: receiver,
     owner: isInstanceField(node) ? node.parent : node,
   };
+}
+
+const CHOICES = new Set([
+  SyntaxKind.AmpersandAmpersandToken,
+  SyntaxKind.BarBarToken,
+  SyntaxKind.QuestionQuestionToken,
+]);
+
+/** A callee chosen among alternatives may be a branch the walk cannot follow, which may read any input. */
+export function chosenCallee(callee: Expression): boolean {
+  return (
+    isConditionalExpression(callee) ||
+    (isBinaryExpression(callee) && CHOICES.has(callee.operatorToken.kind))
+  );
 }
 
 const COLLECTIONS = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
