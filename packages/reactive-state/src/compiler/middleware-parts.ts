@@ -448,6 +448,11 @@ export function assembleParts(assembling: Assembling): MiddlewareParts {
     },
     names,
   );
+  checkBeforeGuard(
+    before.map((each) => each.statement),
+    guards.map((each) => each.statement),
+    names,
+  );
   // What both read is written into both: only what each computes alike.
   checkComputedOnce(
     pure,
@@ -473,11 +478,6 @@ export function assembleParts(assembling: Assembling): MiddlewareParts {
       checkAfter(read, names, { guard: guardNames, response });
     }
   }
-  checkBeforeGuard(
-    before.map((each) => each.statement),
-    guards.map((each) => each.statement),
-    names,
-  );
   const locals = localsOf(suffix, before, names);
   const parts: MiddlewareParts = {
     after:

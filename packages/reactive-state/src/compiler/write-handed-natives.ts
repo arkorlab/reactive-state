@@ -9,19 +9,27 @@ import {
   isForOfStatement,
   isIdentifier,
   isNewExpression,
+  isNoSubstitutionTemplateLiteral,
+  isObjectLiteralExpression,
   isOmittedExpression,
   isPropertyAccessExpression,
   isReturnStatement,
   isSourceFile,
   isSpreadElement,
+  isStringLiteral,
+  isTemplateExpression,
   isVariableDeclaration,
   type Node,
   type VariableDeclaration,
+  type NewExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { isPrototypeEntry } from './exported-prototypes.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
-import { constantInitializer } from './framed-sources.ts';
+import { constantInitializer, constantOrigin } from './framed-sources.ts';
+import { literalHasNoOwnBody } from './multipart-descriptors.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { TYPED_ARRAY_CONSTRUCTORS } from './native-constructor-ancestors.ts';
 import { assignedTo } from './write-declarations.ts';
 import {
@@ -139,6 +147,7 @@ const CALLED_BY_PATH: ReadonlyMap<string, readonly number[]> = new Map<string, r
   ['JSON.parse', [1]],
   ['Map.groupBy', [1]],
   ['Object.groupBy', [1]],
+  ['Promise', [0]],
   ['Promise.try', [0]],
   ['queueMicrotask', [0]],
   ['setImmediate', [0]],
@@ -308,7 +317,8 @@ export function nativeUse(
   const path = direct === REFLECT_CONSTRUCT ? constructedNative(node, value, callees) : direct;
   if (path === undefined) return undefined;
   const changed = nativeWritten(node);
-  if (CONSUMING.has(path) || changed.some((each) => containsNode(value, each))) return 'writes';
+  if (consumesBody(node, value, path, callees) || changed.some((each) => containsNode(value, each)))
+    return 'writes';
   // What `Reflect.apply` hands its target as `this`, the target may change.
   const [target, receiver] = given;
   if (
@@ -319,7 +329,53 @@ export function nativeUse(
   )
     return 'writes';
   if (runsWriting(node, value, callees, written)) return 'writes';
-  return freshNative(path) ? 'reads' : 'answers';
+  return CONSUMING.has(path) || freshNative(path) ? 'reads' : 'answers';
+}
+
+/** Only a body argument, Request input or options that may supply a body can be consumed. */
+function consumesBody(
+  call: CallExpression | NewExpression,
+  value: Node,
+  path: string,
+  callees: Callees,
+): boolean {
+  if (!CONSUMING.has(path)) return false;
+  if (callees.nativePathOf(call.expression) === REFLECT_CONSTRUCT) return true;
+  const given = call.arguments ?? [];
+  const first = nativeArgumentAt(call, given, 0);
+  if (
+    first.some(
+      (each) => containsNode(value, each) && (path === 'Response' || !urlInput(each, callees)),
+    )
+  )
+    return true;
+  return (
+    path !== 'Response' &&
+    nativeArgumentAt(call, given, 1).some(
+      (each) => containsNode(value, each) && optionsMayHaveBody(each),
+    )
+  );
+}
+
+/** Ordinary URL strings and source-known URL objects carry no body. */
+function urlInput(value: Expression, callees: Callees): boolean {
+  const at = constantOrigin(value) ?? unwrapped(value);
+  return (
+    isStringLiteral(at) ||
+    isNoSubstitutionTemplateLiteral(at) ||
+    isTemplateExpression(at) ||
+    (isNewExpression(at) && callees.nativePathOf(at.expression) === 'URL')
+  );
+}
+
+/** Unread options or a literal with an explicit prototype may supply an inherited body. */
+function optionsMayHaveBody(value: Expression): boolean {
+  const at = unwrapped(value);
+  return (
+    !isObjectLiteralExpression(at) ||
+    at.properties.some((each) => isPrototypeEntry(each)) ||
+    !literalHasNoOwnBody(at)
+  );
 }
 
 /** Whether `inner` lies within `outer`, in the same file. */
@@ -422,6 +478,12 @@ function lentRun(call: CallExpression, direct: Run, callees: Callees): Run | und
   if (direct.path === REFLECT_APPLY) return listRun(first, third, callees);
   const callee = unwrapped(call.expression);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
+  if (
+    first !== undefined &&
+    (direct.name === 'call' || direct.name === 'apply') &&
+    isSpreadElement(first)
+  )
+    return { ...namedRun(callee.expression, callees), given: undefined, list: undefined };
   if (direct.name === 'call') {
     const named = namedRun(callee.expression, callees);
     return { ...named, given: call.arguments.slice(1), list: undefined };

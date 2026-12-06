@@ -47,7 +47,8 @@ describe('the database’s own module, as the compile reads its state', () => {
       "import { lastViewer } from './last-viewer';",
       "import { withViewer } from './with-viewer';",
       '',
-      `export const db = withViewer(database(${TABLES}), lastViewer);`,
+      'const notes = table({ memo: text({ maxLength: 200 }) });',
+      'export const db = withViewer(database({ notes }), lastViewer);',
     ].join('\n');
     using parsed = parseModule(api, 'db.ts', code);
     const schema = schemaOf(parsed.sourceFile, { exported: 'db', targetOf });
@@ -56,5 +57,63 @@ describe('the database’s own module, as the compile reads its state', () => {
       files: [],
       names: [],
     });
+  });
+
+  it('exempts the declared handle when its export alias names unrelated local state', () => {
+    using parsed = parseModule(
+      api,
+      'db.ts',
+      [
+        SERVER,
+        `const handle = database(${TABLES});`,
+        'const db = { display: "draft" };',
+        'export { handle as db };',
+      ].join('\n'),
+    );
+    const schema = schemaOf(parsed.sourceFile, { exported: 'db', targetOf });
+
+    expect(schema.names.has('handle')).toBe(true);
+    expect(schema.names.has('db')).toBe(false);
+    expect(stateIn(parsed.sourceFile, { handles: new Set(), schema: schema.names })).toBe('db');
+  });
+
+  it.each([false, true])('keeps only schema imports with CommonJS reuse set to %s', (reuse) => {
+    using parsed = parseModule(
+      api,
+      'db.ts',
+      [
+        SERVER,
+        "import { seed } from './seed';",
+        `export const db = database(${TABLES}, { seed });`,
+        ...(reuse ? ["export function summarize() { return require(('./seed')).count; }"] : []),
+      ].join('\n'),
+    );
+    const schema = schemaOf(parsed.sourceFile, { exported: 'db', targetOf });
+
+    expect([...schema.files]).toStrictEqual(reuse ? [] : ['/app/seed.ts']);
+  });
+
+  it.each([
+    ['export { handle as seed };', true],
+    ['export { handle as seed, seed as publicSeed };', false],
+    ["export { handle as seed }; export { seed as other } from './other';", true],
+  ] as const)('distinguishes the local seed in %s', (exports, exclusive) => {
+    using parsed = parseModule(
+      api,
+      'db.ts',
+      [
+        SERVER,
+        'const seed = { notes: [] };',
+        `const handle = database(${TABLES}, { seed });`,
+        exports,
+      ].join('\n'),
+    );
+    const schema = schemaOf(parsed.sourceFile, { exported: 'seed', targetOf });
+
+    expect(schema.names.has('handle')).toBe(true);
+    expect(schema.names.has('seed')).toBe(exclusive);
+    expect(stateIn(parsed.sourceFile, { handles: new Set(), schema: schema.names })).toBe(
+      exclusive ? undefined : 'seed',
+    );
   });
 });
