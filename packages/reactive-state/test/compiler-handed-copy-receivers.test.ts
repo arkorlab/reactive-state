@@ -49,6 +49,23 @@ describe('callback receivers that are alternatives of the formal', () => {
       'class Rows extends Array{forEach(){this.changed=true;}} function read(rows){rows.filter(x=>true).forEach(r=>r.id);} read(new Rows());',
       true,
     ],
+    // The same for each copying method, a prototype written after the class, and a helper's answer.
+    [
+      'class Rows extends Array{forEach(){this.changed=true;}} function read(rows){rows.slice().forEach(r=>r.id);} read(new Rows());',
+      true,
+    ],
+    [
+      'class Rows extends Array{forEach(){this.changed=true;}} function read(rows){rows.map(x=>x).forEach(r=>r.id);} read(new Rows());',
+      true,
+    ],
+    [
+      'class Rows extends Array{} Rows.prototype.forEach=function(){this.changed=true;}; function read(rows){rows.filter(x=>true).forEach(r=>r.id);} read(new Rows());',
+      true,
+    ],
+    [
+      'class Rows extends Array{forEach(){this.changed=true;}} function pick(rows){return rows.filter(x=>true);} function read(rows){pick(rows).forEach(r=>r.id);} read(new Rows());',
+      true,
+    ],
   ] as const)('reads the receiver in %s', (source, expected) => {
     expect(readWritten({ 'app.ts': source })).toBe(expected);
   });
