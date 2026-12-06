@@ -35,7 +35,11 @@ import {
   nativeMemberValue,
 } from './native-body-consumers.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { bodyPrototypeClasses, installedBodyMember } from './native-reader-members.ts';
+import {
+  bodyPrototypeClasses,
+  constructorInstalls,
+  installedBodyMember,
+} from './native-reader-members.ts';
 import { memberName } from './write-member-names.ts';
 
 const BODY_METADATA = new Set([
@@ -87,6 +91,7 @@ export function readsNativeBodyMember(
     method,
   );
   return (
+    constructorInstalls(chain.classes, method) ||
     selected === undefined ||
     selected === 'unknown' ||
     ordinaryBodyMember(selected, method, chain.classes)

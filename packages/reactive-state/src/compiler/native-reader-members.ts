@@ -7,17 +7,24 @@ import {
   type MethodDeclaration,
   type GetAccessorDeclaration,
   type SetAccessorDeclaration,
+  isBinaryExpression,
   isCallExpression,
+  isConstructorDeclaration,
+  isElementAccessExpression,
   isGetAccessorDeclaration,
   isMethodDeclaration,
   isPrivateIdentifier,
+  isPropertyAccessExpression,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
 import { typeOnlyField } from './class-member-entries.ts';
+import { frameMemberName } from './framed-bindings.ts';
 import { framedPossibleSubclassChain } from './framed-constructors.ts';
+import { isAssignmentOperator } from './framed-template-argument-spreads.ts';
 import { BODY_TYPES } from './native-body-consumers.ts';
 import { memberName } from './write-member-names.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
@@ -104,4 +111,30 @@ function runtimeMember(
     member.modifiers?.some((m) => m.kind === SyntaxKind.StaticKeyword) !== true &&
     (!isMethodDeclaration(member) || member.body !== undefined)
   );
+}
+
+/** Whether a constructor of the classes assigns the member `key`, or one the code does not name, of its instance. */
+export function constructorInstalls(
+  classes: readonly ClassLikeDeclaration[],
+  key: string,
+): boolean {
+  const pending: Node[] = classes.flatMap((declared) =>
+    declared.members.filter((member) => isConstructorDeclaration(member) && member.body),
+  );
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isBinaryExpression(node) && isAssignmentOperator(node.operatorToken.kind)) {
+      const left = unwrapped(node.left);
+      if (
+        (isPropertyAccessExpression(left) || isElementAccessExpression(left)) &&
+        unwrapped(left.expression).kind === SyntaxKind.ThisKeyword
+      ) {
+        const name = frameMemberName(left);
+        if (name === undefined || name === key) return true;
+      }
+    }
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
 }
