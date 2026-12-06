@@ -378,7 +378,10 @@ function adoptedMethodValue(
     const field = (member: Expression, awaited: boolean) => read.origin(fn, member, awaited);
     return {
       fulfilled: { ...origin, argument: value, field },
-      rejected: asyncNonGenerator(fn) && promiseReturnMayThrow([value]) ? UNKNOWN : undefined,
+      rejected:
+        (asyncNonGenerator(fn) || read.catchesSync === true) && promiseReturnMayThrow([value])
+          ? UNKNOWN
+          : undefined,
     };
   }
   return { fulfilled: origin, rejected: framedQuietData(at) ? undefined : UNKNOWN };
