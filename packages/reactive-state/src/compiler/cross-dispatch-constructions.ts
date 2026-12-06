@@ -1,6 +1,7 @@
 import {
   type AccessorDeclaration,
   type CallExpression,
+  type ClassLikeDeclaration,
   type Expression,
   type PropertyAccessExpression,
   type ElementAccessExpression,
@@ -25,14 +26,15 @@ import { keyOf, thisOwner } from './class-member-entries.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { methodsOf } from './held-methods.ts';
+import { type HeldMethods, methodsOf, receiverMethods } from './held-methods.ts';
 import { answersOf, isInstanceField } from './kept-code.ts';
 import { methodBodies } from './method-bodies.ts';
 import { unknownMethod } from './method-uncertainty.ts';
 import { superMethodsOf } from './super-methods.ts';
 import { receiverRoot } from './this-aliases.ts';
 
-type Instance = NewExpression | ObjectLiteralExpression;
+/** An instance or object, or a class, whose static members a call on the class name selects. */
+type Instance = NewExpression | ObjectLiteralExpression | ClassLikeDeclaration;
 type Receiver = Instance | 'unknown';
 
 export interface DispatchContext {
@@ -124,6 +126,15 @@ function receiverCandidates(value: Node): Candidates {
   return { values, unresolved };
 }
 
+function isClassValue(node: Node): node is ClassLikeDeclaration {
+  return isClassDeclaration(node) || isClassExpression(node);
+}
+
+/** What `this` selects from: the static members of a class, otherwise the methods of an instance or object. */
+function homeMethods(home: Instance): HeldMethods {
+  return isClassValue(home) ? receiverMethods(home, true) : methodsOf(home);
+}
+
 /** Select the objects named by a source expression under the active lexical this binding. */
 function receivers(value: Node, context: DispatchContext): readonly Receiver[] {
   const alias = receiverRoot(value, true);
@@ -131,7 +142,8 @@ function receivers(value: Node, context: DispatchContext): readonly Receiver[] {
     return context.receiver === undefined ? [] : [context.receiver];
   const choices = receiverCandidates(value);
   const known = choices.values.filter(
-    (each): each is Instance => isNewExpression(each) || isObjectLiteralExpression(each),
+    (each): each is Instance =>
+      isNewExpression(each) || isObjectLiteralExpression(each) || isClassValue(each),
   );
   if (known.length === 0) return [];
   return choices.unresolved || known.length !== choices.values.length
@@ -225,12 +237,13 @@ export function constructedMemberDispatch(
   return found;
 }
 
-function selectedSteps(
+/** Whether a member of `home` stays unread: one a running construction may replace, or of several classes. */
+function unreadHome(
   home: Instance,
   key: string,
   callee: PropertyAccessExpression | ElementAccessExpression,
   context: DispatchContext,
-): DispatchStep[] | undefined {
+): boolean {
   const early = context.building;
   if (
     early !== undefined &&
@@ -238,14 +251,24 @@ function selectedSteps(
     callee.expression.kind !== SyntaxKind.SuperKeyword &&
     constructionCanReplace(early, key)
   )
-    return undefined;
+    return true;
   const classes = isNewExpression(home) ? candidatesOf(home.expression) : undefined;
-  if (classes !== undefined && (classes.unresolved || classes.values.length > 1)) return undefined;
-  const methods = methodsOf(home);
+  return classes !== undefined && (classes.unresolved || classes.values.length > 1);
+}
+
+function selectedSteps(
+  home: Instance,
+  key: string,
+  callee: PropertyAccessExpression | ElementAccessExpression,
+  context: DispatchContext,
+): DispatchStep[] | undefined {
+  if (unreadHome(home, key, callee, context)) return undefined;
+  const methods = homeMethods(home);
   const found: DispatchStep[] = [];
   const lookups = superMethodsOf(methods, callee) ?? [methods];
   for (const lookup of lookups) {
     const method = lookup.get(key);
+    if (method === undefined && isClassValue(home)) continue;
     if (method === undefined || unknownMethod(lookup, key)) return undefined;
     for (const node of methodBodies(method))
       found.push({

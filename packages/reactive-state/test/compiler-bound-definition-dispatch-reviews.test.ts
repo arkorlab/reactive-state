@@ -357,6 +357,40 @@ describe('installed methods whose reachable callables are only partly shown', ()
       method: 'function () { make().run(this); }',
       changed: false,
     },
+    {
+      name: 'a static method that delegates to a sibling through this',
+      setup:
+        'const key = "x"; class Reader { static run(o) { this.inspect(o); } static inspect(o) { o[key](); } }',
+      method: 'function () { Reader.run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a static method of a class kept under another name, delegating through this',
+      setup:
+        'const key = "x"; class Reader { static run(o) { this.inspect(o); } static inspect(o) { o[key](); } } const Alias = Reader;',
+      method: 'function () { Alias.run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a static method whose base delegates through this to an override',
+      setup:
+        'const key = "x"; class Base { static run(o) { this.inspect(o); } static inspect(o) { return o.fixed; } } class Reader extends Base { static inspect(o) { o[key](); } }',
+      method: 'function () { Reader.run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a quiet static method delegating through this to a quiet sibling',
+      setup:
+        'class Reader { static run(o) { this.inspect(o); } static inspect(o) { return o.fixed; } static other(o) { o[name](); } }',
+      method: 'function () { Reader.run(this); }',
+      changed: false,
+    },
+    {
+      name: 'a static method the class inherits from a built-in base',
+      setup: 'class Reader extends Array { static run(o) { o[name](); } }',
+      method: 'function () { Reader.from([this]); }',
+      changed: false,
+    },
   ])('$name', ({ setup, method, changed }) => {
     expect(installedChange(setup, method)).toBe(changed);
   });
