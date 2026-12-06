@@ -61,9 +61,11 @@ export function groupingCallbackThrows(
     return false;
   }
   const callback = given[1];
-  if (callback === undefined) {
-    return true;
-  }
+  return callback === undefined || nonCallableWritten(callback, resolve);
+}
+
+/** An argument the source proves cannot be invoked as a callback. */
+export function nonCallableWritten(callback: Expression, resolve: Resolve | undefined): boolean {
   const value = writtenOf(callback, resolve);
   return (
     primitiveOf(value, resolve) !== undefined ||

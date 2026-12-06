@@ -12,6 +12,7 @@ import {
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAssignment,
+  isPropertyDeclaration,
   isShorthandPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
@@ -23,10 +24,9 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { declarationOf, type Declared } from './framed.ts';
+import { declarationOf, type Declared } from './framed-declarations.ts';
 import {
   isCalledInPlace,
-  isCodeAt,
   isFunctionCode,
   isInstanceField,
   isTypeWrapper,
@@ -77,6 +77,14 @@ const CARRIER_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.BarBarToken,
   SyntaxKind.QuestionQuestionToken,
 ]);
+
+/** Whether this function or field can hold the binding used in `child`. */
+function holdsBindingAt(node: Node, child: Node): boolean {
+  return (
+    isFunctionCode(node) &&
+    (!isPropertyDeclaration(node) || (Object.is(node.initializer, child) && !startupField(node)))
+  );
+}
 
 /** Whether `node` stands within `fn`. */
 export function isWithin(node: Node, fn: Node): boolean {
@@ -156,7 +164,7 @@ function nameOf(fn: Node): Identifier | undefined {
 function holderOf(name: Identifier): Node {
   let child: Node = name;
   let at: Node = name.parent;
-  while (!isSourceFile(at) && !(isCodeAt(at, child) && declares(at, name))) {
+  while (!isSourceFile(at) && !(holdsBindingAt(at, child) && declares(at, name))) {
     child = at;
     at = at.parent;
   }

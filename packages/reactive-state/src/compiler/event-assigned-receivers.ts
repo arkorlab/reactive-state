@@ -4,16 +4,18 @@ import {
   isArrayLiteralExpression,
   isForOfStatement,
   isIdentifier,
+  isOmittedExpression,
   isSpreadElement,
   isVariableDeclaration,
   isVariableDeclarationList,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { iteratedFrameSources } from './framed-assignment-patterns.ts';
+import { type AssignedFrameSource, iteratedFrameSources } from './framed-assignment-patterns.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
-import { framedHeldValues } from './framed-held-members.ts';
+import { framedHeldFields, framedHeldValues, type Held } from './framed-held-members.ts';
+import { possibleKey } from './framed-mutator-keys.ts';
 import { framedAssignedSources } from './framed-writes.ts';
 
 /** Original lexical writes supply positive Event candidates at the identifier's actual read. */
@@ -74,9 +76,7 @@ function eventIterableSources(iterable: Expression) {
       );
       pending.push({ alias: value.value, point: eventCapturePoint(value.value, point) });
     }
-    const initial = binding.binding.initializer;
-    if (initial !== undefined && isIdentifier(initial))
-      pending.push({ alias: initial, point: initial });
+    sources.push(...eventAliasWrites(alias, point, values).map((source) => ({ ...source, point })));
   }
   return sources;
 }
@@ -93,12 +93,38 @@ function eventHeldValues(alias: Identifier, point: Expression) {
 }
 
 /** Known positions retain the alias so member writes are read at the loop. */
-function eventAliasElements(alias: Identifier, value: Expression) {
+function eventAliasElements(alias: Identifier, value: Expression): readonly AssignedFrameSource[] {
   const original = unwrapped(value);
+  if (!isArrayLiteralExpression(original)) return iteratedFrameSources(original);
+  const sources: AssignedFrameSource[] = [];
+  let opaque = false;
+  for (const [index, element] of original.elements.entries()) {
+    if (isOmittedExpression(element)) continue;
+    if (isSpreadElement(element)) {
+      opaque = true;
+      sources.push(...iteratedFrameSources(element.expression));
+    } else {
+      sources.push(opaque ? { value: element, keys: [] } : { value: alias, keys: [String(index)] });
+    }
+  }
+  return sources;
+}
+
+/** Writes can supply array members beyond the literal's positions or under an opaque key. */
+function eventAliasWrites(
+  alias: Identifier,
+  point: Expression,
+  values: readonly Held[],
+): readonly AssignedFrameSource[] {
   if (
-    !isArrayLiteralExpression(original) ||
-    original.elements.some((element) => isSpreadElement(element))
+    values.every((each) => each.keys.length > 0 || !isArrayLiteralExpression(unwrapped(each.value)))
   )
-    return iteratedFrameSources(original);
-  return original.elements.map((_, index) => ({ value: alias, keys: [String(index)] }));
+    return [];
+  const fields = framedHeldFields(alias, point);
+  if (fields === undefined) return [];
+  const sources = [...fields.unknown];
+  for (const key of fields.names) {
+    if (possibleKey(key, undefined)) sources.push({ value: alias, keys: [key] });
+  }
+  return sources;
 }

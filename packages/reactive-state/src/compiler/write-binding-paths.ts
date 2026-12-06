@@ -8,6 +8,7 @@ import {
   type Node,
 } from 'typescript/ast';
 
+import { patternKey } from './code-globals.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { type Given, type Keys, memberName } from './write-declarations.ts';
 
@@ -15,11 +16,24 @@ import { type Given, type Keys, memberName } from './write-declarations.ts';
  * The key `element`, of an object's pattern, takes its member by: `box` of `{ box: held }`, of `{
  * ['box']: held }`, of `{ box }` (`memberName`).
  */
-function keyOf(element: BindingElement): string | undefined {
+export function bindingMemberName(element: BindingElement): string | undefined {
   if (element.propertyName !== undefined) {
     return memberName(element.propertyName);
   }
   return element.name !== undefined && isIdentifier(element.name) ? element.name.text : undefined;
+}
+
+/** Static sibling property keys excluded before `rest` in an object binding pattern. */
+export function excludedObjectKeys(rest: BindingElement): ReadonlySet<string> | undefined {
+  if (!isObjectBindingPattern(rest.parent)) return undefined;
+  const excluded = new Set<string>();
+  for (const element of rest.parent.elements) {
+    if (element === rest) break;
+    const key = bindingMemberName(element) ?? patternKey(element);
+    if (key === undefined) return undefined;
+    excluded.add(key);
+  }
+  return excluded;
 }
 
 /** Where a name a pattern takes apart comes from: by keys off what the pattern is given, or a default. */
@@ -33,8 +47,13 @@ interface Taken {
 /**
  * Where `name`, of the pattern `binding`, comes from: the key of each pattern it is taken apart in,
  * down to it — a member's name, an element's place, none of a rest — and each default along them.
+ * An exact reader can keep an unknown key when the pattern further destructures a rest value.
  */
-export function takenApart(binding: BindingName, name: string): Taken {
+export function takenApart(
+  binding: BindingName,
+  name: string,
+  rest: 'omit' | 'unknown' = 'omit',
+): Taken {
   const keys: (string | undefined)[] = [];
   const defaults: { readonly value: Expression; readonly depth: number }[] = [];
   let pattern: BindingName = binding;
@@ -52,7 +71,9 @@ export function takenApart(binding: BindingName, name: string): Taken {
       break;
     }
     if (element.dotDotDotToken === undefined) {
-      keys.push(isObjectBindingPattern(pattern) ? keyOf(element) : String(place));
+      keys.push(isObjectBindingPattern(pattern) ? bindingMemberName(element) : String(place));
+    } else if (rest === 'unknown' && !isIdentifier(element.name)) {
+      keys.push(undefined);
     }
     if (element.initializer !== undefined) {
       defaults.push({ depth: keys.length, value: element.initializer });

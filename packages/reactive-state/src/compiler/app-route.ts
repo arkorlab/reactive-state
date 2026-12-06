@@ -118,7 +118,7 @@ function collisionOf(served: readonly string[]): string | undefined {
   for (const [at, segment] of SERVED.entries()) {
     const given = served[at];
     const kind = given === undefined ? undefined : dynamicSegmentOf(given)?.kind;
-    if (given === undefined || (kind === undefined && given.toLowerCase() !== segment)) {
+    if (given === undefined || (kind === undefined && given !== segment)) {
       return undefined;
     }
     if (kind === 'catchall' || kind === 'optional-catchall') {
@@ -168,11 +168,19 @@ export function routeCollisions(appDir: string, outDir: string): readonly RouteC
   const own = appRouteOf(appDir);
   const { handlers, pages } = scanApp(appDir, outDir);
   const fromApp = [...pages, ...handlers].flatMap((entry): RouteCollision[] => {
-    if (entry.file === own) {
-      return isGeneratedFile(own) ? [] : [{ file: own, reason: OWNED }];
-    }
+    if (entry.file === own) return [];
     const reason = appCollisionOf(entry.directory);
     return reason === undefined ? [] : [{ file: entry.file, reason }];
   });
-  return [...fromApp, ...pagesCollisions(appDir)];
+  const existing = applicationFileAt(own) ? [{ file: own, reason: OWNED }] : [];
+  return [...existing, ...fromApp, ...pagesCollisions(appDir)];
+}
+
+/** Check the physical output destination even where the directory walk names it in another case. */
+function applicationFileAt(file: string): boolean {
+  try {
+    return lstatSync(file, { throwIfNoEntry: false }) !== undefined && !isGeneratedFile(file);
+  } catch {
+    return false;
+  }
 }
