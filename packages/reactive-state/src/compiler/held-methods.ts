@@ -32,7 +32,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { keyOf, memberEntries, ownsThis } from './class-member-entries.ts';
-import { replacementsOf } from './constructor-replacements.ts';
+import { prototypeAlternatives, replacementsOf } from './constructor-replacements.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { constructorCallables, definedExpressions } from './held-class-methods.ts';
@@ -233,7 +233,7 @@ function constructorAlternatives(declared: ClassLikeDeclaration): readonly HeldM
       found.push(unknown);
     }
   }
-  return found;
+  return [...found, ...prototypeAlternatives(constructor)];
 }
 
 /**

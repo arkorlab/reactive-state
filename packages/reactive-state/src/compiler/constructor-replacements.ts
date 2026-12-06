@@ -1,8 +1,27 @@
-import { type Expression, type Node, SyntaxKind } from 'typescript/ast';
+import {
+  type Expression,
+  isBinaryExpression,
+  isCallExpression,
+  isElementAccessExpression,
+  isPropertyAccessExpression,
+  type Node,
+  SyntaxKind,
+} from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { ownsThis } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
-import { answersOf } from './kept-code.ts';
+import type { HeldMethods } from './held-methods.ts';
+import { answersOf, targetsOf } from './kept-code.ts';
+import { uncertainMethods } from './method-uncertainty.ts';
+import { receiverOf } from './this-aliases.ts';
+import { receiverKey } from './this-defaults.ts';
+
+/** The calls that give an object another prototype. */
+const PROTOTYPE_SETTERS: ReadonlySet<string> = new Set([
+  'Object.setPrototypeOf',
+  'Reflect.setPrototypeOf',
+]);
 
 /**
  * What a derived constructor answers that may replace the receiver `super()` returned: each answer
@@ -23,5 +42,57 @@ function keepsReceiver(value: Expression): boolean {
     value.kind === SyntaxKind.ThisKeyword ||
     value.kind === SyntaxKind.VoidExpression ||
     globalPathOf(value)?.join('.') === 'undefined'
+  );
+}
+
+/**
+ * What a derived constructor that gives its receiver another prototype may make of it: an object
+ * none of whose methods is known, since the public methods of its class may then answer on the
+ * object `super()` returned, which the methods read of that object leave out. None of a constructor
+ * that gives no prototype.
+ */
+export function prototypeAlternatives(constructor: Node): readonly HeldMethods[] {
+  if (!rewritesPrototype(constructor)) return [];
+  const unknown = new Map<string, Node>();
+  uncertainMethods(unknown, new Set());
+  return [unknown];
+}
+
+/**
+ * Whether a constructor gives its receiver, or a lexical alias of it, another prototype, in its own
+ * code or an arrow's: `Object.setPrototypeOf(this, …)`, `Reflect.setPrototypeOf(this, …)`,
+ * `this.__proto__ = …`.
+ */
+function rewritesPrototype(constructor: Node): boolean {
+  let found = false;
+  const visit = (node: Node): void => {
+    if (found || (node !== constructor && ownsThis(node))) return;
+    found = givesPrototype(node);
+    node.forEachChild(visit);
+  };
+  visit(constructor);
+  return found;
+}
+
+/** Whether `node` is a call or an assignment that gives the whole receiver another prototype. */
+function givesPrototype(node: Node): boolean {
+  if (isCallExpression(node)) {
+    const [target] = node.arguments;
+    return (
+      target !== undefined &&
+      PROTOTYPE_SETTERS.has(globalPathOf(node.expression)?.join('.') ?? '') &&
+      receiverOf(target, true)
+    );
+  }
+  return (
+    isBinaryExpression(node) &&
+    node.operatorToken.kind === SyntaxKind.EqualsToken &&
+    targetsOf(node).some((each) => {
+      return (
+        (isPropertyAccessExpression(each) || isElementAccessExpression(each)) &&
+        receiverKey(each) === '__proto__' &&
+        receiverOf(each.expression, true)
+      );
+    })
   );
 }
