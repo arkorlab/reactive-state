@@ -4,6 +4,7 @@ import {
   isCallExpression,
   isConstructorDeclaration,
   isIdentifier,
+  isNewExpression,
   isTemplateExpression,
   type NewExpression,
   type Node,
@@ -13,6 +14,7 @@ import {
 
 import { isAnswering, parametersOf } from './answers.ts';
 import { unwrapped } from './bounded.ts';
+import { borrowedCallsOf } from './cross-calls.ts';
 import { constructedMemberDispatch } from './cross-dispatch-constructions.ts';
 import { containedFunctionSources } from './cross-functions.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
@@ -20,6 +22,8 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { unfoldCallArguments } from './framed-template-argument-spreads.ts';
 import { framedCallReturns } from './framed-values.ts';
+import { methodsOf } from './held-methods.ts';
+import { methodBodies } from './method-bodies.ts';
 import type { Given } from './write-declarations.ts';
 import { readsArguments } from './write-handed-formals.ts';
 import { referencesOf } from './write-handed-references.ts';
@@ -45,7 +49,15 @@ export function dispatchArgumentFunctions(
         index >= uses.tail || uses.positions.has(index) ? options : [],
       )
     : usedPrefix(call, uses);
-  return values === undefined ? undefined : callbackFunctions(values, factoryFunctions);
+  return values === undefined
+    ? undefined
+    : callbackFunctions(values, factoryFunctions, explicitReceivers(call));
+}
+
+/** The receivers a native `call` or `apply` names; the callee runs on them, which `forwardedSteps` follows. */
+function explicitReceivers(call: CallExpression | NewExpression): ReadonlySet<Expression> {
+  const borrowed = isCallExpression(call) ? borrowedCallsOf(call) : [];
+  return new Set(borrowed.map((entry) => entry.receiver));
 }
 
 /** A template tag may call any callable among its substitutions, whatever formals it names. */
@@ -109,11 +121,13 @@ function formalRead(formal: ParameterDeclaration, fn: Node): boolean {
 
 /**
  * A reachable local factory contributes the callable it returns, as well as functions stored in data,
- * and a member of a constructed instance the method it selects, or an unresolved answer.
+ * and a member of a constructed instance the method it selects, or an unresolved answer; an instance
+ * itself contributes every method of its class.
  */
 function callbackFunctions(
   values: Expression[],
   factoryFunctions: FactoryFunctions,
+  receivers: ReadonlySet<Expression> = new Set(),
 ): readonly Node[] | undefined {
   const found = new Set<Node>();
   const seen = new Set<Expression>();
@@ -125,6 +139,7 @@ function callbackFunctions(
     for (const fn of handed.functions) found.add(fn);
     const value = constantOrigin(next) ?? unwrapped(next);
     if (!memberMethods(value, found)) return undefined;
+    if (!receivers.has(next)) instanceMethods(value, found);
     const sources = isCallExpression(value)
       ? factoryCallbacks(value, found, factoryFunctions)
       : (framedSourceValues(value) ?? []);
@@ -141,6 +156,13 @@ function memberMethods(value: Expression, found: Set<Node>): boolean {
   if (method === null) return true;
   for (const step of method) found.add(step.node);
   return true;
+}
+
+/** A constructed instance handed on may have any of its methods called by what reads it. */
+function instanceMethods(value: Expression, found: Set<Node>): void {
+  if (!isNewExpression(value)) return;
+  for (const method of methodsOf(value).values())
+    for (const body of methodBodies(method)) found.add(body);
 }
 
 /** A synchronous source factory keeps its argument frame; unresolved sources use the installed callable proof. */

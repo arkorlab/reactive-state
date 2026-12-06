@@ -248,6 +248,68 @@ describe('installed methods whose reachable callables are only partly shown', ()
       method: 'function () { return new Holder().value; }',
       changed: false,
     },
+    {
+      name: 'a fresh instance handed to a helper that calls one of its methods',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } function use(reader, o) { reader.run(o); }',
+      method: 'function () { use(new Reader(), this); }',
+      changed: true,
+    },
+    {
+      name: 'a constant instance handed to a helper that calls one of its methods',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } const reader = new Reader(); function use(reader, o) { reader.run(o); }',
+      method: 'function () { use(reader, this); }',
+      changed: true,
+    },
+    {
+      name: 'an instance handed to a helper, whose method delegates to a sibling through this',
+      setup:
+        'const key = "x"; class Reader { run(o) { this.inspect(o); } inspect(o) { o[key](); } } function use(reader, o) { reader.run(o); }',
+      method: 'function () { use(new Reader(), this); }',
+      changed: true,
+    },
+    {
+      name: 'an instance handed to a constructor that calls one of its methods',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } class Use { constructor(reader, o) { reader.run(o); } }',
+      method: 'function () { new Use(new Reader(), this); }',
+      changed: true,
+    },
+    {
+      name: 'a quiet instance handed to a helper that calls one of its methods',
+      setup:
+        'class Reader { run(o) { return o.fixed; } } function use(reader, o) { reader.run(o); }',
+      method: 'function () { use(new Reader(), this); }',
+      changed: false,
+    },
+    {
+      name: 'an instance handed to a helper that never reads it',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } function ignore(reader, o) { return o.fixed; }',
+      method: 'function () { ignore(new Reader(), this); }',
+      changed: false,
+    },
+    {
+      name: 'an instance of a built-in class handed to a helper',
+      setup: 'function use(list, o) { list.set(o, 1); }',
+      method: 'function () { use(new Map(), this); }',
+      changed: false,
+    },
+    {
+      name: 'an instance handed to a helper that is invoked through call',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } function use(reader, o) { reader.run(o); }',
+      method: 'function () { use.call(null, new Reader(), this); }',
+      changed: true,
+    },
+    {
+      name: 'an instance that a helper invoked through call runs on, calling its method through this',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } function use(o) { this.run(o); }',
+      method: 'function () { use.call(new Reader(), this); }',
+      changed: true,
+    },
   ])('$name', ({ setup, method, changed }) => {
     expect(installedChange(setup, method)).toBe(changed);
   });
