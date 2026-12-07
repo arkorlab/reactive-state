@@ -2,10 +2,18 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { isFunctionDeclaration, isVariableStatement } from 'typescript/ast';
+import {
+  isCallExpression,
+  isFunctionDeclaration,
+  isIdentifier,
+  isVariableDeclaration,
+  isVariableStatement,
+  type Node,
+} from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { readsOf } from '../src/compiler/declared-names.ts';
 import { exportedMember } from '../src/compiler/exported-values.ts';
 import { Modules } from '../src/compiler/modules.ts';
 import { isConstant, stateStatementOf } from '../src/compiler/statements.ts';
@@ -132,5 +140,50 @@ describe('constant declaration list flags', () => {
 
   it.each(CASES)('$id', (entry) => {
     expect(evaluate(entry)).toStrictEqual(entry.expected);
+  });
+});
+
+describe('reads of resource bindings in sibling blocks', () => {
+  it.each([
+    ['using', 'using', false],
+    ['using', 'var', false],
+    ['var', 'using', false],
+    ['await using', 'await using', false],
+    ['let', 'let', false],
+    ['const', 'const', false],
+    ['var', 'var', true],
+  ] as const)('groups reads from %s and %s according to their scope', (first, second, shared) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'resources.ts',
+      `async function example() {
+      { ${first} resource = openFirst(); readFirst(resource); }
+      { ${second} resource = openSecond(); readSecond(resource); }
+    }`,
+    );
+    const calls: string[][] = [];
+    const visit = (node: Node): void => {
+      if (isVariableDeclaration(node) && isIdentifier(node.name) && node.name.text === 'resource') {
+        calls.push(
+          readsOf(node)
+            .filter((read) => isCallExpression(read.parent))
+            .map((read) => read.parent.getText()),
+        );
+      }
+      node.forEachChild(visit);
+    };
+    visit(parsed.sourceFile);
+    const firstRead = 'readFirst(resource)';
+    const secondRead = 'readSecond(resource)';
+
+    expect(calls).toStrictEqual(
+      shared
+        ? [
+            [firstRead, secondRead],
+            [firstRead, secondRead],
+          ]
+        : [[firstRead], [secondRead]],
+    );
   });
 });
