@@ -1,6 +1,7 @@
 import {
   type ClassElement,
   type ClassLikeDeclaration,
+  type Identifier,
   isArrowFunction,
   isBinaryExpression,
   isClassDeclaration,
@@ -8,6 +9,7 @@ import {
   isElementAccessExpression,
   isExportAssignment,
   isExportDeclaration,
+  isExpressionStatement,
   isExpressionWithTypeArguments,
   isFunctionExpression,
   isGetAccessorDeclaration,
@@ -21,6 +23,7 @@ import {
   isSetAccessorDeclaration,
   isSourceFile,
   isVariableDeclaration,
+  isVoidExpression,
   type Node,
   type SourceFile,
   SyntaxKind,
@@ -29,7 +32,8 @@ import {
 import { unwrapped } from './bounded.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
-import { memberRead, outermost } from './write-handed-bound.ts';
+import { isTypeOnly, readsBinding } from './scope.ts';
+import { memberRead, outermost, usesOf } from './write-handed-bound.ts';
 import { declaredName, isStatic, lineOf } from './write-handed-classes.ts';
 import { type Callees, sameNode } from './write-handed-formals.ts';
 import { referencesOf } from './write-handed-references.ts';
@@ -41,8 +45,9 @@ import { writtenBy } from './written.ts';
  * the first `m` the class and its bases declare only where no other class may stand in for it: one
  * no code but a `new` of it and a read of a static member off it names — none it is exported by,
  * extended by or handed to — and whose classes neither assign that member of `this` nor hand `this`
- * on whole. Otherwise, or where a class declares the name as a field, an accessor or a key it
- * computes, what it runs may be code the compile does not read (`open`).
+ * on whole. An instance must also stay local and be read alone. Otherwise, or where a class
+ * declares the name as a field, an accessor or a key it computes, what it runs may be code the
+ * compile does not read (`open`).
  */
 
 /** The functions a call of a method of `this` or `super` may run, or whether code out of sight may supply it. */
@@ -133,11 +138,22 @@ function exportsName(source: SourceFile, name: string): boolean {
   });
 }
 
-/** Whether `use`, a read of a class's name, only constructs it or reads a static member off it. */
-function closedUse(use: Node): boolean {
+/** Whether a constructed instance is only discarded or used through read-only member access. */
+function closedConstruction(made: Node): boolean {
+  return (
+    usesOf(made)?.every((use) => {
+      const { parent } = outermost(use);
+      return isExpressionStatement(parent) || isVoidExpression(parent) || memberRead(use);
+    }) ?? false
+  );
+}
+
+/** Whether `use` reads a static member or constructs an instance whose methods remain known. */
+function closedUse(use: Node, statics: boolean): boolean {
   const at = outermost(use);
   const { parent } = at;
-  if (isNewExpression(parent) && parent.expression === at) return true;
+  if (isNewExpression(parent) && parent.expression === at)
+    return statics || closedConstruction(parent);
   if (isBinaryExpression(parent) && parent.operatorToken.kind === SyntaxKind.InstanceOfKeyword)
     return parent.right === at;
   if (!memberRead(at)) return false;
@@ -185,14 +201,16 @@ function extendedIn(source: SourceFile, declaration: Node): boolean {
 
 /**
  * Whether no class but `made` may stand in for `this` within it: it is no export, and code names
- * it but to construct it or read a static member off it — none extends it, none is handed it.
+ * it but to construct it or read a static member off it — none extends it, none is handed it. For
+ * instance methods, the constructions also have to leave their methods intact.
  */
-function closed(made: ClassLikeDeclaration): boolean {
+function closed(made: ClassLikeDeclaration, statics: boolean): boolean {
   const modifiers = (made as { readonly modifiers?: readonly Node[] }).modifiers ?? [];
   if (modifiers.some((each) => each.kind === SyntaxKind.ExportKeyword)) return false;
   let declaration: Node | undefined;
   if (isClassDeclaration(made)) declaration = made;
   else {
+    if (made.name !== undefined && exposesInnerName(made, made.name, statics)) return false;
     const holder = outermost(made).parent;
     if (!isVariableDeclaration(holder) || !isIdentifier(holder.name)) return false;
     if (constantInitializer(holder.name) === undefined) return false;
@@ -208,7 +226,27 @@ function closed(made: ClassLikeDeclaration): boolean {
     path: [],
     scope: source,
   };
-  return referencesOf(bound).every((use) => closedUse(use));
+  return referencesOf(bound).every((use) => closedUse(use, statics));
+}
+
+/** Reads of an inner class-expression name may keep or extend it independently of its holder. */
+function exposesInnerName(made: ClassLikeDeclaration, name: Identifier, statics: boolean): boolean {
+  const pending: Node[] = [made];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeOnly(node)) continue;
+    if (
+      node !== name &&
+      isIdentifier(node) &&
+      node.text === name.text &&
+      readsBinding(node) &&
+      !closedUse(node, statics)
+    )
+      return true;
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
 }
 
 /**
@@ -258,8 +296,9 @@ export function thisMethods(
   const own = enclosingClass(at);
   if (own === undefined) return NO_METHODS;
   const line = lineOf(own, callees);
-  if (!superCall && (!closed(own) || line.some((each) => replacesOwn(each, name)))) return OPEN;
   const statics = inStatic(at);
+  if (!superCall && (!closed(own, statics) || line.some((each) => replacesOwn(each, name))))
+    return OPEN;
   const dispatched = superCall ? line.slice(1) : line;
   // What code gives a prototype by that name past the declaration may run as well (`givenOn`).
   const given: Node[] = [];

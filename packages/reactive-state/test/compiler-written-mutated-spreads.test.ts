@@ -31,7 +31,7 @@ const KEPT_MUTATED_SPREAD_CASES = [
       'const args: object[] = []; args.push(store); Object.assign(...args, { next: () => ++count });',
     kept: true,
     primaryRoot: 'args',
-    argumentRoots: [],
+    argumentRoots: ['store'],
   },
   {
     id: 'slot-mutated-const-spread-reflect-set-target',

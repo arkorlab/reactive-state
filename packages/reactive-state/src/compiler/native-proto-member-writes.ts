@@ -1,20 +1,21 @@
 import {
   type BinaryExpression,
   type CallExpression,
-  type ForInStatement,
   type ForOfStatement,
   type Expression,
   type Node,
   type ObjectLiteralExpression,
+  type PropertyAssignment,
   type SourceFile,
   isArrayLiteralExpression,
   isBinaryExpression,
   isCallExpression,
+  isComputedPropertyName,
   isElementAccessExpression,
   isExpression,
-  isForInStatement,
   isForOfStatement,
   isIdentifier,
+  isNewExpression,
   isObjectLiteralExpression,
   isOmittedExpression,
   isPropertyAccessExpression,
@@ -27,11 +28,15 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { fillMayWriteIndex } from './framed-array-fill-ranges.ts';
+import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
+import { possibleKey } from './framed-mutator-keys.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { originsOf, sharesOrigin } from './native-proto-aliases.ts';
-import { type ExpressionSelection, elementIndex } from './native-proto-selections.ts';
-import { writtenArgumentBy } from './written.ts';
+import { containsOrigin, originsOf, sharesOrigin } from './native-proto-aliases.ts';
+import type { ExpressionSelection } from './native-proto-selections.ts';
+import { memberName } from './write-member-names.ts';
 
 /**
  * Source-visible member and mutator writes into an object or array origin (`payload.key = k`,
@@ -40,6 +45,7 @@ import { writtenArgumentBy } from './written.ts';
  */
 
 const SPLICE_ITEM_START = 2;
+const ARGUMENTS = { defineProperty: 3, reflectSet: 4 } as const;
 
 interface MemberQuery {
   readonly origins: ReadonlySet<Node>;
@@ -50,41 +56,67 @@ interface MemberQuery {
 
 /** Leaf target expressions written by a direct or destructuring assignment LHS `target`. */
 export function patternLeafTargets(target: Expression): readonly Expression[] {
-  const leaves: Expression[] = [];
-  const pending: Expression[] = [target];
+  return patternLeaves(target).map(({ value }) => value);
+}
+
+/** The property or position within the assigned value that supplies each target. */
+function patternLeaves(target: Expression): readonly ExpressionSelection[] {
+  const leaves: ExpressionSelection[] = [];
+  const pending: ExpressionSelection[] = [{ value: target, keys: [] }];
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
-    const value = unwrapped(current);
+    const value = unwrapped(current.value);
     if (isArrayLiteralExpression(value)) {
-      pushArrayPatternItems(value.elements, pending);
+      pushArrayPatternItems(value.elements, current.keys, pending);
       continue;
     }
     if (isObjectLiteralExpression(value)) {
-      pushObjectPatternItems(value.properties, pending);
+      pushObjectPatternItems(value.properties, current.keys, pending);
       continue;
     }
-    leaves.push(value);
+    leaves.push({ value, keys: current.keys });
   }
   return leaves;
 }
 
-function pushArrayPatternItems(elements: readonly Expression[], pending: Expression[]): void {
-  for (const each of elements) {
+function pushArrayPatternItems(
+  elements: readonly Expression[],
+  keys: ExpressionSelection['keys'],
+  pending: ExpressionSelection[],
+): void {
+  for (const [index, each] of elements.entries()) {
     if (isOmittedExpression(each)) continue;
-    const inner = isSpreadElement(each) ? each.expression : each;
-    pending.push(unwrapPatternDefault(inner));
+    const spread = isSpreadElement(each);
+    const inner = spread ? each.expression : each;
+    pending.push({
+      value: unwrapPatternDefault(inner),
+      keys: [...keys, spread ? undefined : String(index)],
+    });
   }
 }
 
 function pushObjectPatternItems(
   properties: ObjectLiteralExpression['properties'],
-  pending: Expression[],
+  keys: ExpressionSelection['keys'],
+  pending: ExpressionSelection[],
 ): void {
   for (const prop of properties) {
-    if (isSpreadAssignment(prop)) pending.push(unwrapPatternDefault(prop.expression));
-    else if (isPropertyAssignment(prop)) pending.push(unwrapPatternDefault(prop.initializer));
+    if (isSpreadAssignment(prop))
+      pending.push({ value: unwrapPatternDefault(prop.expression), keys: [...keys, undefined] });
+    else if (isPropertyAssignment(prop))
+      pending.push({
+        value: unwrapPatternDefault(prop.initializer),
+        keys: [...keys, patternKey(prop)],
+      });
     else if (isShorthandPropertyAssignment(prop) && isIdentifier(prop.name))
-      pending.push(prop.name);
+      pending.push({ value: prop.name, keys: [...keys, prop.name.text] });
   }
+}
+
+/** A computed binding key keeps a known constant name and is otherwise left unread. */
+function patternKey(prop: PropertyAssignment): string | undefined {
+  return isComputedPropertyName(prop.name)
+    ? constantKey(prop.name.expression)
+    : memberName(prop.name);
 }
 
 function unwrapPatternDefault(node: Expression): Expression {
@@ -133,7 +165,7 @@ function writeSitesOf(file: SourceFile): readonly Node[] {
 function isWriteSite(node: Node): boolean {
   if (isCallExpression(node)) return true;
   if (isBinaryExpression(node)) return isAssignmentKind(node.operatorToken.kind);
-  return (isForOfStatement(node) || isForInStatement(node)) && isExpression(node.initializer);
+  return isForOfStatement(node) && isExpression(node.initializer);
 }
 
 function collectNodeMemberWrites(
@@ -145,22 +177,24 @@ function collectNodeMemberWrites(
     collectBinaryMemberWrites(node, query, results);
     return;
   }
-  if (isForOfStatement(node) || isForInStatement(node)) {
+  if (isForOfStatement(node)) {
     collectLoopMemberWrites(node, query, results);
     return;
   }
   if (isCallExpression(node)) collectCallMemberWrites(node, query, results);
 }
 
-/** A loop head's member target holds an element of the iterable, or a key of the enumerated object. */
+/** A for-of loop assigns a value from its iterable. A for-in key carries no source object. */
 function collectLoopMemberWrites(
-  node: ForInStatement | ForOfStatement,
+  node: ForOfStatement,
   query: MemberQuery,
   results: ExpressionSelection[],
 ): void {
-  if (!isExpression(node.initializer) || !hasMatchingMemberLeaf(node.initializer, query)) return;
-  const keys = isForOfStatement(node) ? [undefined, ...query.tail] : [];
-  results.push({ value: node.expression, keys });
+  if (!isExpression(node.initializer)) return;
+  for (const { value, keys } of patternLeaves(node.initializer)) {
+    if (matchesMemberTarget(value, query))
+      results.push({ value: node.expression, keys: [undefined, ...keys, ...query.tail] });
+  }
 }
 
 function isAssignmentKind(kind: SyntaxKind): boolean {
@@ -174,17 +208,16 @@ function collectBinaryMemberWrites(
 ): void {
   const left = unwrapped(node.left);
   if (matchesMemberTarget(left, query)) {
-    results.push({ value: node.right, keys: query.tail });
+    const value = node.operatorToken.kind === SyntaxKind.EqualsToken ? node.right : node;
+    results.push({ value, keys: query.tail });
     return;
   }
   if (node.operatorToken.kind !== SyntaxKind.EqualsToken) return;
   if (!isArrayLiteralExpression(left) && !isObjectLiteralExpression(left)) return;
-  if (hasMatchingMemberLeaf(left, query))
-    results.push({ value: node.right, keys: [undefined, ...query.tail] });
-}
-
-function hasMatchingMemberLeaf(target: Expression, query: MemberQuery): boolean {
-  return patternLeafTargets(target).some((leaf) => matchesMemberTarget(leaf, query));
+  for (const { value, keys } of patternLeaves(left)) {
+    if (matchesMemberTarget(value, query))
+      results.push({ value: node.right, keys: [...keys, ...query.tail] });
+  }
 }
 
 function matchesMemberTarget(target: Expression, query: MemberQuery): boolean {
@@ -225,12 +258,16 @@ function collectReflectSetWrite(
   query: MemberQuery,
   results: ExpressionSelection[],
 ): void {
-  const [target, prop, value] = call.arguments;
-  if (target === undefined || value === undefined || isSpreadElement(target)) return;
-  if (!sharesOrigin(target, query.origins)) return;
+  const prefix = argumentPrefixOf(call, ARGUMENTS.reflectSet);
+  const [target, prop, value, receiver] = prefix.values;
   if (!matchesKey(query.head, staticKeyArgument(prop))) return;
-  const unwrappedVal = isSpreadElement(value) ? value.expression : value;
-  results.push({ value: unwrappedVal, keys: query.tail });
+  const receivers =
+    receiver === undefined ? [target, ...framedPossibleArguments(prefix)] : [receiver];
+  if (
+    receivers.some((each) => each !== undefined && sharesOrigin(each, query.origins)) ||
+    (prefix.unknown && unreadSpreadsOf(call).some((each) => containsOrigin(each, query.origins)))
+  )
+    results.push(...argumentSelections(call, prefix, value, query.tail));
 }
 
 function collectDefinePropertyWrite(
@@ -238,12 +275,12 @@ function collectDefinePropertyWrite(
   query: MemberQuery,
   results: ExpressionSelection[],
 ): void {
-  const [target, prop, descriptor] = call.arguments;
-  if (target === undefined || descriptor === undefined || isSpreadElement(target)) return;
+  const prefix = argumentPrefixOf(call, ARGUMENTS.defineProperty);
+  const [target, prop, descriptor] = prefix.values;
+  if (target === undefined || isSpreadElement(target)) return;
   if (!sharesOrigin(target, query.origins)) return;
   if (!matchesKey(query.head, staticKeyArgument(prop))) return;
-  const descValue = isSpreadElement(descriptor) ? descriptor.expression : descriptor;
-  results.push({ value: descValue, keys: ['value', ...query.tail] });
+  results.push(...argumentSelections(call, prefix, descriptor, ['value', ...query.tail]));
 }
 
 function collectDefinePropertiesWrite(
@@ -251,11 +288,13 @@ function collectDefinePropertiesWrite(
   query: MemberQuery,
   results: ExpressionSelection[],
 ): void {
-  const [target, descriptors] = call.arguments;
-  if (target === undefined || descriptors === undefined || isSpreadElement(target)) return;
+  const prefix = argumentPrefixOf(call, 2);
+  const [target, descriptors] = prefix.values;
+  if (target === undefined || isSpreadElement(target)) return;
   if (!sharesOrigin(target, query.origins)) return;
-  const descObj = isSpreadElement(descriptors) ? descriptors.expression : descriptors;
-  results.push({ value: descObj, keys: [query.head, 'value', ...query.tail] });
+  results.push(
+    ...argumentSelections(call, prefix, descriptors, [query.head, 'value', ...query.tail]),
+  );
 }
 
 function staticKeyArgument(arg: Expression | undefined): string | undefined {
@@ -270,17 +309,60 @@ function collectObjectAssignWrites(
   results: ExpressionSelection[],
 ): boolean {
   if (path !== 'Object.assign') return false;
-  const hit = writtenArgumentBy(call).some(
-    (each) => isExpression(each) && sharesOrigin(each, query.origins),
-  );
-  if (!hit) return false;
-  const sources = call.arguments.slice(1);
-  for (const source of sources) {
-    if (isSpreadElement(source))
-      results.push({ value: source.expression, keys: [undefined, ...query.keys] });
-    else results.push({ value: source, keys: query.keys });
-  }
+  const prefix = argumentPrefixOf(call, Infinity);
+  const [target, ...sources] = prefix.values;
+  if (target === undefined || isSpreadElement(target) || !sharesOrigin(target, query.origins))
+    return false;
+  for (const source of sources) results.push({ value: source, keys: query.keys });
+  results.push(...uncertainArguments(call, prefix, query.keys));
   return true;
+}
+
+type ArgumentPrefix = ReturnType<typeof framedArgumentPrefix>;
+const ARGUMENT_PREFIXES = new WeakMap<CallExpression, ArgumentPrefix>();
+const UNREAD_SPREADS = new WeakMap<CallExpression, readonly Expression[]>();
+
+/** Each write site uses one argument limit and reuses its prefix across member queries. */
+function argumentPrefixOf(call: CallExpression, limit: number): ArgumentPrefix {
+  const cached = ARGUMENT_PREFIXES.get(call);
+  if (cached !== undefined) return cached;
+  const prefix = framedArgumentPrefix(call, call.arguments, limit);
+  ARGUMENT_PREFIXES.set(call, prefix);
+  return prefix;
+}
+
+function argumentSelections(
+  call: CallExpression,
+  prefix: ArgumentPrefix,
+  value: Expression | undefined,
+  keys: ExpressionSelection['keys'],
+): readonly ExpressionSelection[] {
+  return value === undefined ? uncertainArguments(call, prefix, keys) : [{ value, keys }];
+}
+
+/** An unread spread and the values after it may occupy any position past the known prefix. */
+function uncertainArguments(
+  call: CallExpression,
+  prefix: ArgumentPrefix,
+  keys: ExpressionSelection['keys'],
+): readonly ExpressionSelection[] {
+  if (!prefix.unknown) return [];
+  return [
+    ...unreadSpreadsOf(call).map((value) => ({ value, keys: [undefined, ...keys] })),
+    ...framedPossibleArguments(prefix).map((value) => ({ value, keys })),
+  ];
+}
+
+function unreadSpreadsOf(call: CallExpression): readonly Expression[] {
+  const cached = UNREAD_SPREADS.get(call);
+  if (cached !== undefined) return cached;
+  const spreads: Expression[] = [];
+  for (const argument of call.arguments) {
+    if (isSpreadElement(argument) && framedArgumentPrefix(call, [argument], Infinity).unknown)
+      spreads.push(argument.expression);
+  }
+  UNREAD_SPREADS.set(call, spreads);
+  return spreads;
 }
 
 function collectArrayMutatorWrites(
@@ -289,21 +371,54 @@ function collectArrayMutatorWrites(
   query: MemberQuery,
   results: ExpressionSelection[],
 ): void {
-  if (query.head !== undefined && elementIndex(query.head) === undefined) return;
+  if (!possibleKey(query.head, undefined)) return;
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return;
   const method = frameMemberName(callee);
-  if (method === undefined || !sharesOrigin(callee.expression, query.origins)) return;
-  const items = insertedArrayArguments(call, method);
-  for (const each of items) {
-    if (isSpreadElement(each))
-      results.push({ value: each.expression, keys: [undefined, ...query.tail] });
-    else results.push({ value: each, keys: query.tail });
-  }
+  if (method === undefined) return;
+  const items = insertedArrayArguments(call, method, query.tail);
+  if (
+    items.length === 0 ||
+    !sharesArrayOrigin(callee.expression, query.origins) ||
+    arrayMethodMayBeOverridden(call, method)
+  )
+    return;
+  const index = query.head === undefined ? undefined : Number(query.head);
+  if (method === 'fill' && !fillMayWriteIndex(call.arguments, index)) return;
+  for (const item of items) results.push(item);
 }
 
-function insertedArrayArguments(call: CallExpression, method: string): readonly Expression[] {
-  if (method === 'push' || method === 'unshift') return call.arguments;
-  if (method === 'fill') return call.arguments.slice(0, 1);
-  if (method === 'splice') return call.arguments.slice(SPLICE_ITEM_START);
-  return [];
+/** An array allocation may be shared through a local binding or a helper parameter. */
+function sharesArrayOrigin(receiver: Expression, target: ReadonlySet<Node>): boolean {
+  for (const origin of originsOf(receiver)) {
+    if (target.has(origin) && isArrayOrigin(origin)) return true;
+  }
+  return false;
+}
+
+function isArrayOrigin(origin: Node): boolean {
+  if (isArrayLiteralExpression(origin)) return true;
+  if (!isCallExpression(origin) && !isNewExpression(origin)) return false;
+  return nativeCallableSource(unwrapped(origin.expression)).path?.join('.') === 'Array';
+}
+
+function insertedArrayArguments(
+  call: CallExpression,
+  method: string,
+  keys: ExpressionSelection['keys'],
+): readonly ExpressionSelection[] {
+  if (method === 'splice') {
+    const prefix = argumentPrefixOf(call, Infinity);
+    return [
+      ...prefix.values.slice(SPLICE_ITEM_START).map((value) => ({ value, keys })),
+      ...uncertainArguments(call, prefix, keys),
+    ];
+  }
+  let given: readonly Expression[] = call.arguments;
+  if (method === 'fill') given = given.slice(0, 1);
+  else if (method !== 'push' && method !== 'unshift') return [];
+  return given.map((value) => {
+    return isSpreadElement(value)
+      ? { value: value.expression, keys: [undefined, ...keys] }
+      : { value, keys };
+  });
 }

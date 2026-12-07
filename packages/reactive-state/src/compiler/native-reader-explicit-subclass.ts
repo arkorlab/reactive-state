@@ -30,7 +30,7 @@ import { typeOnlyField } from './class-member-entries.ts';
 import { useOf } from './code-globals.ts';
 import { writtenTarget } from './framed-array-mutations.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import type { SubclassChain } from './framed-constructors.ts';
+import { framedConstructionTargets, type SubclassChain } from './framed-constructors.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantOrigin } from './framed-sources.ts';
 import {
@@ -67,7 +67,7 @@ export function explicitNativeReaderOwner(
 ): boolean {
   return (
     chain !== undefined &&
-    (isNewExpression(creation) || isCallExpression(creation)) &&
+    framedConstructionTargets(creation) !== undefined &&
     readsNativeBodyMember(chain, creation, method) &&
     chain.classes.every((declared) => {
       return declared.members.every(

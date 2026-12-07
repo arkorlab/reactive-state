@@ -29,33 +29,72 @@ import { constantValue } from './numbers.ts';
 
 type Resolve = (name: Identifier) => Node | undefined;
 
+interface WrittenArguments {
+  readonly given: readonly Expression[] | null;
+  /** An environment write reads actual values at later spread positions. */
+  readonly laterSpreadPositions?: true;
+}
+
+interface FactoryArguments extends WrittenArguments {
+  readonly resolve: Resolve;
+}
+
 /** A returned bare parameter or immutable alias keeps its call-site value and selected default. */
 export function framedFactoryArguments(
   returned: Expression,
   call: CallExpression | NewExpression,
   fn: Answering | ConstructorDeclaration,
-  context: Resolve | { readonly resolve: Resolve; readonly given: readonly Expression[] | null },
+  context: Resolve | FactoryArguments,
 ): readonly Expression[] {
-  const { resolve, given } = argumentContext(call, context);
-  const parameter = returnedParameter(returned, fn, resolve);
-  if (parameter === undefined || given === null) return [returned];
+  const args = argumentContext(call, context);
+  const parameter = returnedParameter(returned, fn, args.resolve);
+  if (parameter === undefined) return [returned];
+  return parameterInputs(call, fn, parameter, args) ?? [returned];
+}
+
+/** Possible actual values of one formal, including its default when the argument can be undefined. */
+export function framedParameterInputs(
+  call: CallExpression,
+  fn: Answering,
+  parameter: ParameterDeclaration,
+  given: readonly Expression[] | null,
+): readonly Expression[] | undefined {
+  return parameterInputs(call, fn, parameter, { given, laterSpreadPositions: true });
+}
+
+/** Existing return readers keep the formal's type past the first two spread positions. */
+function parameterInputs(
+  call: CallExpression | NewExpression,
+  fn: Answering | ConstructorDeclaration,
+  parameter: ParameterDeclaration,
+  { given, laterSpreadPositions }: WrittenArguments,
+): readonly Expression[] | undefined {
+  if (given === null) return undefined;
   const parameters = fn.parameters.filter(
     (each) => !isIdentifier(each.name) || each.name.text !== 'this',
   );
   const index = parameters.indexOf(parameter);
-  if (index === -1 || parameter.dotDotDotToken !== undefined) return [returned];
-  const prefix = framedArgumentPrefix(call, given);
-  if (prefix.alternatives !== undefined) return [returned];
-  const direct = given.every((argument) => !isSpreadElement(argument));
-  if (!direct && index >= 2) return [returned];
+  if (index === -1 || parameter.dotDotDotToken !== undefined) return undefined;
+  const widened = laterSpreadPositions === true;
+  const direct = !widened && given.every((argument) => !isSpreadElement(argument));
+  if (!widened && !direct && index >= 2) return undefined;
+  const prefix = framedArgumentPrefix(call, given, widened ? index + 1 : undefined);
+  if (prefix.alternatives !== undefined) return undefined;
   const argument = direct ? given[index] : prefix.values[index];
+  if (argument === undefined && prefix.unknown) return undefined;
+  return valuesWithDefault(argument, parameter.initializer);
+}
+
+/** A missing or possibly undefined actual retains the formal's written default. */
+function valuesWithDefault(
+  argument: Expression | undefined,
+  fallback: Expression | undefined,
+): readonly Expression[] {
   if (argument === undefined) {
-    if (prefix.unknown) return [returned];
-    return parameter.initializer === undefined ? [] : [parameter.initializer];
+    return fallback === undefined ? [] : [fallback];
   }
   const values = undefinedValue(argument) ? [] : [argument];
-  if (parameter.initializer !== undefined && !presentValue(argument))
-    values.push(parameter.initializer);
+  if (fallback !== undefined && !presentValue(argument)) values.push(fallback);
   return values;
 }
 
@@ -120,8 +159,8 @@ function presentValue(value: Expression): boolean {
 /** An ordinary invocation uses its own arguments; normalized wrappers retain that original call identity. */
 function argumentContext(
   call: CallExpression | NewExpression,
-  context: Resolve | { readonly resolve: Resolve; readonly given: readonly Expression[] | null },
-): { readonly resolve: Resolve; readonly given: readonly Expression[] | null } {
+  context: Resolve | FactoryArguments,
+): FactoryArguments {
   return typeof context === 'function'
     ? { resolve: context, given: call.arguments ?? [] }
     : context;

@@ -84,9 +84,9 @@ import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 
 export {
   declarationOf,
+  type Declared,
   initializerOf,
   takenApartOf,
-  type Declared,
 } from './framed-declarations.ts';
 export { namesType, parameterOf } from './framed-type-queries.ts';
 

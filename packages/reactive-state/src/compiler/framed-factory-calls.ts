@@ -10,10 +10,12 @@ import {
   isElementAccessExpression,
   isIdentifier,
   isPropertyAccessExpression,
+  isSpreadElement,
   isVariableDeclaration,
   isVariableStatement,
   isVoidExpression,
   type Node,
+  type ParameterDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -22,18 +24,23 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { constantOrigin } from './framed-sources.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 
 /** Native call/apply wrappers retain the local factory and proven argument positions. */
+
+/** A rest reader keeps written spread syntax. An Error proof checks every evaluated argument. */
+type RetainArguments = boolean | 'all';
 
 type Resolve = (name: Identifier) => Node | undefined;
 type Factory = (callee: Expression) => Answering | undefined;
 type CallableBinding = FunctionDeclaration | VariableDeclaration;
 const REFLECT_ARGUMENTS = 3;
 
-interface Invocation {
+export interface FactoryInvocation {
   readonly fn: Answering;
   readonly given: readonly Expression[] | null;
+  readonly bindings?: readonly CallExpression[];
 }
 
 /** Only unchanged native invokers normalize; ordinary calls keep their existing argument syntax. */
@@ -41,68 +48,119 @@ export function framedFactoryCall(
   call: CallExpression,
   factory: Factory,
   resolve: Resolve,
-): Invocation | undefined {
+  retainArguments: RetainArguments = false,
+): FactoryInvocation | undefined {
   const callee = unwrapped(call.expression);
-  if (isCallExpression(callee)) return boundInvocation(call, callee, factory, resolve);
+  const targetOf = (value: Expression) => factoryTarget(value, factory, resolve);
   if (globalPathOf(callee)?.join('.') === 'Reflect.apply') {
     const prefix = framedArgumentPrefix(call, call.arguments, REFLECT_ARGUMENTS);
     const target = prefix.values[0];
     if (target === undefined || prefix.alternatives !== undefined) return undefined;
-    const fn = factory(target);
-    if (fn === undefined) return undefined;
+    const resolved = targetOf(target);
+    if (resolved === undefined) return undefined;
     const list = prefix.values[2];
     const given =
       list === undefined || prefix.unknown ? null : (framedAppliedArguments(call, list) ?? null);
-    return { fn, given };
+    return invocationOf(resolved, given, retainArguments);
   }
   if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
     const method = frameMemberName(callee);
     if (method === 'call' || method === 'apply') {
-      const fn = factory(callee.expression);
-      if (fn === undefined || !nativeInvokers(callee.expression, resolve)) return undefined;
-      return { fn, given: methodArguments(call, method, fn) };
+      const resolved = targetOf(callee.expression);
+      if (resolved === undefined || !nativeInvokers(callee.expression, resolve)) return undefined;
+      const given = methodArguments(call, method, resolved.fn.parameters, retainArguments);
+      return invocationOf(resolved, given, retainArguments);
     }
   }
-  const fn = factory(call.expression);
-  return fn === undefined ? undefined : { fn, given: call.arguments };
+  const resolved = targetOf(call.expression);
+  if (resolved === undefined || (isCallExpression(callee) && resolved.bindings.length === 0))
+    return undefined;
+  return invocationOf(resolved, call.arguments, retainArguments);
 }
 
-/** Immediate native bind invocations prepend captured arguments without executing the factory. */
-function boundInvocation(
-  call: CallExpression,
-  bound: CallExpression,
+interface FactoryTarget {
+  readonly fn: Answering;
+  readonly bindings: readonly CallExpression[];
+}
+
+/** Each native bind prepends its own argument prefix, including when a constant holds the result. */
+function factoryTarget(
+  target: Expression,
   factory: Factory,
   resolve: Resolve,
-): Invocation | undefined {
-  const member = unwrapped(bound.expression);
-  if (
-    (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
-    frameMemberName(member) !== 'bind'
-  )
-    return undefined;
-  const fn = factory(member.expression);
-  if (fn === undefined || !nativeInvokers(member.expression, resolve)) return undefined;
-  const prefix = framedArgumentPrefix(bound, bound.arguments, fn.parameters.length + 1);
-  const given =
-    prefix.unknown || prefix.alternatives !== undefined
-      ? null
-      : [...prefix.values.slice(1), ...call.arguments];
-  return { fn, given };
+): FactoryTarget | undefined {
+  const bindings = new Set<CallExpression>();
+  let callable = target;
+  for (;;) {
+    const bound = constantOrigin(callable);
+    if (bound === undefined || !isCallExpression(bound)) break;
+    const member = unwrapped(bound.expression);
+    if (
+      (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
+      frameMemberName(member) !== 'bind'
+    )
+      break;
+    if (bindings.has(bound) || !nativeInvokers(member.expression, resolve)) return undefined;
+    bindings.add(bound);
+    callable = member.expression;
+  }
+  const fn = factory(callable);
+  return fn === undefined ? undefined : { fn, bindings: [...bindings].toReversed() };
+}
+
+/** The first bind establishes this. Bound arguments precede later binds and invocation arguments. */
+function invocationOf(
+  { fn, bindings }: FactoryTarget,
+  given: readonly Expression[] | null,
+  retainArguments: RetainArguments,
+): FactoryInvocation {
+  if (bindings.length === 0) return { fn, given };
+  const captured: Expression[] = [];
+  for (const each of bindings) {
+    const prefix = wrapperArguments(each, fn.parameters, retainArguments);
+    if (prefix === null) return { fn, given: null, bindings };
+    captured.push(...prefix);
+  }
+  return { fn, given: given === null ? null : [...captured, ...given], bindings };
+}
+
+/** Drop the wrapper receiver, keeping the full written tail when a consumer can read rest. */
+function wrapperArguments(
+  call: CallExpression,
+  parameters: readonly ParameterDeclaration[],
+  retainArguments: RetainArguments,
+): readonly Expression[] | null {
+  if (retainArguments === true && parameters.at(-1)?.dotDotDotToken !== undefined) {
+    const tail = writtenWrapperTail(call);
+    if (tail !== undefined) return tail;
+  }
+  const limit = retainArguments === 'all' ? Infinity : parameters.length + 1;
+  const prefix = framedArgumentPrefix(call, call.arguments, limit);
+  return prefix.unknown || prefix.alternatives !== undefined ? null : prefix.values.slice(1);
+}
+
+/** Only leading spreads have to be expanded to find the omitted wrapper receiver. */
+function writtenWrapperTail(call: CallExpression): readonly Expression[] | undefined {
+  for (const [index, argument] of call.arguments.entries()) {
+    if (!isSpreadElement(argument)) return call.arguments.slice(index + 1);
+    const head = framedArgumentPrefix(call, [argument], Infinity);
+    if (head.unknown || head.alternatives !== undefined) return undefined;
+    if (head.values.length > 0)
+      return [...head.values.slice(1), ...call.arguments.slice(index + 1)];
+  }
+  return [];
 }
 
 /** Unknown prefixes or exposed apply lists preserve opacity instead of selecting parameter defaults. */
 function methodArguments(
   call: CallExpression,
   method: 'call' | 'apply',
-  fn: Answering,
+  parameters: readonly ParameterDeclaration[],
+  retainArguments: RetainArguments,
 ): readonly Expression[] | null {
-  const prefix = framedArgumentPrefix(
-    call,
-    call.arguments,
-    method === 'apply' ? 2 : fn.parameters.length + 1,
-  );
+  if (method === 'call') return wrapperArguments(call, parameters, retainArguments);
+  const prefix = framedArgumentPrefix(call, call.arguments, 2);
   if (prefix.unknown || prefix.alternatives !== undefined) return null;
-  if (method === 'call') return prefix.values.slice(1);
   const list = prefix.values[1];
   if (list === undefined) return [];
   const value = unwrapped(list);
@@ -116,7 +174,7 @@ function methodArguments(
 }
 
 /** Other uses could replace a function's own invokers; whole constant aliases are checked in turn. */
-function nativeInvokers(target: Expression, resolve: Resolve): boolean {
+export function nativeInvokers(target: Expression, resolve: Resolve): boolean {
   const value = unwrapped(target);
   if (!isIdentifier(value)) return true;
   const declaration = resolve(value);

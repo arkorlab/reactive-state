@@ -177,8 +177,7 @@ export function checkShadows(
     const shadowed = others.find((other) => {
       return (
         other.matched.some((segment) => segment.kind !== 'static') &&
-        // SDK delivery stays case-insensitive even when Next enables caseSensitiveRoutes.
-        overlaps(mine, other.matched, true) &&
+        overlaps(mine, other.matched) &&
         matchedFirst(mine, other.matched)
       );
     });

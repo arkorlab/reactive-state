@@ -1,6 +1,13 @@
-import type { CallExpression, Expression } from 'typescript/ast';
+import {
+  type CallExpression,
+  type Expression,
+  isElementAccessExpression,
+  isPropertyAccessExpression,
+} from 'typescript/ast';
 
 import { boundCallOf } from './bound-calls.ts';
+import { unwrapped } from './bounded.ts';
+import { frameMemberName } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
@@ -36,6 +43,15 @@ export function environmentConstructedProxySources(
 /** An unresolved prefix of a proven native construct frame keeps the conservative result. */
 function knownConstructCall(call: CallExpression): boolean {
   if (framedNativeArguments(call, CONSTRUCT) !== undefined) return true;
+  const callee = unwrapped(call.expression);
+  if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
+    const wrapper = frameMemberName(callee);
+    if (
+      (wrapper === 'call' || wrapper === 'apply') &&
+      framedNativeConstructor(callee.expression, CONSTRUCT)
+    )
+      return true;
+  }
   const bound = boundCallOf(call);
   return bound !== undefined && framedNativeConstructor(bound.source, CONSTRUCT);
 }

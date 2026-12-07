@@ -5,6 +5,7 @@ import {
   isBinaryExpression,
   isBindingElement,
   isCallExpression,
+  isConditionalExpression,
   isExpression,
   isExportAssignment,
   isElementAccessExpression,
@@ -20,11 +21,13 @@ import {
   isVariableDeclaration,
   type NewExpression,
   type Node,
+  type ObjectLiteralElementLike,
   type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { literalBody, nullish } from './body-init.ts';
+import { bodyFactory } from './body-makers.ts';
 import { bodyOwner } from './body-owners.ts';
 import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
@@ -32,11 +35,13 @@ import { useOf } from './code-globals.ts';
 import { keyOf } from './decode-reads.ts';
 import { heldNative, type ProgramReading } from './decoder-streams.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
+import { framedSourceValues } from './framed-sources.ts';
 import { runsPerCall } from './kept-code.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { isTypeOnly } from './scope.ts';
 import { isScript } from './typescript.ts';
+import { memberName } from './write-member-names.ts';
 
 /**
  * Native cloning tees a body and locks its original stream, without setting `bodyUsed`: a write
@@ -46,6 +51,13 @@ import { isScript } from './typescript.ts';
  */
 
 type BodyCreation = CallExpression | NewExpression;
+
+const CAPTURE_ASSIGNMENTS: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandEqualsToken,
+  SyntaxKind.BarBarEqualsToken,
+  SyntaxKind.EqualsToken,
+  SyntaxKind.QuestionQuestionEqualsToken,
+]);
 
 const RETAINED = new WeakMap<SourceFile, ReadonlySet<BodyCreation>>();
 const CAPTURES = new WeakMap<SourceFile, readonly Expression[]>();
@@ -113,16 +125,39 @@ function bodyCaptures(source: SourceFile): readonly Expression[] {
   const pending: Node[] = [...source.statements];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (skips(node) || isTypeOnly(node) || runsPerCall(node)) continue;
-    if (isExpression(node) && capturedValue(node)) {
-      const owner = bodyOwner(node);
-      if (owner !== undefined) captured.push(owner);
-    }
+    const owner =
+      assignedBodyOwner(node) ??
+      (isExpression(node) && capturedValue(node) ? bodyOwner(node) : undefined);
+    if (owner !== undefined) captured.push(owner);
     node.forEachChild((child) => {
       pending.push(child);
     });
   }
   CAPTURES.set(source, captured);
   return captured;
+}
+
+/** A startup assignment pattern may retain the body without writing a member access. */
+function assignedBodyOwner(node: Node): Expression | undefined {
+  if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken)
+    return undefined;
+  const target = unwrapped(node.left);
+  return isObjectLiteralExpression(target) && target.properties.some((member) => holdsBody(member))
+    ? node.right
+    : undefined;
+}
+
+/** A body assigned to a name or member is retained. A nested pattern only reads from it. */
+function holdsBody(member: ObjectLiteralElementLike): boolean {
+  if (isShorthandPropertyAssignment(member))
+    return isIdentifier(member.name) && member.name.text === 'body';
+  if (!isPropertyAssignment(member) || memberName(member.name) !== 'body') return false;
+  let target = unwrapped(member.initializer);
+  if (isBinaryExpression(target) && target.operatorToken.kind === SyntaxKind.EqualsToken)
+    target = unwrapped(target.left);
+  return (
+    isIdentifier(target) || isPropertyAccessExpression(target) || isElementAccessExpression(target)
+  );
 }
 
 /** Native creations selected by a capture's existing lexical and own-member receiver paths. */
@@ -154,8 +189,7 @@ function capturedValue(value: Expression): boolean {
     if (!isExpression(at)) return false;
     if (isVariableDeclaration(parent)) return parent.initializer === at;
     if (isExportAssignment(parent)) return parent.expression === at;
-    if (isBinaryExpression(parent))
-      return parent.operatorToken.kind === SyntaxKind.EqualsToken && parent.right === at;
+    if (captureAssignment(at, parent)) return true;
     if (isBindingElement(parent))
       return (
         isIdentifier(at) &&
@@ -163,17 +197,28 @@ function capturedValue(value: Expression): boolean {
         isObjectBindingPattern(parent.parent) &&
         isVariableDeclaration(parent.parent.parent)
       );
-    const outer = literalContainer(at, parent);
+    const outer = captureContainer(at, parent);
     if (outer === undefined) return false;
     current = outer;
   }
 }
 
-/** A literal container retains its own direct value, rather than a scalar member read off it. */
-function literalContainer(value: Node, parent: Node): Expression | undefined {
+/** Plain and logical assignments can retain their supplied value at startup. */
+function captureAssignment(value: Expression, parent: Node): boolean {
+  return (
+    isBinaryExpression(parent) &&
+    parent.right === value &&
+    CAPTURE_ASSIGNMENTS.has(parent.operatorToken.kind)
+  );
+}
+
+/** An outer expression retains a selected result or a direct value written into a literal. */
+function captureContainer(value: Expression, parent: Node): Expression | undefined {
+  if (isBinaryExpression(parent) || isConditionalExpression(parent))
+    return framedSourceValues(parent)?.includes(value) === true ? parent : undefined;
   if (isArrayLiteralExpression(parent)) return parent;
   return ((isPropertyAssignment(parent) && parent.initializer === value) ||
-    (isShorthandPropertyAssignment(parent) && parent.name === value)) &&
+    (isShorthandPropertyAssignment(parent) && isIdentifier(value) && parent.name === value)) &&
     isObjectLiteralExpression(parent.parent)
     ? parent.parent
     : undefined;
@@ -181,8 +226,9 @@ function literalContainer(value: Node, parent: Node): Expression | undefined {
 
 /** Only the selected native body origin matters; known bodyless constructions have no stream. */
 export function mayHaveBody(made: BodyCreation, base?: string): boolean {
+  if (isCallExpression(made))
+    return bodyFactory(made, (value) => nativeCallableSource(value).path?.join('.'));
   const native = base ?? nativeCallableSource(made.expression).path?.join('.');
-  if (isCallExpression(made)) return native === 'Response.json';
   if (native !== 'Request' && native !== 'Response') return false;
   const prefix = framedArgumentPrefix(made, made.arguments ?? []);
   if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return true;

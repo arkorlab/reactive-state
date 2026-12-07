@@ -1,7 +1,11 @@
+import { isVariableStatement } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { openTypeScript } from '../src/compiler/index.ts';
+import { mutatedSharedConstant } from '../src/compiler/middleware-shared-writes.ts';
+import { bindingIdentifiers } from '../src/compiler/scope.ts';
+import { parseModule } from '../src/compiler/typescript.ts';
 import { application, type Application, compiledApp, removed } from './fixtures/application.ts';
 
 /** A collection copied into guard and envelope cannot carry a mutation between those copies. */
@@ -89,6 +93,10 @@ describe('collections read across split middleware parts', () => {
       'String(decision.nested.allowed)',
     ],
     [
+      'const decision = { id: params.projectId, label: "pending" }; const defaults = { decision }; const { __proto__: { ...copy } } = { __proto__: defaults }; const project = await requirePublishedProject(decision.id); copy.decision.label = project.title;',
+      'decision.label',
+    ],
+    [
       'const decision = { count: 0 }; const alias = decision; await requirePublishedProject(params.projectId); alias.count++;',
       'String(decision.count)',
     ],
@@ -100,12 +108,52 @@ describe('collections read across split middleware parts', () => {
       'const decision = { allowed: false }; await changeDecision(decision);',
       'String(decision.allowed)',
     ],
+    [
+      'const decision = { allowed: false }; const labels = params.projectId.split("-"); const change = (value: { allowed: boolean }, ...parts: string[]) => { value.allowed = parts.length > 0; return value.allowed; }; await requirePublishedProject(change(decision, ...labels) ? params.projectId : params.projectId);',
+      'String(decision.allowed)',
+    ],
+    [
+      'const decision = { allowed: false }; const labels = params.projectId.split("-"); const change = function(value: { allowed: boolean }, ...parts: string[]) { arguments[0].allowed = parts.length > 0; return value.allowed; }; await requirePublishedProject(change(decision, ...labels) ? params.projectId : params.projectId);',
+      'String(decision.allowed)',
+    ],
+    [
+      'const decision = { allowed: false }; const labels = params.projectId.split("-"); const change = (...parts: (string | { allowed: boolean })[]) => { const last = parts.at(-1); if (typeof last === "object") last.allowed = true; return true; }; await requirePublishedProject(change(...labels, decision) ? params.projectId : params.projectId);',
+      'String(decision.allowed)',
+    ],
   ])('refuses a cross-part mutable collection: %s', async (before, header) => {
     const compiled = await compile(before, header);
 
     expect(compiled.refusals).toHaveLength(1);
     expect(compiled.refusals[0]?.reason).toContain('mutated');
   });
+
+  it.each(['box.entry', 'box["entry"]'])(
+    'tracks the holder of a collection selected after %s was replaced',
+    (member) => {
+      using parsed = parseModule(
+        api,
+        'middleware.ts',
+        `const original = { label: 'before' }; const replacement = { label: 'pending' }; const box = { entry: original }; ${member} = replacement; const { entry } = box; replacement.label = 'updated';`,
+      );
+      const constants = parsed.sourceFile.statements
+        .filter((statement) => isVariableStatement(statement))
+        .map((statement) => {
+          return {
+            statement,
+            declares: statement.declarationList.declarations.flatMap((binding) =>
+              bindingIdentifiers(binding.name).map((name) => name.text),
+            ),
+          };
+        });
+      const mutated = mutatedSharedConstant(
+        constants,
+        (constant) => constant.declares.includes('box'),
+        (name) => name === 'entry',
+      );
+
+      expect(mutated?.declares).toStrictEqual(['box']);
+    },
+  );
 
   it.each([
     [
@@ -149,11 +197,24 @@ describe('collections read across split middleware parts', () => {
       'String(decision.allowed)',
     ],
     [
+      'const decision = { allowed: false }; const labels = params.projectId.split("-"); const read = (value: { allowed: boolean }, ...parts: string[]) => value.allowed && parts.length > 0; await requirePublishedProject(read(decision, ...labels) ? params.projectId : params.projectId);',
+      'String(decision.allowed)',
+    ],
+    [
       'const decision = { id: params.projectId }; await requirePublishedProject(decision.id);',
       'JSON.stringify(decision)',
     ],
   ])('preserves readonly, one-part and primitive snapshots: %s', async (before, header) => {
     const compiled = await compile(before, header);
+
+    expect(compiled.refusals).toStrictEqual([]);
+  });
+
+  it('retains a selected object captured before its holder is changed', async () => {
+    const compiled = await compile(
+      "const original = { label: 'before' }; const replacement = { id: params.projectId, label: 'pending' }; const box = { entry: original }; const { entry } = box; box.entry = replacement; const project = await requirePublishedProject(replacement.id); replacement.label = project.title;",
+      'entry.label',
+    );
 
     expect(compiled.refusals).toStrictEqual([]);
   });
