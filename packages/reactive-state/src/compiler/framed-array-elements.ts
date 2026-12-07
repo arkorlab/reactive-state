@@ -16,6 +16,7 @@ import {
   isPropertyAccessExpression,
   isVariableDeclaration,
   isSourceFile,
+  type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -113,22 +114,64 @@ function collectWrittenElements(
   });
 }
 
+/** A node a read may be preceded by, with the execution owner it runs in. */
+interface PriorNode {
+  readonly node: Node;
+  readonly writer: Node;
+}
+
+function priorOf(node: Node): PriorNode {
+  return { node, writer: executionOwner(node) };
+}
+
+/**
+ * The nodes of a file that any read may be preceded by, in the order a walk of it meets them, found
+ * once for the file: those outside type-only syntax and outside an arm a written condition rules out.
+ * Which of them run before one read is asked of each read; the walk is not repeated for it.
+ */
+const PRIOR_NODES = new WeakMap<SourceFile, readonly PriorNode[]>();
+
+/** The file's prior nodes, from the one walk of it. */
+function priorNodes(file: SourceFile): readonly PriorNode[] {
+  const known = PRIOR_NODES.get(file);
+  if (known !== undefined) return known;
+  const found: PriorNode[] = [];
+  const pending: Node[] = [file];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeOnly(node)) continue;
+    if (!isSourceFile(node) && framedPossibleBranch(node)) found.push(priorOf(node));
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  PRIOR_NODES.set(file, found);
+  return found;
+}
+
+/**
+ * The calls of native object mutators among a file's prior nodes, found once for the file: the
+ * check that no such call may have written an array is made for every array a flatMap source
+ * spreads, and the calls are few where the nodes of the file are many.
+ */
+const MUTATOR_CALLS = new WeakMap<SourceFile, readonly PriorNode[]>();
+
+/** The file's calls of native object mutators, among its prior nodes. */
+function mutatorCalls(file: SourceFile): readonly PriorNode[] {
+  const known = MUTATOR_CALLS.get(file);
+  if (known !== undefined) return known;
+  const found = priorNodes(file).filter(
+    ({ node }) => isCallExpression(node) && mutatorInvocation(node) !== undefined,
+  );
+  MUTATOR_CALLS.set(file, found);
+  return found;
+}
+
 /** The nodes that may run before the read and may write the array: the program's, as its branches allow. */
 export function arrayCandidatesBefore(root: FrameBinding, read: Node): readonly Node[] {
   const owner = executionOwner(read);
   const candidates: Node[] = [];
-  const pending: Node[] = [read.getSourceFile()];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeOnly(node)) continue;
-    if (
-      !isSourceFile(node) &&
-      possibleBefore(node, read, owner, root) &&
-      framedPossibleBranch(node)
-    )
-      candidates.push(node);
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
+  for (const prior of priorNodes(read.getSourceFile())) {
+    if (possibleBefore(prior, read, owner, root)) candidates.push(prior.node);
   }
   return candidates;
 }
@@ -154,7 +197,7 @@ function arrayUsesKnown(
   return knownUsesOnly(root, subject, (name) => {
     return (
       (receiver === undefined || unwrapped(receiver) !== name) &&
-      possibleBefore(name, read, owner, root) &&
+      possibleBefore(priorOf(name), read, owner, root) &&
       framedPossibleBranch(name)
     );
   });
@@ -182,8 +225,12 @@ export function arrayWritesUnfollowed(
   // given: what is written to it in the function is not every write to it.
   if (!isVariableDeclaration(root)) return true;
   if (arrayIdentity(value) === undefined) return true;
-  if (arrayCandidatesBefore(root, read).some((node) => mutatesRoot(node, root))) return true;
   const owner = executionOwner(read);
+  // Only a call of a native object mutator can be one that writes the array so.
+  const mutated = mutatorCalls(read.getSourceFile()).some(
+    (prior) => possibleBefore(prior, read, owner, root) && mutatesRoot(prior.node, root),
+  );
+  if (mutated) return true;
   const lists =
     scalar !== undefined &&
     holdsLists(value, {
@@ -235,8 +282,12 @@ export function writtenArrayReordered(
  * Same-owner prefixes constrain writes, including those the read or copy evaluates in its own
  * receiver, key or arguments before it reads; other referenced execution owners remain possible.
  */
-function possibleBefore(node: Node, read: Node, owner: Node, root: FrameBinding): boolean {
-  const writer = executionOwner(node);
+function possibleBefore(
+  { node, writer }: PriorNode,
+  read: Node,
+  owner: Node,
+  root: FrameBinding,
+): boolean {
   return writer === owner
     ? (node.pos < read.pos && !writesAfterOperands(node, read, root, owner)) ||
         evaluatedWithin(node, read) ||
