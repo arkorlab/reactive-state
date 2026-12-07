@@ -252,7 +252,11 @@ function pathInputs(
   return values;
 }
 
-/** What the root of a member path stands for: a literal is its own value, a name has its inputs. */
+/**
+ * What the root of a member path stands for: a literal is its own value, an unbound formal holds
+ * the language's own values at every member (as `unboundNativeReceiver` reads a member of it, so a
+ * name a pattern takes from it reads the same), and any other name has its inputs.
+ */
 function rootInputs(
   { root, keys }: MemberPath,
   name: string,
@@ -261,6 +265,8 @@ function rootInputs(
 ): readonly Expression[] | undefined {
   if (!isIdentifier(root)) return [root];
   if (changedReceiverPath(root, [...keys, name])) return undefined;
+  if (unboundNativeReceiver(root, callees, handed))
+    return openCallbackPrototype(name, callees) ? undefined : [];
   return receiverInputs(root, keys[0] ?? name, callees, handed);
 }
 
@@ -370,8 +376,14 @@ interface MethodReceiver {
 
 /** A copy retains native methods when all its possible inputs are closed native arrays. */
 function closedArrayCopy(call: CallExpression, name: string, callees: Callees): boolean {
-  const walk: CopyWalk = { callees, handed: new Map(), roots: new Set(), methods: new Set() };
-  const { roots, methods } = walk;
+  const walk: CopyWalk = {
+    callees,
+    handed: new Map(),
+    roots: new Set(),
+    native: new Set(),
+    methods: new Set(),
+  };
+  const { roots, native, methods } = walk;
   // A helper the walk follows twice hands its formal the arguments of the second call after the
   // walk has read the formal by those of the first, so the walk runs again until the calls it
   // follows hand nothing new.
@@ -382,7 +394,7 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
   return (
     roots.size > 0 &&
     [...roots].every((value) => {
-      if (unboundNativeReceiver(value, callees))
+      if (native.has(value) || unboundNativeReceiver(value, callees))
         return [...methods].every((method) => !openCallbackPrototype(method, callees));
       if (isArrayLiteralExpression(value))
         return (
@@ -398,16 +410,22 @@ function closedArrayCopy(call: CallExpression, name: string, callees: Callees): 
   );
 }
 
-/** What the walks over a copy collect: the roots they end on and the methods asked of them. */
+/**
+ * What the walks over a copy collect: the roots they end on, among them the names (`native`) that
+ * stand for the language's own values because they are taken from an unbound formal, and the
+ * methods asked of them.
+ */
 interface CopyWalk {
   readonly callees: Callees;
   readonly handed: HandedFormals;
   readonly roots: Set<Expression>;
+  readonly native: Set<Expression>;
   readonly methods: Set<string>;
 }
 
 /** One walk from a copy's call over the receivers it may stand for; false where one cannot be read. */
-function followCopy(start: MethodReceiver, { callees, handed, roots, methods }: CopyWalk): boolean {
+function followCopy(start: MethodReceiver, walk: CopyWalk): boolean {
+  const { callees, handed, roots, methods } = walk;
   const pending: MethodReceiver[] = [start];
   const seen = new Map<Expression, Set<string>>();
   for (let source = pending.pop(); source !== undefined; source = pending.pop()) {
@@ -419,15 +437,9 @@ function followCopy(start: MethodReceiver, { callees, handed, roots, methods }: 
     if (unboundNativeReceiver(value, callees, handed)) {
       roots.add(value);
     } else if (receiverReference(value)) {
-      const inputs = projectedReceiverInputs(value, source.name, callees, handed);
-      const { root, keys } = rootAndKeys(value);
-      if (
-        inputs === undefined ||
-        inputs.length === 0 ||
-        changedReceiverPath(root, [...keys, 'constructor'])
-      )
-        return false;
-      pending.push(...inputs.map((input) => ({ value: input, name: source.name })));
+      const inputs = followReference(value, source.name, walk);
+      if (inputs === undefined) return false;
+      pending.push(...inputs);
     } else {
       const behind = receiversBehind(value, source.name, callees, handed);
       if (behind === undefined) roots.add(value);
@@ -435,6 +447,26 @@ function followCopy(start: MethodReceiver, { callees, handed, roots, methods }: 
     }
   }
   return true;
+}
+
+/**
+ * The receivers a name or a member path stands for, each as the receiver of the method asked of it;
+ * none where it holds the language's own values (a name taken from an unbound formal), which end
+ * the walk as a root of their own. Unknown where the path cannot be read or its constructor changed.
+ */
+function followReference(
+  value: Expression,
+  name: string,
+  { callees, handed, roots, native }: CopyWalk,
+): readonly MethodReceiver[] | undefined {
+  const inputs = projectedReceiverInputs(value, name, callees, handed);
+  const { root, keys } = rootAndKeys(value);
+  if (inputs === undefined || changedReceiverPath(root, [...keys, 'constructor'])) return undefined;
+  if (inputs.length === 0) {
+    roots.add(value);
+    native.add(value);
+  }
+  return inputs.map((input) => ({ value: input, name }));
 }
 
 /** How many arguments and defaults the calls a walk followed have handed the formals so far. */
