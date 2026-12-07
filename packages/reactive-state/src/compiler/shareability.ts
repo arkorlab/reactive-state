@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+
 import {
   isBindingElement,
   isElementAccessExpression,
@@ -16,9 +18,10 @@ import {
 
 import type { CompiledComponent } from './emit-app.ts';
 import type { ImportBinding } from './imports.ts';
+import type { ChildJudgement } from './manifest.ts';
 import type { MiddlewareSplit } from './middleware.ts';
 import type { Modules } from './modules.ts';
-import { type Facts, mergedFacts, type Reach, untrackedIn } from './reach.ts';
+import { type Facts, mergedFacts, type Reach } from './reach.ts';
 import type { WrapperFile } from './route-scan.ts';
 
 /**
@@ -49,6 +52,8 @@ export interface RouteAround {
   readonly chain: readonly JudgedMiddleware[];
   /** The layouts, templates and loading states around the page, outermost first. */
   readonly wrappers: readonly WrapperFile[];
+  /** The access fallback elements serialized in this route's Flight document. */
+  readonly fallbacks: readonly string[];
   /** The page's file, and what it runs beside rendering the root. */
   readonly page: { readonly file: string; readonly beside: string | undefined };
 }
@@ -57,6 +62,12 @@ export interface Judging {
   readonly components: ReadonlyMap<string, CompiledComponent>;
   readonly modules: Modules;
   readonly reach: Reach;
+  /**
+   * Every file of the application's the authority or Next.js runs — its components, pages, layouts,
+   * route middleware and route handlers — where a write to what a route reads may be made, whichever
+   * route's it is (`Reach.writtenIn`).
+   */
+  readonly roots: readonly string[];
   /** What each component reaches, as judged once. */
   readonly judged: Map<string, Facts>;
 }
@@ -87,6 +98,24 @@ function treeOf(
 }
 
 /**
+ * A component's imports: those its program reads at run time (`server`), and the rest
+ * (`rendered`) — what its browser part reads, and what it renders by reference.
+ */
+function bindingsOf(compiled: CompiledComponent): {
+  readonly server: readonly ImportBinding[];
+  readonly rendered: readonly ImportBinding[];
+} {
+  const { component, sides } = compiled;
+  const bindings = component.modules.flatMap((module) => module.bindings);
+  const authority = (binding: ImportBinding): boolean =>
+    sides.authority.values.has(binding.name.text);
+  return {
+    rendered: bindings.filter((binding) => !authority(binding)),
+    server: bindings.filter((binding) => authority(binding)),
+  };
+}
+
+/**
  * What a component reaches: the imports its program reads at run time, and the application's
  * modules they reach; the inputs nothing tracks its server part reads, and what a function of it
  * keeps between calls; and the same of its browser part outside the functions it holds — what runs
@@ -98,20 +127,18 @@ function componentFacts(compiled: CompiledComponent, judging: Judging): Facts {
   if (known !== undefined) {
     return known;
   }
-  const { component, sides } = compiled;
-  const bindings = component.modules.flatMap((module) => module.bindings);
-  const authority = (binding: ImportBinding): boolean =>
-    sides.authority.values.has(binding.name.text);
+  const { component } = compiled;
+  const { rendered, server: bound } = bindingsOf(compiled);
   const server = [...component.server, ...component.states.map((state) => state.statement)];
   const browser = [
     ...component.constants,
     ...(component.returned === undefined ? [] : [component.returned]),
   ];
-  const untracked = untrackedIn(server) ?? untrackedIn(browser, true);
+  const untracked = judging.reach.untrackedIn(server) ?? judging.reach.untrackedIn(browser, true);
   const kept = judging.reach.keptIn(server) ?? judging.reach.keptIn(browser, true);
   const reached = mergedFacts(
-    judging.reach.bindingFacts(bindings.filter((binding) => authority(binding))),
-    judging.reach.browserFacts(bindings.filter((binding) => !authority(binding))),
+    judging.reach.bindingFacts(bound),
+    judging.reach.browserFacts(rendered),
   );
   const facts = mergedFacts(reached, {
     ...(untracked !== undefined && { untracked }),
@@ -188,9 +215,14 @@ const SAYINGS: readonly Saying[] = [
       : `reads the session's identity (\`${facts.identity}\`)`;
   },
   (facts) => {
-    return facts.untracked === undefined
-      ? undefined
-      : `reads \`${facts.untracked}\`, an input nothing tracks`;
+    if (facts.untracked === undefined) return;
+    if (facts.untracked === 'possible multipart boundary')
+      return 'may make a Request or Response with a random multipart boundary';
+    if (facts.untracked === 'possible Promise batch event timestamp')
+      return 'may read an event timestamp from an unresolved Promise batch fulfillment';
+    if (facts.untracked === 'possible imported Event.timeStamp')
+      return 'may read an imported Event.timeStamp whose getter could not be verified';
+    return `reads \`${facts.untracked}\`, an input nothing tracks`;
   },
   (facts) => {
     return facts.kept === undefined
@@ -237,11 +269,12 @@ function clientReason(compiled: CompiledComponent): string | undefined {
 function aroundReason(around: RouteAround, judging: Judging): string | undefined {
   for (const file of aroundFiles(around)) {
     const name = `\`${judging.modules.nameOf(file)}\``;
-    const said = sayingOf(judging.reach.renderedFacts(file));
+    const source = realpathSync(file);
+    const said = sayingOf(judging.reach.renderedFacts(source));
     if (said !== undefined) {
       return `${name} ${said}`;
     }
-    if (readsSearchParams(judging.modules.parse(file, false).sourceFile)) {
+    if (readsSearchParams(judging.modules.parse(source, false).sourceFile)) {
       return `${name} reads \`searchParams\``;
     }
   }
@@ -250,9 +283,9 @@ function aroundReason(around: RouteAround, judging: Judging): string | undefined
     : `the page runs \`${around.page.beside}\` beside its root`;
 }
 
-/** The layouts, templates and loading states around the page, outermost first, and the page. */
+/** The wrappers, page and access fallback elements the route serializes in its document. */
 function aroundFiles(around: RouteAround): readonly string[] {
-  return [...around.wrappers.map((wrapper) => wrapper.file), around.page.file];
+  return [...around.wrappers.map((wrapper) => wrapper.file), around.page.file, ...around.fallbacks];
 }
 
 /**
@@ -262,7 +295,8 @@ function aroundFiles(around: RouteAround): readonly string[] {
 function besideRoot(around: RouteAround, judging: Judging): ReadonlyMap<string, string> {
   const found = new Map<string, string>();
   for (const file of aroundFiles(around)) {
-    for (const id of judging.reach.renderedComponents([file])) {
+    const rendered = judging.reach.renderedComponents([realpathSync(file)]);
+    for (const id of rendered) {
       if (id !== around.root && !found.has(id)) {
         found.set(id, file);
       }
@@ -323,6 +357,162 @@ export function judgeRoute(around: RouteAround, judging: Judging): Judgement {
       return { reason: `\`${compiled.component.id}\` ${said}`, shared: false };
     }
   }
-  const reason = aroundReason(around, judging) ?? besideReason(beside, judging);
+  // What another module writes of what the route reads, last: a write of the route's own is said
+  // as its own (`kept`).
+  const reason =
+    aroundReason(around, judging) ??
+    besideReason(beside, judging) ??
+    writtenReason(tree, around, judging);
   return reason === undefined ? { shared: true } : { reason, shared: false };
+}
+
+/**
+ * Why not, where what the route's tree, wrappers, page or guards reach holds a name a module of the
+ * application's writes between calls (`Reach.writtenIn`) — another route's code among them: what one
+ * request leaves there, the document every visitor is answered with would carry.
+ */
+function writtenReason(
+  tree: readonly CompiledComponent[],
+  around: RouteAround,
+  judging: Judging,
+): string | undefined {
+  const files = [
+    ...tree.map((compiled) => compiled.component.sourceFile.fileName),
+    ...aroundFiles(around),
+    ...around.chain.map((each) => each.split.file),
+  ].map((file) => realpathSync(file));
+  const written = judging.reach.writtenIn(files, judging.roots);
+  if (written === undefined) {
+    return undefined;
+  }
+  const { modules } = judging;
+  if (written.global !== undefined) {
+    return `reads \`${written.global}\`, which \`${modules.nameOf(written.writer)}\` may write between calls`;
+  }
+  if (written.possible === true) {
+    return `may read state changed by a method: its constructor factory could not be fully resolved`;
+  }
+  return `reads \`${written.name}\` of \`${modules.nameOf(written.holder)}\`, which \`${modules.nameOf(written.writer)}\` writes between calls: what one request leaves there, another's reads`;
+}
+
+/**
+ * What a component holds that one rendering for every viewer cannot: a state, whose value each
+ * session's frame carries and whose setter binds a session's; or nodes it is handed, which the
+ * element that renders it renders for its own session.
+ */
+function childReason(compiled: CompiledComponent): string | undefined {
+  const { component } = compiled;
+  if (component.returned !== undefined) {
+    return 'holds a state, whose value each session’s frame carries';
+  }
+  const node = component.props.find((prop) => prop.node);
+  return node === undefined
+    ? undefined
+    : `is handed nodes (\`${node.name}\`), which its parent renders for its own session`;
+}
+
+/**
+ * What of a component's code a shared child's one rendering for every viewer cannot hold, which a
+ * judgement of the child alone finds where a route's found it of the whole tree around
+ * (`Reach.childFacts`): a module's state — what renders for another viewer anywhere, a layout, a
+ * component of no shared child, may write it — or what a module its server part runs keeps between
+ * calls, an operation's a helper calls among them; and, of what the component renders by
+ * reference, which the host renders inside the child's cached component (`'use cache'`), what reads
+ * the session's identity or the request, which Next.js refuses there, and a reactive component a
+ * module hands it, which the host renders as a root, for the request's session.
+ */
+function reachedReason(compiled: CompiledComponent, judging: Judging): string | undefined {
+  const { rendered, server } = bindingsOf(compiled);
+  const { cached, kept, root, state } = judging.reach.childFacts(server, rendered);
+  const { modules } = judging;
+  if (state !== undefined) {
+    return `reaches \`${state.name}\` of \`${modules.nameOf(state.file)}\`, a module's state that what runs for another viewer may change`;
+  }
+  // A name no module's state as it stands — a function, a class — that another module writes.
+  const written = judging.reach.writtenIn([compiled.component.sourceFile.fileName], judging.roots);
+  if (written !== undefined) {
+    if (written.global !== undefined) {
+      return `reads \`${written.global}\`, which \`${modules.nameOf(written.writer)}\` may write between calls`;
+    }
+    if (written.possible === true) {
+      return `may reach state changed by a method: its constructor factory could not be fully resolved`;
+    }
+    return `reaches \`${written.name}\` of \`${modules.nameOf(written.holder)}\`, which \`${modules.nameOf(written.writer)}\` writes between calls: what runs for one viewer leaves there what another's reads`;
+  }
+  // Or that a function of the module that holds it writes, which the component's own facts do not
+  // reach where the module is one the server part's helpers call alone: an operation's.
+  if (kept !== undefined) {
+    return `reaches \`${kept.name}\` of \`${modules.nameOf(kept.file)}\`, which a function of its writes between calls: what runs for one viewer leaves there what another's reads`;
+  }
+  if (cached.identity !== undefined) {
+    return `renders what reads the session's identity (\`${cached.identity}\`)`;
+  }
+  if (cached.request !== undefined) {
+    return `renders what reads the request (\`${cached.request}\`)`;
+  }
+  return root === undefined
+    ? undefined
+    : `renders \`${root}\` through a module, a root the host renders for the request's session`;
+}
+
+/**
+ * Whether every viewer's rendering of the component `id` is alike for its props — a shared child,
+ * which the authority renders once for every viewer and every root that renders it — and why not
+ * where it is not: judged as a route's tree is, of the component and every component it renders,
+ * each once (`componentFacts`), and of what none of them may hold (`childReason`, `reachedReason`,
+ * each once, in `reasons`). What it reads of the database is no reason: the authority tracks it,
+ * and renders the child anew when it changes.
+ */
+function judgeChild(
+  id: string,
+  judging: Judging,
+  reasons: Map<string, string | undefined>,
+): ChildJudgement {
+  const tree = treeOf([id], judging.components);
+  for (const saying of SAYINGS) {
+    for (const compiled of tree) {
+      const said = saying(componentFacts(compiled, judging));
+      if (said !== undefined) {
+        return { reason: `\`${compiled.component.id}\` ${said}`, shareable: false };
+      }
+    }
+  }
+  for (const compiled of tree) {
+    const own = compiled.component.id;
+    if (!reasons.has(own)) {
+      reasons.set(own, childReason(compiled) ?? reachedReason(compiled, judging));
+    }
+    const said = reasons.get(own);
+    if (said !== undefined) {
+      return { reason: `\`${own}\` ${said}`, shareable: false };
+    }
+  }
+  return { shareable: true };
+}
+
+/**
+ * Each component's judgement as a shared child (`judgeChild`), by id: of the modules the compile
+ * reads, and every file of the application's the authority or Next.js runs (`roots`), where what a
+ * child reads may be written for a viewer.
+ */
+export function childJudgements(
+  components: readonly CompiledComponent[],
+  {
+    judged = new Map(),
+    modules,
+    reach,
+    roots,
+  }: Partial<Pick<Judging, 'judged'>> & Pick<Judging, 'modules' | 'reach' | 'roots'>,
+): ReadonlyMap<string, ChildJudgement> {
+  const judging: Judging = {
+    components: new Map(components.map((each) => [each.component.id, each])),
+    judged,
+    modules,
+    reach,
+    roots,
+  };
+  const reasons = new Map<string, string | undefined>();
+  return new Map(
+    components.map((each) => [each.component.id, judgeChild(each.component.id, judging, reasons)]),
+  );
 }

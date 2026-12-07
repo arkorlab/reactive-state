@@ -32,7 +32,7 @@ function application(files: Record<string, string>): Application {
   return { envelope: ['seen'], files, guard: ['counted'], middleware: MIDDLEWARE };
 }
 
-const REFUSED = 'is read by both the guard and the envelope';
+const REFUSED = 'reaches a dependency evaluated by both the guard and the envelope';
 
 describe('the modules a split middleware loads as it runs', () => {
   afterEach(cleanUp);

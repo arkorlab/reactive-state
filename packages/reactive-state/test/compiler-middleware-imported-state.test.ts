@@ -107,7 +107,9 @@ describe('runtime imported identities across split middleware', () => {
       ].join('\n'),
       'app/boards/[projectId]/middleware.ts': [
         "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { requirePublishedProject } from '@/publication';",
+        ...(before.includes('requirePublishedProject')
+          ? ["import { requirePublishedProject } from '@/publication';"]
+          : []),
         imports,
         'export default (async ({ params }, next) => {',
         before,

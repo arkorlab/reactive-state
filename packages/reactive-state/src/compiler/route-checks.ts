@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import type { Node } from 'typescript/ast';
 
 import { failIn } from './errors.ts';
@@ -7,6 +9,7 @@ import { Reach } from './reach.ts';
 import { paramsNotGiven, rootsImported, type ShapedPage } from './route-pages.ts';
 import {
   type AppLayout,
+  boundariesOf,
   chainOf,
   type PageEntry,
   type RouteName,
@@ -30,6 +33,7 @@ export interface Registered {
 }
 
 export interface Checking {
+  readonly appDir: string;
   readonly modules: Modules;
   readonly layout: AppLayout;
   /** Each route middleware the compile read, by id. */
@@ -118,15 +122,19 @@ function checkRenderedRoots(
     readonly first: ReadonlyMap<string, Registered>;
     readonly chains: ReadonlyMap<string, ReadonlySet<string>>;
     readonly pages: ReadonlySet<string>;
-    /** The roots a file renders, read once for the check of every page it is rendered by. */
-    readonly rootsOf: (file: string) => ReturnType<typeof rootsImported>;
+    /**
+     * The roots a file renders, read once for the check of every page it is rendered by, once
+     * more for the pages under a guard, whose loaded files are checked as they are read.
+     */
+    readonly rootsOf: (file: string, guarded: boolean) => ReturnType<typeof rootsImported>;
   },
   checking: Checking,
 ): void {
   const { chain, first, chains, pages, rootsOf } = context;
   const { middleware, modules } = checking;
   const guard = guardIn(chain, middleware, (compiled) => compiled.registration.guard);
-  for (const { at, root } of rootsOf(page.file)) {
+  const roots = rootsOf(page.file, guard !== undefined);
+  for (const { at, root } of roots) {
     const owner = first.get(root);
     if (owner !== undefined && chainName(owner.chain) !== chainName(chain)) {
       refuseIn(
@@ -147,12 +155,20 @@ function checkRenderedRoots(
   }
 }
 
+/** Server fallback and active slot-default elements retain the enclosing page's guard chain. */
+const SERVER_FALLBACKS: ReadonlySet<string> = new Set([
+  'default',
+  'forbidden',
+  'not-found',
+  'unauthorized',
+]);
+
 /**
- * Refuses a root rendered under two chains of route middleware — by two routes, or by a route and
- * another page — and a root a page the compile registers no route of renders under a guard.
+ * Refuses a root rendered under two middleware chains or without an association to its guard,
+ * including additional page roots, server access fallbacks and active slot-default roots.
  */
 function checkChains(registered: readonly Registered[], checking: Checking): void {
-  const { layout, modules } = checking;
+  const { appDir, layout, modules } = checking;
   const first = new Map<string, Registered>();
   const chains = new Map<string, Set<string>>();
   for (const each of registered) {
@@ -167,9 +183,10 @@ function checkChains(registered: readonly Registered[], checking: Checking): voi
   // A layout wraps every page below it: the roots it renders are the same for each of them, where
   // the chain around them is the page's own.
   const imported = new Map<string, ReturnType<typeof rootsImported>>();
-  const rootsOf = (file: string): ReturnType<typeof rootsImported> => {
-    const known = imported.get(file) ?? rootsImported({ file }, modules, reach);
-    imported.set(file, known);
+  const rootsOf = (file: string, guarded: boolean): ReturnType<typeof rootsImported> => {
+    const key = `${guarded ? 'guarded' : 'open'}:${file}`;
+    const known = imported.get(key) ?? rootsImported({ file }, modules, reach, guarded);
+    imported.set(key, known);
     return known;
   };
   // A page in a private folder (`_folder`) is no route Next.js serves.
@@ -178,12 +195,15 @@ function checkChains(registered: readonly Registered[], checking: Checking): voi
   );
   for (const page of served) {
     const chain = chainOf(page.directory, layout);
+    const around = [
+      ...wrappersOf(page.directory, layout).map(({ file }) => file),
+      ...boundariesOf(appDir, { ...layout, pages: [page] }).filter((file) =>
+        SERVER_FALLBACKS.has(path.basename(file, path.extname(file))),
+      ),
+    ];
     const rendered = [
       page,
-      ...wrappersOf(page.directory, layout).map(({ file }) => {
-        const wrapperPage = modules.nameOf(file);
-        return { file, page: wrapperPage, wrapper: true as const };
-      }),
+      ...around.map((file) => ({ file, page: modules.nameOf(file), wrapper: true as const })),
     ];
     for (const entry of rendered) {
       checkRenderedRoots(entry, { chain, chains, first, pages, rootsOf }, checking);

@@ -299,7 +299,7 @@ const CASES = [
       'export function Widget(){const formatter=new Intl.DateTimeFormat("en-US",{timeZone:"UTC",timeStyle:"medium"});const parts=Intl.DateTimeFormat.prototype.formatToParts;Object.defineProperty(parts,"call",{value:()=>[{type:"literal",value:"fixed"}]});return <p>{String(JSON.stringify(parts.call(formatter)))}</p>;}',
     runtime:
       'function probe(){const formatter=new Intl.DateTimeFormat("en-US",{timeZone:"UTC",timeStyle:"medium"});const parts=Intl.DateTimeFormat.prototype.formatToParts;Object.defineProperty(parts,"call",{value:()=>[{type:"literal",value:"fixed"}]});return String(JSON.stringify(parts.call(formatter)));}',
-    input: null,
+    input: 'retained Intl',
     native: 'fixed-parts',
     client: true,
     reader: true,
@@ -310,7 +310,7 @@ const CASES = [
       'export function Widget(){const formatter=new Intl.DateTimeFormat("en-US",{timeZone:"UTC",timeStyle:"medium"});const parts=Intl.DateTimeFormat.prototype.formatToParts;Object.defineProperty(parts,"apply",{value:()=>[{type:"literal",value:"fixed"}]});return <p>{String(JSON.stringify(parts.apply(formatter,[])))}</p>;}',
     runtime:
       'function probe(){const formatter=new Intl.DateTimeFormat("en-US",{timeZone:"UTC",timeStyle:"medium"});const parts=Intl.DateTimeFormat.prototype.formatToParts;Object.defineProperty(parts,"apply",{value:()=>[{type:"literal",value:"fixed"}]});return String(JSON.stringify(parts.apply(formatter,[])));}',
-    input: null,
+    input: 'retained Intl',
     native: 'fixed-parts',
     client: true,
     reader: true,
@@ -386,8 +386,9 @@ describe('borrowed date format clock readers', () => {
     using api = openTypeScript();
     using parsed = parseModule(api, 'render-borrowed-date-clock.tsx', source);
     const read = firstIn([parsed.sourceFile], untrackedAt, () => false);
+    const expected = input === null || input === 'retained Intl' ? undefined : input;
 
-    expect(read).toBe(input ?? undefined);
+    expect(read).toBe(expected);
   });
 });
 

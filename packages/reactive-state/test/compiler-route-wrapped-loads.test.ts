@@ -14,7 +14,7 @@ import { openTypeScript } from '../src/compiler/typescript.ts';
  * `require('…')` — is refused unless a registered route names the root: where the root renders, the
  * guard would be left out. The specifier is read as the literal it is past parentheses, a cast,
  * `satisfies`, `!` and an angle-bracket assertion, which a `page.ts` can hold where a `page.tsx` cannot;
- * one the code computes is none the compile can name.
+ * one the code computes is none the compile can name, and is refused under a guard as well.
  */
 
 interface Row {
@@ -149,7 +149,17 @@ describe('a page under a guard that renders a root through a load of a module', 
     await expect(refusals(row, false)).resolves.toStrictEqual([]);
   });
 
-  it.each(COMPUTED)('names no root by a specifier the code computes: $id', async (row) => {
-    await expect(refusals(row, true)).resolves.toStrictEqual([]);
+  it.each(COMPUTED)(
+    'refuses a load by a specifier the code computes, which names no root: $id',
+    async (row) => {
+      const found = await refusals(row, true);
+
+      expect(found).toHaveLength(1);
+      expect(found[0]).toContain('cannot name a server module load under a route guard');
+    },
+  );
+
+  it.each(COMPUTED)('takes the same computed load where no guard is around: $id', async (row) => {
+    await expect(refusals(row, false)).resolves.toStrictEqual([]);
   });
 });

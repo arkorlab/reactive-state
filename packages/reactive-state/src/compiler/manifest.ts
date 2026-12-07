@@ -33,6 +33,11 @@ export interface Manifest {
   readonly middleware: readonly MiddlewareRegistration[];
 }
 
+/** What a component is judged, as a child the authority renders once for every viewer. */
+export type ChildJudgement =
+  | { readonly shareable: true }
+  | { readonly shareable: false; readonly reason: string };
+
 export interface ComponentManifest {
   readonly source: string;
   readonly name: string;
@@ -66,4 +71,11 @@ export interface ComponentManifest {
   readonly nodes: readonly string[];
   /** The reactive components it renders, by id. */
   readonly renders: readonly string[];
+  /**
+   * Whether it is a shared child: every viewer's rendering of it alike for its props, which the
+   * authority renders once for all of them (`ComponentProgram.shareable`).
+   */
+  readonly shareable: boolean;
+  /** Why it is no shared child, where the compile judged it. */
+  readonly unshared?: string;
 }

@@ -1,23 +1,21 @@
 import path from 'node:path';
 
 import type { ImportBinding } from './imports.ts';
+import { middlewareEvaluatedImports } from './middleware-import-evaluation.ts';
+import type { MiddlewareParts, Part } from './middleware-parts.ts';
 import type { MiddlewareNames } from './middleware-reads.ts';
 import { COMPUTED_IMPORT, runtimeModuleSpecifiers } from './middleware-runtime-imports.ts';
 import type { Modules } from './modules.ts';
+import { isScript } from './typescript.ts';
 
-/** Runtime imports whose module identity would be read in both extracted runtimes. */
+/** Runtime dependencies whose identity would be evaluated in both extracted runtimes. */
 
 /** A path below a `node_modules` directory, written with either separator. */
 const NODE_MODULES = /[/\\]node_modules[/\\]/u;
 
-interface RuntimePart {
-  readonly values: ReadonlySet<string>;
-}
-
-interface SplitParts {
-  readonly guard: RuntimePart | undefined;
-  readonly before: RuntimePart | undefined;
-  readonly after: RuntimePart | undefined;
+interface RuntimeReading {
+  readonly modules: Modules;
+  readonly contextTypes: ReadonlySet<string> | undefined;
 }
 
 /** What a walk of one part's modules holds: where it started, the modules, the files it has read. */
@@ -27,20 +25,17 @@ interface Reached {
   readonly walked: Set<string>;
 }
 
-/** Each selected runtime import, by its resolved local module or unresolved package specifier. */
+/** Selected runtime imports and their literal runtime dependencies, with each identity read once. */
 function importedBy(
-  part: RuntimePart | undefined,
+  part: Part | undefined,
   names: MiddlewareNames,
-  modules: Modules,
+  reading: RuntimeReading,
 ): ReadonlyMap<string, ImportBinding> {
   const imported = new Map<string, ImportBinding>();
-  if (part === undefined) return imported;
   const walked = new Set<string>();
-  for (const name of part.values) {
-    const binding = names.imports.get(name);
-    if (binding !== undefined && !binding.typeOnly) {
-      includeModule(imported, binding, { importer: names.sourceFile.fileName, modules, walked });
-    }
+  const { modules } = reading;
+  for (const binding of middlewareEvaluatedImports(part, names, reading.contextTypes)) {
+    includeModule(imported, binding, { importer: names.sourceFile.fileName, modules, walked });
   }
   return imported;
 }
@@ -92,7 +87,8 @@ function importsOf(file: string, modules: Modules): readonly Reaching[] {
 /**
  * Every reachable runtime module retains the selected middleware binding for its diagnostic. A
  * module is reached under each of its identities, and its imports are read once, `walked`, whichever
- * name reaches it first: a file a `#` import named is read when a path names it later too.
+ * name reaches it first: a file a `#` import named is read when a path names it later too. A file
+ * that is no script (a JSON file, a stylesheet) holds no import to read.
  */
 function includeModule(
   imported: Map<string, ImportBinding>,
@@ -108,26 +104,31 @@ function includeModule(
       if (!imported.has(identity)) imported.set(identity, binding);
     }
     for (const file of filesOf(next, identities)) {
-      if (walked.has(file)) continue;
+      if (walked.has(file) || !isScript(file)) continue;
       walked.add(file);
       pending.push(...importsOf(file, modules));
     }
   }
 }
 
-/** A selected module cannot communicate its state between the authority guard and host envelope. */
+/** A shared runtime dependency cannot carry what the authority guard changes into the host envelope. */
 export function checkSharedImports(
-  parts: SplitParts,
+  parts: MiddlewareParts,
   names: MiddlewareNames,
-  modules: Modules,
+  reading: RuntimeReading,
 ): void {
-  const guarded = importedBy(parts.guard, names, modules);
+  const guarded = importedBy(parts.guard, names, reading);
   if (guarded.size === 0) return;
-  for (const part of [parts.before, parts.after]) {
-    for (const [identity, binding] of importedBy(part, names, modules)) {
+  const host = [
+    { part: parts.before, reading },
+    { part: parts.after, reading: { ...reading, contextTypes: undefined } },
+  ];
+  for (const { part, reading: selected } of host) {
+    const imported = importedBy(part, names, selected);
+    for (const [identity, binding] of imported) {
       if (guarded.has(identity)) {
         names.fail(
-          `The runtime import \`${binding.name.text}\` is read by both the guard and the envelope: its module is evaluated separately in the authority and host, so imported state cannot carry what the guard changes into the envelope. Keep the import in one part alone.`,
+          `The runtime import \`${binding.name.text}\` reaches a dependency evaluated by both the guard and the envelope: its module is evaluated separately in the authority and host, so imported state cannot carry what the guard changes into the envelope. Keep that runtime dependency on one side alone.`,
           binding.name,
         );
       }

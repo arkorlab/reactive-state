@@ -84,7 +84,7 @@ function singlePathOtherwise(
 ): string | undefined {
   const [first] = node.arguments ?? [];
   const isNew = isNewExpression(node);
-  const body = isNew ? (multipartMaking(node, path) ?? bodyOtherwise(node, path)) : undefined;
+  const body = multipartMaking(node, path) ?? (isNew ? bodyOtherwise(node, path) : undefined);
   if (body !== undefined) {
     return body;
   }

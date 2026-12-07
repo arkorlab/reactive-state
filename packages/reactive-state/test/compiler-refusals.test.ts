@@ -1893,6 +1893,11 @@ const REFUSED: readonly Refused[] = [
       what: 'a multipart body behind a computed options key',
     },
     {
+      code: "export function checked(value: string): string { let key = 'other'; key = 'body'; return value + new Request('https://example.com', { method: 'POST', [key]: new FormData() }).headers.get('content-type'); }",
+      reason: 'makes a `Request` or `Response` of `FormData`, whose multipart boundary is random',
+      what: 'a multipart body behind an options key written again',
+    },
+    {
       code: "class Date { valueOf() { return '2020-01-01T00:00:00'; } }\nfunction stamp(value: Date): number { return new globalThis.Date(value as never).getTime(); }\nexport function checked(value: string): string { return value + String(stamp(new Date())); }",
       reason: 'makes a one-argument `Date` whose text may use the time zone where it runs',
       what: 'a local class named Date masquerading as a global Date parameter type',

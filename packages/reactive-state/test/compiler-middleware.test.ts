@@ -6,6 +6,7 @@ import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+import { PROTOCOL_VERSION } from '../src/program.ts';
 import {
   isPlainRoute,
   type MiddlewareRegistration,
@@ -153,7 +154,7 @@ const BOARDS_GUARD = file(
   "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
   "import { requirePublishedProject } from '@/publication';",
   '',
-  'export const protocolVersion = 6;',
+  `export const protocolVersion = ${String(PROTOCOL_VERSION)};`,
   'export const buildId = "b_BUILD";',
   'export const id = "boards/[projectId]";',
   '',
@@ -237,7 +238,9 @@ describe('the compile of Project Todo v4’s route middleware (M)', () => {
   });
 
   it('shares the board, whose guard reads no identity, and not the settings, whose guard does', () => {
-    const [board, , settings] = reactiveOf(manifestOf(compiled, app));
+    const routes = reactiveOf(manifestOf(compiled, app));
+    const board = routes.find((each) => each.route === '/boards/[projectId]');
+    const settings = routes.find((each) => each.route === '/projects/[projectId]/publication');
 
     expect(board).toMatchObject({ root: 'components/public-board', shared: true });
     expect(settings).toMatchObject({
@@ -343,13 +346,13 @@ describe('the compile of Project Todo v4’s route middleware (M)', () => {
         build: true,
         guard: 'function',
         id: 'boards/[projectId]',
-        protocolVersion: 6,
+        protocolVersion: PROTOCOL_VERSION,
       },
       'projects/[projectId]/publication': {
         build: true,
         guard: 'function',
         id: 'projects/[projectId]/publication',
-        protocolVersion: 6,
+        protocolVersion: PROTOCOL_VERSION,
       },
     });
     expect(loaded.refused).toContain('is read in the authority alone');
@@ -433,7 +436,7 @@ describe('the compile of Project Todo v4’s mixed authorization (X)', () => {
       shared: false,
     });
     expect(output(compiled, app, 'components/project.root.tsx')).toContain(
-      'route: "/projects/[projectId]", update, view });',
+      'route: "/projects/[projectId]", sharedRoute: false, update, view });',
     );
   });
 
