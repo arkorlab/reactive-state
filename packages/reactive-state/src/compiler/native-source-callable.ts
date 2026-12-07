@@ -6,10 +6,10 @@ import {
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
-  isMethodDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { candidatesOf } from './class-candidates.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 
@@ -28,6 +28,11 @@ export function sourceCallableHolder(
       (isClassDeclaration(declaration) || isFunctionDeclaration(declaration))
     )
       return true;
+    if (
+      isIdentifier(value) &&
+      candidatesOf(value).values.some((each) => isClassDeclaration(each) || isClassExpression(each))
+    )
+      return true;
   }
-  return functionSources(value, keys).functions.some((fn) => isMethodDeclaration(fn));
+  return functionSources(value, keys).functions.length > 0;
 }

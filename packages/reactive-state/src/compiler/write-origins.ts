@@ -61,6 +61,7 @@ import {
   type Variable,
 } from './write-declarations.ts';
 import { heldByErrorCause } from './write-error-cause-origins.ts';
+import { heldByBases, heldByStatics } from './write-held-statics.ts';
 import { importAliasOf } from './write-import-aliases.ts';
 import { type HeldImport, rootedIn, selected } from './write-import-origins.ts';
 import { iteratorResultOrigins } from './write-iterator-helper-origins.ts';
@@ -78,7 +79,6 @@ import { declaredValues } from './write-origin-values.ts';
 import { unknownProxyMember } from './write-proxy-get-origins.ts';
 import { heldByProxyCall } from './write-proxy-targets.ts';
 import { heldByRetainedNative } from './write-retained-native-origins.ts';
-import { heldByBases, heldByStatics } from './write-static-origins.ts';
 import { staticOwner } from './write-statics.ts';
 
 export { loadsModules } from './write-module-loads.ts';

@@ -3,31 +3,56 @@ import {
   type Identifier,
   type Node,
   SyntaxKind,
+  isArrayLiteralExpression,
   isAssignmentOperator,
   isBinaryExpression,
   isCallExpression,
   isConditionalExpression,
   isDeleteExpression,
   isExpression,
+  isForInStatement,
+  isForOfStatement,
   isIdentifier,
   isIfStatement,
   isObjectBindingPattern,
   isPostfixUnaryExpression,
   isPrefixUnaryExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isVariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { constantKey, frameMemberName } from './framed-bindings.ts';
+import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { argumentAt, globalPath } from './native-prototype-write-calls.ts';
+import { isTakenApart, useOf } from './uses.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 
 /**
- * The uses of a native prototype that write no member of it: the lending scan
- * (`native-prototype-lending.ts`) counts every other use as a write it cannot read. A use that
+ * The read and write uses of a native prototype: the lending scan
+ * (`native-prototype-lending.ts`) reads these when a prototype is reached. A use that
  * answers a member of the prototype asks for the names it reads, which the scan checks against what
- * the application lends once every module is read (`lendsAny`).
+ * the application lends once every module is read (`lendsAny`). A member write may store a
+ * specific value, derive one, or keep its origin unresolved (`storedValue`).
  */
+
+/** The assignments that store the value they are given: `=` and the logical ones. */
+const STORING: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.AmpersandAmpersandEqualsToken,
+  SyntaxKind.BarBarEqualsToken,
+  SyntaxKind.EqualsToken,
+  SyntaxKind.QuestionQuestionEqualsToken,
+]);
+
+/** What holds a target an assignment or a loop takes a value into: a pattern's parts. */
+export const TARGET_HOLDERS: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.ArrayLiteralExpression,
+  SyntaxKind.ObjectLiteralExpression,
+  SyntaxKind.PropertyAssignment,
+  SyntaxKind.ShorthandPropertyAssignment,
+  SyntaxKind.SpreadAssignment,
+  SyntaxKind.SpreadElement,
+]);
 
 /** The names a use of a prototype asks the members of, or every one of them. */
 interface Asks {
@@ -46,18 +71,18 @@ const ASKING: ReadonlySet<string> = new Set([
   'Object.getOwnPropertyNames',
   'Object.getOwnPropertySymbols',
   'Object.getPrototypeOf',
-  'Object.hasOwn',
   'Object.keys',
   'Reflect.getPrototypeOf',
-  'Reflect.has',
   'Reflect.ownKeys',
 ]);
 
-/** The natives that answer the value of the member of the first value they are given, by a key. */
+/** The natives that read a member's value, descriptor or presence by a key. */
 const ANSWERING: ReadonlySet<string> = new Set([
   'Object.getOwnPropertyDescriptor',
+  'Object.hasOwn',
   'Reflect.get',
   'Reflect.getOwnPropertyDescriptor',
+  'Reflect.has',
 ]);
 
 /** The natives that answer what a value inherits. */
@@ -159,7 +184,7 @@ function restoresLink(parent: Node, at: Node): boolean {
   if (!LINKING.has(nativeOf(parent) ?? '')) return false;
   const saved = savedPrototypeOf(at);
   const target = argumentAt(parent, 0);
-  return saved !== undefined && target !== undefined && sameText(saved, target);
+  return saved !== undefined && target !== undefined && sameLinkTarget(saved, target);
 }
 
 /** The value `Object.getPrototypeOf` is asked of, where `name` is a constant that holds its answer. */
@@ -173,9 +198,23 @@ function savedPrototypeOf(name: Identifier): Expression | undefined {
     : undefined;
 }
 
-/** Whether two nodes are written alike. */
-function sameText(left: Node, right: Node): boolean {
-  return left.getText(left.getSourceFile()) === right.getText(right.getSourceFile());
+/** A restore keeps the same unmodified lexical target or the same native global path. */
+function sameLinkTarget(left: Expression, right: Expression): boolean {
+  const saved = unwrapped(left);
+  const target = unwrapped(right);
+  if (isIdentifier(saved) && isIdentifier(target)) {
+    const binding = frameDeclarationOf(saved);
+    const other = frameDeclarationOf(target);
+    if (binding !== undefined || other !== undefined)
+      return binding !== undefined && binding === other && assignedTo(binding, saved).length === 0;
+  }
+  const path = globalPath(saved);
+  const targetPath = globalPath(target);
+  return (
+    path !== undefined &&
+    path.length === targetPath?.length &&
+    path.every((key, index) => key === targetPath[index])
+  );
 }
 
 /** Whether `at` is only tested for truth by `parent`, which runs nothing of it. */
@@ -198,4 +237,58 @@ function testedAgainstGlobal(parent: Node, at: Node): boolean {
 /** The global path a call's callee reads, as a native is named: `Reflect.get`. */
 function nativeOf(call: Node): string | undefined {
   return isCallExpression(call) ? globalPath(unwrapped(call.expression))?.join('.') : undefined;
+}
+
+/**
+ * What a write stores: the value of a plain or a logical assignment, none known of a pattern's or a
+ * loop's (`value` left out); or what it derives of the value there (`derived`), of a count, a
+ * compound assignment or a delete, which is no object written there.
+ */
+interface Stored {
+  readonly value?: Expression;
+  readonly derived?: true;
+}
+
+/** What a write of `member` stores (`Stored`); nothing where it is not written. */
+export function storedValue(member: Node): Stored | undefined {
+  let { at, parent } = useOf(member);
+  let pattern = false;
+  while (holdsTarget(parent, at)) {
+    pattern = true;
+    ({ at, parent } = useOf(parent));
+  }
+  if (isBinaryExpression(parent) && parent.left === at) {
+    const kind = parent.operatorToken.kind;
+    if (!isAssignmentOperator(kind)) return undefined;
+    if (pattern || (kind === SyntaxKind.EqualsToken && patternDefault(parent))) return {};
+    return STORING.has(kind) ? { value: parent.right } : { derived: true };
+  }
+  if (isForOfStatement(parent) || isForInStatement(parent)) {
+    const initializer: Node = parent.initializer;
+    return initializer === at ? {} : undefined;
+  }
+  return pattern ? undefined : otherWrite(parent);
+}
+
+/** A pattern property holds its target in its binding position. */
+function holdsTarget(parent: Node, target: Node): boolean {
+  if (isPropertyAssignment(parent)) return parent.initializer === target;
+  if (isShorthandPropertyAssignment(parent)) return parent.name === target;
+  return TARGET_HOLDERS.has(parent.kind);
+}
+
+/** The right side of a default is only one possible value of an assignment-pattern target. */
+function patternDefault(assignment: Node): boolean {
+  const { at, parent } = useOf(assignment);
+  if (isPropertyAssignment(parent)) return parent.initializer === at && isTakenApart(parent.parent);
+  return isArrayLiteralExpression(parent) && isTakenApart(parent);
+}
+
+/** What a count or a delete stores (`Stored`); nothing of another use. */
+function otherWrite(parent: Node): Stored | undefined {
+  const counted =
+    (isPrefixUnaryExpression(parent) || isPostfixUnaryExpression(parent)) &&
+    (parent.operator === SyntaxKind.PlusPlusToken ||
+      parent.operator === SyntaxKind.MinusMinusToken);
+  return counted || isDeleteExpression(parent) ? { derived: true } : undefined;
 }

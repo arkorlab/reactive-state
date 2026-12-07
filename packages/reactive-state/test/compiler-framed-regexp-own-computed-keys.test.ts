@@ -55,6 +55,16 @@ const CASES = [
     body: 'const pattern = /fixed/; pattern.test = () => false; return pattern.exec(input);',
     own: false,
   },
+  {
+    id: 'call-with-unproven-input',
+    body: 'const pattern = RegExp(input); pattern.test = () => false; return pattern.test(input);',
+    own: false,
+  },
+  {
+    id: 'call-with-a-constant-input',
+    body: "const pattern = RegExp('fixed'); pattern.test = () => false; return pattern.test(input);",
+    own: true,
+  },
 ] as const;
 
 describe('own pattern method proofs with computed keys', () => {

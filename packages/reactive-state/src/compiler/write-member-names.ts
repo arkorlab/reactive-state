@@ -4,6 +4,8 @@ import {
   isIdentifier,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
+  isPrefixUnaryExpression,
+  SyntaxKind,
   isStringLiteral,
   type NumericLiteral,
   type PropertyName,
@@ -25,6 +27,14 @@ export function keyName(computed: Expression): string | undefined {
   const key = unwrapped(computed);
   if (isNumericLiteral(key)) {
     return numberKey(key);
+  }
+  if (
+    isPrefixUnaryExpression(key) &&
+    (key.operator === SyntaxKind.MinusToken || key.operator === SyntaxKind.PlusToken)
+  ) {
+    const operand = unwrapped(key.operand);
+    if (isNumericLiteral(operand))
+      return String((key.operator === SyntaxKind.MinusToken ? -1 : 1) * Number(operand.text));
   }
   return isStringLiteral(key) || isNoSubstitutionTemplateLiteral(key) ? key.text : undefined;
 }

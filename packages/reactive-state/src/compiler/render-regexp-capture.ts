@@ -374,7 +374,7 @@ function selectedArraySource(
 ): boolean {
   const selected = (value: Expression, keys: readonly string[] = []) =>
     selectedConstructorSource({ value, keys }, globalPath, seen, kind);
-  return regexpArraySource(call, selected) || regexpMapSource(call, selected);
+  return regexpArraySource(call, selected) || regexpMapSource(call, selected) === true;
 }
 
 /** Synchronous source answers retain their lexical constructor origins beside native reflection. */
