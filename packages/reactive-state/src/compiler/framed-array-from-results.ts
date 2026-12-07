@@ -231,6 +231,17 @@ function originalProof(
   );
 }
 
+/** Each element list's position of its first spread (`-1` for none), read once for all its slots. */
+const FIRST_SPREADS = new WeakMap<readonly Expression[], number>();
+
+function firstSpread(values: readonly Expression[]): number {
+  const known = FIRST_SPREADS.get(values);
+  if (known !== undefined) return known;
+  const spread = values.findIndex((each) => isSpreadElement(each));
+  FIRST_SPREADS.set(values, spread);
+  return spread;
+}
+
 /**
  * The written elements the mapped slot may come from: its own, up to the first spread; from there
  * on a spread supplies a length the compile does not read, so every element written after it and
@@ -239,7 +250,7 @@ function originalProof(
  * for the slot's.
  */
 function mappedSlots(values: readonly Expression[], index: number): readonly Expression[] {
-  const spread = values.findIndex((each) => isSpreadElement(each));
+  const spread = firstSpread(values);
   if (spread === -1 || index < spread) {
     const value = values[index];
     return value === undefined ? [] : [value];
