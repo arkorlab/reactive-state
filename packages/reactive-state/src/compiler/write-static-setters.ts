@@ -14,6 +14,8 @@ import {
 
 import { candidatesOf } from './class-candidates.ts';
 import { framedMemberNames } from './framed-keys.ts';
+import { framedQuietData } from './framed-native-evaluation.ts';
+import { unusedAssignmentDefaults } from './framed-pattern-members.ts';
 import { assignedCopyMembers } from './write-assign-members.ts';
 import { type InstanceHelper, setterAt } from './write-instance-helper-inputs.ts';
 import { ownsStaticAccessor, staticSetters } from './write-instance-prototype-entries.ts';
@@ -72,11 +74,13 @@ function assignments(site: StaticSite, caller: InstanceHelper | undefined): read
       };
     });
   }
+  const skipped = new Set(unusedAssignmentDefaults(site, framedQuietData));
   return memberPatternTargets(site.left, site.right).flatMap(({ target, values }) => {
     if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) return [];
     const keys = framedMemberNames(target);
     const receiver = target.expression;
     return values.flatMap((given) => {
+      if (skipped.has(given.value)) return [];
       const inputs =
         given.keys.length === 0 ? [given] : staticWriteInputs({ ...given, path: [] }, caller, site);
       return inputs.map(({ value }) => {
