@@ -125,11 +125,7 @@ function arrayFromResult(
     return false;
   const fn = mapperOf(callback);
   const returned = fn === undefined ? undefined : mapperReturn(fn);
-  if (
-    fn === undefined ||
-    returned === undefined ||
-    !quietArguments(call.arguments, callback, !original)
-  )
+  if (fn === undefined || returned === undefined || !quietCall(call, callback, !original))
     return false;
   const literal = framedQuietSource(source, false);
   if (literal === undefined || !isArrayLiteralExpression(literal)) return false;
@@ -424,6 +420,22 @@ function parametersOf(fn: {
   return first !== undefined && isIdentifier(first.name) && first.name.text === 'this'
     ? rest
     : parameters;
+}
+
+/** Each call's answer of `quietArguments`, read once: every slot of a call asks the same. */
+const QUIET_CALLS = {
+  original: new WeakMap<CallExpression, boolean>(),
+  held: new WeakMap<CallExpression, boolean>(),
+};
+
+/** Whether the arguments of `call` are quiet (`quietArguments`), whichever slot is read. */
+function quietCall(call: CallExpression, callback: Expression, held: boolean): boolean {
+  const answers = held ? QUIET_CALLS.held : QUIET_CALLS.original;
+  const known = answers.get(call);
+  if (known !== undefined) return known;
+  const quiet = quietArguments(call.arguments, callback, held);
+  answers.set(call, quiet);
+  return quiet;
 }
 
 /** Every original argument is evaluated, including ignored tails and finite spread containers. */
