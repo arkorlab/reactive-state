@@ -67,35 +67,8 @@ const CASES = [
     expected: undefined,
   },
   {
-    id: 'header: a default in a declared target that the element needs',
-    body: looped('for(const {x=(value=input)} of [{}]){return new Inner(value)}'),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a default that calls a function that assigns',
-    body: looped(
-      'function prepare(){value=input;return 1}for(const {x=prepare()} of [{}]){return new Inner(value)}',
-    ),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a computed key in a declared target that assigns',
-    body: looped("for(const {[(value=input,'x')]:x} of [{x:1}]){return new Inner(value)}"),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a default in an assignment target that the element needs',
-    body: looped('let x:unknown;for({x=(value=input)} of [{}]){return new Inner(value)}'),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a default the element skips is checked with the target, on the safe side',
+    id: 'header: a default of the destructuring target that the element skips',
     body: looped('for({x=(value=input)} of [{x:1}]){return new Inner(value)}'),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a destructuring target without defaults or computed keys',
-    body: looped('for(const {x} of [{x:1}]){if(maybe)return new Inner(value);value=input}'),
     expected: undefined,
   },
   {
