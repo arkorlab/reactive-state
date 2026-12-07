@@ -37,7 +37,6 @@ import { targetsOf } from './kept.ts';
 import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { includesApplication } from './written-evaluation.ts';
-import { writtenBy } from './written.ts';
 
 export { selected } from './input-selections.ts';
 
@@ -426,11 +425,7 @@ function selectedArrayEntry(
 function reassigned(name: Identifier, parameter: ParameterDeclaration): LiteralSelection {
   let at: Node = name;
   while (at !== parameter.parent && !isSourceFile(at)) {
-    if (
-      repeatsRead(at, name)
-        ? mayReassignParameter(at, parameter, name.text, parameterOf)
-        : reassignedBeforeBody(at, name, parameter)
-    ) {
+    if (repeatsRead(at, name) && mayReassignParameter(at, parameter, name.text, parameterOf)) {
       return UNKNOWN_SELECTION;
     }
     if (isBlock(at.parent)) {
@@ -452,30 +447,6 @@ function repeatsRead(loop: Node, read: Node): boolean {
   if (loopBody(loop) === undefined || !canRepeat(loop)) return false;
   const once = isForStatement(loop) ? loop.initializer : iteratedExpression(loop);
   return once === undefined || read.pos < once.pos || read.end > once.end;
-}
-
-/**
- * Whether what a loop that cannot repeat still runs before a read in its body rebinds the
- * parameter: a `for…of` evaluates its iterable and assigns its target on the first pass, before the
- * body does.
- */
-function reassignedBeforeBody(
-  loop: Node,
-  read: Identifier,
-  parameter: ParameterDeclaration,
-): boolean {
-  if (!isForOfStatement(loop) || read.pos < loop.statement.pos || read.end > loop.statement.end)
-    return false;
-  const target = writtenBy(loop);
-  return (
-    (target !== undefined &&
-      targetsOf(target).some(
-        (each) => isIdentifier(each) && each.text === read.text && parameterOf(each) === parameter,
-      )) ||
-    [loop.initializer, loop.expression].some((part) =>
-      mayReassignParameter(part, parameter, read.text, parameterOf),
-    )
-  );
 }
 
 function iteratedExpression(loop: Node): Expression | undefined {

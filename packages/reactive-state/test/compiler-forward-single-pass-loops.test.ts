@@ -37,36 +37,6 @@ const CASES = [
     expected: undefined,
   },
   {
-    id: 'header: a for…of target that assigns the forwarded parameter',
-    body: looped('for(value of [input]){return new Inner(value)}'),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a for…of destructuring target that assigns it',
-    body: looped('for([value] of [[input]]){return new Inner(value)}'),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a for…of iterable that assigns it before the body',
-    body: looped('for(const each of [value=input]){return new Inner(value)}'),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a for…of target that assigns it, in parentheses',
-    body: looped('for(value of ([input])){if(maybe)return new Inner(value)}'),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'header: a for…of target that assigns another name',
-    body: looped('let other:unknown;for(other of [input]){return new Inner(value)}'),
-    expected: undefined,
-  },
-  {
-    id: 'header: a for…of iterable that assigns another name',
-    body: looped('let other:unknown;for(const each of [other=input]){return new Inner(value)}'),
-    expected: undefined,
-  },
-  {
     id: 'more passes: for…of over two elements',
     body: looped('for(const each of [1,2]){if(each===2)return new Inner(value);value=input}'),
     expected: FROZEN_REASON,
