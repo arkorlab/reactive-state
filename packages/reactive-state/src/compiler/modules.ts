@@ -452,10 +452,10 @@ export class Modules implements Disposable {
       return cached ?? undefined;
     }
     const file = moduleFile(specifier, importer, () => this.#aliasesFor(importer));
-    const input = file !== undefined && this.#operationOutput(file) ? undefined : file;
-    this.#resolved.set(key, input ?? null);
     const resolution = { importer, specifier, file: file ?? null };
     this.#resolutions.set(JSON.stringify(resolution), resolution);
+    const input = file !== undefined && this.#operationOutput(file) ? undefined : file;
+    this.#resolved.set(key, input ?? null);
     return input;
   }
 

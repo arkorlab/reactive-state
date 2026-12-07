@@ -1,8 +1,12 @@
 import {
-  type ClassLikeDeclaration,
+  type CallExpression,
   type Expression,
   type ImportEqualsDeclaration,
   type ObjectLiteralExpression,
+  type NewExpression,
+  type TaggedTemplateExpression,
+  isConstructorDeclaration,
+  isArrowFunction,
   isArrayLiteralExpression,
   isArrayBindingPattern,
   isBindingElement,
@@ -13,13 +17,13 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isExpression,
-  isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isIdentifier,
   isObjectLiteralExpression,
   isGetAccessorDeclaration,
   isSetAccessorDeclaration,
   isMethodDeclaration,
+  isNewExpression,
   isSpreadAssignment,
   isTypeNode,
   isVariableDeclaration,
@@ -31,13 +35,28 @@ import {
 import { installedArrayWrite } from './array-installed-accessors.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
-import { candidatesOf } from './class-candidates.ts';
-import { borrowedCallOf } from './cross-calls.ts';
+import { candidatesOf, extendedValues, selectionOf } from './class-candidates.ts';
+import { accessorReads } from './cross-accessor-reads.ts';
+import { type BorrowedCall, borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
+import { dispatchArgumentFunctions, substitutionFunctions } from './cross-dispatch-arguments.ts';
+import {
+  accessorSteps,
+  chosenCallee,
+  constructedDispatch,
+  constructedMemberDispatch,
+  type DispatchStep,
+  type DispatchContext,
+  constructionStep,
+  forwardedSteps,
+} from './cross-dispatch-constructions.ts';
+import { functionSources } from './cross-functions.ts';
 import { prototypeInitializer } from './exported-prototypes.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { prototypeApisUnexposed } from './framed-prototype-apis.ts';
-import { targetsOf } from './kept-code.ts';
+import { definedExpressions } from './held-class-methods.ts';
+import { answersOf, isFunctionCode, isInstanceField, targetsOf } from './kept-code.ts';
 import { calleeOf, type Invocation, isInvocation } from './method-invocations.ts';
 import { lentValues } from './native-prototype-lending.ts';
 import { bindingIdentifiers } from './scope.ts';
@@ -45,9 +64,11 @@ import {
   assignedTo,
   declaredAt,
   declaringOf,
+  type Given,
   memberName,
   type Variable,
 } from './write-declarations.ts';
+import { isCallable, listedParameters } from './write-handed-formals.ts';
 import { importAliasOf } from './write-import-aliases.ts';
 import { definesOwnData, membersGiven, prototypesGiven } from './write-members.ts';
 import { methodOf, writtenArgumentBy } from './written.ts';
@@ -86,23 +107,6 @@ function plainConstructor(node: Node): boolean {
   return true;
 }
 
-/**
- * Every value a class's `extends` may name, through lexical aliases and binding replacements; where
- * a pattern gives a binding on the way what the code does not show, the extends value itself, which
- * is no class written there.
- */
-function extendedValues(declared: ClassLikeDeclaration): readonly Node[] {
-  return (declared.heritageClauses ?? []).flatMap((clause) => {
-    return clause.token === SyntaxKind.ExtendsKeyword
-      ? clause.types.flatMap((type) => {
-          if (!isExpressionWithTypeArguments(type)) return [];
-          const { values, unresolved } = candidatesOf(type.expression);
-          return unresolved ? [...values, type.expression] : values;
-        })
-      : [];
-  });
-}
-
 /** A declaration's fresh shell remains its binding value only without visible replacements. */
 function freshDeclaration(node: Node): boolean {
   if (isFunctionDeclaration(node)) return assignedTo(node).length === 0;
@@ -123,30 +127,217 @@ function dispatchedMethod(call: Invocation): string | undefined {
 }
 
 /** Unresolved member dispatch keeps the installation's earlier conservative receiver fallback. */
-function unresolvedMemberInvocation(operation: Node): boolean {
-  const pending: Node[] = [operation.getSourceFile()];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeNode(node)) continue;
-    if (isInvocation(node)) {
-      const callee = unwrapped(calleeOf(node));
-      if (isElementAccessExpression(callee) && literalName(callee) === undefined) return true;
-    }
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
+function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
+  const pending: DispatchStep[] = roots.map((node) => ({ node }));
+  const seen = new Map<Node, DispatchContext[]>();
+  for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
+    const { node } = step;
+    const current = step;
+    const contexts = seen.get(node) ?? [];
+    if (isTypeNode(node) || contexts.some((previous) => sameDispatchContext(previous, current)))
+      continue;
+    contexts.push(current);
+    seen.set(node, contexts);
+    const invoked = invokedDispatch(node, current);
+    if (invoked === undefined) return true;
+    pending.push(...invoked);
+    const read = accessorReads(node);
+    if (read !== undefined) pending.push(...accessorSteps(read.object, read.accessors, current));
+    const visit = (child: Node): void => {
+      const eager = isFunctionCode(child) ? definedExpressions(child) : [child];
+      for (const expression of eager) pending.push({ ...current, node: expression });
+    };
+    visitExecutedChildren(node, visit);
   }
   return false;
 }
 
+/** Construction and invocation evaluate parameter bindings and bodies after their headers were defined. */
+function visitExecutedChildren(node: Node, visit: (child: Node) => void): void {
+  if (isInstanceField(node)) {
+    if (node.initializer !== undefined) visit(node.initializer);
+    return;
+  }
+  if (!isCallable(node)) {
+    node.forEachChild(visit);
+    return;
+  }
+  for (const formal of listedParameters(node)) {
+    visit(formal.name);
+    if (formal.initializer !== undefined) visit(formal.initializer);
+  }
+  if (node.body !== undefined) visit(node.body);
+}
+
+function sameDispatchContext(left: DispatchContext, right: DispatchContext): boolean {
+  return (
+    left.receiver === right.receiver &&
+    left.owner === right.owner &&
+    left.building === right.building &&
+    left.home === right.home
+  );
+}
+
+/** The constructor or callable bodies executed by one invocation. */
+function invokedDispatch(
+  node: Node,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined {
+  if (isNewExpression(node)) {
+    const roots = constructedDispatch(node);
+    if (roots === undefined) return undefined;
+    const bodies = roots.map((root) => constructionStep(root, node));
+    const constructors = roots.filter(
+      (root) => isConstructorDeclaration(root) || isFunctionDeclaration(root),
+    );
+    if (constructors.length === 0) return bodies;
+    return withArgumentCallbacks(bodies, constructors, node, context);
+  }
+  if (!isInvocation(node)) return [];
+  const callee = unwrapped(calleeOf(node));
+  if (isElementAccessExpression(callee) && literalName(callee) === undefined) return undefined;
+  return dispatchFunctions(node, callee, context);
+}
+
+/** An installed method can invoke a callable handed to one of its local or native helpers. */
+function dispatchFunctions(
+  call: Invocation,
+  callee: Expression,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined {
+  const forwarded = isCallExpression(call) ? borrowedCallsOf(call) : [];
+  const bound = isCallExpression(call) ? boundCallOf(call) : undefined;
+  const direct = forwarded.length === 0 && bound === undefined;
+  const found =
+    forwarded.length > 0
+      ? forwardedTargets(forwarded, context)
+      : directOrBoundSteps(callee, bound, context);
+  if (found === undefined) return undefined;
+  const functions = [...found];
+  if (!isCallExpression(call)) return withSubstitutionCallbacks(functions, call, context);
+  const known = direct && !chosenCallee(callee);
+  const targets = known ? functions.map((step) => step.node) : [];
+  const read = withArgumentCallbacks(functions, targets, call, context);
+  // The arguments a bind wrapper keeps ahead of the call are inputs of the helper it wraps as well.
+  return read === undefined || bound === undefined
+    ? read
+    : withArgumentCallbacks(functions, [], bound.binding, context);
+}
+
+/** The steps of each source function a native `call` or `apply` runs, on the receiver it names. */
+function forwardedTargets(
+  forwarded: readonly BorrowedCall[],
+  context: DispatchContext,
+): DispatchStep[] | undefined {
+  const functions: DispatchStep[] = [];
+  for (const entry of forwarded) {
+    const steps = dispatchTarget({ value: entry.source, keys: entry.sourceKeys }, false, context);
+    if (steps === undefined) return undefined;
+    const receiver = selectionOf({ value: entry.receiver, keys: entry.receiverKeys });
+    functions.push(...forwardedSteps(steps, receiver, context));
+  }
+  return functions;
+}
+
+function directOrBoundSteps(
+  callee: Expression,
+  bound: ReturnType<typeof boundCallOf>,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined {
+  const steps = dispatchTarget(
+    { value: bound?.source ?? callee, keys: [] },
+    bound === undefined,
+    context,
+  );
+  if (steps === undefined || bound === undefined) return steps;
+  return forwardedSteps(steps, framedArgumentPrefix(bound.binding).values[0], context);
+}
+
+/** A template tag may call any callable among its substitutions. */
+function withSubstitutionCallbacks(
+  steps: DispatchStep[],
+  tag: TaggedTemplateExpression,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined {
+  const functions = substitutionFunctions(tag, installedFunctions, context);
+  if (functions === undefined) return undefined;
+  return [...steps, ...functions];
+}
+
+/** Skip only callable inputs untouched by every known implementation. */
+function withArgumentCallbacks(
+  steps: DispatchStep[],
+  targets: readonly Node[],
+  call: CallExpression | NewExpression,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined {
+  const functions = dispatchArgumentFunctions(call, targets, installedFunctions, context);
+  if (functions === undefined) return undefined;
+  steps.push(...functions);
+  return steps;
+}
+
+/** A returned callable, lexical binding or explicitly forwarded target may carry unresolved dispatch. */
+function dispatchTarget(
+  target: Given,
+  direct: boolean,
+  context: DispatchContext,
+): readonly DispatchStep[] | undefined {
+  if (isCallExpression(target.value))
+    return installedFunctions(target)?.map((node) => ({ node, receiver: undefined }));
+  const member = constructedMemberDispatch(target.value, context);
+  if (member === undefined) return undefined;
+  const sources = functionSources(target.value, target.keys);
+  if (member !== null) return [...member, ...stepsOf(sources.functions, context)];
+  if ((!direct || isIdentifier(target.value)) && (sources.opaque || sources.imports.length > 0))
+    return undefined;
+  return stepsOf(sources.functions, context);
+}
+
+/** The steps for functions a member's writes may have given it; an arrow keeps the installed receiver. */
+function stepsOf(functions: readonly Node[], context: DispatchContext): DispatchStep[] {
+  return functions.map((node) => (isArrowFunction(node) ? { ...context, node } : { node }));
+}
+
+/** Every known local function selected by an installed value or a factory callee. */
+function localFunctions(sources: ReturnType<typeof functionSources>): readonly Node[] | undefined {
+  return sources.opaque || sources.imports.length > 0 || sources.functions.length === 0
+    ? undefined
+    : sources.functions;
+}
+
+/** Follow only the callables an installed expression can return, including source-written factories. */
+function installedFunctions(member: Given): readonly Node[] | undefined {
+  const method = selectionOf(member);
+  if (method === undefined) return localFunctions(functionSources(member.value, member.keys));
+  const pending = [method];
+  const seen = new Set<Node>();
+  const functions = new Set<Node>();
+  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
+    if (seen.has(value)) continue;
+    seen.add(value);
+    const factory = isCallExpression(value) ? value : undefined;
+    const sources = localFunctions(functionSources(factory?.expression ?? value));
+    if (sources === undefined) return undefined;
+    for (const fn of sources) {
+      if (factory === undefined) functions.add(fn);
+      else pending.push(...answersOf(fn));
+    }
+  }
+  return functions.size === 0 ? undefined : [...functions];
+}
+
 /** A closed native bound definition installs its member without dispatching that same member. */
-function closedBoundDefinition(operation: Invocation): boolean {
+function closedBoundDefinition(operation: Invocation, member: Given): boolean {
   if (!isCallExpression(operation)) return false;
   const bound = boundCallOf(operation);
+  if (bound === undefined) return false;
+  const selected = installedFunctions(member);
   return (
-    bound !== undefined &&
     framedQuietSource(operation.expression) === bound.binding &&
     prototypeApisUnexposed(bound.binding, [bound.source], BIND_NAMESPACES) &&
-    !unresolvedMemberInvocation(operation) &&
+    selected !== undefined &&
+    !unresolvedMemberInvocation(selected) &&
     unchangedNativeBind(bound.source, bound.binding, OWN_DEFINITIONS)
   );
 }
@@ -155,11 +346,12 @@ function closedBoundDefinition(operation: Invocation): boolean {
 function invokesAssignedMethod(name: Expression, operation: Node): boolean {
   if (!isIdentifier(name) || !isInvocation(operation) || definesOwnData(operation)) return false;
   const method = dispatchedMethod(operation);
-  return membersGiven(name).some(({ definedAt, path }) => {
+  return membersGiven(name).some((member) => {
+    const { definedAt, path } = member;
     return (
       path.length === 1 &&
       (method === undefined || path[0] === undefined || path[0] === method) &&
-      (definedAt !== operation || !closedBoundDefinition(operation))
+      (definedAt !== operation || !closedBoundDefinition(operation, member))
     );
   });
 }

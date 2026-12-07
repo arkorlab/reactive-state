@@ -23,15 +23,15 @@ import { bodyOwner } from './body-owners.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { initializerOf } from './framed-declarations.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
-import { initializerOf } from './framed.ts';
 import { calleeOf, type Invocation } from './method-invocations.ts';
+import { nativeBodyCall } from './native-body-consumers.ts';
 import {
   borrowedDecode,
   changesKept,
   keptDecoderRead,
   keptHandedBodies,
-  nativeBodyCall,
 } from './native-body-writes.ts';
 import { withBoundNativeArguments } from './native-bound-arguments.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';

@@ -19,11 +19,11 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { keyOf } from './decode-reads.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
+import { initializerOf, takenApartOf } from './framed-declarations.ts';
 import { selectedMembers } from './framed-factory-members.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
-import { initializerOf, takenApartOf } from './framed.ts';
 import { memberNameOf } from './written-arguments.ts';
 
 /** The platform's streams. */

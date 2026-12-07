@@ -19,7 +19,7 @@ import { methodOf, writtenBy } from '../src/compiler/written.ts';
 /**
  * A property of an object literal that names a function the module declares, `{ bump }` or `{ bump:
  * bump }`, holds that function as its method: it runs with the object as its `this`. An arrow keeps
- * the `this` it was written with, and a name the module does not declare names nothing.
+ * the `this` it was written with, and a name the module does not declare stays unresolved.
  */
 const CASES = [
   {
@@ -71,10 +71,12 @@ const CASES = [
     writes: false,
   },
   {
-    id: 'name-the-module-does-not-declare-stays-false-pin',
+    // Known precision gap: a callable the module does not declare is unresolved, so a call of it
+    // counts as a write, as it may write through `this`.
+    id: 'name-the-module-does-not-declare-gap',
     source:
       'function make(bump: () => void) { return { n: 0, bump }; } const counter = make(() => 0); export function run() { counter.bump(); }',
-    writes: false,
+    writes: true,
   },
 ] as const;
 

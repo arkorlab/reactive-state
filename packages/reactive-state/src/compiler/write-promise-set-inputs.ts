@@ -67,6 +67,7 @@ function constantSetInput(name: Identifier, bindings: Set<FrameBinding>): Expres
     bindings.has(binding) ||
     framedAssignedValues(name).length > 0 ||
     !isVariableDeclaration(binding) ||
+    !isIdentifier(binding.name) ||
     !isVariableDeclarationList(binding.parent) ||
     !/^const\b/u.test(binding.parent.getText(binding.getSourceFile())) ||
     binding.initializer === undefined

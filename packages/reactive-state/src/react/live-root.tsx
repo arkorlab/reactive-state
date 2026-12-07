@@ -24,6 +24,7 @@ import { type Page, page } from '../runtime/page.ts';
 import { refreshExpired } from '../runtime/refresh.ts';
 import type { StoreStatus } from '../runtime/store.ts';
 import { type ViewAnswer, ViewController, type ViewHost } from '../runtime/view.ts';
+import { BUILD_MISMATCH } from '../status.ts';
 import { type Live, LiveContext } from './state.ts';
 
 /**
@@ -466,6 +467,7 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
     if (!follows) {
       return;
     }
+    const seen = runtime.refreshes;
     const follower = new Follower({
       onFrame: (revision) => {
         runtime.saw(revision);
@@ -473,9 +475,13 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
       },
       // Named by this root: a refusal of its own render holds the page while it shows what it showed.
       onRevoked: (message, code) => {
-        runtime.revoked(message, code, root);
+        runtime.revoked(message, code, root, { session });
         if (isApplicationCode(code)) {
           setRefusedAt(latest.current);
+        }
+        // An older root still needs the page's deduplicated route refresh.
+        if (code !== BUILD_MISMATCH && session !== runtime.store.session) {
+          runtime.refresh(seen, session);
         }
       },
       url: () => subscriptionUrl(events, latest.current.subscription),
@@ -484,7 +490,7 @@ export function LiveRoot(props: LiveRootProps): ReactNode {
     return () => {
       follower.stop();
     };
-  }, [controller, events, follows, root, runtime, viewKey]);
+  }, [controller, events, follows, root, runtime, session, viewKey]);
   const store = runtime?.store ?? null;
   const live = useMemo<Live>(
     () => ({ frame: current.frame, send: update, session, sites: controller, store }),

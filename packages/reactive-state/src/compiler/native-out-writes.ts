@@ -19,6 +19,7 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { nativeByobRead, ownByobRead } from './native-byob-writes.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { assignedTo } from './write-declarations.ts';
+import { nativeBoundPrefixArguments } from './write-prototype-arguments.ts';
 
 /** Known native output methods write their destination arguments rather than their receivers. */
 
@@ -44,10 +45,20 @@ export function nativeOutWrites(
   if (invocation === undefined) return undefined;
   const slot = outputSlot(invocation.source);
   if (slot === undefined) return undefined;
-  if (slot === 1 && framedOwnEncoderMethod(call)) return [];
-  if (slot === 0 && ownByobRead(call)) return [];
+  if (ownOutputAt(call, invocation.source, slot)) return [];
   if (invocation.unknownList !== undefined) return [invocation.unknownList];
   return nativeArgumentAt(call, invocation.given, slot);
+}
+
+/** A wrapper reading the member here shares the direct method proof; a saved callable does not. */
+function ownOutputAt(call: CallExpression, source: Expression, slot: number): boolean {
+  if (
+    source.getSourceFile() !== call.getSourceFile() ||
+    source.pos < call.pos ||
+    source.end > call.end
+  )
+    return false;
+  return slot === 1 ? framedOwnEncoderMethod(call, source) : ownByobRead(call, source);
 }
 
 /** A known native source is selected before its ordinary or forwarded argument positions. */
@@ -61,12 +72,19 @@ function outputCall(
   if (borrowed !== undefined && outputSlot(borrowed.source) !== undefined) return borrowed;
   if (forwarded !== undefined && outputSlot(forwarded.source) !== undefined) return forwarded;
   const bound = boundCallOf(call);
-  if (bound !== undefined && outputSlot(bound.source) !== undefined)
-    return {
-      source: bound.source,
-      given: [...bound.binding.arguments.slice(1), ...call.arguments],
-    };
-  return undefined;
+  if (bound === undefined) return undefined;
+  const slot = outputSlot(bound.source);
+  if (slot === undefined) return undefined;
+  const given = nativeBoundPrefixArguments(
+    call,
+    (source) => source === bound.source,
+    slot + 1,
+    bound,
+  );
+  return {
+    source: bound.source,
+    given: given ?? [...bound.binding.arguments.slice(1), ...call.arguments],
+  };
 }
 
 /** Native call/apply and Reflect.apply preserve the source callable and omit the explicit receiver. */

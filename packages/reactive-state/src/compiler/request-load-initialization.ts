@@ -1,14 +1,10 @@
-import {
-  isNoSubstitutionTemplateLiteral,
-  isStringLiteral,
-  type Node,
-  type SourceFile,
-} from 'typescript/ast';
+import { type Node, type SourceFile } from 'typescript/ast';
 
 import { browserOnlyIn } from './browser-only.ts';
 import type { WriteReading } from './cross-write-types.ts';
 import { staticImportsOf } from './imported-modules.ts';
 import { runsPerCall } from './kept-code.ts';
+import { literalSpecifier } from './load-specifiers.ts';
 import { callsRequire, effectiveLoadSpecifier, isImport } from './write-module-loads.ts';
 
 /** Original literal module loads made in a requested execution phase. */
@@ -19,13 +15,8 @@ function literalLoads(source: SourceFile, atRequest: boolean): readonly string[]
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (skips(node)) continue;
     if ((isImport(node) || callsRequire(node)) && runsPerCall(node) === atRequest) {
-      const specifier = effectiveLoadSpecifier(node);
-      if (
-        specifier !== undefined &&
-        (isStringLiteral(specifier) || isNoSubstitutionTemplateLiteral(specifier))
-      ) {
-        found.push(specifier.text);
-      }
+      const specifier = literalSpecifier(effectiveLoadSpecifier(node));
+      if (specifier !== undefined) found.push(specifier);
     }
     node.forEachChild((child) => {
       pending.push(child);

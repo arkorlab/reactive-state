@@ -1,40 +1,75 @@
-/** Method names proven after an opaque spread, for each source candidate map. */
-const KNOWN = new WeakMap<ReadonlyMap<string, unknown>, ReadonlySet<string>>();
+interface MethodUncertainty {
+  /** Where an unknown name may be supplied, the names proved despite it. */
+  readonly known: ReadonlySet<string> | undefined;
+  /** Written names whose implementations remain unresolved. */
+  readonly unread: ReadonlySet<string>;
+}
 
-/** A candidate map whose other method names an opaque spread may supply or replace. */
+type MethodMap = ReadonlyMap<string, unknown>;
+const UNCERTAIN = new WeakMap<MethodMap, MethodUncertainty>();
+const NO_NAMES: ReadonlySet<string> = new Set();
+
+/** The unresolved names and any open-ended uncertainty retained by an existing map. */
+export function methodUncertaintyOf(methods: MethodMap): MethodUncertainty | undefined {
+  return UNCERTAIN.get(methods);
+}
+
+/** Record fixed unresolved entries and, where `known` is supplied, an unknown name. */
 export function uncertainMethods(
-  methods: ReadonlyMap<string, unknown>,
-  known: ReadonlySet<string>,
+  methods: MethodMap,
+  known: ReadonlySet<string> | undefined,
+  unread: ReadonlySet<string> = NO_NAMES,
 ): void {
-  KNOWN.set(methods, new Set(known));
+  if (known === undefined && unread.size === 0) {
+    UNCERTAIN.delete(methods);
+    return;
+  }
+  UNCERTAIN.set(methods, {
+    known: known === undefined ? undefined : new Set(known),
+    unread: new Set(unread),
+  });
 }
 
 /** Whether a map has any method whose implementation remains opaque. */
-export function hasUnknownMethods(methods: ReadonlyMap<string, unknown>): boolean {
-  return KNOWN.has(methods);
+export function hasUnknownMethods(methods: MethodMap): boolean {
+  return UNCERTAIN.has(methods);
 }
 
-/** Whether an opaque spread may determine this method's effective implementation. */
-export function unknownMethod(methods: ReadonlyMap<string, unknown>, name: string): boolean {
-  const known = KNOWN.get(methods);
-  return known !== undefined && !known.has(name);
+/** Whether a fixed unresolved entry or an unknown name can determine the selected implementation. */
+export function unknownMethod(methods: MethodMap, name: string): boolean {
+  const state = UNCERTAIN.get(methods);
+  return (
+    state !== undefined &&
+    (state.unread.has(name) || (state.known !== undefined && !state.known.has(name)))
+  );
 }
 
 /** A union remains uncertain wherever any source map leaves the selected method unknown. */
-export function combinedUncertainty(
-  methods: ReadonlyMap<string, unknown>,
-  candidates: readonly ReadonlyMap<string, unknown>[],
-): void {
-  if (candidates.every((candidate) => !hasUnknownMethods(candidate))) return;
-  const known = new Set(
-    [...methods.keys()].filter((key) =>
-      candidates.every((candidate) => !unknownMethod(candidate, key)),
-    ),
-  );
-  uncertainMethods(methods, known);
+export function combinedUncertainty(methods: MethodMap, candidates: readonly MethodMap[]): void {
+  let proven: ReadonlySet<string> | undefined;
+  const unread = new Set<string>();
+  for (const candidate of candidates) {
+    const state = UNCERTAIN.get(candidate);
+    if (state === undefined) continue;
+    proven ??= state.known;
+    for (const key of state.unread) unread.add(key);
+  }
+  if (proven !== undefined) {
+    const known = new Set(
+      [...proven].filter((key) => candidates.every((candidate) => !unknownMethod(candidate, key))),
+    );
+    uncertainMethods(methods, known, unread);
+  } else if (unread.size > 0) {
+    uncertainMethods(methods, undefined, unread);
+  }
 }
 
 /** Method selectors whose implementation or absence is proven in this map. */
-export function knownMethodNames(methods: ReadonlyMap<string, unknown>): ReadonlySet<string> {
-  return KNOWN.get(methods) ?? new Set(methods.keys());
+export function knownMethodNames(methods: MethodMap): ReadonlySet<string> {
+  const state = UNCERTAIN.get(methods);
+  if (state?.known !== undefined) return state.known;
+  const known = new Set(methods.keys());
+  const unread = state?.unread ?? NO_NAMES;
+  for (const key of unread) known.delete(key);
+  return known;
 }

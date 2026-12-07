@@ -1,8 +1,10 @@
 import {
+  type CallExpression,
   type Expression,
   isCallExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
+  isSpreadElement,
   type NewExpression,
   type ObjectLiteralExpression,
 } from 'typescript/ast';
@@ -25,13 +27,13 @@ const OBSERVATIONS = new Set(['text:get', 'text:getAll', 'text:has', 'text:toStr
 export function framedPrimitiveParameterIterable(
   expression: Expression,
   record: ObjectLiteralExpression,
-  call: NewExpression,
+  call: CallExpression | NewExpression,
+  input: Expression | undefined,
 ): boolean {
-  const args = call.arguments ?? [];
-  const input = args[0];
   return (
-    args.length === 1 &&
     input !== undefined &&
+    (!isCallExpression(call) ||
+      (call.arguments.length === 2 && call.arguments.every((arg) => !isSpreadElement(arg)))) &&
     unwrapped(input) === unwrapped(expression) &&
     framedPrefixSameOwner(record, call) &&
     framedOriginCoowned(expression, call) &&
@@ -42,7 +44,7 @@ export function framedPrimitiveParameterIterable(
 }
 
 /** Native iterator keys are quiet computed names; completed earlier calls retain opacity. */
-function quietIteratorPrefix(call: NewExpression): boolean {
+function quietIteratorPrefix(call: CallExpression | NewExpression): boolean {
   return framedQuietOwnerPrefix(call, {
     primitive: (value) =>
       framedMapKey(value) !== undefined || framedNativeConstructor(value, ITERATORS),
@@ -51,7 +53,7 @@ function quietIteratorPrefix(call: NewExpression): boolean {
 }
 
 /** The fresh native result is read before any unknown method argument or saved-result exposure. */
-function quietObservation(call: NewExpression): boolean {
+function quietObservation(call: CallExpression | NewExpression): boolean {
   const member = useOf(call);
   const access = member.parent;
   let name: string | undefined;

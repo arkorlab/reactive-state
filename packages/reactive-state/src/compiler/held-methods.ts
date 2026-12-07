@@ -218,7 +218,9 @@ export function calledOf(value: Expression): Expression | undefined {
 }
 
 /** A constructor's sole unconditional returned literal replaces the instance and its methods. */
-function returnedObject(declared: ClassLikeDeclaration): ObjectLiteralExpression | undefined {
+export function returnedObject(
+  declared: ClassLikeDeclaration,
+): ObjectLiteralExpression | undefined {
   const constructor = declared.members.find(
     (member): member is ConstructorDeclaration =>
       isConstructorDeclaration(member) && member.body !== undefined,
