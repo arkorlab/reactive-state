@@ -104,3 +104,45 @@ describe('the members Object.values and Object.entries list of an object that is
     expect(retained(code)).toStrictEqual([]);
   });
 });
+
+describe('a source of an Object.assign copy whose key is computed', () => {
+  it.each([
+    [
+      'a member of a member of a computed field',
+      'Object.assign({}, { [key]: { cfg: original } }).a.cfg.x;',
+    ],
+    [
+      'a computed field of a literal a spread brings',
+      'Object.assign({}, { ...{ [key]: { cfg: original } } }).a.cfg.x;',
+    ],
+    [
+      'a member of a computed field of a copy kept under a name',
+      'const copy = Object.assign({}, { [key]: { cfg: original } }); copy.a.cfg.x;',
+    ],
+    [
+      'a computed field beside a field the literal names',
+      'Object.assign({}, { b: {}, [key]: { cfg: original } }).a.cfg;',
+    ],
+    ['the import itself as a computed field', 'Object.assign({}, { [key]: original }).a.x;'],
+    [
+      'a computed field after a later literal that names another key',
+      'Object.assign({}, { [key]: { cfg: original } }, { b: {} }).a.cfg.x;',
+    ],
+  ])('keeps the import of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
+    [
+      'a member the computed field does not hold',
+      'Object.assign({}, { [key]: { cfg: original } }).a.other;',
+    ],
+    ['a computed field of a fresh object', 'Object.assign({}, { [key]: { cfg: {} } }).a.cfg.x;'],
+    [
+      'a computed field a later literal replaces',
+      'Object.assign({}, { [key]: { cfg: original } }, { a: {} }).a.cfg.x;',
+    ],
+  ])('holds nothing of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual([]);
+  });
+});

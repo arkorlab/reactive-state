@@ -80,8 +80,16 @@ function assignedResultValues(
         key === undefined || key === named ? [{ ...copied, path: rest, consumed: 1 as const }] : [];
       return named === '__proto__' ? [...own, { ...copied, path, consumed: 0 as const }] : own;
     }),
-    // What a source read as a spread is read gives each field it may hold.
-    ...assignedUnreadSources(call, key).map((value) => {
+    // What a source read as a spread is read gives each field it may hold; a field of a computed
+    // key is one value that may sit under any key, so a copy read at a key reads it as a member.
+    ...assignedUnreadSources(call, key).map(({ value, returned, unread }) => {
+      if (unread !== true)
+        return {
+          value,
+          ...(returned === true && { returned: true as const }),
+          path: rest,
+          consumed: 1 as const,
+        };
       return key === undefined
         ? { value, path: [], consumed: 1 as const }
         : { value, path, consumed: 0 as const };
