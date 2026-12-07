@@ -102,6 +102,80 @@ describe('installed methods that call a method of what a local factory answers',
   });
 });
 
+function patternMethod(head: string, declaration: string): string {
+  return `function () { const owner = this; ${head} ${declaration} }`;
+}
+
+/** A pattern of a declaration reads the getters of the keys it takes a value apart by. */
+describe('installed methods whose patterns meet getters of the same name', () => {
+  const loud = 'const helper = { get value() { owner[key](); } };';
+
+  it.each<Row>([
+    {
+      name: 'a getter an object pattern reads by its name',
+      setup: 'const key = "x";',
+      method: patternMethod(loud, 'const { value } = helper;'),
+      changed: true,
+    },
+    {
+      name: 'a getter an object pattern reads under another local name',
+      setup: 'const key = "x";',
+      method: patternMethod(loud, 'const { value: copy } = helper;'),
+      changed: true,
+    },
+    {
+      name: 'a getter an object pattern reads by a computed text key',
+      setup: 'const key = "x";',
+      method: patternMethod(loud, 'const { ["value"]: copy } = helper;'),
+      changed: true,
+    },
+    {
+      name: 'a getter an object pattern copies with a rest element',
+      setup: 'const key = "x";',
+      method: patternMethod(loud, 'const { ...copy } = helper;'),
+      changed: true,
+    },
+    {
+      name: 'a getter of a class an object pattern reads off an instance',
+      setup: 'const key = "x"; class Box { get value() { return this.owner[key](); } }',
+      method: patternMethod('', 'const box = new Box(); box.owner = owner; const { value } = box;'),
+      changed: true,
+    },
+    {
+      name: 'a getter a parameter pattern reads of an argument',
+      setup: 'const key = "x";',
+      method: patternMethod(loud, '(({ value }) => value)(helper);'),
+      changed: true,
+    },
+    {
+      name: 'a getter of another name than the key a pattern reads',
+      setup: 'const key = "x";',
+      method: patternMethod(
+        'const helper = { get other() { owner[key](); } };',
+        'const { value } = helper;',
+      ),
+      changed: false,
+    },
+    {
+      name: 'a quiet getter an object pattern reads',
+      setup: 'const key = "x";',
+      method: patternMethod(
+        'const helper = { get value() { return 1; } };',
+        'const { value } = helper;',
+      ),
+      changed: false,
+    },
+    {
+      name: 'a pattern over an object with no getter',
+      setup: 'const key = "x";',
+      method: patternMethod('const helper = { value: 1 };', 'const { value } = helper;'),
+      changed: false,
+    },
+  ])('$name', ({ setup, method: installed, changed }) => {
+    expect(installedChange(setup, installed)).toBe(changed);
+  });
+});
+
 /** A call of a name kept for the method of an instance runs that method, as a call of the member does. */
 describe('installed methods that call a method kept under a name', () => {
   it.each<Row>([

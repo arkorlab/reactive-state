@@ -36,7 +36,7 @@ import { installedArrayWrite } from './array-installed-accessors.ts';
 import { boundCallOf } from './bound-calls.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { candidatesOf, extendedValues, selectionOf } from './class-candidates.ts';
-import { accessorsRead } from './cross-accessor-reads.ts';
+import { accessorReads } from './cross-accessor-reads.ts';
 import { type BorrowedCall, borrowedCallOf, borrowedCallsOf } from './cross-calls.ts';
 import { dispatchArgumentFunctions, substitutionFunctions } from './cross-dispatch-arguments.ts';
 import {
@@ -141,8 +141,8 @@ function unresolvedMemberInvocation(roots: readonly Node[]): boolean {
     const invoked = invokedDispatch(node, current);
     if (invoked === undefined) return true;
     pending.push(...invoked);
-    if (isPropertyAccessExpression(node) || isElementAccessExpression(node))
-      pending.push(...accessorSteps(node, accessorsRead(node), current));
+    const read = accessorReads(node);
+    if (read !== undefined) pending.push(...accessorSteps(read.object, read.accessors, current));
     const visit = (child: Node): void => {
       const eager = isFunctionCode(child) ? definedExpressions(child) : [child];
       for (const expression of eager) pending.push({ ...current, node: expression });

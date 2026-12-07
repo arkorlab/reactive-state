@@ -221,11 +221,11 @@ export function forwardedSteps(
  * without one.
  */
 export function accessorSteps(
-  access: PropertyAccessExpression | ElementAccessExpression,
+  object: Expression | undefined,
   accessors: readonly AccessorDeclaration[],
   context: DispatchContext,
 ): DispatchStep[] {
-  const objects = receivers(access.expression, context);
+  const objects = object === undefined ? [] : receivers(object, context);
   return accessors.flatMap((node): DispatchStep[] => {
     if (objects.length === 0) return [{ node }];
     return objects.map((receiver) => {

@@ -1,17 +1,22 @@
 import {
   type AccessorDeclaration,
+  type BindingElement,
   type ElementAccessExpression,
+  type Expression,
   isArrayLiteralExpression,
   isAsExpression,
   isBinaryExpression,
+  isBindingElement,
   isForInStatement,
   isForOfStatement,
   isGetAccessorDeclaration,
   isNonNullExpression,
+  isObjectBindingPattern,
   isObjectLiteralExpression,
   isParenthesizedExpression,
   isPostfixUnaryExpression,
   isPrefixUnaryExpression,
+  isElementAccessExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isSatisfiesExpression,
@@ -20,6 +25,7 @@ import {
   isSpreadAssignment,
   isSpreadElement,
   isTypeAssertion,
+  isVariableDeclaration,
   type Node,
   type PropertyAccessExpression,
   type SourceFile,
@@ -27,6 +33,7 @@ import {
 } from 'typescript/ast';
 
 import { keyOf } from './class-member-entries.ts';
+import { patternKey } from './code-globals.ts';
 import { frameMemberName } from './framed-bindings.ts';
 
 const ACCESSORS = new WeakMap<SourceFile, readonly AccessorDeclaration[]>();
@@ -95,7 +102,7 @@ function accessorKind(access: Node): 'get' | 'set' | 'both' {
  * every one of them for a key the code does not show. A getter's body runs where the property is
  * read, and a setter's where it is assigned, though neither is called.
  */
-export function accessorsRead(
+function accessorsRead(
   access: PropertyAccessExpression | ElementAccessExpression,
 ): readonly AccessorDeclaration[] {
   const accessors = accessorsOf(access.getSourceFile());
@@ -107,4 +114,44 @@ export function accessorsRead(
     const runs = kind === 'both' || (kind === 'get') === isGetAccessorDeclaration(accessor);
     return runs && (key === undefined || named === undefined || named === key);
   });
+}
+
+/**
+ * What an element of an object pattern reads where the pattern takes a value apart: the getters named
+ * like the key it reads, or every one for a rest element and a key the code does not show, and the
+ * value it takes apart, where a declaration writes it. A pattern of a declaration only reads, so no
+ * setter runs.
+ */
+function patternRead(element: BindingElement): {
+  readonly source: Expression | undefined;
+  readonly accessors: readonly AccessorDeclaration[];
+} {
+  const key = element.dotDotDotToken === undefined ? patternKey(element) : undefined;
+  const declared = element.parent.parent;
+  return {
+    source: isVariableDeclaration(declared) ? declared.initializer : undefined,
+    accessors: accessorsOf(element.getSourceFile()).filter((accessor) => {
+      const named = keyOf(accessor.name);
+      return (
+        isGetAccessorDeclaration(accessor) &&
+        (key === undefined || named === undefined || named === key)
+      );
+    }),
+  };
+}
+
+/** The object a member access or a pattern element of `node` reads, and the accessors it may run. */
+export function accessorReads(node: Node):
+  | {
+      readonly object: Expression | undefined;
+      readonly accessors: readonly AccessorDeclaration[];
+    }
+  | undefined {
+  if (isPropertyAccessExpression(node) || isElementAccessExpression(node))
+    return { object: node.expression, accessors: accessorsRead(node) };
+  if (isBindingElement(node) && isObjectBindingPattern(node.parent)) {
+    const { source, accessors } = patternRead(node);
+    return { object: source, accessors };
+  }
+  return undefined;
 }
