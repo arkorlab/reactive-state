@@ -349,7 +349,11 @@ export function boundParameterSources(
   return { sources: projectedSources(projection, source, parameter, { array, selectMember }) };
 }
 
-/** A binding's literal projections and defaults after its actual argument has been selected. */
+/**
+ * A binding's literal projections and defaults after its actual argument has been selected. A member
+ * of a saved holder is read from its initializer only while nothing replaced it before the call, for
+ * an entry of a rest array and for the argument of a parameter that is taken apart alike.
+ */
 function projectedSources(
   projection: BindingProjection,
   source: MetadataSource,
@@ -360,13 +364,13 @@ function projectedSources(
   }: { readonly array: PresentParameterArray | undefined; readonly selectMember: typeof selected },
 ): readonly MetadataSource[] | undefined {
   let value = parameterValue(parameter, source);
-  let restActual: Expression | undefined;
+  let actual = argumentOf(array, value);
   for (const [index, step] of projection.steps.entries()) {
-    if (value.unknown || (restActual !== undefined && !stableRestMember(value.value, restActual)))
+    if (value.unknown || (actual !== undefined && !stableRestMember(value.value, actual)))
       return undefined;
     if (index === 0 && array !== undefined) {
       value = selectedArrayEntry(array, step.key);
-      restActual = value.value ?? source.value;
+      actual = value.value ?? source.value;
     } else value = selectMember(value.value, step.key);
     if (value.unknown || step.fallback === undefined) continue;
     if (omittedArgument(value.value, source.bindings)) {
@@ -379,6 +383,14 @@ function projectedSources(
     return undefined;
   }
   return value.value === undefined ? [] : [{ ...source, value: value.value }];
+}
+
+/** The argument whose members a projection selects, unless a rest array supplies entries instead. */
+function argumentOf(
+  array: PresentParameterArray | undefined,
+  { value }: LiteralSelection,
+): Expression | undefined {
+  return array === undefined ? value : undefined;
 }
 
 /** A supplied argument may remain unknown on its own or through its possible default. */
