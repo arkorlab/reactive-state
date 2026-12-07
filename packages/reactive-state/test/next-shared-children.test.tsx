@@ -1,10 +1,10 @@
 import { isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderSharedChild } from '../src/next/index.ts';
 import { type Elements, renderTree } from '../src/next/render.ts';
-import { sharedChildCounts } from '../src/next/shared-children.ts';
+import { keepSharedTree, keptSharedTree, sharedChildCounts } from '../src/next/shared-children.ts';
 import type { Rendered, RenderedShared } from '../src/program.ts';
 import { BUILD } from './support/page.ts';
 
@@ -128,5 +128,23 @@ describe('the trees the host keeps for shared children’s cached runs', () => {
     expect(() => renderSharedChild('c_old_0', DIGEST, ELEMENTS)).toThrow(
       /No tree of the shared child c_old_0 /u,
     );
+  });
+});
+
+describe('the kept tree of a shared child', () => {
+  it('expires after a minute, even when nothing else was kept', () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    keepSharedTree('child', 'digest', 'shared contents');
+
+    vi.advanceTimersByTime(60_000);
+
+    expect(keptSharedTree('child', 'digest')).toBe('shared contents');
+
+    vi.advanceTimersByTime(1);
+
+    expect(() => keptSharedTree('child', 'digest')).toThrow('No tree of the shared child');
   });
 });
