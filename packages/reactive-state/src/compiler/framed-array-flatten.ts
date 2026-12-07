@@ -275,9 +275,10 @@ export function flattenedReturnValues(value: Expression): readonly Expression[] 
 }
 
 /**
- * The written arrays a return is or spreads, in the array and in each one spread into it, each once:
- * the ones `expandedReturnRun` meets, and those it never reaches because an array before them could
- * not be expanded.
+ * The written arrays a return is or spreads, in the array and in each one spread into it: one for
+ * each place a spread names an array, as the writes that matter to it are those before that place
+ * (an array copied before and after a helper writes to it is two places). The elements of an array
+ * are walked once, however many places spread it.
  */
 export function returnedArrays(value: Expression): readonly Expression[] {
   const root = literalArray(value);
@@ -289,9 +290,10 @@ export function returnedArrays(value: Expression): readonly Expression[] {
     for (const element of array.elements) {
       if (!isSpreadElement(element)) continue;
       const held = literalArray(element.expression);
-      if (held === undefined || seen.has(held)) continue;
-      seen.add(held);
+      if (held === undefined) continue;
       found.push(element.expression);
+      if (seen.has(held)) continue;
+      seen.add(held);
       pending.push(held);
     }
   }

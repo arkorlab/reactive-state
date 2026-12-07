@@ -1,7 +1,8 @@
-import type { Node } from 'typescript/ast';
+import { isVariableDeclaration, type Node } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { returnedArrays } from '../src/compiler/framed-array-flatten.ts';
 import { framedRead } from '../src/compiler/framed.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { application, type Application, compiledApp, removed } from './fixtures/application.ts';
@@ -42,6 +43,42 @@ const CASES = [
       'function frames(error:Error){const input=["a"]; input.push("b"); const other=["c"]; other.push("d"); const copied=[...input,...other]; return String(copied.flatMap((_v,_i,arr)=>arr)[3]);}',
     refused: false,
   },
+  {
+    id: 'one-array-copied-before-and-after-a-helper-write',
+    source:
+      'function frames(error:Error){const items=["a"]; function add(list:unknown[]){list.push(error);} const before=[...items]; add(items); const after=[...items]; const copied=[...after,...before]; return String(copied.flatMap((_v,_i,arr)=>arr)[1]);}',
+    refused: true,
+  },
+  {
+    id: 'known-append-then-newer-and-older-copies-across-a-helper-write',
+    source:
+      'function frames(error:Error){const input=["x"]; input.push("y"); const tail=["a"]; function add(list:unknown[]){list.push(error);} const before=[...tail]; add(tail); const after=[...tail]; const copied=[...input,...after,...before]; return String(copied.flatMap((_v,_i,arr)=>arr)[3]);}',
+    refused: true,
+  },
+  {
+    id: 'older-copy-inside-a-spread-of-both-copies',
+    source:
+      'function frames(error:Error){const input=["x"]; input.push("y"); const tail=["a"]; function add(list:unknown[]){list.push(error);} const before=[...tail]; add(tail); const after=[...tail]; const both=[...after,...before]; const copied=[...input,...both]; return String(copied.flatMap((_v,_i,arr)=>arr)[3]);}',
+    refused: true,
+  },
+  {
+    id: 'one-array-copied-twice-before-a-helper-write',
+    source:
+      'function frames(error:Error){const items=["a"]; function add(list:unknown[]){list.push(error);} const before=[...items]; const after=[...items]; add(items); const copied=[...after,...before]; return String(copied.flatMap((_v,_i,arr)=>arr)[1]);}',
+    refused: false,
+  },
+  {
+    id: 'known-append-then-one-array-spread-twice-without-a-write',
+    source:
+      'function frames(error:Error){const input=["x"]; input.push("y"); const tail=["a"]; const before=[...tail]; const after=[...tail]; const copied=[...input,...after,...before]; return String(copied.flatMap((_v,_i,arr)=>arr)[3]);}',
+    refused: false,
+  },
+  {
+    id: 'known-append-then-ten-doubling-spreads',
+    source:
+      'function frames(error:Error){const input=["x"]; input.push("y"); const a0=["a"]; const a1=[...a0,...a0]; const a2=[...a1,...a1]; const a3=[...a2,...a2]; const a4=[...a3,...a3]; const a5=[...a4,...a4]; const a6=[...a5,...a5]; const a7=[...a6,...a6]; const a8=[...a7,...a7]; const a9=[...a8,...a8]; const a10=[...a9,...a9]; const copied=[...input,...a10]; return String(copied.flatMap((_v,_i,arr)=>arr)[0]);}',
+    refused: false,
+  },
 ] as const;
 
 describe('native flatMap source with a known write before a later spread', () => {
@@ -58,6 +95,33 @@ describe('native flatMap source with a known write before a later spread', () =>
     }
 
     expect(found).toBe(refused);
+  });
+});
+
+describe('the places a flatMap source spreads a written array', () => {
+  it('names one place for each spread, and walks each array once', () => {
+    const levels = Array.from(
+      { length: 40 },
+      (_value, at) => `const a${at + 1}=[...a${at},...a${at}];`,
+    ).join(' ');
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'returned-arrays.ts',
+      `const input=["x"]; const a0=["a"]; ${levels} const copied=[...input,...a40];`,
+    );
+    const pending: Node[] = [parsed.sourceFile];
+    let found: readonly Node[] = [];
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      if (isVariableDeclaration(node) && node.name.getText() === 'copied' && node.initializer)
+        found = returnedArrays(node.initializer);
+      node.forEachChild((child) => {
+        pending.push(child);
+      });
+    }
+
+    // The return, `input`, `a40`, and the two spreads of each of the forty doubling arrays.
+    expect(found).toHaveLength(1 + 2 + 2 * 40);
   });
 });
 
