@@ -1,5 +1,6 @@
 import {
   type ClassDeclaration,
+  type ClassLikeDeclaration,
   type Expression,
   type FunctionDeclaration,
   isBinaryExpression,
@@ -7,6 +8,7 @@ import {
   isClassExpression,
   isConditionalExpression,
   isExpression,
+  isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isIdentifier,
   isParameterDeclaration,
@@ -29,10 +31,17 @@ import { assignedTo, declaringOf, type Given, initializedBy } from './write-decl
  * caller can supply a value the code does not show (`unresolved`).
  */
 
-/** The values a class value may be, and whether one a pattern gives a binding stays unread. */
+/**
+ * The values a class value may be, and whether one a pattern gives a binding stays unread. `branched`
+ * says that the walk passed a condition, a logical operand or a binding given more than its
+ * declaration's value, which may name one value twice: two names of one pattern give one initializer.
+ */
 export interface Candidates {
   readonly values: readonly Node[];
   readonly unresolved: boolean;
+  readonly branched?: boolean;
+  /** Whether an assignment, apart from a pattern's selection or a parameter, gave what stays unread. */
+  readonly written?: boolean;
 }
 
 /** A binding an assignment may give another value. */
@@ -106,15 +115,43 @@ function patternValues(value: Node): Candidates | undefined {
     const chosen = selectionOf(source);
     if (chosen !== undefined && isClassExpression(unwrapped(chosen))) supplied = [source];
   }
-  const candidates = givenValues([...supplied, ...assigned]);
-  return isParameterDeclaration(declared) ? { ...candidates, unresolved: true } : candidates;
+  const given = givenValues(supplied);
+  const written = givenValues(assigned);
+  return {
+    values: [...given.values, ...written.values],
+    unresolved: given.unresolved || written.unresolved || isParameterDeclaration(declared),
+    written: written.unresolved,
+  };
 }
 
 /** The value an assignment gives, or what its pattern selects of it; none the code does not show. */
-function selectionOf({ value, keys }: Given): Expression | undefined {
+export function selectionOf({ value, keys }: Given): Expression | undefined {
   if (keys.length === 0) return value;
   const named = keys.flatMap((key) => (key === undefined ? [] : [key]));
   return named.length === keys.length ? selectedValue(value, named) : undefined;
+}
+
+/** What one node of the walk leads to: the nodes after it, what assignments give it, what it may hide. */
+interface Step {
+  readonly next: readonly Node[];
+  readonly assigned: readonly Node[];
+  readonly unresolved: boolean;
+  readonly written: boolean;
+  readonly branched: boolean;
+}
+
+/** The nodes `at` leads to: its pattern's selection, or its lexical values and what assignments give it. */
+function stepOf(at: Node): Step {
+  const pattern = patternValues(at);
+  const assigned = isBinding(at) ? givenValues(assignedTo(at)) : { values: [], unresolved: false };
+  const local = pattern === undefined ? localValues(at) : [];
+  return {
+    next: pattern?.values ?? [...local, ...assigned.values],
+    assigned: assigned.values,
+    unresolved: isParameterDeclaration(at) || assigned.unresolved || pattern?.unresolved === true,
+    written: assigned.unresolved || pattern?.written === true,
+    branched: assigned.values.length > 0 || (pattern?.values.length ?? 0) > 1 || local.length > 1,
+  };
 }
 
 /**
@@ -126,31 +163,47 @@ export function candidatesOf(value: Node): Candidates {
   const seen = new Set<Node>();
   const values: Node[] = [];
   let unresolved = false;
+  let written = false;
+  let branched = false;
   while (pending.length > 0) {
     const each = pending.pop();
     if (each === undefined) break;
     const at = isExpression(each) ? unwrapped(each) : each;
     if (seen.has(at)) continue;
     seen.add(at);
-    const pattern = patternValues(at);
-    const assigned = isBinding(at)
-      ? givenValues(assignedTo(at))
-      : { values: [], unresolved: false };
-    unresolved ||=
-      isParameterDeclaration(at) || assigned.unresolved || pattern?.unresolved === true;
+    const step = stepOf(at);
+    unresolved ||= step.unresolved;
+    written ||= step.written;
+    branched ||= step.branched;
     if (isClassDeclaration(at) || isClassExpression(at) || isFunctionDeclaration(at)) {
       values.push(at);
-      pending.push(...assigned.values);
+      pending.push(...step.assigned);
       continue;
     }
-    const next = pattern?.values ?? [...localValues(at), ...assigned.values];
-    if (next.length === 0) values.push(at);
-    else pending.push(...next);
+    if (step.next.length === 0) values.push(at);
+    else pending.push(...step.next);
   }
-  return { values, unresolved };
+  return { values, unresolved, written, branched };
 }
 
 /** The possible class values of `candidatesOf`, whatever stays unread. */
 export function possibleValues(value: Node): readonly Node[] {
   return candidatesOf(value).values;
+}
+
+/**
+ * Every value a class's `extends` may name, through lexical aliases and binding replacements; where
+ * a pattern gives a binding on the way what the code does not show, the extends value itself, which
+ * is no class written there.
+ */
+export function extendedValues(declared: ClassLikeDeclaration): readonly Node[] {
+  return (declared.heritageClauses ?? []).flatMap((clause) => {
+    return clause.token === SyntaxKind.ExtendsKeyword
+      ? clause.types.flatMap((type) => {
+          if (!isExpressionWithTypeArguments(type)) return [];
+          const { values, unresolved } = candidatesOf(type.expression);
+          return unresolved ? [...values, type.expression] : values;
+        })
+      : [];
+  });
 }
