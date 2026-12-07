@@ -32,7 +32,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { keyOf, memberEntries, ownsThis } from './class-member-entries.ts';
-import { opaqueTable, prototypeAlternatives, replacementsOf } from './constructor-replacements.ts';
+import { opaqueTable, receiverAlternatives, replacementsOf } from './constructor-replacements.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { constructorCallables, definedExpressions } from './held-class-methods.ts';
@@ -238,7 +238,7 @@ function constructorAlternatives(
       found.push(opaqueTable());
     }
   }
-  return [...found, ...prototypeAlternatives(constructor, own)];
+  return [...found, ...receiverAlternatives(constructor, own)];
 }
 
 /**
