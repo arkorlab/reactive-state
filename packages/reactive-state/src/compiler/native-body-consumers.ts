@@ -5,6 +5,7 @@ import {
   type Node,
 } from 'typescript/ast';
 
+import { framedSourceValues } from './framed-sources.ts';
 import { answersOf } from './kept-code.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 
@@ -45,7 +46,15 @@ export function nativeBodyPath(path: readonly string[] | undefined): boolean {
 
 /** A data field or a synchronous getter can supply a native callable directly on the receiver. */
 export function nativeMemberValue(member: Node, matches: (value: Expression) => boolean): boolean {
+  const supplies = (value: Expression): boolean =>
+    possibleResults(value).some((result) => matches(result));
   if (isPropertyDeclaration(member))
-    return member.initializer !== undefined && matches(member.initializer);
-  return isGetAccessorDeclaration(member) && answersOf(member).some((answer) => matches(answer));
+    return member.initializer !== undefined && supplies(member.initializer);
+  return isGetAccessorDeclaration(member) && answersOf(member).some((answer) => supplies(answer));
+}
+
+/** What a conditional or logical expression may result in: each operand the code shows it may keep. */
+function possibleResults(value: Expression): readonly Expression[] {
+  const choices = framedSourceValues(value);
+  return choices === undefined ? [value] : choices.flatMap((choice) => possibleResults(choice));
 }
