@@ -104,3 +104,30 @@ describe('an iteration of a Set or a Map made of an input', () => {
     expect(retained(code)).toStrictEqual([]);
   });
 });
+
+describe('a lookup in Maps made of each other, or of themselves', () => {
+  it.each([
+    [
+      'two Maps made of each other',
+      "declare const flag: boolean; const a: Map<string, any> = new Map(flag ? b.get('k') : undefined); const b: Map<string, any> = new Map(flag ? a.get('k') : undefined); a.get('x');",
+      [],
+    ],
+    [
+      'a Map made of its own lookup',
+      "declare const flag: boolean; const a: Map<string, any> = new Map(flag ? a.get('k') : undefined); a.get('x');",
+      [],
+    ],
+    [
+      'two Maps made of each other, one of an import',
+      "declare const flag: boolean; const a: Map<string, any> = new Map(flag ? b.get('k') : original); const b: Map<string, any> = new Map(flag ? a.get('k') : undefined); a.get('x');",
+      ['original'],
+    ],
+    [
+      'a Map made of its own lookup or an import',
+      "declare const flag: boolean; const a: Map<string, any> = new Map(flag ? a.get('k') : original); a.get('x');",
+      ['original'],
+    ],
+  ])('is read to its end, as %s', (_name, code, names) => {
+    expect(retained(code)).toStrictEqual(names);
+  });
+});

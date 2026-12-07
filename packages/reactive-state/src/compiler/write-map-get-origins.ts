@@ -60,6 +60,8 @@ export function heldByMapGet(
  * an import holds, a mapped or spread list, another Map) answers a lookup with what the input
  * holds, unless a later write of the selected key replaces every entry. The input is read whole,
  * as the elements it iterates, so a copy of a copy reaches the import too (`heldByCollectionInput`).
+ * Maps made of each other's lookups (`new Map(flag ? other.get('k') : undefined)` both ways) read
+ * each input once along a read, as the other readers follow a call once.
  */
 function heldByUnreadInput(call: CallExpression, scene: Scene, held: Hold): readonly HeldImport[] {
   const selection = mapGetSelection(call);
@@ -71,5 +73,8 @@ function heldByUnreadInput(call: CallExpression, scene: Scene, held: Hold): read
   const context = { key: selection.key, initial: undefined, identity, anyEntry: false };
   if (framedMapMutations(call, selected, context)?.complete === true) return [];
   const entries = elementContext(returnedContext(scene), true);
+  const marker = `unread-input:${originQuery([], entries)}`;
+  if (entries.get(input)?.has(marker) === true) return [];
+  entries.set(input, new Set([...(entries.get(input) ?? []), marker]));
   return held(input, [], entries).map((each): HeldImport => ({ ...each, fromCall: true }));
 }
