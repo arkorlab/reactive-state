@@ -32,9 +32,9 @@ interface ExpandedArguments {
   readonly values: readonly Expression[];
 }
 
+const JSON_PARSE = 'JSON.parse';
 const SECOND_CALLBACK_NATIVES: ReadonlySet<string> = new Set([
   'Array.from',
-  'JSON.parse',
   'JSON.stringify',
   'Map.groupBy',
   'Object.groupBy',
@@ -73,6 +73,7 @@ export function classifyNativeInvocation(
   calleeOf: CalleeLookup,
 ): NativeDecision {
   const named = path.join('.');
+  if (named === JSON_PARSE) return jsonReviverCall(node, calleeOf).decision;
   if (isUnsafeNativePath(named, path)) {
     return { kind: 'rejected' };
   }
@@ -81,8 +82,7 @@ export function classifyNativeInvocation(
   if (!streamConstructor && slot === undefined) {
     return { kind: 'accepted' };
   }
-  const given = isTaggedTemplateExpression(node) ? tagArguments(node) : (node.arguments ?? []);
-  const expanded = expandNativeArguments(given);
+  const expanded = expandNativeArguments(node);
   if (streamConstructor) {
     return {
       kind:
@@ -94,6 +94,23 @@ export function classifyNativeInvocation(
   return slot === undefined
     ? { kind: 'accepted' }
     : classifyExpandedSlot(expanded, slot, named, calleeOf);
+}
+
+/** Read the JSON text and reviver from the same argument positions, including fixed spreads. */
+export function jsonReviverCall(
+  node: NativeInvocation,
+  calleeOf: CalleeLookup,
+  given?: readonly Expression[],
+): {
+  readonly input: Expression | undefined;
+  readonly decision: NativeDecision;
+} {
+  const expanded = expandNativeArguments(node, given);
+  const input =
+    expanded.unresolvedAt === 0 || isTaggedTemplateExpression(node)
+      ? undefined
+      : expanded.values[0];
+  return { input, decision: classifyExpandedSlot(expanded, 1, JSON_PARSE, calleeOf) };
 }
 
 /** Rejects reflective, prototype, borrowed, eval and WebAssembly global paths. */
@@ -164,7 +181,7 @@ function classifyNativeCallback(
   if (
     isVoidExpression(fn) ||
     globalPathOf(fn)?.join('.') === 'undefined' ||
-    ((named === 'JSON.parse' || named === 'JSON.stringify') && IGNORED_JSON_CALLBACKS.has(fn.kind))
+    ((named === JSON_PARSE || named === 'JSON.stringify') && IGNORED_JSON_CALLBACKS.has(fn.kind))
   ) {
     return { kind: 'accepted' };
   }
@@ -174,7 +191,10 @@ function classifyNativeCallback(
 }
 
 /** Expands unmutated array-literal spreads and records the earliest unresolved spread index. */
-function expandNativeArguments(given: readonly Expression[]): ExpandedArguments {
+function expandNativeArguments(
+  node: NativeInvocation,
+  given = isTaggedTemplateExpression(node) ? tagArguments(node) : (node.arguments ?? []),
+): ExpandedArguments {
   const values: Expression[] = [];
   const stack = given.toReversed();
   const seen = new Set<ArrayLiteralExpression>();

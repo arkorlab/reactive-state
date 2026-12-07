@@ -8,7 +8,7 @@ import {
 } from 'typescript/ast';
 
 import { literalName, unwrapped } from './bounded.ts';
-import { initializerOf } from './framed.ts';
+import { initializerOf } from './framed-declarations.ts';
 
 /** A native bind result's source callable and original wrapper arguments. */
 export interface BoundCall {

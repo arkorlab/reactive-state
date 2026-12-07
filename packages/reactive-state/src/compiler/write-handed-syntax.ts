@@ -13,7 +13,8 @@ import {
   isDoStatement,
   isElementAccessExpression,
   isExportAssignment,
-  isExportSpecifier,
+  isExportDeclaration,
+  isNamedExports,
   isExpressionStatement,
   isForInStatement,
   isForOfStatement,
@@ -31,7 +32,7 @@ import {
   isSourceFile,
   isSwitchStatement,
   isTaggedTemplateExpression,
-  isTemplateExpression,
+  isTemplateSpan,
   isThrowStatement,
   isTypeAssertion,
   isTypeOfExpression,
@@ -48,7 +49,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { type FrameBinding, frameMemberName } from './framed-bindings.ts';
+import { type FrameBinding, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import type { Keys } from './write-declarations.ts';
 import { type Callable, isCallable } from './write-handed-formals.ts';
 
@@ -146,22 +147,22 @@ export function isExported(declaration: FrameBinding, name: Identifier): boolean
   const exported =
     isVariableStatement(statement) &&
     statement.modifiers?.some((each) => each.kind === SyntaxKind.ExportKeyword) === true;
-  let listed = false;
-  const names = (node: Node): boolean => {
-    if (isExportSpecifier(node)) return (node.propertyName ?? node.name).getText() === name.text;
+  if (exported) return true;
+  const matches = (node: Node): boolean =>
+    isIdentifier(node) && node.text === name.text && frameDeclarationOf(node) === declaration;
+  return declaration.getSourceFile().statements.some((each) => {
+    if (isExportAssignment(each)) return matches(unwrapped(each.expression));
+    if (!isExportDeclaration(each) || each.moduleSpecifier !== undefined || each.isTypeOnly)
+      return false;
+    const clause = each.exportClause;
     return (
-      isExportAssignment(node) &&
-      isIdentifier(node.expression) &&
-      node.expression.text === name.text
+      clause !== undefined &&
+      isNamedExports(clause) &&
+      clause.elements.some(
+        (entry) => !entry.isTypeOnly && matches(entry.propertyName ?? entry.name),
+      )
     );
-  };
-  const visit = (node: Node): void => {
-    if (listed) return;
-    if (names(node)) listed = true;
-    else node.forEachChild(visit);
-  };
-  if (!exported) declaration.getSourceFile().forEachChild(visit);
-  return exported || listed;
+  });
 }
 
 /** The root name of a member chain and the keys from it to the chain's slot: `box` and `['viewer']` of `box.viewer`. */
@@ -181,7 +182,7 @@ export function rootAndKeys(target: Expression): {
 /**
  * Whether `parent` writes into `at`, where it is an assignment, `++`, `--`, `delete` or a `for …
  * in`'s head: of a member slot of what the formal holds alone (`slot`), not of a name or of what
- * holds it. `undefined` of another use.
+ * holds it. A binary or unary operation that only reads the operand answers false. Other forms are left to the caller.
  */
 export function writtenAt(parent: Node, at: Node, slot: boolean): boolean | undefined {
   if (isBinaryExpression(parent)) {
@@ -238,8 +239,7 @@ export function reads(parent: Node, at: Node): boolean {
     isCaseClause(parent) ||
     (isConditionalExpression(parent) && parent.condition === at) ||
     isComputedPropertyName(parent) ||
-    isTemplateExpression(parent) ||
-    isTaggedTemplateExpression(parent) ||
+    (isTemplateSpan(parent) && !isTaggedTemplateExpression(parent.parent.parent)) ||
     (isElementAccessExpression(parent) && parent.argumentExpression === at)
   );
 }

@@ -55,7 +55,7 @@ export function framedArrayReduction(
   ) => readonly (ArrowFunction | FunctionExpression | FunctionDeclaration)[],
   options: { readonly projectMembers?: boolean; readonly awaited?: boolean } = {},
 ): boolean | undefined {
-  const selected = reduction(call);
+  const selected = arrayReductionCall(call);
   if (selected === undefined) return undefined;
   const settled = settledReduction(selected, call, proof.writerOrigins === true);
   if (settled !== undefined) return settled.answer;
@@ -337,7 +337,10 @@ function returnsParameter(
 }
 
 /** Direct and borrowed native reductions retain only callback and initial accumulator positions. */
-function reduction(call: CallExpression): Reduction | undefined {
+export function arrayReductionCall(
+  call: CallExpression,
+  keepUnknown = false,
+): Reduction | undefined {
   const borrowed = borrowedTextCall(call);
   if (borrowed?.path.slice(0, -1).join('.') === 'Array.prototype') {
     const method = borrowed.path.at(-1) ?? '';
@@ -346,30 +349,42 @@ function reduction(call: CallExpression): Reduction | undefined {
       borrowed.applied === undefined
         ? borrowed.given
         : framedAppliedArguments(call, borrowed.applied);
-    if (given === undefined) return undefined;
-    const expanded = framedArgumentPrefix(call, given);
-    if (expanded.alternatives !== undefined) return undefined;
-    return {
-      receiver: borrowed.receiver,
-      method,
-      given: expanded.values,
-      borrowed: true,
-      expanded: given.slice(0, 2).some((each) => isSpreadElement(each)),
-      unknown: expanded.unknown,
-    };
+    return reductionArguments(
+      call,
+      { receiver: borrowed.receiver, method, borrowed: true },
+      given,
+      keepUnknown,
+    );
   }
   const member = unwrapped(call.expression);
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return undefined;
   const method = frameMemberName(member);
   if (method !== 'reduce' && method !== 'reduceRight') return undefined;
-  const expanded = framedArgumentPrefix(call, call.arguments, 2, false);
-  if (expanded.alternatives !== undefined) return undefined;
+  return reductionArguments(
+    call,
+    { receiver: member.expression, method, borrowed: false },
+    call.arguments,
+    keepUnknown,
+  );
+}
+
+/** A caller tracing possible origins can retain an unread argument list conservatively. */
+function reductionArguments(
+  call: CallExpression,
+  target: Pick<Reduction, 'receiver' | 'method' | 'borrowed'>,
+  given: readonly Expression[] | undefined,
+  keepUnknown: boolean,
+): Reduction | undefined {
+  const args = given ?? [];
+  const expanded = target.borrowed
+    ? framedArgumentPrefix(call, args)
+    : framedArgumentPrefix(call, args, 2, false);
+  const opaque = given === undefined || expanded.alternatives !== undefined;
+  if (opaque && !keepUnknown) return undefined;
   return {
-    receiver: member.expression,
-    method,
+    ...target,
     given: expanded.values,
-    borrowed: false,
-    expanded: call.arguments.slice(0, 2).some((each) => isSpreadElement(each)),
-    unknown: expanded.unknown,
+    expanded: args.slice(0, 2).some((each) => isSpreadElement(each)),
+    unknown: opaque || expanded.unknown,
   };
 }

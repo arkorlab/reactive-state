@@ -1,6 +1,7 @@
 import {
   type ArrayLiteralExpression,
   type Expression,
+  type MethodDeclaration,
   isArrayLiteralExpression,
   isIdentifier,
   isObjectLiteralExpression,
@@ -12,7 +13,9 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { writtenArrayKey } from './framed-array-functions.ts';
+import { inlineArrayElements } from './framed-array-slots.ts';
 import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
+import { copiedMemberRead, shallowCopySource } from './framed-copied-member-reads.ts';
 import { framedHeldValues } from './framed-held-members.ts';
 import { framedObjectSources } from './framed-object-members.ts';
 
@@ -31,6 +34,7 @@ export function framedSelectedValues(
   value: Expression,
   keys: readonly string[],
   point: Node,
+  methods?: Set<MethodDeclaration>,
 ): readonly AssignedFrameSource[] {
   const found: AssignedFrameSource[] = [];
   const seen = new Set<Node>();
@@ -42,7 +46,7 @@ export function framedSelectedValues(
       continue;
     }
     seen.add(node);
-    const next = selectedStep(node, at.keys, point);
+    const next = selectedStep(at.value, at.keys, point, methods);
     if (next === undefined) found.push(at);
     else pending.push(...next);
   }
@@ -51,15 +55,24 @@ export function framedSelectedValues(
 
 /** One step along the path: an array element, an object literal's fields, a variable's values. */
 function selectedStep(
-  node: Expression,
+  value: Expression,
   keys: readonly string[],
   point: Node,
+  methods: Set<MethodDeclaration> | undefined,
 ): readonly AssignedFrameSource[] | undefined {
+  const node = unwrapped(value);
   if (isArrayLiteralExpression(node)) return arrayElements(node, keys);
-  const sources = framedObjectSources(node, keys);
+  const sources = framedObjectSources(node, keys, methods);
   if (sources !== undefined) return sources;
   if (!isIdentifier(node)) return undefined;
-  const held = framedHeldValues(node, keys, point);
+  const copied = methods === undefined || !shallowCopySource(value) ? undefined : node;
+  const observed = copied !== undefined && keys.length === 1 ? copied : point;
+  const held = framedHeldValues(
+    node,
+    keys,
+    observed,
+    copied === undefined || copied === observed ? undefined : copiedMemberRead(copied, keys, point),
+  );
   if (held === undefined) return undefined;
   return held.initial === undefined ? held.held : [...held.held, held.initial];
 }
@@ -72,9 +85,11 @@ function arrayElements(
   const [key, ...rest] = keys;
   const index = key === undefined ? undefined : elementIndex(key);
   if (index === undefined) return [];
-  for (const [position, element] of array.elements.entries()) {
+  let position = 0;
+  for (const element of inlineArrayElements(array)) {
     if (isSpreadElement(element)) return [{ value: array, keys: [] }];
     if (position === index) return [{ value: element, keys: rest }];
+    position += 1;
   }
   return [];
 }

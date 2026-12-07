@@ -1,7 +1,9 @@
 import {
   type Expression,
+  isArrayLiteralExpression,
   isArrowFunction,
   isIdentifier,
+  isLiteralExpression,
   isExpression,
   isGetAccessorDeclaration,
   isComputedPropertyName,
@@ -15,6 +17,7 @@ import {
   isVariableDeclarationList,
   isVariableStatement,
   type Node,
+  NodeFlags,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type PropertyAssignment,
@@ -24,15 +27,10 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
-import { functionNodes } from './cross-functions.ts';
-import {
-  hasUnknownMethods,
-  knownMethodNames,
-  uncertainMethods,
-  unknownMethod,
-} from './method-uncertainty.ts';
-import { readsBinding } from './scope.ts';
-import { assignedTo, declaringOf, memberName } from './write-declarations.ts';
+import { functionSources } from './cross-functions.ts';
+import { bindingUses } from './framed-local-uses.ts';
+import { methodUncertaintyOf, uncertainMethods, unknownMethod } from './method-uncertainty.ts';
+import { assignedTo, declaringOf, memberName, readsGlobal } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
 
 type Methods = ReadonlyMap<string, Node | readonly Node[]>;
@@ -47,50 +45,67 @@ function wholeConstant(node: Node): node is VariableDeclaration {
     isVariableDeclaration(node) &&
     isIdentifier(node.name) &&
     isVariableDeclarationList(node.parent) &&
-    /^const\s/u.test(node.parent.getText()) &&
+    // eslint-disable-next-line no-bitwise -- An await using declaration carries both flags.
+    (node.parent.flags & NodeFlags.Const) !== 0 &&
+    // eslint-disable-next-line no-bitwise -- Await using also carries the const flag.
+    (node.parent.flags & NodeFlags.Using) === 0 &&
     (!isVariableStatement(node.parent.parent) ||
       node.parent.parent.modifiers?.some((each) => each.kind === SyntaxKind.ExportKeyword) !== true)
   );
 }
 
-/** Every lexical use copies this literal's entries or, when allowed, selects it as a prototype. */
-function stableAlias(variable: VariableDeclaration, seen: Set<Node>, prototype: boolean): boolean {
-  const cache = prototype ? PROTOTYPES : STABLE;
-  const cached = cache.get(variable);
-  if (cached !== undefined) return cached;
-  if (seen.has(variable) || !wholeConstant(variable) || !isIdentifier(variable.name)) return false;
-  const following = new Set([...seen, variable]);
-  let stable = assignedTo(variable).length === 0 && membersGiven(variable.name).length === 0;
-  const pending: Node[] = [variable.getSourceFile()];
-  for (let node = pending.pop(); stable && node !== undefined; node = pending.pop()) {
-    if (
-      node !== variable.name &&
-      isIdentifier(node) &&
-      node.text === variable.name.text &&
-      readsBinding(node) &&
-      declaringOf(node)?.variable === variable
-    ) {
-      stable = copiesEntries(node, following, prototype);
-    }
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
+/**
+ * The whole constant aliases that also need proof. Other runtime uses must copy entries or,
+ * for a prototype reader, select the object as a prototype.
+ */
+function copiedAliases(
+  variable: VariableDeclaration,
+  prototype: boolean,
+): readonly VariableDeclaration[] | undefined {
+  if (
+    !wholeConstant(variable) ||
+    !isIdentifier(variable.name) ||
+    assignedTo(variable).length > 0 ||
+    membersGiven(variable.name).length > 0
+  )
+    return undefined;
+  const aliases: VariableDeclaration[] = [];
+  for (const name of bindingUses(variable.getSourceFile(), variable, true)) {
+    const { at, parent } = useOf(name);
+    if (isSpreadAssignment(parent) && parent.expression === at) continue;
+    if (prototype && prototypeEntry(parent) && parent.initializer === at) continue;
+    if (!wholeConstant(parent) || !isExpression(at) || parent.initializer !== at) return undefined;
+    aliases.push(parent);
   }
-  cache.set(variable, stable);
-  return stable;
+  return aliases;
 }
 
-/** A permitted copy, prototype selection, or another whole constant with the same restrictions. */
-function copiesEntries(node: Node, seen: Set<Node>, prototype: boolean): boolean {
-  const { at, parent } = useOf(node);
-  return (
-    (isSpreadAssignment(parent) && parent.expression === at) ||
-    (prototype && prototypeEntry(parent) && parent.initializer === at) ||
-    (wholeConstant(parent) &&
-      isExpression(at) &&
-      parent.initializer === at &&
-      stableAlias(parent, seen, prototype))
-  );
+/** Memoize each proof after its aliases finish. An exposure invalidates its active ancestors. */
+function stableAlias(variable: VariableDeclaration, prototype: boolean): boolean {
+  const cache = prototype ? PROTOTYPES : STABLE;
+  const active = new Set<VariableDeclaration>();
+  const pending = [{ variable, finished: false }];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const binding = next.variable;
+    if (next.finished) {
+      active.delete(binding);
+      cache.set(binding, true);
+      continue;
+    }
+    const known = cache.get(binding);
+    if (known === true) continue;
+    const aliases =
+      known === false || active.has(binding) ? undefined : copiedAliases(binding, prototype);
+    if (aliases === undefined) {
+      cache.set(binding, false);
+      for (const ancestor of active) cache.set(ancestor, false);
+      return false;
+    }
+    active.add(binding);
+    pending.push({ variable: binding, finished: true });
+    for (const alias of aliases) pending.push({ variable: alias, finished: false });
+  }
+  return true;
 }
 
 /** A directly written object or an unexposed constant alias of one; calls remain opaque. */
@@ -103,7 +118,7 @@ function spreadLiteral(value: Expression, prototype = false): ObjectLiteralExpre
       variable === undefined ||
       !isVariableDeclaration(variable) ||
       variable.initializer === undefined ||
-      !stableAlias(variable, new Set(), prototype) ||
+      !stableAlias(variable, prototype) ||
       seen.has(variable)
     )
       return undefined;
@@ -113,54 +128,98 @@ function spreadLiteral(value: Expression, prototype = false): ObjectLiteralExpre
   return isObjectLiteralExpression(at) ? at : undefined;
 }
 
+/** Whole literal data is a definite non-callable alternative, even if it holds functions. */
+function nonCallable(value: Node): boolean {
+  return (
+    isLiteralExpression(value) ||
+    isArrayLiteralExpression(value) ||
+    isObjectLiteralExpression(value) ||
+    [SyntaxKind.FalseKeyword, SyntaxKind.NullKeyword, SyntaxKind.TrueKeyword].includes(
+      value.kind,
+    ) ||
+    (isIdentifier(value) && value.text === 'undefined' && readsGlobal(value))
+  );
+}
+
 /** A literal object's own callable entries; arrows keep their separate lexical receiver. */
-function functionsOf(property: ObjectLiteralElementLike): readonly Node[] {
-  if (isMethodDeclaration(property)) return [property];
+function functionsOf(property: ObjectLiteralElementLike): {
+  readonly functions: readonly Node[];
+  readonly unread: boolean;
+} {
+  if (isMethodDeclaration(property)) return { functions: [property], unread: false };
   let source: Node | undefined;
   if (isPropertyAssignment(property)) source = property.initializer;
   else if (isShorthandPropertyAssignment(property)) source = property.name;
-  return source === undefined ? [] : functionNodes(source).filter((fn) => !isArrowFunction(fn));
+  if (source === undefined) return { functions: [], unread: false };
+  const { functions, imports, opaque } = functionSources(source, [], 'complete', nonCallable);
+  return {
+    functions: functions.filter((fn) => !isArrowFunction(fn)),
+    unread: opaque || imports.length > 0,
+  };
 }
 
 interface Entries {
   readonly methods: Map<string, Node | readonly Node[]>;
   readonly known: Set<string>;
+  readonly unread: Set<string>;
   readonly getters: Set<string>;
-  opaque: boolean;
+  wildcard: boolean;
+  unreadGetter: boolean;
+}
+
+/** An unknown name can replace any earlier entry. */
+function forgetKnownEntries(entries: Entries): void {
+  entries.wildcard = true;
+  entries.known.clear();
+  entries.unread.clear();
+}
+
+/** An own entry, including a data shadow, replaces the preceding facts for its name. */
+function setEntry(
+  entries: Entries,
+  key: string,
+  functions: Node | readonly Node[],
+  unread: boolean,
+): void {
+  entries.methods.set(key, functions);
+  if (unread) {
+    entries.known.delete(key);
+    entries.unread.add(key);
+  } else {
+    entries.known.add(key);
+    entries.unread.delete(key);
+  }
 }
 
 /** Entries a source spread copies, or the uncertainty an opaque value introduces. */
 function spreadEntries(value: Expression, entries: Entries, seen: Set<Node>): void {
   const literal = spreadLiteral(value);
   if (literal === undefined) {
-    entries.opaque = true;
-    entries.known.clear();
+    forgetKnownEntries(entries);
     return;
   }
   const spread = ownObjectMethods(literal, seen);
-  if (hasUnknownMethods(spread)) {
-    entries.opaque = true;
-    entries.known.clear();
-  }
+  if (methodUncertaintyOf(spread)?.known !== undefined) forgetKnownEntries(entries);
   for (const [key, functions] of spread) {
     entries.getters.delete(key);
-    entries.methods.set(key, functions);
-    if (!unknownMethod(spread, key)) entries.known.add(key);
+    setEntry(entries, key, functions, unknownMethod(spread, key));
   }
 }
 
 /** Own accessor dispatch stays unresolved; a setter retains only its paired getter. */
 function ownEntries(property: ObjectLiteralElementLike, key: string, entries: Entries): void {
-  if (isGetAccessorDeclaration(property)) {
+  const hiddenGetter = entries.unreadGetter && !entries.known.has(key) && !entries.unread.has(key);
+  if (
+    isGetAccessorDeclaration(property) ||
+    (isSetAccessorDeclaration(property) && (hiddenGetter || entries.getters.has(key)))
+  ) {
     entries.getters.add(key);
-    entries.methods.set(key, []);
-    entries.known.delete(key);
-    entries.opaque = true;
-  } else if (!isSetAccessorDeclaration(property) || !entries.getters.has(key)) {
-    entries.getters.delete(key);
-    entries.methods.set(key, functionsOf(property));
-    entries.known.add(key);
+    setEntry(entries, key, [], true);
+    return;
   }
+  entries.getters.delete(key);
+  const { functions, unread } = functionsOf(property);
+  setEntry(entries, key, functions, unread);
 }
 
 /** Source own entries in runtime order; spreading one copies none of its prototype. */
@@ -173,7 +232,14 @@ function ownObjectMethods(value: ObjectLiteralExpression, seen: Set<Node>): Meth
     uncertainMethods(methods, known);
     return methods;
   }
-  const entries: Entries = { methods, known, getters: new Set(), opaque: false };
+  const entries: Entries = {
+    methods,
+    known,
+    unread: new Set(),
+    getters: new Set(),
+    wildcard: false,
+    unreadGetter: false,
+  };
   const following = new Set([...seen, value]);
   for (const property of value.properties) {
     if (prototypeEntry(property)) continue;
@@ -183,13 +249,13 @@ function ownObjectMethods(value: ObjectLiteralExpression, seen: Set<Node>): Meth
     }
     const key = memberName(property.name);
     if (key === undefined) {
-      entries.opaque = true;
-      known.clear();
+      forgetKnownEntries(entries);
+      entries.unreadGetter ||= isGetAccessorDeclaration(property);
     } else {
       ownEntries(property, key, entries);
     }
   }
-  if (entries.opaque) uncertainMethods(methods, known);
+  uncertainMethods(methods, entries.wildcard ? known : undefined, entries.unread);
   OWN_OBJECTS.set(value, methods);
   return methods;
 }
@@ -228,14 +294,21 @@ export function objectMethods(value: ObjectLiteralExpression, seen = new Set<Nod
   const own = ownObjectMethods(value, seen);
   const inherited = prototypeMethods(value, new Set([...seen, value]));
   const methods = new Map(inherited);
-  for (const [key, functions] of own) methods.set(key, functions);
-  if (hasUnknownMethods(own) || hasUnknownMethods(inherited)) {
-    const known = new Set(knownMethodNames(own));
-    if (!hasUnknownMethods(own)) {
-      for (const key of knownMethodNames(inherited)) known.add(key);
+  const inheritedState = methodUncertaintyOf(inherited);
+  const known = methodUncertaintyOf(own)?.known ?? inheritedState?.known;
+  const proven = known === undefined ? undefined : new Set(known);
+  const unread = new Set(inheritedState?.unread);
+  for (const [key, functions] of own) {
+    methods.set(key, functions);
+    if (unknownMethod(own, key)) {
+      unread.add(key);
+      proven?.delete(key);
+    } else {
+      unread.delete(key);
+      proven?.add(key);
     }
-    uncertainMethods(methods, known);
   }
+  uncertainMethods(methods, proven, unread);
   OBJECTS.set(value, methods);
   return methods;
 }
