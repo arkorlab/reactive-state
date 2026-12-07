@@ -37,6 +37,7 @@ import { knownUsesOnly } from './framed-known-mentions.ts';
 import type { Subject } from './framed-known-uses.ts';
 import {
   invokedTargets,
+  type MutatorInvocation,
   mutatorInvocation,
   returnedTargets,
   soleTarget,
@@ -115,8 +116,8 @@ function collectWrittenElements(
 }
 
 /** A node a read may be preceded by, with the execution owner it runs in. */
-interface PriorNode {
-  readonly node: Node;
+interface PriorNode<Kind extends Node = Node> {
+  readonly node: Kind;
   readonly writer: Node;
 }
 
@@ -148,22 +149,33 @@ function priorNodes(file: SourceFile): readonly PriorNode[] {
   return found;
 }
 
-/**
- * The calls of native object mutators among a file's prior nodes, found once for the file: the
- * check that no such call may have written an array is made for every array a flatMap source
- * spreads, and the calls are few where the nodes of the file are many.
- */
-const MUTATOR_CALLS = new WeakMap<SourceFile, readonly PriorNode[]>();
+/** The calls among a file's prior nodes, found once for the file. */
+const PRIOR_CALLS = new WeakMap<SourceFile, readonly PriorNode<CallExpression>[]>();
 
-/** The file's calls of native object mutators, among its prior nodes. */
-function mutatorCalls(file: SourceFile): readonly PriorNode[] {
-  const known = MUTATOR_CALLS.get(file);
+function priorCalls(file: SourceFile): readonly PriorNode<CallExpression>[] {
+  const known = PRIOR_CALLS.get(file);
   if (known !== undefined) return known;
-  const found = priorNodes(file).filter(
-    ({ node }) => isCallExpression(node) && mutatorInvocation(node) !== undefined,
+  const found = priorNodes(file).filter((prior): prior is PriorNode<CallExpression> =>
+    isCallExpression(prior.node),
   );
-  MUTATOR_CALLS.set(file, found);
+  PRIOR_CALLS.set(file, found);
   return found;
+}
+
+/**
+ * The native object mutator a call is, or none (`null`), found once for each call, when some read
+ * first asks: working it out follows the call's spread arguments, a walk of the file for each list,
+ * and a call that no read is preceded by is never asked about.
+ */
+const INVOCATIONS = new WeakMap<CallExpression, MutatorInvocation | null>();
+
+function invocationOf(call: CallExpression): MutatorInvocation | undefined {
+  let known = INVOCATIONS.get(call);
+  if (known === undefined) {
+    known = mutatorInvocation(call) ?? null;
+    INVOCATIONS.set(call, known);
+  }
+  return known ?? undefined;
 }
 
 /** The nodes that may run before the read and may write the array: the program's, as its branches allow. */
@@ -226,10 +238,15 @@ export function arrayWritesUnfollowed(
   if (!isVariableDeclaration(root)) return true;
   if (arrayIdentity(value) === undefined) return true;
   const owner = executionOwner(read);
-  // Only a call of a native object mutator can be one that writes the array so.
-  const mutated = mutatorCalls(read.getSourceFile()).some(
-    (prior) => possibleBefore(prior, read, owner, root) && mutatesRoot(prior.node, root),
-  );
+  // Only a call of a native object mutator can be one that writes the array so; a call known to be
+  // none is passed over, and one that may not run before the read is not worked out.
+  const mutated = priorCalls(read.getSourceFile()).some((prior) => {
+    return (
+      INVOCATIONS.get(prior.node) !== null &&
+      possibleBefore(prior, read, owner, root) &&
+      mutatesRoot(prior.node, root)
+    );
+  });
   if (mutated) return true;
   const lists =
     scalar !== undefined &&
@@ -254,7 +271,7 @@ function writtenOrList(array: Expression, read: Node): readonly WrittenArrayElem
 
 /** Whether a node is a call of a native object mutator whose target may be the array. */
 function mutatesRoot(node: Node, root: FrameBinding): boolean {
-  const invoked = isCallExpression(node) ? mutatorInvocation(node) : undefined;
+  const invoked = isCallExpression(node) ? invocationOf(node) : undefined;
   return invoked !== undefined && invokedTargets(invoked).some((each) => isRootArray(each, root));
 }
 
@@ -370,7 +387,7 @@ export function elementSources(
       : [{ value: node.right, keys: [] }];
   }
   if (!isCallExpression(node)) return [];
-  if (mutatorInvocation(node) !== undefined) {
+  if (invocationOf(node) !== undefined) {
     // What a native object mutator installs depends on its descriptors, sources and getters, none of
     // which is read: the array is one the compile does not follow.
     if (mutatesRoot(node, root)) throw new UnfollowableError();

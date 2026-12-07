@@ -16,6 +16,19 @@ function oneCopy(count: number): string {
   return `function frames(error:Error){const input=["x"]; input.push("y"); ${arrays} ${copy}}`;
 }
 
+/**
+ * The same copy, read before calls that spread a tuple of their own: none of them can write an
+ * array the read goes by, and each of them costs the walk its spread arguments need once.
+ */
+function laterCalls(count: number): string {
+  const calls = Array.from(
+    { length: count },
+    (_value, at) => `const t${at}=[1,2]; format(...t${at});`,
+  );
+  const read = 'const found=String(copied.flatMap((_v,_i,arr)=>arr)[0]);';
+  return `declare function format(...a:unknown[]):void; function frames(error:Error){const input=["x"]; input.push("y"); const a0=["a"]; a0[0]="b"; const copied=[...input,...a0]; ${read} ${calls.join(' ')} return found;}`;
+}
+
 /** The walks of the whole file the compile makes, and whether it refuses any read, over every node. */
 function compile(source: string): { walks: number; refused: boolean } {
   using api = openTypeScript();
@@ -45,6 +58,14 @@ describe('the file walks a flatMap copy of spread arrays makes', () => {
     expect(few.walks).toBeGreaterThan(1);
     expect(many.walks).toBeLessThanOrEqual(few.walks);
   });
+
+  it('does not work out the calls that come after the read of the copy', () => {
+    const few = compile(laterCalls(25));
+    const many = compile(laterCalls(100));
+
+    // The spread of each tuple is walked for once by the compile, whatever the copy before it does.
+    expect(many.walks - few.walks).toBeLessThanOrEqual(100 - 25);
+  });
 });
 
 function frame(before: string, after = ''): string {
@@ -70,6 +91,20 @@ describe('the native object mutators a flatMap copy of spread arrays is checked 
     {
       id: 'written after the copy is read',
       source: frame('const copied=[...input,...tail];', 'Object.assign(tail,{0:error});'),
+      refused: false,
+    },
+    {
+      id: 'written by a helper that runs before the copy',
+      source: frame(
+        'function add(list:unknown[]){Object.assign(list,{0:error});} add(tail); const copied=[...input,...tail];',
+      ),
+      refused: true,
+    },
+    {
+      id: 'written by a helper that never runs',
+      source: frame(
+        'function add(list:unknown[]){Object.assign(list,{0:error});} const copied=[...input,...tail];',
+      ),
       refused: false,
     },
     {
