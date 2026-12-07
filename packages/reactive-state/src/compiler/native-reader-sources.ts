@@ -284,7 +284,10 @@ function reflectedBodyCreation(call: CallExpression, method?: string | null): bo
   );
 }
 
-/** A default local derived constructor retains its original native body owner and observations. */
+/**
+ * A default local derived constructor retains its original native body owner and observations, and
+ * owns no body to consume where its arguments show none, as the native class itself does not.
+ */
 function nativeBodyTarget(
   target: Expression,
   inputs: readonly Expression[],
@@ -302,7 +305,7 @@ function nativeBodyTarget(
     ) &&
     readsNativeBodyMember(chain, creation, method)
   ) {
-    return method !== 'clone' || !isNewExpression(creation) || mayHaveBody(creation, chain.base);
+    return !isNewExpression(creation) || mayHaveBody(creation, chain.base);
   }
   return explicitNativeReaderOwner(
     framedPossibleSubclassChain(target, BODY_TYPES),

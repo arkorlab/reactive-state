@@ -53,6 +53,16 @@ describe('consuming a retained native body', () => {
     { made: 'new Response(null, { status: 204 })', consumes: false },
     { made: 'new Request("https://example.test/")', consumes: false },
     { made: 'new Response("text")', consumes: true },
+    { made: 'new (class extends Response {})(null, { status: 204 })', consumes: false },
+    { made: 'new (class extends Response {})()', consumes: false },
+    { made: 'new (class extends (class extends Response {}) {})(null)', consumes: false },
+    { made: 'new (class extends Request {})("https://example.test/")', consumes: false },
+    { made: 'new (class extends Response {})("text")', consumes: true },
+    { made: 'new (class extends Response {})(String(1))', consumes: true },
+    {
+      made: 'new (class extends Request {})("https://example.test/", { method: "POST", body: "x" })',
+      consumes: true,
+    },
   ])('checks a shared helper reading $made', async ({ made, consumes }) => {
     const app = await application({
       'domain/observe.ts': `const kept = ${made}; export function label(text: string) { void kept.text(); return text; }`,
