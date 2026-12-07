@@ -100,35 +100,40 @@ export function framedWrittenFactoryCall(
   call: CallExpression,
   factory: (callee: Expression) => Answering | undefined,
 ): WrittenFactoryInvocation | undefined {
-  const base = framedFactoryCall(call, factory, frameDeclarationOf);
+  const base = framedFactoryCall(call, factory, frameDeclarationOf, 'all');
   if (base === undefined || base.given === null) return undefined;
+  const { fn, given, bindings } = base;
+  const invocation = writtenInvocation(call, fn, given);
+  if (invocation === undefined || bindings === undefined) return invocation;
+
+  // The first bound receiver wins. Later receivers still evaluate, as does a call/apply receiver.
+  const [first, ...later] = bindings;
+  if (first === undefined) return invocation;
+  const receiver = framedArgumentPrefix(first, first.arguments, 1).values[0];
+  const extra = [...invocation.extra];
+  if (invocation.receiver !== undefined) extra.push(invocation.receiver);
+  for (const bound of later) {
+    const ignored = framedArgumentPrefix(bound, bound.arguments, 1).values[0];
+    if (ignored !== undefined) extra.push(ignored);
+  }
+  return { extra, fn, given, receiver };
+}
+
+function writtenInvocation(
+  call: CallExpression,
+  fn: Answering,
+  given: readonly Expression[],
+): WrittenFactoryInvocation | undefined {
   const callee = unwrapped(call.expression);
-  if (isCallExpression(callee)) return fullBoundInvocation(call, callee, base.fn);
   if (globalPathOf(callee)?.join('.') === 'Reflect.apply') {
-    return fullReflectInvocation(call, base.fn, base.given);
+    return fullReflectInvocation(call, fn, given);
   }
   if (isPropertyAccessExpression(callee) || isElementAccessExpression(callee)) {
     const method = frameMemberName(callee);
-    if ((method === 'call' || method === 'apply') && factory(callee.expression) !== undefined) {
-      return fullMethodInvocation(call, method, base.fn, base.given);
-    }
+    if (method === 'call' || method === 'apply')
+      return fullMethodInvocation(call, method, fn, given);
   }
-  return { extra: [], fn: base.fn, given: call.arguments, receiver: undefined };
-}
-
-function fullBoundInvocation(
-  call: CallExpression,
-  bound: CallExpression,
-  fn: Answering,
-): WrittenFactoryInvocation | undefined {
-  const prefix = framedArgumentPrefix(bound, bound.arguments, Infinity);
-  if (prefix.unknown || prefix.alternatives !== undefined) return undefined;
-  return {
-    extra: [],
-    fn,
-    given: [...prefix.values.slice(1), ...call.arguments],
-    receiver: prefix.values[0],
-  };
+  return { extra: [], fn, given, receiver: undefined };
 }
 
 function fullReflectInvocation(
@@ -155,11 +160,8 @@ function fullMethodInvocation(
 ): WrittenFactoryInvocation | undefined {
   const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
   if (prefix.unknown || prefix.alternatives !== undefined) return undefined;
-  if (method === 'call') {
-    return { extra: [], fn, given: prefix.values.slice(1), receiver: prefix.values[0] };
-  }
   return {
-    extra: prefix.values.slice(CALL_SLOTS.applyArguments),
+    extra: method === 'apply' ? prefix.values.slice(CALL_SLOTS.applyArguments) : [],
     fn,
     given,
     receiver: prefix.values[0],

@@ -1,10 +1,8 @@
 import type { Keys } from './write-declarations.ts';
 
 /**
- * The key a path the walk reads by names for any member an object spread copied — `{ ...target }`
- * holds what `target` holds at every name it has, among them `length` and the names of the
- * language's methods — carried in the path itself, which every copy of it keeps, for
- * `write-handed-climb.ts`, `write-handed-copies.ts` and `write-handed-getters.ts`.
+ * A path uses this key to represent any member copied by an object spread. It carries the key
+ * through subsequent copies, including reads of `length` and method names.
  */
 export const SPREAD_KEY = '\0spread';
 

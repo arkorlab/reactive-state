@@ -562,6 +562,32 @@ describe('written-error factory side effects, receivers, rest arguments, and arr
     expect(readsFrames(api, source)).toBe(framed);
   });
 
+  it.each([
+    ['direct external', 'make.bind(null, [error])', 'run()', true],
+    ['called external', 'make.bind(null, [error])', 'run.call(null)', true],
+    ['applied external', 'make.bind(null, [error])', 'run.apply(null, [])', true],
+    ['reflected external', 'make.bind(null, [error])', 'Reflect.apply(run, null, [])', true],
+    ['rebound external', "make.bind(null, [error]).bind(null, 'two')", 'run()', true],
+    ['written tail', "make.bind(null, 'one', [error])", 'run()', true],
+    ['late captured external', "make.bind(null, 'one').bind(null, [error])", 'run()', true],
+    ['unknown applied list', "make.bind(null, 'one')", 'run.apply(null, externalList)', true],
+    ['ignored method receiver', "make.bind(null, 'one')", 'run.call(observe())', true],
+    ['ignored rebound receiver', "make.bind(null, 'one').bind(observe())", 'run()', true],
+    ['ignored apply argument', "make.bind(null, 'one')", 'run.apply(null, [], observe())', true],
+    ['unknown bound spread', 'make.bind(null, ...externalList)', 'run()', true],
+    ['spread external', 'make.bind(...([null, [error]] as const))', 'run()', true],
+    ['spread local', "make.bind(...([null, 'one'] as const))", 'run()', false],
+    ['direct local', "make.bind(null, 'one')", 'run()', false],
+    ['called local', "make.bind(null, 'one')", "run.call(null, 'two')", false],
+    ['applied local', "make.bind(null, 'one')", "run.apply(null, ['two'])", false],
+    ['reflected local', "make.bind(null, 'one')", "Reflect.apply(run, null, ['two'])", false],
+    ['rebound local', "make.bind(null, 'one').bind(null, 'two')", 'run()', false],
+  ] as const)('saved bound Error factory %s', (_case, factory, use, framed) => {
+    const source = `function make(first: unknown) { return new Error(String(first) + String(arguments[1])); } function text(error: Error) { const run = ${factory}; const result: Error = ${use}; return result.message; }`;
+
+    expect(readsFrames(api, source)).toBe(framed);
+  });
+
   it.each(DIAMOND_CASES)('$id', ({ framed, source }) => {
     using parsed = parseModule(api, 'factory-receivers-rest-and-arrow-tags.ts', source);
     const started = performance.now();

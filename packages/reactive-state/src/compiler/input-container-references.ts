@@ -201,6 +201,7 @@ function expandBoundParameters(
   pending: Expression[],
 ): boolean {
   for (const [parameter, bound] of bindings) {
+    if (bound === 'unknown') return false;
     if (bound !== undefined && wrappedExpression(unwrapped(bound)) === ref) {
       if (!isIdentifier(parameter.name)) {
         return false;
@@ -370,7 +371,7 @@ function safeCallArgumentUse(
     }
   }
   for (const bound of bindings.values()) {
-    if (bound !== undefined && wrappedExpression(unwrapped(bound)) === ref) {
+    if (typeof bound === 'object' && wrappedExpression(unwrapped(bound)) === ref) {
       return true;
     }
   }

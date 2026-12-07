@@ -118,7 +118,7 @@ function invocationInitialization(
 }
 
 /** Selected defaults and binding failures in parameter order, before later parameters initialize. */
-function parameterInitialization(
+export function parameterInitialization(
   fn: { readonly parameters: readonly ParameterDeclaration[] },
   given: readonly Expression[],
   outer: Resolve | undefined,

@@ -7,7 +7,7 @@ import {
   isPropertyAccessExpression,
   isSpreadElement,
   isVariableDeclaration,
-  isVariableStatement,
+  isVariableDeclarationList,
   type Node,
 } from 'typescript/ast';
 
@@ -57,10 +57,10 @@ function importedCallable(root: NonNullable<ReturnType<typeof identifier>>): boo
       binding.initializer === undefined
     )
       return false;
-    const statement = binding.parent.parent;
+    const list = binding.parent;
     if (
-      !isVariableStatement(statement) ||
-      !/^const\s/u.test(statement.declarationList.getText(statement.getSourceFile()))
+      !isVariableDeclarationList(list) ||
+      !/^const\b/u.test(list.getText(binding.getSourceFile()))
     )
       return false;
     const next = importedRoot(binding.initializer);

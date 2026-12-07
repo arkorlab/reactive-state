@@ -5,13 +5,18 @@ import {
   type Expression,
   type FunctionDeclaration,
   type FunctionExpression,
+  type Identifier,
   isBinaryExpression,
+  isDecorator,
+  isParameterDeclaration,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
   isClassStaticBlockDeclaration,
   isComputedPropertyName,
   isElementAccessExpression,
+  isExpression,
+  isExpressionStatement,
   isArrowFunction,
   isConstructorDeclaration,
   isExpressionWithTypeArguments,
@@ -27,6 +32,7 @@ import {
   isPropertyDeclaration,
   isVariableDeclaration,
   isVariableDeclarationList,
+  isVariableStatement,
   type ModuleDeclaration,
   type Node,
   type Statement,
@@ -39,9 +45,11 @@ import { literalKey } from './exported-values.ts';
 import { frameBindingOf } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
+import { outermost } from './framed-written-targets.ts';
+import { immediateBody } from './immediate-body.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { type Keys, readsGlobal, visibleDeclarationAt } from './write-declarations.ts';
+import { assignedTo, type Keys, readsGlobal, visibleDeclarationAt } from './write-declarations.ts';
 
 interface CommonJSExport {
   readonly value: Expression;
@@ -133,20 +141,25 @@ function assignedExports(
   given: readonly Expression[],
   path: Keys,
 ): readonly CommonJSExport[] {
-  const sources = given[0]?.kind === SyntaxKind.SpreadElement ? given : given.slice(1);
-  const pending = [...sources];
+  const pending = given.toReversed();
   const seen = new Set<Expression>();
   const found: CommonJSExport[] = [];
+  let needsTarget = true;
   for (let argument = pending.pop(); argument !== undefined; argument = pending.pop()) {
-    if (seen.has(argument)) continue;
-    seen.add(argument);
-    if (!isSpreadElement(argument)) {
+    if (isSpreadElement(argument)) {
+      if (seen.has(argument)) continue;
+      seen.add(argument);
+      const values = framedAppliedArguments(call, argument.expression);
+      if (values !== undefined) {
+        pending.push(...values.toReversed());
+        continue;
+      }
+      found.push({ value: argument.expression, path, whole: true });
+    } else if (!needsTarget && !seen.has(argument)) {
+      seen.add(argument);
       found.push({ value: argument, path });
-      continue;
     }
-    const values = framedAppliedArguments(call, argument.expression);
-    if (values === undefined) found.push({ value: argument.expression, path, whole: true });
-    else pending.push(...values);
+    needsTarget = false;
   }
   return [...found, { value: call, path }];
 }
@@ -250,10 +263,24 @@ function eagerName(node: Node): Node | undefined {
   return undefined;
 }
 
+/** Decorator expressions run at definition, including those on legacy method parameters. */
+function eagerDecorators(node: Node, visit: (node: Node) => void): void {
+  node.forEachChild((child) => {
+    if (isDecorator(child)) visit(child.expression);
+    if (isParameterDeclaration(child) && child.modifiers !== undefined) {
+      for (const modifier of child.modifiers) {
+        if (isDecorator(modifier)) visit(modifier.expression);
+      }
+    }
+  });
+}
+
 /** Class definition evaluates heritage, computed keys, static fields and blocks, but no methods. */
 function eagerClassParts(node: ClassLikeDeclaration, visit: (node: Node) => void): void {
+  eagerDecorators(node, visit);
   eagerBases(node, visit);
   for (const member of node.members) {
+    eagerDecorators(member, visit);
     if (isClassStaticBlockDeclaration(member)) {
       visit(member.body);
       continue;
@@ -272,12 +299,54 @@ function eagerClassParts(node: ClassLikeDeclaration, visit: (node: Node) => void
 
 /** An unresolved argument position may be omitted or undefined; written defined values skip defaults. */
 function mayUseDefault(call: CallExpression, index: number): boolean {
-  const argument = call.arguments[index];
+  const prefix = framedArgumentPrefix(call, call.arguments, index + 1);
+  const argument = prefix.values[index];
   return (
-    argument === undefined ||
-    call.arguments.slice(0, index + 1).some((given) => isSpreadElement(given)) ||
-    !DEFINED_ARGUMENTS.has(unwrapped(argument).kind)
+    prefix.unknown || argument === undefined || !DEFINED_ARGUMENTS.has(unwrapped(argument).kind)
   );
+}
+
+/** A direct statement calls the binding or captures its current value without a deferred read. */
+function readingStatement(read: Identifier): Statement | undefined {
+  const wrapped = outermost(read);
+  const caller = wrapped.parent;
+  const value =
+    isCallExpression(caller) && caller.expression === wrapped ? outermost(caller) : wrapped;
+  const at = value.parent;
+  if (isExpressionStatement(at)) return at;
+  if (!isVariableDeclaration(at) || !isExpression(value) || at.initializer !== value)
+    return undefined;
+  const list = at.parent;
+  const statement = list.parent;
+  return isVariableDeclarationList(list) && isVariableStatement(statement) ? statement : undefined;
+}
+
+/** A single direct write in the declaration's own statement list selects its replacement. */
+function declaredFunction(
+  read: Identifier,
+  fn: FunctionDeclaration,
+): Expression | FunctionDeclaration | undefined {
+  const assigned = assignedTo(fn);
+  if (assigned.length === 0) return fn;
+  const only = assigned.length === 1 ? assigned[0] : undefined;
+  if (only === undefined || only.keys.length > 0) return undefined;
+  const write = only.value.parent;
+  if (
+    !isBinaryExpression(write) ||
+    write.operatorToken.kind !== SyntaxKind.EqualsToken ||
+    write.right !== only.value
+  )
+    return undefined;
+  const statement = write.parent;
+  const after = readingStatement(read);
+  if (
+    !isExpressionStatement(statement) ||
+    statement.expression !== write ||
+    statement.parent !== fn.parent ||
+    after?.parent !== statement.parent
+  )
+    return undefined;
+  return statement.end <= after.pos ? only.value : fn;
 }
 
 /** Only a written local callee or a whole immutable alias supplies a startup function body. */
@@ -292,10 +361,11 @@ function localFunction(
     if (isArrowFunction(at) || isFunctionExpression(at)) return at;
     if (!isIdentifier(at)) return undefined;
     const own = visibleDeclarationAt(at, at.text)?.own;
-    if (own !== undefined && (isFunctionDeclaration(own) || isFunctionExpression(own))) return own;
-    const alias = exportAlias(at);
-    if (alias === undefined) return undefined;
-    at = unwrapped(alias);
+    if (own !== undefined && isFunctionExpression(own)) return own;
+    const selected =
+      own !== undefined && isFunctionDeclaration(own) ? declaredFunction(at, own) : exportAlias(at);
+    if (selected === undefined || isFunctionDeclaration(selected)) return selected;
+    at = unwrapped(selected);
   }
 }
 
@@ -309,8 +379,10 @@ function eagerCallParts(call: CallExpression, visit: (node: Node) => void): void
     if (parameter.initializer !== undefined && mayUseDefault(call, index))
       visit(parameter.initializer);
   }
-  if (fn.body !== undefined && (isArrowFunction(fn) || fn.asteriskToken === undefined))
-    visit(fn.body);
+  if (fn.body === undefined || (!isArrowFunction(fn) && fn.asteriskToken !== undefined)) return;
+  // Keep possible publications from opaque branches that can run before a definite suspension.
+  const eager = immediateBody(fn.body, 'possible');
+  for (const root of eager) visit(root);
 }
 
 /** Identifier namespaces execute their bodies; ambient declarations and external modules do not. */

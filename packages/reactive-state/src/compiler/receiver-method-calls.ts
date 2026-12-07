@@ -9,7 +9,7 @@ import { unwrapped } from './bounded.ts';
 import { boundCallsOf } from './cross-bound-calls.ts';
 import { borrowedCallsOf } from './cross-calls.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { receiverOf, receiverPath } from './this-aliases.ts';
+import { receiverAwaitedAt, receiverOf, receiverPath } from './this-aliases.ts';
 import type { Keys } from './write-declarations.ts';
 
 /** A nested body's receiver, selected from the outer receiver or an explicit wrapper input. */
@@ -57,11 +57,13 @@ export function projectReceiver(
   prior: ReceiverProjection | undefined,
 ): ReceiverProjection {
   const path = receiverPath(call.receiver);
-  return path === undefined
-    ? { receiver: call.receiver, keys: call.keys, foreign: true }
-    : {
-        receiver: prior?.receiver,
-        keys: [...(prior?.keys ?? []), ...path, ...call.keys],
-        foreign: prior?.foreign === true || path.length > 0 || call.keys.length > 0,
-      };
+  if (path === undefined) return { receiver: call.receiver, keys: call.keys, foreign: true };
+  const awaits = new Set(receiverAwaitedAt(call.receiver));
+  const keys = path.map((key, index) => (awaits.has(index) ? undefined : key));
+  if (awaits.has(path.length)) keys.push(undefined);
+  return {
+    receiver: prior?.receiver,
+    keys: [...(prior?.keys ?? []), ...keys, ...call.keys],
+    foreign: prior?.foreign === true || keys.length > 0 || call.keys.length > 0,
+  };
 }
