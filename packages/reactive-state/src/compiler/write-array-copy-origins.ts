@@ -154,7 +154,11 @@ function factoryResult(call: CallExpression): boolean {
   return nativeFactory(call) || (factoryEnvironment(call) && framedArrayFromHeld(call, undefined));
 }
 
-/** A selected native Array.from result can retain the source generator's yielded values. */
+/**
+ * A selected native Array.from result can retain the source generator's yielded values: the one a
+ * numeric selector names, or, where the selector is unknown (`copy[index]`, a loop's index) and the
+ * read is of the elements, each of them.
+ */
 function consumedArrayFrom(
   call: CallExpression,
   path: readonly string[],
@@ -164,7 +168,8 @@ function consumedArrayFrom(
   if (call.arguments.length !== 1 || !framedNativeConstructor(call.expression, ARRAY_FROM))
     return [];
   const source = call.arguments[0];
-  if (source === undefined || numericSelector(path) === undefined) return [];
+  if (source === undefined || (numericSelector(path) === undefined && scene.elements !== true))
+    return [];
   return held(source, path.slice(1), elementContext(scene, true));
 }
 
