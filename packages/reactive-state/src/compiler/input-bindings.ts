@@ -457,8 +457,7 @@ function repeatsRead(loop: Node, read: Node): boolean {
 /**
  * Whether what a loop that cannot repeat still runs before a read in its body rebinds the
  * parameter: a `for…of` evaluates its iterable and assigns its target on the first pass, before the
- * body does. A default inside a destructuring target runs only for an element that lacks the member,
- * so only the names the target assigns are read.
+ * body does.
  */
 function reassignedBeforeBody(
   loop: Node,
@@ -473,7 +472,9 @@ function reassignedBeforeBody(
       targetsOf(target).some(
         (each) => isIdentifier(each) && each.text === read.text && parameterOf(each) === parameter,
       )) ||
-    mayReassignParameter(loop.expression, parameter, read.text, parameterOf)
+    [loop.initializer, loop.expression].some((part) =>
+      mayReassignParameter(part, parameter, read.text, parameterOf),
+    )
   );
 }
 
