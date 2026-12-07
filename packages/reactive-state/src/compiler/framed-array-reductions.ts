@@ -46,6 +46,9 @@ interface Reduction {
 
 type ElementProof = Parameters<typeof selectedError>[2];
 
+/** The first element's index, and the last's from the end, where a receiver's slots are not read. */
+const ENDS = { first: 0, last: -1 } as const;
+
 /** The native reduction's possible final accumulator, preserving own method implementations. */
 export function framedArrayReduction(
   call: CallExpression,
@@ -63,7 +66,9 @@ export function framedArrayReduction(
   if (carried === undefined) return undefined;
   const initial = selected.given[1];
   const slots = literalArraySlots(selected.receiver);
-  const first = selected.method === 'reduceRight' ? slots?.at(-1) : slots?.[0];
+  // A receiver whose slots are not read has its endpoints by index: the first element, or the last.
+  const first =
+    selected.method === 'reduceRight' ? (slots?.at(-1) ?? ENDS.last) : (slots?.[0] ?? ENDS.first);
   const accumulator = () => {
     return initial === undefined
       ? selectedError(selected.receiver, first, carried, call)
@@ -174,7 +179,10 @@ function reductionResults(
                   defaulted(candidate, incomingAccumulators(selected, first, outputs, fn))
                 );
               if (declaration !== parameters[1]) return;
-              const last = selected.method === 'reduceRight' ? slots?.[0] : slots?.at(-1);
+              const last =
+                selected.method === 'reduceRight'
+                  ? (slots?.[0] ?? ENDS.first)
+                  : (slots?.at(-1) ?? ENDS.last);
               return (
                 selectedError(selected.receiver, carries ? undefined : last, projected, call) ||
                 defaulted(
