@@ -124,6 +124,58 @@ describe('an element of a native copy of an imported list', () => {
   });
 
   it.each([
+    ['a slice that leaves the import out', '[original, { count: 0 }].slice(1)[0].count;'],
+    [
+      'a slice that leaves the import out, at an unknown index',
+      '[original, { count: 0 }].slice(1)[index].count;',
+    ],
+    [
+      'a list kept under a name, sliced past the import',
+      'const mixed = [original, { count: 0 }]; mixed.slice(1)[0].count;',
+    ],
+    ['the fresh element at selects', '[original, { count: 0 }].at(1).count;'],
+    ['the fresh element at selects, last', '[original, { count: 0 }].at(-1).count;'],
+  ])('holds nothing of %s: the receiver is a list the compile reads', (_name, code) => {
+    expect(retained(code)).toStrictEqual([]);
+  });
+
+  it.each([
+    ['a slice from the import', '[original, { count: 0 }].slice(0)[0].count;'],
+    ['the import at selects', '[original, { count: 0 }].at(0).count;'],
+    [
+      'a list kept under a name, sliced from the import',
+      'const mixed = [original, { count: 0 }]; mixed.slice(0)[0].count;',
+    ],
+  ])('keeps the import of %s: the receiver is a list the compile reads', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
+    [
+      'a list that is the import or a literal',
+      'const either = index > 0 ? original : [{ count: 0 }]; either.slice()[0].count;',
+    ],
+    [
+      'a literal that spreads the import, sliced past it',
+      '[...original, { count: 0 }].slice(1)[0].count;',
+    ],
+    [
+      'a literal that spreads the import, selected by at',
+      '[...original, { count: 0 }].at(0).count;',
+    ],
+    [
+      'a list that spreads the import, kept under a name',
+      'const spread = [...original, { count: 0 }]; spread.slice()[index].count;',
+    ],
+    [
+      'a list the import is put in after it is made',
+      'const later = [{ count: 0 }]; later[1] = original[0]; later.slice(1)[0].count;',
+    ],
+  ])('keeps the import of %s: the receiver is a list the compile reads in part', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
     ['its length', 'original.slice().length;'],
     ['a member that is no element', 'original.slice()["label"].nested.box;'],
     ['the copy itself', 'original.slice();'],

@@ -7,6 +7,7 @@ import {
   isElementAccessExpression,
   isExpression,
   isIdentifier,
+  isOmittedExpression,
   isPropertyAccessExpression,
   isSpreadElement,
   isVariableDeclaration,
@@ -188,12 +189,15 @@ const SELECTING_METHODS: ReadonlySet<string> = new Set(['at', 'find', 'findLast'
 /**
  * A native copy's element, or the element a native selector answers, is the receiver's own: a write
  * through it writes what the receiver holds. The compile cannot tell, of a receiver it reads no
- * array of (an import), that a method named `slice` is Array's, so the call was read as a call of a
- * member of an instance, which answers nothing its module holds of its own; the receiver is read
- * for its elements, whichever one the index names, as an unknown index does for `Array.from`. The
- * copy's own members (`length`, a key that names no element) and the copy itself hold nothing of
- * it. A mapper's answer may be the element or a member of it, which the compile reads no further
- * than the receiver: a write through a clone the mapper makes is taken for a write of the list.
+ * array of (an import, a formal, another call's answer), that a method named `slice` is Array's, so
+ * the call was read as a call of a member of an instance, which answers nothing its module holds of
+ * its own; the receiver is read for its elements, whichever one the index names, as an unknown index
+ * does for `Array.from`. A receiver whose elements the compile reads whole (`elementsRead`) is not
+ * read again: the readers of its slots answer, and keep out what a slice drops or a selector
+ * passes. The copy's own members (`length`, a key that names no element) and the copy itself hold
+ * nothing of it. A mapper's answer may be the element or a member of it, which the compile reads no
+ * further than the receiver: a write through a clone the mapper makes is taken for a write of the
+ * list.
  */
 export function consumedArrayCopy(
   call: CallExpression,
@@ -206,11 +210,36 @@ export function consumedArrayCopy(
   const { value, selects } = source;
   const index = numericSelector(path);
   if (!selects && index === undefined && scene.elements !== true) return [];
+  if (elementsRead(value)) return [];
   const keys = index === undefined || selects ? path : path.slice(1);
   return held(value, keys, elementContext(scene, true)).map((each): HeldImport => {
     const origin: HeldImport = { ...each, fromCall: true };
     return origin;
   });
+}
+
+/**
+ * Whether the compile reads every element of `receiver`: a list literal written out whole, or a name
+ * given one, with no spread, hole or other value among the lists it may be. The readers of the
+ * slots of such a list answer, and keep out what a slice drops or a selector passes; a list that is
+ * an import in one branch (`flag ? imported : []`) or spreads one is not read whole.
+ */
+function elementsRead(receiver: Expression): boolean {
+  const self = unwrapped(receiver);
+  const elements = receiverSources(self, [undefined]);
+  return (
+    elements.length > 0 &&
+    elements.every((each) => writtenOut(each.parent)) &&
+    receiverSources(self, []).every((list) => list === self || writtenOut(list))
+  );
+}
+
+/** Whether `node` is a list literal with every element written out: no spread, no hole. */
+function writtenOut(node: Node): boolean {
+  return (
+    isArrayLiteralExpression(node) &&
+    node.elements.every((each) => !isSpreadElement(each) && !isOmittedExpression(each))
+  );
 }
 
 /** The receiver of a native copying or selecting method, or the list `Array.from` is given a mapper for. */
