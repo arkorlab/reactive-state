@@ -1,6 +1,7 @@
 import {
   type CallExpression,
   type Expression,
+  isCallExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
   type Node,
@@ -10,6 +11,7 @@ import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { finiteSetPositions } from './framed-set-positions.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import {
@@ -21,6 +23,8 @@ import {
 } from './write-call-returns.ts';
 import type { HeldImport } from './write-import-origins.ts';
 import { importedWrappedPromiseInput } from './write-imported-promise-inputs.ts';
+import { forwardedRejection } from './write-promise-continuation-inputs.ts';
+import { constructedRejections } from './write-promise-executor-rejections.ts';
 import { promiseSetInputs } from './write-promise-set-inputs.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
@@ -38,6 +42,8 @@ interface Selection {
   readonly values: readonly Expression[];
   readonly path: readonly string[];
   readonly consumed: number;
+  /** A settlement wrapper's reason is read, alone (`only`) or beside its value (`also`). */
+  readonly rejects?: 'only' | 'also';
 }
 const PROMISES: ReadonlySet<string> = new Set(['Promise']);
 const KINDS = ['all', 'allSettled', 'race', 'any'] as const;
@@ -137,22 +143,63 @@ function unreadContext(batch: Batch, scene: Scene): Scene {
   return returnedContext(elementContext(fulfilled, true));
 }
 
-/** Whole settlement wrappers retain possible values; a selected value consumes its own field. */
+/** Whole settlement wrappers retain possible values and reasons; a selected one takes its field. */
 function settledSelection(
   values: readonly Expression[],
   path: readonly string[],
   scene: Scene,
 ): Selection {
   const first = path[0];
-  if (first === undefined) return { values, path, consumed: 0 };
-  if (first === 'value' && scene.elements === true)
-    return { values, path: path.slice(1), consumed: 1 };
+  if (first === undefined) return { values, path, consumed: 0, rejects: 'also' };
+  if (scene.elements === true && (first === 'value' || first === 'reason'))
+    return {
+      values,
+      path: path.slice(1),
+      consumed: 1,
+      ...(first === 'reason' && { rejects: 'only' as const }),
+    };
   if (!/^(?:0|[1-9]\d*)$/u.test(first)) return { values: [], path: [], consumed: 0 };
   const selected = values.slice(Number(first), Number(first) + 1);
-  if (path.length === 1) return { values: selected, path: [], consumed: 1 };
-  return path[1] === 'value'
-    ? { values: selected, path: path.slice(2), consumed: 2 }
+  if (path.length === 1) return { values: selected, path: [], consumed: 1, rejects: 'also' };
+  if (path[1] === 'value') return { values: selected, path: path.slice(2), consumed: 2 };
+  return path[1] === 'reason'
+    ? { values: selected, path: path.slice(2), consumed: 2, rejects: 'only' }
     : { values: [], path: [], consumed: 0 };
+}
+
+/**
+ * What an original input may reject with: the argument of a native `Promise.reject`, also through
+ * steps that do not handle it, or what a written construction's executor rejects with.
+ */
+function rejectedInputs(input: Expression, call: CallExpression): readonly Expression[] {
+  const source = framedQuietSource(input, undefined, call.end) ?? unwrapped(input);
+  const rejected = isCallExpression(source) ? forwardedRejection(source) : undefined;
+  return [...(rejected === undefined ? [] : [rejected]), ...constructedRejections(input)];
+}
+
+/** Each selected input fulfills as the batch awaits it, and rejects with its reason as given. */
+function selectedOrigins(
+  query: { readonly call: CallExpression; readonly batch: Batch },
+  selection: Selection,
+  scene: Scene,
+  held: Hold,
+): readonly HeldImport[] {
+  const fulfilled =
+    selection.rejects === 'only'
+      ? []
+      : selection.values.flatMap((value) =>
+          held(value, selection.path, fulfillmentContext(scene, selection.consumed)),
+        );
+  const rejected =
+    selection.rejects === undefined
+      ? []
+      : selection.values.flatMap((value) => {
+          const context = returnedContext(shiftedContext(scene, selection.consumed));
+          return rejectedInputs(value, query.call).flatMap((input) =>
+            held(input, selection.path, context),
+          );
+        });
+  return [...fulfilled, ...rejected].map((each) => batchOrigin(each, query.batch));
 }
 
 /** Existing all/race/any selections remain unchanged beside settlement value wrappers. */
@@ -177,7 +224,7 @@ function inputPath(
   const first = path[0];
   if (first === undefined) return { path: [], consumed: 0 };
   const selected = settledSelection([], path, scene);
-  if (selected.consumed === 0) return undefined;
+  if (selected.consumed === 0 || selected.rejects === 'only') return undefined;
   return {
     path: first === 'value' && scene.elements === true ? selected.path : [first, ...selected.path],
     consumed: selected.consumed,
@@ -214,11 +261,7 @@ function setBatchOrigins(
       ? (finiteSetPositions(inputs.values, Number(index), query.call) ?? inputs.values)
       : inputs.values;
   }
-  return values.flatMap((value) => {
-    return held(value, selection.path, fulfillmentContext(scene, selection.consumed)).map((each) =>
-      batchOrigin(each, query.batch),
-    );
-  });
+  return selectedOrigins(query, { ...selection, values }, scene, held);
 }
 
 /** The caller owns the existing call query's stop and broadening; this supplement reuses that scene. */
@@ -239,21 +282,15 @@ export function heldByPromiseBatch(
   const values = batchValues(call, batch.input);
   if (values === undefined) {
     const original = inputPath(batch, by, selecting);
-    if (original === undefined) return [];
-    const origins = held(
-      batch.input,
-      original.path,
-      batchUnreadContext(batch, selecting, original.consumed),
-    );
+    const origins =
+      original === undefined
+        ? []
+        : held(batch.input, original.path, batchUnreadContext(batch, selecting, original.consumed));
     return [
       ...origins.map((each): HeldImport => batchOrigin(each, batch)),
       ...setBatchOrigins({ call, batch, path: by }, selecting, held),
     ];
   }
   const selection = batchSelection(batch, values, by, selecting);
-  return selection.values.flatMap((value) => {
-    return held(value, selection.path, fulfillmentContext(selecting, selection.consumed)).map(
-      (each): HeldImport => batchOrigin(each, batch),
-    );
-  });
+  return selectedOrigins({ call, batch }, selection, selecting, held);
 }

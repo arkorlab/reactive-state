@@ -52,6 +52,7 @@ import {
   type UnreadKeys,
   unreadContext,
 } from './write-call-returns.ts';
+import { heldByCollectionInput } from './write-collection-inputs.ts';
 import { heldByCreatedObject } from './write-created-getter-origins.ts';
 import {
   declaredAt,
@@ -282,7 +283,11 @@ function heldByCreated(
     const retained = heldByValue(converted, path, seen).map((each) => convertedOrigin(each, path));
     return [...prior, ...retained];
   }
-  if (isNewExpression(at)) return heldByBackingView(at, path, seen, heldByValue);
+  if (isNewExpression(at))
+    return [
+      ...heldByBackingView(at, path, seen, heldByValue),
+      ...heldByCollectionInput(at, path, seen, heldByValue),
+    ];
   if (isTaggedTemplateExpression(at)) return heldByCall(at, path, seen, heldByValue);
   if (!isCallExpression(at)) return [];
   const reflected = heldByNativeResult(at, path, seen, heldByValue);
