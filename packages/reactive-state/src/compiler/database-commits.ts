@@ -13,10 +13,9 @@ export function callsImportedTable(
   database: DatabaseExport | undefined,
   resolve: (specifier: string) => string | undefined,
 ): boolean {
+  if (database === undefined || !callsMethodOf(node, target)) return false;
   const origins = heldByValue(target, []);
   return (
-    database !== undefined &&
-    callsMethodOf(node, target) &&
     origins.length > 0 &&
     origins.every(({ imported, path, returned, local }) => {
       return (

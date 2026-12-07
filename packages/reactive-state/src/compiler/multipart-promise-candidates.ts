@@ -2,6 +2,7 @@ import {
   type CallExpression,
   type Expression,
   type Identifier,
+  type Node,
   isCallExpression,
   isElementAccessExpression,
   isExpression,
@@ -49,6 +50,25 @@ export function multipartPromiseCandidates(call: CallExpression): readonly Expre
 
 /** A native Promise.try adopts its source-known callback's possible written answer. */
 export function promiseTryAnswers(call: CallExpression): readonly Expression[] {
+  return promiseTryProjections(call).flatMap(({ fn, answer, frames }) => {
+    return [
+      answer,
+      ...frames.flatMap((given) => {
+        return returnedArguments(fn, answer, { call, borrowed: false, given }).flatMap(
+          ({ value, path }) =>
+            path.length === 0 ? [value] : receiverSources(value, path).filter(isExpression),
+        );
+      }),
+    ];
+  });
+}
+
+/** The callback return and original argument frames used by Promise.try answer readers. */
+export function promiseTryProjections(call: CallExpression): readonly {
+  fn: Node;
+  answer: Expression;
+  frames: readonly (readonly Expression[])[];
+}[] {
   const callback = nativePrefixArguments(call, TRY, 1)?.[0];
   const callbacks = callback === undefined ? trySpreadCallbacks(call) : [callback];
   const inputs = nativePrefixArguments(call, TRY, Infinity);
@@ -61,20 +81,8 @@ export function promiseTryAnswers(call: CallExpression): readonly Expression[] {
       const possible = isAnswering(fn)
         ? alternatives.map((value) => Array.from({ length: fn.parameters.length }, () => value))
         : [];
-      return callableAnswers(fn, true).flatMap((answer) => {
-        return [
-          answer,
-          ...[...frames, ...possible].flatMap((given) => {
-            return returnedArguments(fn, answer, {
-              call,
-              borrowed: false,
-              given,
-            }).flatMap(({ value, path }) =>
-              path.length === 0 ? [value] : receiverSources(value, path).filter(isExpression),
-            );
-          }),
-        ];
-      });
+      const given = [...frames, ...possible];
+      return callableAnswers(fn, true).map((answer) => ({ fn, answer, frames: given }));
     });
 }
 
