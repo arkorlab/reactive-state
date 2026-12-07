@@ -3121,12 +3121,60 @@ describe('invoking a callable returned by a source factory', () => {
       'function make() { return () => original; } let read = make(); read = () => ({}); return read();',
       [false, false],
     ],
-  ] as const)('traces %s', (_name, body, expected) => {
+    [
+      'awaited async closure returns its creation argument',
+      'function make(value){return async () => value;} return await make(original)();',
+      [true, true],
+      true,
+    ],
+    [
+      'awaited async closure adopts a Promise',
+      'function make(value){return async () => Promise.resolve(value);} return await make(original)();',
+      [true, true],
+      true,
+    ],
+    [
+      'awaited sync closure adopts an async result',
+      'function make(value){return () => Promise.resolve(value);} return await make(original)();',
+      [true, true],
+      true,
+    ],
+    [
+      'awaited nested async closure returns its argument',
+      'function make(value){return () => async () => value;} return await make(original)()();',
+      [true, true],
+      true,
+    ],
+    [
+      'awaited async closure returns fresh data',
+      'function make(value){return async () => ({});} return await make(original)();',
+      [false, false],
+      true,
+    ],
+    [
+      'awaiting a generator does not iterate its yielded value',
+      'function make(value){return function*(){yield value;};} return await make(original)();',
+      [false, true],
+      true,
+    ],
+    [
+      'awaiting an async generator does not iterate it',
+      'function make(value){return async function*(){yield value;};} return await make(original)();',
+      [false, true],
+      true,
+    ],
+    [
+      'unawaited async closure retains a new Promise',
+      'function make(value){return async () => value;} return make(original)();',
+      [false, true],
+      true,
+    ],
+  ] as const)('traces %s', (_name, body, expected, asyncRead?: true) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'returned-closure.ts',
-      `export function read(original) { ${body} }`,
+      `export ${asyncRead === true ? 'async ' : ''}function read(original) { ${body} }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));
