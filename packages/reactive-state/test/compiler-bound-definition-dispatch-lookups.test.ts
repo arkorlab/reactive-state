@@ -102,6 +102,39 @@ describe('installed methods that call a method of what a local factory answers',
   });
 });
 
+/** A call of a name kept for the method of an instance runs that method, as a call of the member does. */
+describe('installed methods that call a method kept under a name', () => {
+  it.each<Row>([
+    {
+      name: 'a method of an instance made where the name is declared',
+      setup: 'const key = "x"; class Reader { run(o) { o[key](); } } const run = new Reader().run;',
+      method: 'function () { run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a method of an instance kept under another name',
+      setup:
+        'const key = "x"; class Reader { run(o) { o[key](); } } const reader = new Reader(); const run = reader.run;',
+      method: 'function () { run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a method of an object kept under a name',
+      setup: 'const key = "x"; const reader = { run(o) { o[key](); } }; const run = reader.run;',
+      method: 'function () { run(this); }',
+      changed: true,
+    },
+    {
+      name: 'a quiet method of an instance kept under a name',
+      setup: 'const key = "x"; class Reader { run(o) { return 1; } } const run = new Reader().run;',
+      method: 'function () { run(this); }',
+      changed: false,
+    },
+  ])('$name', ({ setup, method, changed }) => {
+    expect(installedChange(setup, method)).toBe(changed);
+  });
+});
+
 /** A read runs a getter and an assignment a setter, so an access reaches the accessors it uses. */
 describe('installed methods whose accesses meet accessors of the same name', () => {
   const setter =

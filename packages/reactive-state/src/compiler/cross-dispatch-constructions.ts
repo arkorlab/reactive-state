@@ -22,6 +22,7 @@ import {
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSpreadElement,
+  isVariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
@@ -36,7 +37,7 @@ import { methodBodies } from './method-bodies.ts';
 import { unknownMethod } from './method-uncertainty.ts';
 import { superMethodsOf } from './super-methods.ts';
 import { receiverRoot } from './this-aliases.ts';
-import { declaringOf } from './write-declarations.ts';
+import { assignedTo, declaringOf } from './write-declarations.ts';
 import { formalsOf, isCallable } from './write-handed-formals.ts';
 import { membersGiven } from './write-members.ts';
 
@@ -271,11 +272,29 @@ function replacedInstance(instance: NewExpression): boolean {
   });
 }
 
+/**
+ * The member read a name that is declared once stands for, `run` of `const run = new Reader().run`,
+ * which a call of the name runs; the expression itself where it stands for anything else.
+ */
+function aliasedMember(callee: Expression): Expression {
+  if (!isIdentifier(callee)) return callee;
+  const declared = declaringOf(callee)?.variable;
+  if (declared === undefined || !isVariableDeclaration(declared) || !isIdentifier(declared.name))
+    return callee;
+  const initial = declared.initializer === undefined ? undefined : unwrapped(declared.initializer);
+  return initial !== undefined &&
+    (isPropertyAccessExpression(initial) || isElementAccessExpression(initial)) &&
+    assignedTo(declared).length === 0
+    ? initial
+    : callee;
+}
+
 /** A source receiver's own or inherited method, including object methods and instance fields. */
 export function constructedMemberDispatch(
-  callee: Expression,
+  name: Expression,
   context: DispatchContext,
 ): readonly DispatchStep[] | undefined | null {
+  const callee = aliasedMember(name);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return null;
   const inherited = callee.expression.kind === SyntaxKind.SuperKeyword;
   const key = isPropertyAccessExpression(callee) ? keyOf(callee.name) : frameMemberName(callee);
