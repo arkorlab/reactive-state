@@ -166,8 +166,10 @@ function nativeWritableTarget(
   if (names.has(nativeCallableSource(target).path?.join('.') ?? '')) return true;
   if (boundWritableTarget(target, context, names)) return true;
   const chain = framedSubclassChain(target, names) ?? initializedWriterChain(target, names, member);
+  // A constructor the compile cannot read as leaving the writer in place may have replaced it, so
+  // the subclass keeps the tracking every possible subclass of a stream had: only a proof narrows.
+  if (chain === undefined) return framedPossibleSubclassChain(target, names) !== undefined;
   return (
-    chain !== undefined &&
     ((quietWriterClasses(target, chain) && quietWriterOwner(context.owner, context.created)) ||
       !writerMemberReplaced(context.owner, member)) &&
     ordinaryChain(chain.classes, member)
@@ -190,7 +192,7 @@ function ordinaryChain(classes: SubclassChain['classes'], member: string): boole
   });
 }
 
-/** A constructor may initialize ordinary fields while retaining the stream made by super. */
+/** A constructor may initialize ordinary fields while retaining the stream made by super; an overload signature has no body to read. */
 function initializedWriterChain(
   target: Expression,
   names: ReadonlySet<string>,
@@ -199,9 +201,13 @@ function initializedWriterChain(
   const chain = framedPossibleSubclassChain(target, names);
   if (chain === undefined) return undefined;
   const initialized = chain.classes.every((declared) => {
-    return declared.members.every(
-      (element) => !isConstructorDeclaration(element) || initializesWriter(element, member),
-    );
+    return declared.members.every((element) => {
+      return (
+        !isConstructorDeclaration(element) ||
+        element.body === undefined ||
+        initializesWriter(element, member)
+      );
+    });
   });
   return initialized ? chain : undefined;
 }
