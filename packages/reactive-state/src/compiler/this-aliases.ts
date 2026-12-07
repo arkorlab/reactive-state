@@ -37,6 +37,7 @@ interface WalkState {
   readonly path: (string | undefined)[];
   selected: boolean;
   readonly whole: boolean;
+  readonly followsAwait?: true;
 }
 
 const ALIASES = new WeakMap<SourceFile, readonly Alias[]>();
@@ -78,10 +79,10 @@ export function receiverRoot(node: Node, whole = false): Node | undefined {
   return undefined;
 }
 
-/** The selected receiver members a reference retains, with unknown keys left conservative. */
+/** The receiver path through awaits. `receiverAwaitedAt` marks where fulfillment may change it. */
 export function receiverPath(node: Node): readonly (string | undefined)[] | undefined {
   const seen = new Set<Node>();
-  const state: WalkState = { path: [], selected: false, whole: false };
+  const state: WalkState = { path: [], selected: false, whole: false, followsAwait: true };
   let value = node;
   while (!seen.has(value)) {
     seen.add(value);
@@ -100,7 +101,7 @@ export function receiverPath(node: Node): readonly (string | undefined)[] | unde
 /** Await positions within a source receiver path, retained as possible fulfilled values. */
 export function receiverAwaitedAt(node: Node): readonly number[] {
   const seen = new Set<Node>();
-  const state: WalkState = { path: [], selected: false, whole: false };
+  const state: WalkState = { path: [], selected: false, whole: false, followsAwait: true };
   const suffixes: number[] = [];
   let value = node;
   while (!seen.has(value)) {
@@ -130,7 +131,7 @@ function nextValue(value: Node, state: WalkState): Node | undefined {
     state.selected = true;
     return value.expression;
   }
-  if (wrapped(value)) {
+  if (wrapped(value) || (state.followsAwait === true && isAwaitExpression(value))) {
     return value.expression;
   }
   return isIdentifier(value) ? aliasValue(value, state) : undefined;
@@ -159,7 +160,6 @@ function aliasValue(name: Identifier, state: WalkState): Expression | undefined 
 /** Wrappers preserving the same object reference. */
 function wrapped(node: Node): node is Node & { readonly expression: Expression } {
   return (
-    isAwaitExpression(node) ||
     isParenthesizedExpression(node) ||
     isNonNullExpression(node) ||
     isAsExpression(node) ||

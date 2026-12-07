@@ -33,11 +33,11 @@ export interface RouteRootOptions {
   readonly props: Readonly<Record<string, Json>>;
   readonly elements: Elements;
   readonly events: string;
-  /** A session's render of the root, as `renderRoot` shows one, the parts it deferred among it. */
+  /** Renders the result the authority returned for this session. */
   readonly live: (result: RenderResult, session: SessionId) => Promise<ReactNode>;
   /**
-   * Whether the root renders inside a private cache a link's prefetch carries (`'use cache:
-   * private'`): its render defers nothing, and an outage is thrown for, never kept as nothing.
+   * Whether this root's render is kept for prefetch. A prefetch requests a complete result and
+   * throws on an authority outage so the cache can retry.
    */
   readonly prefetchable?: boolean | undefined;
   /** The session the root's entry read, where it read it: no cookie of the request's is read then. */
@@ -74,8 +74,7 @@ export async function renderRouteRoot(options: RouteRootOptions): Promise<ReactN
   const [session, requested] = await Promise.all([sessionOf(options), headers()]);
   const generation =
     options.sharedRoute === false ? undefined : (requested.get(GENERATION_HEADER) ?? undefined);
-  // A session's render may defer what it is not ready with; a generation's, every visitor's, not,
-  // nor one a private cache keeps, which keeps its answer whole.
+  // Ask for parts separately on session renders outside a cache when the authority supports it.
   const prefetchable = options.prefetchable === true;
   const defer = session !== null && generation === undefined && !prefetchable;
   const admission = admissionOf(requested, generation);
@@ -89,8 +88,8 @@ export async function renderRouteRoot(options: RouteRootOptions): Promise<ReactN
     ...(defer && { defer: true }),
   });
   if (!answer.ok) {
-    // An outage leaves the root out of the page — but out of a private cache's answer, which the
-    // browser would keep for as long as the cache lasts, with nothing to bring the root back.
+    // Only an explicitly unshared route may omit its root during an outage. A prefetch keeps a
+    // result until it expires, so its render needs to fail for the cache to retry.
     if (
       !prefetchable &&
       options.sharedRoute === false &&

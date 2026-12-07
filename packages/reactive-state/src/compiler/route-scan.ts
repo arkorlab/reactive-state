@@ -339,7 +339,11 @@ export function actualPages(layout: AppLayout): AppLayout['pages'] {
 
 /** The middleware around actual pages, handlers or the generated request route; no orphan's. */
 export function middlewareFilesOf(layout: AppLayout): readonly string[] {
-  const entries = [...layout.pages, ...layout.handlers, { directory: COMPILE_ROUTE_DIRECTORY }];
+  const entries = [
+    ...actualPages(layout),
+    ...layout.handlers,
+    { directory: COMPILE_ROUTE_DIRECTORY },
+  ];
   const active = new Set(entries.flatMap((entry) => chainOf(entry.directory, layout)));
   return [...active].flatMap((id) => {
     const file = layout.middleware.get(id);

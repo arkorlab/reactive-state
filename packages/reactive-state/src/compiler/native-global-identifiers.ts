@@ -18,7 +18,7 @@ import { visibleDeclarationAt } from './write-declarations.ts';
 
 /**
  * What native global holder an expression or whole `const` alias names in its lexical scope,
- * keeping inner-scope shadows apart (`native-global-writes.ts`).
+ * resolving lexical shadows with `visibleDeclarationAt`.
  */
 
 /** Original names retain native identity where unrelated inner scopes shadow the same spelling. */

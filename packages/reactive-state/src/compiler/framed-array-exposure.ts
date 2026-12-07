@@ -28,8 +28,8 @@ interface UseRun {
 const RUNS = new WeakMap<readonly Identifier[], readonly UseRun[]>();
 
 /** The runs of a binding's uses in `root`, in the order of the uses. */
-function useRuns(root: Node, binding: FrameBinding): readonly UseRun[] {
-  const uses = bindingUses(root, binding);
+function useRuns(root: Node, binding: FrameBinding, lexical: boolean): readonly UseRun[] {
+  const uses = bindingUses(root, binding, lexical);
   if (uses.length === 0) return [];
   let runs = RUNS.get(uses);
   if (runs === undefined) {
@@ -77,6 +77,7 @@ function firstWrittenBefore(run: UseRun, pos: number): number {
 export type ExposureReach =
   | boolean
   | 'loops'
+  | 'lexical'
   | { readonly reached?: boolean | 'loops'; readonly through?: number };
 
 /**
@@ -85,7 +86,8 @@ export type ExposureReach =
  * whose source holds the read, or in a loop's condition, update or body on the next pass. Where
  * `reached`, one in what a pattern around the read destructures counts too; where false, for a
  * reader whose proof an exposure drops, only a loop body's uses repeat. A `through` position moves
- * the read point: a use written at or after it runs after the read.
+ * the read point: a use written at or after it runs after the read. The lexical reach also counts
+ * bindings whose path a projected reader cannot represent.
  *
  * The uses are those `bindingUses` finds, each known to read the alias, taken in runs of one body.
  * Where nothing around the read comes back to it, a use in its own body written after it cannot run
@@ -99,16 +101,17 @@ export function argumentArrayExposed(
   reach: ExposureReach = 'loops',
 ): boolean {
   if (aliases.size === 0) return false;
+  const lexical = reach === 'lexical';
   const { reached, through } =
     typeof reach === 'object'
       ? { reached: reach.reached ?? 'loops', through: reach.through }
-      : { reached: reach, through: undefined };
+      : { reached: lexical ? true : reach, through: undefined };
   const root = expression.getSourceFile();
   const reader = executionOwner(expression);
   const ordered = !inDestructuring(expression) && !loopAround(expression, reader);
   for (const alias of aliases) {
     const asked = { alias, aliases, expression, ordered, reached, reader, through, unchanged };
-    for (const run of useRuns(root, alias)) {
+    for (const run of useRuns(root, alias, lexical)) {
       if (runExposes(run, asked)) return true;
     }
   }

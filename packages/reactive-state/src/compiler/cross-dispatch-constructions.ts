@@ -70,8 +70,8 @@ export function constructionStep(node: Node, receiver: NewExpression): DispatchS
  * is given, may be a branch the walk cannot follow, which may read any input.
  */
 export function chosenCallee(callee: Expression): boolean {
-  const { values, unresolved, branched } = candidatesOf(callee);
-  return unresolved || values.length > 1 || branched === true;
+  const { values, written, branched } = candidatesOf(callee);
+  return written === true || values.length > 1 || branched === true;
 }
 
 const COLLECTIONS = new Set(['Map', 'Set', 'WeakMap', 'WeakSet']);
@@ -150,7 +150,7 @@ function receiverCandidates(value: Node, key?: string): Candidates {
     if (seen.has(each)) continue;
     seen.add(each);
     const choices = candidatesOf(each);
-    unresolved ||= choices.unresolved;
+    unresolved ||= choices.written === true;
     for (const found of choices.values) {
       const call = isCallExpression(found) ? found : undefined;
       const answers = call === undefined ? undefined : answered(call);
