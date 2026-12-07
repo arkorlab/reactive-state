@@ -1,7 +1,12 @@
-import type { TypeNode } from 'typescript/ast';
+import {
+  isIntersectionTypeNode,
+  isLiteralTypeNode,
+  SyntaxKind,
+  type TypeNode,
+} from 'typescript/ast';
 
 import { constrainedOperands } from './local-type-constrained-operands.ts';
-import { initialTypeReading } from './local-type-environment.ts';
+import { initialTypeReading, type TypeReading } from './local-type-environment.ts';
 import type { NativeArgumentSelection } from './local-type-native-arguments.ts';
 import { namesReadings, operandReadings } from './local-type-reading.ts';
 import { memberReadings } from './local-type-selections.ts';
@@ -21,4 +26,35 @@ export function namesLocalMemberTypeArgument(
   if (type === undefined) return false;
   const operands = constrainedOperands((at) => operandReadings(at, names));
   return namesReadings(memberReadings(initialTypeReading(type), keys, operands), names, selection);
+}
+
+/** Only non-nullish constituents can receive a member call, and each must name a requested native. */
+export function onlyNamedReceiverTypes(
+  type: TypeNode,
+  keys: readonly string[],
+  names: ReadonlySet<string>,
+): boolean {
+  const operands = constrainedOperands((at) => operandReadings(at, names));
+  const selected = memberReadings(initialTypeReading(type), keys, operands);
+  const alternatives = constrainedOperands((at) => operandReadings(at, names, false));
+  function named(readings: readonly TypeReading[]): boolean {
+    const receivers = readings
+      .flatMap((at) => alternatives(at))
+      .filter(({ type: member }) => {
+        return (
+          member.kind !== SyntaxKind.UndefinedKeyword &&
+          (!isLiteralTypeNode(member) || member.literal.kind !== SyntaxKind.NullKeyword)
+        );
+      });
+    return receivers.length > 0 && receivers.every((at) => matches(at));
+  }
+
+  /** One intersection member guarantees the native receiver; every union alternative must do so. */
+  function matches(at: TypeReading): boolean {
+    return isIntersectionTypeNode(at.type)
+      ? at.type.types.some((member) => named([{ ...at, type: member }]))
+      : namesReadings([at], names);
+  }
+
+  return named(selected);
 }
