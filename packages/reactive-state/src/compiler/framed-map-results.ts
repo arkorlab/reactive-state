@@ -367,14 +367,14 @@ function knownData(
   );
 }
 
-interface MapSelection {
+export interface MapSelection {
   readonly receiver: Expression;
   readonly key: Expression | undefined;
   readonly borrowed: boolean;
 }
 
 /** Explicit native borrowing bypasses instance own methods and retains its actual receiver and key. */
-function mapGetSelection(call: CallExpression): MapSelection | undefined {
+export function mapGetSelection(call: CallExpression): MapSelection | undefined {
   const member = unwrapped(call.expression);
   const reflected = globalPathOf(member)?.join('.') === 'Reflect.apply';
   const wrapper =
