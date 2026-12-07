@@ -113,6 +113,11 @@ describe('a lookup in Maps made of each other, or of themselves', () => {
       [],
     ],
     [
+      'two Maps copied from each other',
+      "const a: Map<string, any> = new Map(b); const b: Map<string, any> = new Map(a); a.get('x');",
+      [],
+    ],
+    [
       'a Map made of its own lookup',
       "declare const flag: boolean; const a: Map<string, any> = new Map(flag ? a.get('k') : undefined); a.get('x');",
       [],
