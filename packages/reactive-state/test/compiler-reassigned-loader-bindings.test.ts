@@ -24,6 +24,11 @@ describe('a destructured loader factory the module replaces before the call', ()
       runtime: false,
     },
     {
+      label: 'is replaced by an assignment statement written in parentheses',
+      body: 'let {make}={make:createRequire}; (make=local); make(import.meta.url)(name);',
+      runtime: false,
+    },
+    {
       label: 'is replaced inside a block around the call',
       body: 'let {make}={make:createRequire}; { make=local; { make(import.meta.url)(name); } }',
       runtime: false,
@@ -61,6 +66,47 @@ describe('a destructured loader factory the module replaces before the call', ()
   ])('$label', ({ body, runtime }) => {
     expect(loadsAt(`${imported}${body}`)).toBe(runtime);
   });
+});
+
+/**
+ * Whether a plain assignment replaced a destructured loader before the call is read from the
+ * module's indexed assignments of the name, so a call of a local function costs what it did before:
+ * a name nothing assigns is one lookup, and an assigned one costs its assignments, however many
+ * statements surround the calls.
+ */
+const CALLS = 16_000;
+const SECONDS_PER_RUN = 30_000;
+
+describe('the calls of a local name in a module that imports node:module', () => {
+  it.each([
+    { label: 'a constant nothing assigns', declared: 'const local = () => 1;', call: 'local();' },
+    {
+      label: 'a destructured name assigned once',
+      declared: 'let {local} = {local: () => 1}; local = () => 2;',
+      call: 'local();',
+    },
+  ])(
+    'are read in time proportional to their count for $label',
+    ({ declared, call }) => {
+      const source = [imported, declared, ...Array.from({ length: CALLS }, () => call)].join('\n');
+      using api = openTypeScript();
+      using parsed = parseModule(api, 'module.ts', source);
+      const calls: Node[] = [];
+      const walk = (node: Node): void => {
+        if (isCallExpression(node)) calls.push(node);
+        node.forEachChild(walk);
+      };
+      walk(parsed.sourceFile);
+
+      const started = performance.now();
+      const loads = calls.filter((each) => loadsRuntimeModule(each));
+      const elapsed = performance.now() - started;
+
+      expect(loads).toHaveLength(0);
+      expect(elapsed).toBeLessThan(2000);
+    },
+    SECONDS_PER_RUN,
+  );
 });
 
 /** The createRequire handle call `x(url)(name)` the source ends in. */

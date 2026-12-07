@@ -36,14 +36,14 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { GLOBAL_OBJECTS, KEY_READERS, patternKey } from './code-globals.ts';
-import { executionOwner } from './framed-array-mutations.ts';
 import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
 import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedCapturedValues } from './framed-captured-selections.ts';
-import { framedHeldValues } from './framed-held-members.ts';
+import { definitelyBefore, framedHeldValues } from './framed-held-members.ts';
+import { framedVariableWritesOf } from './framed-member-writes.ts';
 import { constantOrigin, framedSourceValues } from './framed-sources.ts';
-import { lastDefiniteBindingWrite } from './multipart-held-bindings.ts';
 import { isBlockScoped, readsBinding } from './scope.ts';
+import { useOf } from './uses.ts';
 import { assignedTo, declaringOf, type Imported, readsGlobal } from './write-declarations.ts';
 
 /**
@@ -230,13 +230,16 @@ function addLoaderBindings(value: Identifier, role: LoaderRole, pending: LoaderR
 
 /**
  * Whether a plain assignment statement of the name, in a block around the read and after the
- * declaration (a `var` may be assigned above it), runs before the read.
+ * declaration (a `var` may be assigned above it), runs before the read. The module's assignments
+ * of the declaration are indexed once, so a name nothing assigns costs a lookup at each read, and
+ * one that is assigned costs its own assignments, not the statements around the read.
  */
 function replacedBeforeRead(read: Identifier): boolean {
   const declared = frameDeclarationOf(read);
   if (declared === undefined || !isVariableDeclaration(declared)) return false;
-  const write = lastDefiniteBindingWrite(read, read, declared, executionOwner(read));
-  return write !== undefined && write.pos >= declared.end;
+  return framedVariableWritesOf(read.getSourceFile(), declared).some(
+    ({ node }) => node.pos >= declared.end && definitelyBefore(useOf(node).at, read),
+  );
 }
 
 /** A holder member supplies its selected value. A native namespace supplies its named factory. */
