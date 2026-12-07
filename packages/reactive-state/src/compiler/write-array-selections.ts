@@ -3,7 +3,7 @@ import { type CallExpression, type Expression, isCallExpression, type Node } fro
 import { framedArrayReduction } from './framed-array-reductions.ts';
 import { framedArrayRemoval } from './framed-array-removals.ts';
 import { framedArrayAt, framedArrayFind } from './framed-array-selections.ts';
-import { mapperInputs } from './write-array-copy-origins.ts';
+import { consumedArrayCopy, mapperInputs } from './write-array-copy-origins.ts';
 import { heldByFilledMapper } from './write-array-fill-mapper.ts';
 import { mapperThisOrigins } from './write-array-mapper-this-origins.ts';
 import { heldByReorderedMapper } from './write-array-reorder-mapper.ts';
@@ -110,5 +110,5 @@ export function heldByArraySelection(
     const context = returnedContext(shiftedContext(scene, 0, keys.length));
     return heldByFilledMapper(fill, [String(index), ...keys, ...by], context, held);
   });
-  return [...prior, ...retained, ...filledOrigins];
+  return [...prior, ...retained, ...filledOrigins, ...consumedArrayCopy(call, path, scene, held)];
 }

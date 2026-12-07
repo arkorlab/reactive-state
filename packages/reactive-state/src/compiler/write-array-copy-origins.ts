@@ -8,6 +8,7 @@ import {
   isExpression,
   isIdentifier,
   isPropertyAccessExpression,
+  isSpreadElement,
   isVariableDeclaration,
   isVariableDeclarationList,
   type Node,
@@ -173,6 +174,67 @@ function consumedArrayFrom(
   return held(source, path.slice(1), elementContext(scene, true));
 }
 
+/** The native Array methods that answer an array of the receiver's own elements, or of what a callback makes of each. */
+const COPYING_METHODS: ReadonlySet<string> = new Set([
+  'concat',
+  'filter',
+  'flat',
+  'flatMap',
+  'map',
+  'slice',
+  'toReversed',
+  'toSorted',
+  'toSpliced',
+  'with',
+]);
+/** The native Array methods that answer one of the receiver's own elements. */
+const SELECTING_METHODS: ReadonlySet<string> = new Set(['at', 'find', 'findLast']);
+
+/**
+ * A native copy's element, or the element a native selector answers, is the receiver's own: a write
+ * through it writes what the receiver holds. The compile cannot tell, of a receiver it reads no
+ * array of (an import), that a method named `slice` is Array's, so the call was read as a call of a
+ * member of an instance, which answers nothing its module holds of its own; the receiver is read
+ * for its elements, whichever one the index names, as an unknown index does for `Array.from`. The
+ * copy's own members (`length`, a key that names no element) and the copy itself hold nothing of
+ * it. A mapper's answer may be the element or a member of it, which the compile reads no further
+ * than the receiver: a write through a clone the mapper makes is taken for a write of the list.
+ */
+export function consumedArrayCopy(
+  call: CallExpression,
+  path: readonly string[],
+  scene: Scene,
+  held: Hold,
+): readonly HeldImport[] {
+  const source = copiedSource(call);
+  if (source === undefined) return [];
+  const { value, selects } = source;
+  const index = numericSelector(path);
+  if (!selects && index === undefined && scene.elements !== true) return [];
+  const keys = index === undefined || selects ? path : path.slice(1);
+  return held(value, keys, elementContext(scene, true)).map((each): HeldImport => {
+    const origin: HeldImport = { ...each, fromCall: true };
+    return origin;
+  });
+}
+
+/** The receiver of a native copying or selecting method, or the list `Array.from` is given a mapper for. */
+function copiedSource(
+  call: CallExpression,
+): { readonly value: Expression; readonly selects: boolean } | undefined {
+  if (framedNativeConstructor(call.expression, ARRAY_FROM)) {
+    const list = call.arguments[0];
+    if (list === undefined || isSpreadElement(list) || call.arguments.length < 2) return undefined;
+    return { value: list, selects: false };
+  }
+  const callee = unwrapped(call.expression);
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
+  const method = frameMemberName(callee);
+  if (method === undefined) return undefined;
+  if (COPYING_METHODS.has(method)) return { value: callee.expression, selects: false };
+  return SELECTING_METHODS.has(method) ? { value: callee.expression, selects: true } : undefined;
+}
+
 /** Selected native projections retain written values without aliasing the fresh array shell. */
 function projectedOrigins(
   call: CallExpression,
@@ -330,6 +392,7 @@ export function heldByArrayCopy(
   const copied = within !== undefined || arrayCopyViews(call, undefined, () => false) !== undefined;
   const consumed = [
     ...consumedArrayFrom(call, path, scene, held),
+    ...consumedArrayCopy(call, path, scene, held),
     ...heldByAsyncArrayFrom(call, path, scene, held),
   ];
   const extraProjected = projectedOrigins(call, path, scene, held);
