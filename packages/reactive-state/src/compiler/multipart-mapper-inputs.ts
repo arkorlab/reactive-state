@@ -10,7 +10,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
-import { sourceArrayFunction, sourceCallbackFunction } from './framed-array-functions.ts';
+import { sourceArrayFunction } from './framed-array-functions.ts';
 import { arrayProjectedViews } from './framed-array-projections.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedSelectedMembers } from './framed-forwarded-selections.ts';
@@ -59,7 +59,7 @@ function mapperWork(call: CallExpression, mapper: Mapper): Work[] | undefined {
     (entry) => entry.keys.length === 0,
   );
   if (entries.length === 0) return [];
-  if (mapper.callback === undefined || !sourceCallbackFunction(mapper.callback)) return undefined;
+  if (mapper.callback === undefined || !sourceArrayFunction(mapper.callback)) return undefined;
   const targets = functionSources(mapper.callback);
   if (targets.opaque || targets.imports.length > 0 || targets.functions.length === 0)
     return undefined;
