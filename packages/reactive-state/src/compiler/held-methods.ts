@@ -14,7 +14,6 @@ import {
   isConstructorDeclaration,
   isExpressionWithTypeArguments,
   isElementAccessExpression,
-  isForOfStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
@@ -26,7 +25,6 @@ import {
   isReturnStatement,
   isSetAccessorDeclaration,
   isSpreadAssignment,
-  isVariableDeclarationList,
   type Node,
   type ObjectLiteralExpression,
   SyntaxKind,
@@ -39,7 +37,7 @@ import { frameMemberName } from './framed-bindings.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { constructorCallables, definedExpressions } from './held-class-methods.ts';
 import { objectMethods } from './held-object-methods.ts';
-import { answersOf, targetsOf } from './kept-code.ts';
+import { answersOf } from './kept-code.ts';
 import { methodBodies, withBodies } from './method-bodies.ts';
 import { deferredBody } from './method-deferred.ts';
 import { calleeOf, isInvocation } from './method-invocations.ts';
@@ -47,9 +45,9 @@ import { combinedUncertainty, uncertainMethods, unknownMethod } from './method-u
 import { MethodWalk } from './method-walk.ts';
 import { privateGetterWrites, returnedGetterArrows } from './private-getter-writes.ts';
 import { nestedMethodWrites, type ThisWriting } from './receiver-method-writes.ts';
+import { directReceiver, writesReceiver } from './receiver-write-nodes.ts';
 import { combinedSuperMethods, rememberSuperMethods } from './super-methods.ts';
-import { receiverOf, receiverWrite } from './this-aliases.ts';
-import { consumedStream, type StreamReceiver } from './written-streams.ts';
+import { receiverOf } from './this-aliases.ts';
 
 /** A source receiver's possible function bodies, including lexical alias alternatives. */
 export type HeldMethods = ReadonlyMap<string, Node | readonly Node[]>;
@@ -453,45 +451,6 @@ export function methodWritesThis(
   };
   visit(method);
   return found;
-}
-
-/** Direct calls keep their actual receiver through sibling calls within the same walk. */
-function directReceiver({ call }: ThisWriting): StreamReceiver | undefined {
-  if (call === undefined) return undefined;
-  const callee = unwrapped(calleeOf(call));
-  return isPropertyAccessExpression(callee) || isElementAccessExpression(callee)
-    ? { value: callee.expression, point: call }
-    : undefined;
-}
-
-/** An explicit invocation receiver can replace the one on the outer direct call. */
-function streamReceiver(context: ThisWriting): StreamReceiver | undefined {
-  const { projection, call, invokedOn } = context;
-  if (projection === undefined) return invokedOn;
-  if (projection.keys.length > 0) return undefined;
-  if (projection.receiver === undefined) return invokedOn;
-  return call === undefined ? undefined : { value: projection.receiver, point: call };
-}
-
-/** Whether `node` writes into the receiver, through any target of a pattern it assigns. */
-function writesReceiver(
-  node: Node,
-  writtenBy: (node: Node) => Node | undefined,
-  context: ThisWriting,
-): boolean {
-  const stream = isForOfStatement(node) ? consumedStream(node, streamReceiver(context)) : undefined;
-  const written =
-    isForOfStatement(node) && isVariableDeclarationList(node.initializer)
-      ? stream
-      : writtenBy(node);
-  const targets = new Set(
-    written === undefined
-      ? []
-      : targetsOf(written).filter((each) => receiverWrite(each, node, context.includeAwaited)),
-  );
-  if (stream !== undefined && receiverOf(stream)) targets.add(stream);
-  for (const each of targets) context.onWrite?.(each, node, context.projection);
-  return targets.size > 0;
 }
 
 /** A method body is visited once per receiver walk, even when super and this select different names. */
