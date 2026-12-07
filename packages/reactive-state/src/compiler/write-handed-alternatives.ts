@@ -262,11 +262,15 @@ function onTo(value: Expression, keys: Keys): Item {
   return { value: unwrapped(value), keys, exact: false };
 }
 
-/** Notes `item` as a value of its own: idle of a primitive, the callee where it stands for it. */
+/**
+ * Notes `item` as a value of its own: idle of a primitive, or of a `null` whatever members are read
+ * off it (it has none to run), the callee where it stands for it.
+ */
 function leaf(item: Item, found: Alternatives, read: Reading): void {
   const { value } = item;
   if (
     (item.keys.length === 0 && (PRIMITIVES.has(value.kind) || globalOf(value) === 'undefined')) ||
+    value.kind === SyntaxKind.NullKeyword ||
     isVoidExpression(value)
   )
     found.idle += 1;
