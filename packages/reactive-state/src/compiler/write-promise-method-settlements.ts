@@ -153,17 +153,47 @@ function invocationOrigin(
     for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
       if (seen.has(value)) continue;
       seen.add(value);
-      const formal = methodReference(owner, constantOrigin(value) ?? unwrapped(value));
-      if (formal === undefined) origin = alternative(origin, bound(value));
-      else {
-        const writes = returnedParameterValues(owner, formal.parameter, formal.name);
-        if (writes.unknown) return UNKNOWN;
-        if (writes.initial) origin = alternative(origin, bound(value));
-        pending.push(...writes.values);
+      const branches = valueBranches(value);
+      if (branches === undefined) return UNKNOWN;
+      if (branches !== null) {
+        pending.push(...branches);
+        continue;
       }
+      const writes = formalValues(owner, value);
+      if (writes.unknown) return UNKNOWN;
+      if (writes.initial) origin = alternative(origin, bound(value));
+      pending.push(...writes.values);
     }
     return origin ?? UNKNOWN;
   };
+}
+
+/** What a returned name stands for: its argument, and the values assigned to it in the method. */
+function formalValues(
+  owner: Answering,
+  value: Expression,
+): ReturnType<typeof returnedParameterValues> {
+  const formal = methodReference(owner, awaitedOperand(value));
+  return formal === undefined
+    ? { initial: true, values: [], unknown: false }
+    : returnedParameterValues(owner, formal.parameter, formal.name);
+}
+
+/** What a returned value names once its awaits are taken off: an `await` adopts the name's value. */
+function awaitedOperand(value: Expression): Expression {
+  let at = constantOrigin(value) ?? unwrapped(value);
+  while (isAwaitExpression(at)) at = constantOrigin(at.expression) ?? unwrapped(at.expression);
+  return at;
+}
+
+/**
+ * The values a returned or assigned branch expression (`a ?? b`, `flag ? a : b`) may take, each of
+ * which is read on its own; null for a plain value, undefined where the branches pass the bound.
+ */
+function valueBranches(value: Expression): readonly Expression[] | undefined | null {
+  const operand = awaitedOperand(value);
+  const branches = getterReturnBranches(operand);
+  return branches?.length === 1 && branches[0] === operand ? null : branches;
 }
 
 function boundOrigin(
@@ -284,8 +314,7 @@ function initializedMethodResult(fn: Answering, read: MethodRead): MethodSettlem
 }
 
 function returnedValue(fn: Answering, value: Expression, read: MethodRead): MethodSettlement {
-  let at = constantOrigin(value) ?? unwrapped(value);
-  while (isAwaitExpression(at)) at = constantOrigin(at.expression) ?? unwrapped(at.expression);
+  const at = awaitedOperand(value);
   const callback = returnedCallback(fn, at, read);
   if (callback !== undefined) return callback;
   const native = read.native(at);
