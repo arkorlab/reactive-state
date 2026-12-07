@@ -29,6 +29,21 @@ describe('a destructured loader factory the module replaces before the call', ()
       runtime: false,
     },
     {
+      label: 'stays a loader factory when only a sibling of the pattern is assigned',
+      body: 'let {make,other}={make:createRequire,other:0}; other=1; make(import.meta.url)(name);',
+      runtime: true,
+    },
+    {
+      label: 'stays a loader factory when a sibling of an array pattern is assigned',
+      body: 'let [make,other]=[createRequire,0]; other=1; make(import.meta.url)(name);',
+      runtime: true,
+    },
+    {
+      label: 'is no loader factory when its own assignment follows a sibling',
+      body: 'let {make,other}={make:createRequire,other:0}; other=1; make=local; make(import.meta.url)(name);',
+      runtime: false,
+    },
+    {
       label: 'is replaced inside a block around the call',
       body: 'let {make}={make:createRequire}; { make=local; { make(import.meta.url)(name); } }',
       runtime: false,
