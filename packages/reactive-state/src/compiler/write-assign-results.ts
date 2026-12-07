@@ -1,6 +1,10 @@
 import { type CallExpression, type Expression } from 'typescript/ast';
 
-import { assignArguments, assignedCopyMembers } from './write-assign-members.ts';
+import {
+  assignArguments,
+  assignedCopyMembers,
+  assignedUnreadSources,
+} from './write-assign-members.ts';
 import { knownKeys } from './write-binding-paths.ts';
 import {
   containedContext,
@@ -75,6 +79,12 @@ function assignedResultValues(
       const own =
         key === undefined || key === named ? [{ ...copied, path: rest, consumed: 1 as const }] : [];
       return named === '__proto__' ? [...own, { ...copied, path, consumed: 0 as const }] : own;
+    }),
+    // What a source read as a spread is read gives each field it may hold.
+    ...assignedUnreadSources(call, key).map((value) => {
+      return key === undefined
+        ? { value, path: [], consumed: 1 as const }
+        : { value, path, consumed: 0 as const };
     }),
   ];
 }

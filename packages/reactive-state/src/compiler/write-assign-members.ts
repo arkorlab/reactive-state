@@ -68,6 +68,26 @@ export function assignedCopyMembers(call: CallExpression): readonly CopiedMember
   });
 }
 
+/**
+ * The sources a native assign copies own fields of that the compile reads nothing of, as a spread
+ * of one is read: an imported object, a spread of one in a literal, another call's answer. A later
+ * source that is a literal naming `key` as data, with no spread of its own that could name it
+ * first, replaces what an earlier unread source holds under that key.
+ */
+export function assignedUnreadSources(
+  call: CallExpression,
+  key: string | undefined,
+): readonly Expression[] {
+  const [, ...sources] = assignArguments(call) ?? [];
+  const copied = sources.map((source) => copiedLiteralFields(source, assignSource));
+  return copied.flatMap((fields, index) => {
+    const replaced =
+      key !== undefined &&
+      copied.slice(index + 1).some((later) => later.has(key) && !later.has(undefined));
+    return replaced ? [] : (fields.get(undefined)?.values.map(({ value }) => value) ?? []);
+  });
+}
+
 /** Whole constant aliases retain original literal syntax without evaluating application code. */
 export function assignSource(value: Expression): Expression {
   let current = unwrapped(value);

@@ -32,6 +32,7 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietData, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { heldByAsyncArrayFrom } from './write-array-from-async-origins.ts';
 import { mapperThisOrigins } from './write-array-mapper-this-origins.ts';
@@ -56,6 +57,7 @@ const ARRAYS = new Set(['Array']);
 const ARRAY_FROM = new Set(['Array.from']);
 const ARRAY_IS_ARRAY = new Set(['Array.isArray']);
 const OBJECT_ENTRIES = new Set(['Object.entries']);
+const ENUMERATIONS = new Set(['Object.entries', 'Object.values']);
 const PROJECTION_LIMIT = 2048;
 const ACTIVE_PROJECTIONS = new WeakSet<CallExpression>();
 
@@ -200,7 +202,7 @@ function selectedProjection(
   const views = entries
     ? enumeratedArrayViews(call, index, true)
     : arrayProjectedViews(call, index, () => false, origins);
-  if (views === undefined) return [];
+  if (views === undefined) return objectMembers(call, scene, held);
   const tail = path.slice(entries ? 2 : 1);
   const mapper = mapperInputs(call);
   const overflow =
@@ -236,6 +238,20 @@ function selectedProjection(
       ];
     }),
   ];
+}
+
+/**
+ * What an enumeration of an object the compile reads no literal of (`Object.values`,
+ * `Object.entries`: an imported object, a spread of one) holds: its members, as a spread of the
+ * object holds them. The result of the call is a fresh array of them, so the object is read whole,
+ * once its members are the elements.
+ */
+function objectMembers(call: CallExpression, scene: Scene, held: Hold): readonly HeldImport[] {
+  if (!framedNativeConstructor(call.expression, ENUMERATIONS)) return [];
+  const context = returnedContext(shiftedContext(containedContext(scene), 1));
+  return nativeArgumentAt(call, call.arguments, 0).flatMap((source) =>
+    held(source, [], context).map((each): HeldImport => ({ ...each, fromCall: true })),
+  );
 }
 
 /** The original value and its selected source keys retain their member path. */
