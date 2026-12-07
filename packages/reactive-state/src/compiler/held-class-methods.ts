@@ -9,6 +9,7 @@ import {
   isClassExpression,
   isComputedPropertyName,
   isConstructorDeclaration,
+  isDecorator,
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isFunctionExpression,
@@ -37,6 +38,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { constructorCallables, keyOf } from './constructor-callables.ts';
 import { declarationOf, initializerOf } from './framed-declarations.ts';
+import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 import { receiverOf } from './this-aliases.ts';
 
 export { constructorCallables, keyOf } from './constructor-callables.ts';
@@ -130,11 +132,16 @@ export function definedExpressions(node: Node): readonly Expression[] {
   if (isClassDeclaration(node) || isClassExpression(node)) {
     return heritageExpressions(node);
   }
-  const name =
-    isMethodDeclaration(node) || isGetAccessorDeclaration(node) || isSetAccessorDeclaration(node)
-      ? node.name
-      : undefined;
-  return name !== undefined && isComputedPropertyName(name) ? [name.expression] : [];
+  const found: Expression[] = [];
+  const header = (child: Node): void => {
+    if (isDecorator(child) || isComputedPropertyName(child)) found.push(child.expression);
+  };
+  if (isDeferredMember(node)) forEachHeaderNode(node, header);
+  else if (isPropertyDeclaration(node)) {
+    forEachDecorator(node.modifiers, header);
+    header(node.name);
+  }
+  return found;
 }
 
 /** A class's `extends` expression, then the computed names of its members. */
@@ -151,18 +158,10 @@ function heritageExpressions(declared: ClassLikeDeclaration): readonly Expressio
       }
     }
   }
-  return [...found, ...memberNameExpressions(declared)];
-}
-
-/** The expressions of the computed names of a class's methods, fields and accessors. */
-function memberNameExpressions(declared: ClassLikeDeclaration): readonly Expression[] {
-  const found: Expression[] = [];
-  for (const member of declared.members) {
-    const name = isNamedMember(member) ? member.name : undefined;
-    if (name !== undefined && isComputedPropertyName(name)) {
-      found.push(name.expression);
-    }
-  }
+  forEachDecorator(declared.modifiers, (child) => {
+    if (isDecorator(child)) found.push(child.expression);
+  });
+  for (const member of declared.members) found.push(...definedExpressions(member));
   return found;
 }
 
