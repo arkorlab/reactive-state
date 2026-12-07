@@ -193,17 +193,24 @@ function projectedReceiverInputs(
   callees: Callees,
   handed: Handed = UNHANDED,
 ): readonly Expression[] | undefined {
-  return pathInputs(rootAndKeys(receiver), name, callees, handed);
+  return pathInputs(rootAndKeys(receiver), name, { callees, handed, entered: new Set() });
 }
 
-/**
- * A name and the keys of the members read off it, with the names a walk of the path has entered (a
- * walk that meets one again is on a cycle of formals handed their own members).
- */
+/** A name and the keys of the members read off it. */
 interface MemberPath {
   readonly root: Expression;
   readonly keys: Keys;
-  readonly entered?: Set<Expression>;
+}
+
+/**
+ * What a walk of member paths reads by, and where it has been: the names it has entered (a walk
+ * that meets one again is on a cycle of formals handed their own members, at whatever name a
+ * pattern gave the member).
+ */
+interface Walk {
+  readonly callees: Callees;
+  readonly handed: Handed;
+  readonly entered: Set<Expression>;
 }
 
 /**
@@ -211,21 +218,15 @@ interface MemberPath {
  * literal root holds at the path, whose members the compile reads where it can. A value that is
  * itself a name or a path, as the actual a formal is handed, is followed at the keys left.
  */
-function pathInputs(
-  path: MemberPath,
-  name: string,
-  callees: Callees,
-  handed: Handed,
-): readonly Expression[] | undefined {
+function pathInputs(path: MemberPath, name: string, walk: Walk): readonly Expression[] | undefined {
   const { root, keys } = path;
-  if (keys.length === 0)
-    return isIdentifier(root) ? receiverInputs(root, name, callees, handed) : [root];
-  const entered = path.entered ?? new Set<Expression>();
+  const { entered } = walk;
+  if (keys.length === 0) return isIdentifier(root) ? receiverInputs(root, name, walk) : [root];
   if (isIdentifier(root)) {
     if (entered.has(root)) return undefined;
     entered.add(root);
   }
-  const inputs = rootInputs(path, name, callees, handed);
+  const inputs = rootInputs(path, name, walk);
   if (inputs === undefined) return undefined;
   const target = [...keys, name];
   const valuesAt = (value: Expression, index: number): readonly Expression[] | undefined => {
@@ -235,12 +236,7 @@ function pathInputs(
     if (!member.unknown) return member.value && valuesAt(member.value, index + 1);
     const at = rootAndKeys(value);
     return isIdentifier(at.root)
-      ? pathInputs(
-          { root: at.root, keys: [...at.keys, ...keys.slice(index)], entered },
-          name,
-          callees,
-          handed,
-        )
+      ? pathInputs({ root: at.root, keys: [...at.keys, ...keys.slice(index)] }, name, walk)
       : undefined;
   };
   const values: Expression[] = [];
@@ -260,23 +256,22 @@ function pathInputs(
 function rootInputs(
   { root, keys }: MemberPath,
   name: string,
-  callees: Callees,
-  handed: Handed,
+  walk: Walk,
 ): readonly Expression[] | undefined {
   if (!isIdentifier(root)) return [root];
   if (changedReceiverPath(root, [...keys, name])) return undefined;
-  if (unboundNativeReceiver(root, callees, handed))
-    return openCallbackPrototype(name, callees) ? undefined : [];
-  return receiverInputs(root, keys[0] ?? name, callees, handed);
+  if (unboundNativeReceiver(root, walk.callees, walk.handed))
+    return openCallbackPrototype(name, walk.callees) ? undefined : [];
+  return receiverInputs(root, keys[0] ?? name, walk);
 }
 
 /** A receiver name keeps its inputs only while the chosen member has not been replaced. */
 function receiverInputs(
   receiver: Identifier,
   name: string,
-  callees: Callees,
-  handed: Handed = UNHANDED,
+  walk: Walk,
 ): readonly Expression[] | undefined {
+  const { callees, handed } = walk;
   if (prototypesGiven(receiver).length > 0) return undefined;
   const replaced = membersGiven(receiver).some(({ path }) => {
     const [key] = path;
@@ -289,7 +284,7 @@ function receiverInputs(
     if (actuals !== undefined && actuals.length > 0) return actuals;
   }
   const constant = constantInitializer(receiver) ?? callees.importedReceiver?.(receiver, name);
-  return constant === undefined ? patternInputs(receiver, name, callees, handed) : [constant];
+  return constant === undefined ? patternInputs(receiver, name, walk) : [constant];
 }
 
 /**
@@ -300,8 +295,7 @@ function receiverInputs(
 function patternInputs(
   receiver: Identifier,
   name: string,
-  callees: Callees,
-  handed: Handed,
+  walk: Walk,
 ): readonly Expression[] | undefined {
   const sources = patternSources(receiver);
   if (sources === undefined) return undefined;
@@ -309,12 +303,7 @@ function patternInputs(
   for (const { value, keys } of sources) {
     const at = rootAndKeys(value);
     if (isIdentifier(at.root) && patternSources(at.root) !== undefined) return undefined;
-    const inputs = pathInputs(
-      { root: at.root, keys: [...at.keys, ...keys] },
-      name,
-      callees,
-      handed,
-    );
+    const inputs = pathInputs({ root: at.root, keys: [...at.keys, ...keys] }, name, walk);
     if (inputs === undefined) return undefined;
     values.push(...inputs);
   }
