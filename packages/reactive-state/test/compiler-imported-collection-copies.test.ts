@@ -1,0 +1,106 @@
+import { isExpressionStatement } from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
+
+import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { heldByValue } from '../src/compiler/write-origins.ts';
+
+/**
+ * A Map or a Set made of an input holds the elements of that input: a shallow copy of a collection
+ * an import supplies shares each entry with it, so a lookup or an iteration of the copy answers
+ * the import's own values, and a write through one writes the import. A collection made of a
+ * written list the compile reads is read for what that list holds, and one made of an input it
+ * cannot read (an imported collection, a mapped or spread list, another collection) holds what the
+ * input may.
+ */
+
+/** The names of the imports that the last statement of `code`, after an import of `original`, may answer. */
+function retained(code: string): readonly string[] {
+  using api = openTypeScript();
+  using parsed = parseModule(api, 'copies.ts', `import { original } from './data'; ${code}`);
+  const result = parsed.sourceFile.statements.at(-1);
+  assert(result !== undefined && isExpressionStatement(result));
+  return [
+    ...new Set(
+      heldByValue(result.expression, [])
+        .filter((each) => each.unresolved !== true && each.local !== true)
+        .map(({ imported }) => imported.name),
+    ),
+  ];
+}
+
+describe('a lookup in a Map made of an input the compile cannot read', () => {
+  it.each([
+    ['an imported collection', "new Map(original).get('a');"],
+    ['an imported collection kept under a name', "const copy = new Map(original); copy.get('a');"],
+    ['a member of the entry', "const copy = new Map(original); copy.get('a')!.stock;"],
+    ['a spread list', "new Map([...original]).get('a');"],
+    ['a mapped list', 'new Map(original.map((item) => [item.id, item])).get(1);'],
+    [
+      'entries of an object that holds the import',
+      "new Map(Object.entries({ a: original })).get('a');",
+    ],
+    ['a copy of a copy', "new Map(new Map(original)).get('a');"],
+    [
+      'a copy of a copy kept under names',
+      "const copy = new Map(original); const again = new Map(copy); again.get('a');",
+    ],
+    [
+      'an entry another key was set beside',
+      "const copy = new Map(original); copy.set('b', {}); copy.get('a');",
+    ],
+    [
+      'a formal the caller hands the import',
+      "function copied(map: Map<string, unknown>) { return new Map(map).get('a'); } copied(original);",
+    ],
+  ])('keeps the import of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
+    ['entries that hold a fresh object', "new Map(Object.entries({ a: {} })).get('a');"],
+    ['an empty Map', "new Map().get('a');"],
+    ['no input', "new Map(null).get('a');"],
+    [
+      'an entry the copy replaced',
+      "const copy = new Map(original); copy.set('a', {}); copy.get('a');",
+    ],
+  ])('holds nothing of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual([]);
+  });
+});
+
+describe('an iteration of a Set or a Map made of an input', () => {
+  it.each([
+    ['a spread Set of an import', '[...new Set(original)][0];'],
+    ['a spread Set of a written list', '[...new Set([original])][0];'],
+    ['a Set kept under a name', 'const copy = new Set(original); [...copy][0];'],
+    ['an Array.from of a Set', 'Array.from(new Set(original))[0];'],
+    ['a Set of a mapped list', '[...new Set(original.map((item) => item.group))][0];'],
+    ['a Set of a Set', '[...new Set(new Set(original))][0];'],
+    ['the entries of a spread Map', '[...new Map(original)][0];'],
+    ['the value of an entry of a Map', "[...new Map([['a', original]])][0][1];"],
+    [
+      'a loop over a Set',
+      'let out: unknown; for (const item of new Set(original)) { out = item; } out;',
+    ],
+    [
+      'a loop over a Map',
+      'let out: unknown; for (const [key, value] of new Map(original)) { out = value; } out;',
+    ],
+  ])('keeps the import of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
+    ['a Set of fresh objects', '[...new Set([{}])][0];'],
+    ['a Set of numbers', '[...new Set([1, 2])][0];'],
+    ['a Map of fresh objects', "[...new Map([['a', {}]])][0][1];"],
+    [
+      'a loop over a Set of fresh objects',
+      'let out: unknown; for (const item of new Set([{}])) { out = item; } out;',
+    ],
+    ['a WeakSet, which cannot be iterated', '[...new WeakSet([original])][0];'],
+  ])('holds nothing of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual([]);
+  });
+});
