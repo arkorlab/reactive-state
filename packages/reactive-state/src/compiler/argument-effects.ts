@@ -330,9 +330,10 @@ function destructuresOpaque(
 /**
  * Taking a value apart reads each selected member of an object, which may run a getter, and
  * iterates an array, which runs no code for a written array unless an element is itself taken apart.
+ * Quiet data gives plain members, but a member it lacks takes its default, which may be taken apart.
  */
 function patternRuns(pattern: Node, value: Expression): boolean {
-  if (framedQuietData(value)) return false;
+  if (framedQuietData(value)) return nestedDefaultRuns(pattern);
   const source = framedQuietSource(value, true);
   if (source === undefined) return true;
   if (isArrayBindingPattern(pattern) || isArrayLiteralExpression(pattern))
@@ -347,6 +348,20 @@ function patternRuns(pattern: Node, value: Expression): boolean {
     !isObjectLiteralExpression(pattern) ||
     pattern.properties.some((member) => boundMemberRuns(source, member))
   );
+}
+
+/** A nested pattern that takes apart its own default, which a member the value lacks selects. */
+function nestedDefaultRuns(pattern: Node): boolean {
+  if (!isObjectBindingPattern(pattern) && !isArrayBindingPattern(pattern)) return false;
+  return pattern.elements.some((element) => {
+    return (
+      isBindingElement(element) &&
+      element.initializer !== undefined &&
+      element.name !== undefined &&
+      !isIdentifier(element.name) &&
+      patternRuns(element.name, element.initializer)
+    );
+  });
 }
 
 /**
