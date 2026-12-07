@@ -1,30 +1,60 @@
 import {
+  type ArrowFunction,
   type ClassLikeDeclaration,
   type Expression,
+  isArrowFunction,
   isClassDeclaration,
   isClassExpression,
   isClassStaticBlockDeclaration,
-  isExpression,
-  isFunctionDeclaration,
-  isFunctionExpression,
+  isFunctionLikeDeclaration,
   isGetAccessorDeclaration,
   isMethodDeclaration,
+  isParameterDeclaration,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
   isSourceFile,
+  type MethodDeclaration,
   type Node,
+  type SetAccessorDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
+import { thisOwner } from './class-instance-home.ts';
 import { memberName } from './write-declarations.ts';
+import { isStatic as isStaticClassMember } from './write-handed-classes.ts';
 
 /** The literal name of a class field, method or accessor, which shadows a base's static member. */
 export function staticName(member: Node): string | undefined {
-  return isPropertyDeclaration(member) ||
+  if (
+    isPropertyDeclaration(member) ||
     isMethodDeclaration(member) ||
     isGetAccessorDeclaration(member) ||
     isSetAccessorDeclaration(member)
-    ? memberName(member.name)
+  ) {
+    const isStatic = member.modifiers?.some(
+      (modifier) => modifier.kind === SyntaxKind.StaticKeyword,
+    );
+    return isStatic === true ? memberName(member.name) : undefined;
+  }
+  return undefined;
+}
+
+/** A static method's lexical `this` is supplied by the actual member call. */
+export function staticThisMethod(value: Expression): MethodDeclaration | undefined {
+  const owner = staticThisBody(value);
+  return owner !== undefined && isMethodDeclaration(owner) ? owner : undefined;
+}
+
+export type StaticBody = MethodDeclaration | SetAccessorDeclaration;
+export type StaticExecution = StaticBody | ArrowFunction;
+
+/** An assignment can enter a static setter with the assigned class as its receiver. */
+export function staticThisBody(value: Expression): StaticBody | undefined {
+  const owner = thisOwner(value);
+  return owner !== undefined &&
+    (isMethodDeclaration(owner) || isSetAccessorDeclaration(owner)) &&
+    isStaticClassMember(owner)
+    ? owner
     : undefined;
 }
 
@@ -32,30 +62,25 @@ export function staticName(member: Node): string | undefined {
 export function staticOwner(value: Expression): ClassLikeDeclaration | undefined {
   for (let at: Node = value; !isSourceFile(at); at = at.parent) {
     const parent = at.parent;
-    if (isClassStaticBlockDeclaration(parent)) {
-      const owner = parent.parent;
-      return isClassDeclaration(owner) || isClassExpression(owner) ? owner : undefined;
-    }
-    if (isPropertyDeclaration(parent)) {
-      const owner = parent.parent;
-      return isExpression(at) &&
-        parent.initializer === at &&
-        parent.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) === true &&
-        (isClassDeclaration(owner) || isClassExpression(owner))
-        ? owner
+    if (isClassStaticBlockDeclaration(parent)) return ownerOf(parent);
+    if (isPropertyDeclaration(parent) && Object.is(parent.initializer, at))
+      return parent.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) ===
+        true
+        ? ownerOf(parent)
         : undefined;
-    }
     if (
-      isFunctionDeclaration(parent) ||
-      isFunctionExpression(parent) ||
-      isMethodDeclaration(parent) ||
-      isGetAccessorDeclaration(parent) ||
-      isSetAccessorDeclaration(parent) ||
-      isClassDeclaration(parent) ||
-      isClassExpression(parent)
+      isFunctionLikeDeclaration(parent) &&
+      !isArrowFunction(parent) &&
+      (Object.is(parent.body, at) || isParameterDeclaration(at))
     ) {
       return undefined;
     }
   }
   return undefined;
+}
+
+/** The class directly declaring this initializer or static block. */
+function ownerOf(member: Node): ClassLikeDeclaration | undefined {
+  const { parent } = member;
+  return isClassDeclaration(parent) || isClassExpression(parent) ? parent : undefined;
 }

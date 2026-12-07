@@ -3,6 +3,7 @@ import {
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
+  isArrowFunction,
   isAwaitExpression,
   isBinaryExpression,
   isCallExpression,
@@ -32,6 +33,8 @@ import {
   type YieldExpression,
 } from 'typescript/ast';
 
+import { isAnswering } from './answers.ts';
+import { accessorExecutionChildren } from './array-accessor-control.ts';
 import { unwrapped } from './bounded.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
 import { declaringOf } from './write-declarations.ts';
@@ -45,16 +48,6 @@ import { nativePrefixArguments } from './write-prototype-arguments.ts';
  * whole.
  */
 
-const FUNCTION_BOUNDARIES: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.ArrowFunction,
-  SyntaxKind.Constructor,
-  SyntaxKind.FunctionDeclaration,
-  SyntaxKind.FunctionExpression,
-  SyntaxKind.GetAccessor,
-  SyntaxKind.MethodDeclaration,
-  SyntaxKind.SetAccessor,
-]);
-
 /** What awaiting a value adopts of a native construction or call: `Promise.resolve`'s input. */
 const RESOLVES: ReadonlySet<string> = new Set(['Promise.resolve']);
 
@@ -63,19 +56,21 @@ const RESOLVES: ReadonlySet<string> = new Set(['Promise.resolve']);
  * one, only where what consumes it awaits each (`awaited`). None of another function.
  */
 function yieldsOf(fn: Node, awaited: boolean): readonly YieldExpression[] {
-  const callable = fn as Node & {
-    readonly asteriskToken?: Node;
-    readonly modifiers?: readonly Node[];
-  };
+  if (
+    !isAnswering(fn) ||
+    isArrowFunction(fn) ||
+    fn.asteriskToken === undefined ||
+    fn.body === undefined
+  )
+    return [];
   const isAsync =
-    callable.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword) === true;
-  if (callable.asteriskToken === undefined || (isAsync && !awaited)) return [];
+    fn.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword) === true;
+  if (isAsync && !awaited) return [];
   const found: YieldExpression[] = [];
-  const pending: Node[] = [fn];
+  const pending: Node[] = [fn.body];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (node !== fn && FUNCTION_BOUNDARIES.has(node.kind)) continue;
     if (isYieldExpression(node)) found.push(node);
-    node.forEachChild((child) => {
+    accessorExecutionChildren(node, (child) => {
       pending.push(child);
     });
   }

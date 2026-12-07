@@ -1,9 +1,15 @@
 import {
   type ClassLikeDeclaration,
+  isBlock,
   isClassDeclaration,
   isClassExpression,
   isElementAccessExpression,
+  isGetAccessorDeclaration,
+  isMethodDeclaration,
+  isObjectLiteralExpression,
+  isParameterDeclaration,
   isPropertyAccessExpression,
+  isSetAccessorDeclaration,
   isSourceFile,
   type Node,
   SyntaxKind,
@@ -52,10 +58,25 @@ export function superMethodsOf(methods: Methods, callee: Node): readonly Methods
     callee.expression.kind !== SyntaxKind.SuperKeyword
   )
     return undefined;
-  for (let at = callee.parent; !isSourceFile(at); at = at.parent) {
+  let child: Node = callee;
+  for (let at = callee.parent; !isSourceFile(at); child = at, at = at.parent) {
+    if (objectHome(at, child)) return [unknownMethods()];
     if (isClassDeclaration(at) || isClassExpression(at)) {
       return BASES.get(methods)?.get(at) ?? [unknownMethods()];
     }
   }
   return [unknownMethods()];
+}
+
+/** A method body and its parameter defaults use the object home; its key evaluates outside it. */
+function objectHome(node: Node, child: Node): boolean {
+  if (
+    !isMethodDeclaration(node) &&
+    !isGetAccessorDeclaration(node) &&
+    !isSetAccessorDeclaration(node)
+  )
+    return false;
+  return (
+    isObjectLiteralExpression(node.parent) && (isBlock(child) || isParameterDeclaration(child))
+  );
 }

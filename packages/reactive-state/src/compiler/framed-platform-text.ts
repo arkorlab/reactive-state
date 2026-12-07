@@ -121,7 +121,7 @@ function urlParseText(node: CallExpression, words: ConvertedWords): boolean {
 
 /** A native Reflect.construct retains the target's consumed slots without changing call syntax. */
 function reflectedConstruction(call: CallExpression, words: ConvertedWords): boolean {
-  const selected = framedNativeArguments(call, TEXT_CONSTRUCTORS);
+  const selected = framedNativeArguments(call, TEXT_CONSTRUCTORS, true);
   if (selected?.constructed !== true) return false;
   const { args, applied, target } = selected;
   if (args === undefined) return applied !== undefined && arrayError(applied, words, call);

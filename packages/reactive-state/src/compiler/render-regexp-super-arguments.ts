@@ -11,11 +11,9 @@ import {
   isConstructorDeclaration,
   isExpressionWithTypeArguments,
   isNewExpression,
-  isSetAccessorDeclaration,
 } from 'typescript/ast';
 
-import { isAnswering } from './answers.ts';
-import { accessorExecutionPrefix } from './array-accessor-execution.ts';
+import { accessorExecutionChildren } from './array-accessor-control.ts';
 import { framedPossibleBranch } from './framed-branches.ts';
 import { regexpConstructionCallables } from './render-regexp-construction-callables.ts';
 import type { RegexpSelection } from './render-regexp-member-selection.ts';
@@ -125,14 +123,7 @@ function constructorFrames(value: Node): readonly SuperFrame[] {
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isCallExpression(node) && node.expression.kind === SyntaxKind.SuperKeyword)
       found.push({ ctor: value, call: node, parent: parent.expression });
-    if (isAnswering(node) || isConstructorDeclaration(node) || isSetAccessorDeclaration(node))
-      continue;
-    const prefix = accessorExecutionPrefix(node);
-    if (prefix !== undefined) {
-      pending.push(...prefix);
-      continue;
-    }
-    node.forEachChild((child) => {
+    accessorExecutionChildren(node, (child) => {
       if (framedPossibleBranch(child)) pending.push(child);
     });
   }
