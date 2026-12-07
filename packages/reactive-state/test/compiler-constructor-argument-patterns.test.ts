@@ -260,6 +260,62 @@ const CASES = [
     ),
     expected: undefined,
   },
+  {
+    id: 'object assignment: a method of a written object is bound, not run',
+    body: forwarded(
+      'function prepare(){let onReady;({onReady}={onReady(){}});return 1}',
+      'prepare()',
+    ),
+    expected: undefined,
+  },
+  {
+    id: 'object assignment: a renamed target of plain data',
+    body: forwarded(
+      'function prepare(){let first;({ready:first}={ready:1});return 1}',
+      'prepare()',
+    ),
+    expected: undefined,
+  },
+  {
+    id: 'object assignment: a shorthand with a default that is plain data',
+    body: forwarded(
+      'function prepare(){let ready;({ready=2}={ready:input});return 1}',
+      'prepare()',
+    ),
+    expected: undefined,
+  },
+  {
+    id: 'object assignment: a getter of a written object still runs',
+    body: forwarded(
+      'function prepare(){let ready;({ready}={get ready(){value=input;return 1}});return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'object assignment: a getter beside a method still runs',
+    body: forwarded(
+      'function prepare(){let ready,onReady;({ready,onReady}={onReady(){},get ready(){value=input;return 1}});return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'object assignment: a rest copy still runs a getter',
+    body: forwarded(
+      'function prepare(){let copy;({...copy}={get ready(){value=input;return 1}});return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'object assignment: a value of unknown members still runs',
+    body: forwarded(
+      'const item={get ready(){value=input;return 1}};function prepare(){let ready;({ready}=item);return 1}',
+      'prepare()',
+    ),
+    expected: FROZEN_REASON,
+  },
 ] as const;
 
 describe('constructor argument patterns', () => {

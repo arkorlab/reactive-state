@@ -340,15 +340,37 @@ function patternRuns(pattern: Node, value: Expression): boolean {
       !isArrayLiteralExpression(source) ||
       !pattern.elements.every((element) => boundDirectly(element))
     );
-  if (!isObjectLiteralExpression(source) || !isObjectBindingPattern(pattern)) return true;
-  return pattern.elements.some((element) => {
+  if (!isObjectLiteralExpression(source)) return true;
+  if (isObjectBindingPattern(pattern))
+    return pattern.elements.some((element) => boundMemberRuns(source, element));
+  return (
+    !isObjectLiteralExpression(pattern) ||
+    pattern.properties.some((member) => boundMemberRuns(source, member))
+  );
+}
+
+/**
+ * Whether one member of an object pattern reads code from a written object: a rest copy, a nested
+ * pattern and a key that cannot be resolved do, and so does a name that takes a getter, while a name
+ * bound or assigned from a data property or a method does not.
+ */
+function boundMemberRuns(source: ObjectLiteralExpression, member: Node): boolean {
+  if (isBindingElement(member))
     return (
-      element.dotDotDotToken !== undefined ||
-      element.name === undefined ||
-      !isIdentifier(element.name) ||
-      literalMemberRuns(source, frameMemberName(element))
+      member.dotDotDotToken !== undefined ||
+      member.name === undefined ||
+      !isIdentifier(member.name) ||
+      literalMemberRuns(source, frameMemberName(member))
     );
-  });
+  if (isShorthandPropertyAssignment(member))
+    return literalMemberRuns(source, writtenArrayKey(member.name));
+  if (!isPropertyAssignment(member)) return true;
+  const target = unwrapped(member.initializer);
+  const assigned =
+    isBinaryExpression(target) && target.operatorToken.kind === SyntaxKind.EqualsToken
+      ? unwrapped(target.left)
+      : target;
+  return !isIdentifier(assigned) || literalMemberRuns(source, writtenArrayKey(member.name));
 }
 
 /** An array pattern's hole, or element that binds or assigns a name, whose value it never inspects. */
