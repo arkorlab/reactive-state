@@ -41,7 +41,9 @@ function visitCandidates(
   source: Expression,
   state: { seen: Set<Node>; found: Set<Node>; pending: Expression[]; budget: { count: number } },
 ): boolean {
-  for (const candidate of candidatesOf(source).values) {
+  const candidates = candidatesOf(source);
+  if (candidates.unresolved) return false;
+  for (const candidate of candidates.values) {
     state.budget.count += 1;
     if (state.budget.count > LIMIT) return false;
     if (!isClassDeclaration(candidate) && !isClassExpression(candidate)) continue;
@@ -57,6 +59,7 @@ function sourceFunctions(value: Expression): readonly Node[] {
   return functionSources(value).functions.filter((fn) => {
     return (
       (isFunctionDeclaration(fn) || isFunctionExpression(fn)) &&
+      fn.body !== undefined &&
       fn.asteriskToken === undefined &&
       fn.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword) !== true
     );

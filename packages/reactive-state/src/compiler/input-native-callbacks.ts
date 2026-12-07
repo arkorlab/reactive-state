@@ -3,30 +3,30 @@ import {
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
+  isObjectBindingPattern,
   isArrowFunction,
-  isAwaitExpression,
-  isBlock,
   isExpression,
-  isExpressionStatement,
   isFunctionDeclaration,
   isFunctionExpression,
   isIdentifier,
   isMethodDeclaration,
-  isReturnStatement,
   isSpreadElement,
-  isThrowStatement,
   isVoidExpression,
   type Node,
   type NewExpression,
   type ParameterDeclaration,
+  type ObjectBindingPattern,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { type Answering, isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
+import { keyOf } from './class-member-entries.ts';
 import { declarationOf, parameterOf } from './framed.ts';
+import { immediateBody } from './immediate-body.ts';
 import { metadataParameters } from './input-bindings.ts';
 import { metadataCallee, metadataInitializer } from './input-callees.ts';
+import { metadataDefaults } from './input-defaults.ts';
 import { targetsOf } from './kept.ts';
 import { constantValue } from './numbers.ts';
 import { interveningEvaluation } from './written-evaluation.ts';
@@ -52,15 +52,50 @@ export function nativeCallbackRoots(
   if (path !== PROMISE && path !== JSON_PARSE) {
     return fn.body === undefined ? [] : [...metadataParameters(fn), fn.body];
   }
-  const present = path === PROMISE || primitiveParsed(first) ? 2 : 1;
-  const roots: Node[] = metadataParameters(fn).map((parameter, index) =>
-    index < present ? parameter.name : parameter,
+  const parameters = metadataParameters(fn);
+  const [key, value, context] = parameters;
+  const present = new Set([key, value]);
+  if (path === JSON_PARSE) {
+    present.add(context);
+    if (!primitiveParsed(first)) present.delete(value);
+  }
+  const roots: Node[] = parameters.map((parameter) =>
+    present.has(parameter) ? parameter.name : parameter,
   );
   if (fn.body === undefined || generatorFunction(fn)) {
     return roots;
   }
   const body = immediateBody(fn.body);
   return body === undefined ? undefined : [...roots, ...body];
+}
+
+/** A reviver receives its key and context on every call, with source text for a primitive root. */
+export function reviverDefaults(
+  fn: Answering,
+  input: Expression | undefined,
+): readonly Expression[] {
+  const defaults = metadataDefaults(fn, new Map(), { unknownFrom: 0 });
+  if (defaults.length === 0) return defaults;
+  const [key, value, context] = metadataParameters(fn);
+  const supplied = new Set([context?.initializer, key?.initializer]);
+  if (primitiveParsed(input)) {
+    supplied.add(value?.initializer);
+    if (context !== undefined && isObjectBindingPattern(context.name)) {
+      for (const initializer of sourceTextDefaults(context.name)) supplied.add(initializer);
+    }
+  }
+  return defaults.filter((fallback) => !supplied.has(fallback));
+}
+
+/** Only a default on the source property itself is skipped when the context carries text. */
+function sourceTextDefaults(pattern: ObjectBindingPattern): readonly Expression[] {
+  const defaults: Expression[] = [];
+  for (const field of pattern.elements) {
+    if (field.initializer === undefined || field.name === undefined) continue;
+    const name = field.propertyName ?? (isIdentifier(field.name) ? field.name : undefined);
+    if (keyOf(name) === 'source') defaults.push(field.initializer);
+  }
+  return defaults;
 }
 
 /** A primitive JSON root invokes its reviver once, with a defined value that selects no default. */
@@ -83,50 +118,6 @@ function generatorFunction(node: Node): boolean {
     (isFunctionDeclaration(node) || isFunctionExpression(node) || isMethodDeclaration(node)) &&
     node.asteriskToken !== undefined
   );
-}
-
-/** Straight-line callback work stops at a return, throw, or first standalone await. */
-function immediateBody(body: Node): Node[] | undefined {
-  if (!isBlock(body)) {
-    return beforeAwait(body);
-  }
-  const roots: Node[] = [];
-  for (const statement of body.statements) {
-    const prefix = beforeAwait(statement);
-    if (prefix === undefined) {
-      return undefined;
-    }
-    roots.push(...prefix);
-    if (hasAwait(statement) || isReturnStatement(statement) || isThrowStatement(statement)) {
-      break;
-    }
-  }
-  return roots;
-}
-
-/** A standalone await evaluates its operand before suspending; compound awaits remain unproven. */
-function beforeAwait(node: Node): Node[] | undefined {
-  if (!hasAwait(node)) {
-    return [node];
-  }
-  const expression =
-    isExpressionStatement(node) || isReturnStatement(node) ? node.expression : node;
-  return expression !== undefined && isAwaitExpression(expression)
-    ? [expression.expression]
-    : undefined;
-}
-
-/** Await in another function's code does not suspend the callback being inspected. */
-function hasAwait(root: Node): boolean {
-  const visit = (node: Node): boolean => {
-    if (isAwaitExpression(node)) {
-      return true;
-    }
-    return (
-      !isAnswering(node) && node.forEachChild((child) => (visit(child) ? true : undefined)) === true
-    );
-  };
-  return visit(root);
 }
 
 /** Calling an unchanged executor's native reject, or resolve of a primitive, has no synchronous effects. */

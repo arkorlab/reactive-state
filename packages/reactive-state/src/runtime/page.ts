@@ -280,12 +280,12 @@ export class Page {
     root?: string,
     ending?: { readonly session: string | undefined },
   ): void {
+    if (code !== BUILD_MISMATCH && ending !== undefined && ending.session !== this.store.session) {
+      return;
+    }
     this.#kept.forget();
     if (code === BUILD_MISMATCH) {
       this.store.mismatched();
-      return;
-    }
-    if (ending !== undefined && ending.session !== this.store.session) {
       return;
     }
     if (root !== undefined && isApplicationCode(code)) {

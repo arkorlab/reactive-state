@@ -13,6 +13,7 @@ import {
   isDeleteExpression,
   isElementAccessExpression,
   isExpression,
+  isExpressionWithTypeArguments,
   isForInStatement,
   isForOfStatement,
   isIdentifier,
@@ -27,6 +28,7 @@ import {
   isShorthandPropertyAssignment,
   isSpreadElement,
   isStringLiteral,
+  isTaggedTemplateExpression,
   isTemplateExpression,
   isVariableDeclaration,
   isVariableDeclarationList,
@@ -43,8 +45,10 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf, KEY_READERS, useOf } from './code-globals.ts';
 import { assignmentPatternDefault } from './framed-assignment-patterns.ts';
-import { constantKey, frameMemberName } from './framed-bindings.ts';
-import { declarationOf, initializerOf } from './framed.ts';
+import { constantKey, frameBindingOf, frameMemberName } from './framed-bindings.ts';
+import { declarationOf } from './framed-declarations.ts';
+import { framedPatternDefaults } from './framed-pattern-defaults.ts';
+import { framedPropertyNames } from './framed-symbol-keys.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 import { memberName } from './write-member-names.ts';
@@ -56,9 +60,6 @@ import { memberName } from './write-member-names.ts';
  * no such member (`inertObject`), since what an object inherits is not shown otherwise:
  * `Object.setPrototypeOf(record, TextDecoder.prototype)`.
  */
-
-/** A well-known symbol's path, `Symbol.iterator`: what a key reads by that names no member as text. */
-const SYMBOL_PATH = { parts: 2 } as const;
 
 /**
  * What `node` reads a possible `decode` off, where the code does not call it there: `decode` read
@@ -84,10 +85,13 @@ export function decodeReadOf(node: Node): Node | undefined {
  * show.
  */
 function patternReadOf(node: Node): Node | undefined {
-  if (isBindingElement(node))
-    return isObjectBindingPattern(node.parent) && maybeDecode(frameMemberName(node))
+  if (isBindingElement(node)) {
+    const key =
+      node.propertyName === undefined ? frameMemberName(node) : propertyKey(node.propertyName);
+    return isObjectBindingPattern(node.parent) && maybeDecode(key)
       ? patternSource(node.parent)
       : undefined;
+  }
   if (!isPropertyAssignment(node) && !isShorthandPropertyAssignment(node)) return undefined;
   if (!assignmentPatternDefault(node) || !maybeDecode(propertyKey(node.name))) return undefined;
   const literal = node.parent;
@@ -101,12 +105,25 @@ function patternReadOf(node: Node): Node | undefined {
  * (`decodeReadOf`), `TextDecoder.prototype[key]`, `Reflect.get(TextDecoder.prototype, key)`.
  */
 export function prototypeDecode(source: Expression): boolean {
-  const read = decodeReadOf(declaredValue(source));
+  const value = declaredValue(source);
+  const read = isIdentifier(value) ? destructuredDecodeSource(value) : decodeReadOf(value);
   return (
     read !== undefined &&
     isExpression(read) &&
     nativeCallableSource(read).path?.join('.') === 'TextDecoder.prototype'
   );
+}
+
+/** A stable binding can take `decode` directly from its written receiver. */
+function destructuredDecodeSource(name: Identifier): Expression | undefined {
+  const selected = frameBindingOf(name);
+  if (selected?.keys.length !== 1 || selected.keys[0] !== 'decode') return undefined;
+  const { binding } = selected;
+  return isVariableDeclaration(binding) &&
+    keptConstant(binding) &&
+    framedPatternDefaults(name, binding)?.length === 0
+    ? binding.initializer
+    : undefined;
 }
 
 /** What `value` is declared of, through the constants it is declared by, in turn. */
@@ -115,9 +132,16 @@ export function declaredValue(value: Expression): Expression {
   let at = unwrapped(value);
   while (isIdentifier(at) && !seen.has(at)) {
     seen.add(at);
-    const initial = initializerOf(at);
-    if (initial === undefined) break;
-    at = unwrapped(initial);
+    const declaration = declarationOf(at);
+    if (
+      declaration === undefined ||
+      !isVariableDeclaration(declaration) ||
+      !isIdentifier(declaration.name) ||
+      declaration.initializer === undefined ||
+      !keptConstant(declaration)
+    )
+      break;
+    at = unwrapped(declaration.initializer);
   }
   return at;
 }
@@ -142,8 +166,9 @@ export function keyOf(
 function keyText(key: Expression): string | undefined {
   const text = constantKey(key);
   if (text !== undefined) return text;
-  const path = globalPathOf(unwrapped(key));
-  return path?.length === SYMBOL_PATH.parts && path[0] === 'Symbol' ? path.join('.') : undefined;
+  return framedPropertyNames(key)?.length === 0
+    ? (globalPathOf(unwrapped(key))?.join('.') ?? 'Symbol')
+    : undefined;
 }
 
 /** Whether a key may be `decode`: that, or one the compile cannot read. */
@@ -173,7 +198,7 @@ function patternSource(pattern: ObjectBindingPattern): Node {
 
 /** The key an object literal's member names, where the code shows it, computed of a constant too. */
 function propertyKey(name: PropertyName): string | undefined {
-  return isComputedPropertyName(name) ? constantKey(name.expression) : memberName(name);
+  return isComputedPropertyName(name) ? keyText(name.expression) : memberName(name);
 }
 
 /**
@@ -262,12 +287,25 @@ function keptApart(declaration: VariableDeclaration, name: Identifier): boolean 
   return kept;
 }
 
-/** A read for a member, written by no key the compile cannot read, nor `__proto__`. */
+/** A member read that neither hands off its receiver nor writes an unknown key or `__proto__`. */
 function memberRead(read: Identifier): boolean {
   const { at, parent } = useOf(read);
   if (
     (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) ||
     parent.expression !== at
+  )
+    return false;
+  let located = useOf(parent);
+  while (
+    isExpressionWithTypeArguments(located.parent) &&
+    located.parent.expression === located.at
+  ) {
+    located = useOf(located.parent);
+  }
+  const { at: member, parent: use } = located;
+  if (
+    (isCallExpression(use) && use.expression === member) ||
+    (isTaggedTemplateExpression(use) && use.tag === member)
   )
     return false;
   const key = keyOf(parent);

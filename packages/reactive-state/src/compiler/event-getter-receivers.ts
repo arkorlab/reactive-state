@@ -41,14 +41,12 @@ export function eventGetterReceivers(node: Node): readonly Expression[] {
 /** Whole immutable local aliases and original member keys retain the descriptor's getter field. */
 function timestampGetter(expression: Expression): boolean {
   let value = unwrapped(expression);
-  let keys: readonly string[] = [];
+  let keys: readonly (string | undefined)[] = [];
   const seen = new Set<Expression>();
   while (!seen.has(value)) {
     seen.add(value);
     if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
-      const key = frameMemberName(value);
-      if (key === undefined) return false;
-      keys = [key, ...keys];
+      keys = [frameMemberName(value), ...keys];
       value = unwrapped(value.expression);
       continue;
     }
@@ -62,8 +60,12 @@ function timestampGetter(expression: Expression): boolean {
 }
 
 /** A single descriptor or the matching entry in a descriptor map selects the native getter. */
-function descriptorGetter(value: CallExpression, keys: readonly string[]): boolean {
-  if (keys.length === 2 && keys[0] === 'timeStamp' && keys[1] === 'get') {
+function descriptorGetter(value: CallExpression, keys: readonly (string | undefined)[]): boolean {
+  if (
+    keys.length === 2 &&
+    (keys[0] === 'timeStamp' || keys[0] === undefined) &&
+    keys[1] === 'get'
+  ) {
     const target = nativePrefixArguments(value, ALL_DESCRIPTORS, 1)?.[0];
     return target !== undefined && nativePrototype(target);
   }
