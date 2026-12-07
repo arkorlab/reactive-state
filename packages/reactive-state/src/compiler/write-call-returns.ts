@@ -444,13 +444,25 @@ export function heldByCall(
   const by = followed.size < LIMIT.paths ? path : [];
   followed.add(originQuery(by, scene));
   scene.set(call, followed);
+  return followedWithin(call, () => followedCall(call, { path, by }, scene, held));
+}
+
+/**
+ * What `read` finds, as one follow of `call` counted against the bound a follow is held to (see
+ * `FOLLOWING`): a read of what a call hands that reads further calls, or others like them, is
+ * counted with them. Past the bound `call` answers what the code does not show, and `read` is not run.
+ */
+export function followedWithin(
+  call: CallExpression | TaggedTemplateExpression,
+  read: () => readonly HeldImport[],
+): readonly HeldImport[] {
   FOLLOWING.calls.add(call);
   if (FOLLOWING.followed >= LIMIT.slack + LIMIT.perCall * FOLLOWING.calls.size)
     return [unresolvedOrigin(call)];
   FOLLOWING.followed += 1;
   FOLLOWING.depth += 1;
   try {
-    return followedCall(call, { path, by }, scene, held);
+    return read();
   } finally {
     FOLLOWING.depth -= 1;
     if (FOLLOWING.depth === 0) {

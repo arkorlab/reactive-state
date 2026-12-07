@@ -230,3 +230,81 @@ describe('an await of a member that Object.values and Object.entries list of an 
     expect(retained(code)).toStrictEqual([]);
   });
 });
+
+/**
+ * Records that each pick their members from the one before, twice, share the rest of the chain:
+ * reading each pick on its own reads the record before it twice at every layer, so the reads double
+ * with each layer added. A read follows a bounded number of calls for each call the code has, and
+ * the picks of an enumeration are counted with them: past the bound an enumeration is taken to
+ * answer what the code does not show, which a write through the result is refused for.
+ */
+const BUDGET = 10_000;
+
+/** `const layer1 = { x: Object.values(layer0)[0], … }` of `depth` layers over a record of `original`. */
+function layers(depth: number, pick: (previous: string, index: number) => string): string {
+  const lines = ['const layer0 = { x: original, y: original };'];
+  for (let layer = 1; layer <= depth; layer += 1) {
+    const previous = `layer${String(layer - 1)}`;
+    lines.push(
+      `const layer${String(layer)} = { x: ${pick(previous, 0)}, y: ${pick(previous, 1)} };`,
+    );
+  }
+  return `${lines.join(' ')} layer${String(depth)}.x;`;
+}
+
+const PICKS = {
+  values: (previous: string, index: number) => `Object.values(${previous})[${String(index)}]`,
+  entries: (previous: string, index: number) => `Object.entries(${previous})[${String(index)}][1]`,
+};
+
+/** The origins of what the last statement of `code`, after an import of `original`, answers, and how long they took. */
+function readLayers(code: string): {
+  readonly names: readonly string[];
+  readonly unresolved: boolean;
+  readonly ms: number;
+} {
+  using api = openTypeScript();
+  using parsed = parseModule(api, 'layers.ts', `import { original } from './data'; ${code}`);
+  const result = parsed.sourceFile.statements.at(-1);
+  assert(result !== undefined && isExpressionStatement(result));
+  const start = performance.now();
+  const held = heldByValue(result.expression, []);
+  const ms = performance.now() - start;
+  return {
+    names: held
+      .filter((each) => each.unresolved !== true && each.local !== true)
+      .map(({ imported }) => imported.name),
+    unresolved: held.some((each) => each.unresolved === true),
+    ms,
+  };
+}
+
+describe.each(Object.entries(PICKS))('layers of records picked with Object.%s', (_name, pick) => {
+  it('reads a long chain in time that grows with the chain, not with the paths through it', () => {
+    const { names, unresolved, ms } = readLayers(layers(16, pick));
+
+    expect(ms).toBeLessThan(BUDGET);
+    expect(names).toContain('original');
+    expect(names.length).toBeLessThan(2 ** 12);
+    expect(unresolved).toBe(true);
+  });
+
+  it.each([2, 4, 6])(
+    'reads a chain of %i layers by every path, with no origin left out',
+    (depth) => {
+      const { names, unresolved } = readLayers(layers(depth, pick));
+
+      expect(unresolved).toBe(false);
+      expect(new Set(names)).toStrictEqual(new Set(['original']));
+    },
+  );
+
+  it('retains nothing of a chain of fresh objects', () => {
+    const { names, unresolved } = readLayers(
+      layers(4, pick).replace('{ x: original, y: original }', '{ x: {}, y: {} }'),
+    );
+
+    expect(names).toStrictEqual([]);
+    expect(unresolved).toBe(false);
+  });
+});

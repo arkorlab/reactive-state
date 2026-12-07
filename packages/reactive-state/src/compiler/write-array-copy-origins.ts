@@ -39,6 +39,7 @@ import { mapperThisOrigins } from './write-array-mapper-this-origins.ts';
 import {
   containedContext,
   elementContext,
+  followedWithin,
   framedActuals,
   heldByCall,
   ofModule,
@@ -247,16 +248,20 @@ function selectedProjection(
  * once its members are the elements. What the code selects of an element is read of the member, not
  * of the object: the object is not read as a list, nor at the selectors that follow the element
  * (`[i].nested`, `[i][1]`), and an await of the member falls where the member is (an entry's value
- * is one place further on than the element itself).
+ * is one place further on than the element itself). Each read counts as a follow of the call
+ * (`followedWithin`), as records that each enumerate the one before, twice, double the reads with
+ * every layer.
  */
 function objectMembers(call: CallExpression, scene: Scene, held: Hold): readonly HeldImport[] {
   if (!framedNativeConstructor(call.expression, ENUMERATIONS)) return [];
   const entry = framedNativeConstructor(call.expression, OBJECT_ENTRIES) ? 1 : 0;
   const members = shiftedContext(elementContext(containedContext(scene), false), entry);
   const context = returnedContext(members);
-  return nativeArgumentAt(call, call.arguments, 0).flatMap((source) =>
-    held(source, [], context).map((each): HeldImport => ({ ...each, fromCall: true })),
-  );
+  return followedWithin(call, () => {
+    return nativeArgumentAt(call, call.arguments, 0).flatMap((source) =>
+      held(source, [], context).map((each): HeldImport => ({ ...each, fromCall: true })),
+    );
+  });
 }
 
 /** The original value and its selected source keys retain their member path. */
