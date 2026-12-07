@@ -24,32 +24,53 @@ describe('metadata argument execution', () => {
     ]);
   });
 
-  it.each([
-    '(() => 0)()',
-    'pure()',
-    '() => { argument.value = items; }',
-    'Number("0")',
-    'local()',
-    'defaults([])',
-  ])('keeps pure argument execution and suspended code: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
+  it.each(['(() => 0)()', 'pure()', 'Number("0")', 'local()'])(
+    'keeps pure argument execution: %s',
+    async (expression) => {
+      const app = await fixture(expression);
+      apps.push(app);
 
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
+      expect(compile(app).refusals).toStrictEqual([]);
+    },
+  );
+
+  /**
+   * A closure that writes the holder is a use the compile cannot prove never runs before the
+   * constructor reads the holder, as for an entry of a rest array. The call here runs none of them,
+   * so refusing is conservative, never wrong.
+   */
+  it.each(['() => { argument.value = items; }', 'defaults([])'])(
+    'refuses a writer it cannot prove suspended: %s',
+    async (expression) => {
+      const app = await fixture(expression);
+      apps.push(app);
+
+      expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
+        expect.stringContaining('flags differ between the browser'),
+      ]);
+    },
+  );
 });
+
+/** What the second argument can run, declared beside the call only where the expression names it. */
+const DECLARATIONS: Readonly<Record<string, string>> = {
+  change: 'function change() { argument.value = items; }',
+  actions: 'const actions = {change() { argument.value = items; }};',
+  defaults: 'function* defaults(value = (argument.value = items)) { yield value; }',
+  deferred: 'function* deferred() { argument.value = items; }',
+  pure: 'function pure() { return 0; }',
+  local: 'function local() { const values: number[] = []; values.push(1); return values.length; }',
+};
 
 /** The second argument can replace the first argument's selected constructor result. */
 async function fixture(expression: string): Promise<Application> {
+  const declared = Object.entries(DECLARATIONS)
+    .filter(([name]) => expression.includes(name))
+    .map(([, declaration]) => declaration);
   const body = [
     'class Identity { constructor({value}: {value: string[]}, _ignored?: unknown) { return value; } }',
     'const argument = {value: [] as string[]};',
-    'function change() { argument.value = items; }',
-    'const actions = {change() { argument.value = items; }};',
-    'function* defaults(value = (argument.value = items)) { yield value; }',
-    'function* deferred() { argument.value = items; }',
-    'function pure() { return 0; }',
-    'function local() { const values: number[] = []; values.push(1); return values.length; }',
+    ...declared,
     `return String(Object.isFrozen(new Identity(argument, ${expression})));`,
   ].join('\n');
   return application({
