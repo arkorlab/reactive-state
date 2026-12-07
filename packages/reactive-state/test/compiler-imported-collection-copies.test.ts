@@ -131,3 +131,56 @@ describe('a lookup in Maps made of each other, or of themselves', () => {
     expect(retained(code)).toStrictEqual(names);
   });
 });
+
+describe('a member of an element of a Set or a Map made of a written list', () => {
+  it.each([
+    [
+      'an Array.from of a Set',
+      'Array.from(new Set([{ nested: { box: original } }]))[0].nested.box;',
+    ],
+    [
+      'an Array.from of a Map entry',
+      "Array.from(new Map([['a', { nested: { box: original } }]]))[0][1].nested.box;",
+    ],
+    [
+      'a spread list within the list',
+      'Array.from(new Set([...[{ nested: { box: original } }], 2]))[0].nested.box;',
+    ],
+    [
+      'a spread list after an element',
+      'Array.from(new Set([{ nested: { box: original } }, ...[1]]))[0].nested.box;',
+    ],
+    [
+      'a Set of a Set',
+      'Array.from(new Set(new Set([{ nested: { box: original } }])))[0].nested.box;',
+    ],
+    ['the import itself as an element', 'Array.from(new Set([original]))[0].nested.box;'],
+    [
+      'a loop over a Set',
+      'let out: unknown; for (const item of new Set([{ nested: { box: original } }])) { out = item.nested.box; } out;',
+    ],
+  ])('keeps the import of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
+    [
+      'a member of the element that holds a fresh object',
+      'Array.from(new Set([{ nested: { box: {} }, other: original }]))[0].nested.box;',
+    ],
+    [
+      'a member of a Map entry that holds a fresh object',
+      "Array.from(new Map([['a', { nested: { box: {} }, other: original }]]))[0][1].nested.box;",
+    ],
+    [
+      'a member of a spread list that holds a fresh object',
+      'Array.from(new Set([...[{ nested: { box: {} }, other: original }]]))[0].nested.box;',
+    ],
+    [
+      'another member of the element',
+      'Array.from(new Set([{ nested: { box: original } }]))[0].other;',
+    ],
+  ])('holds nothing of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual([]);
+  });
+});
