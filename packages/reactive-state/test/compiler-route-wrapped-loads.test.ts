@@ -133,6 +133,7 @@ describe('a page under a guard that renders a root through a load of a module', 
       database: undefined,
       modules,
       outDir: path.join(root, '.reactive'),
+      registered: [],
     });
     return found;
   }

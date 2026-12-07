@@ -233,13 +233,19 @@ function registrationOf(
 /**
  * Every file of the application's the authority or Next.js runs — its components, pages, layouts,
  * route middleware, route handlers and metadata routes, what Next.js renders in a page's place, its
- * instrumentation and its proxy: where a write to what a route or a shared child reads may be made,
- * whichever route's it is. The compile's own route aside, which a compile writes and which reaches
- * what it wrote: a compile reads the same before and after one.
+ * instrumentation and its proxy, and each module the build's outputs import by a name the build was
+ * given (`registered`), whatever of the application's imports it: where a write to what a route or a
+ * shared child reads may be made, whichever route's it is. The compile's own route aside, which a
+ * compile writes and which reaches what it wrote: a compile reads the same before and after one.
  */
 export function filesRun(
   layout: AppLayout,
-  { appDir, components, modules }: Pick<RoutingContext, 'appDir' | 'components' | 'modules'>,
+  {
+    appDir,
+    components,
+    modules,
+    registered,
+  }: Pick<RoutingContext, 'appDir' | 'components' | 'modules' | 'registered'>,
   middleware: Iterable<CompiledMiddleware>,
 ): readonly string[] {
   const own = appRouteOf(appDir);
@@ -266,6 +272,7 @@ export function filesRun(
     ...boundariesOf(appDir, layout),
     ...instrumentationRoots(instrumentationOf(appDir), modules),
     ...beside,
+    ...registered,
   ].map((file) => realpathSync(file));
 }
 
@@ -309,7 +316,7 @@ export function scanRouting(context: RoutingContext): Routing {
   if (checked === undefined) {
     return NO_ROUTING;
   }
-  const ran = filesRun(layout, { appDir, components, modules }, middleware.values());
+  const ran = filesRun(layout, context, middleware.values());
 
   const judging: Judging = {
     components: compiled,

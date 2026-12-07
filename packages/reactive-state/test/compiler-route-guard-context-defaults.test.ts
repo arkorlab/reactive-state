@@ -195,6 +195,7 @@ describe('the facts of a route middleware guard', () => {
       database: undefined,
       modules,
       outDir: path.join(root, '.reactive'),
+      registered: [],
     });
     const [compiled] = routing.middleware;
     return {

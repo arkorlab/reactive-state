@@ -110,6 +110,7 @@ describe('the roots a layout renders, for the check of the pages below it', () =
       database: undefined,
       modules,
       outDir: path.join(root, '.reactive'),
+      registered: [],
     });
     const reads = spy.mock.calls.length;
     spy.mockRestore();
