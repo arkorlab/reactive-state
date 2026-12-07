@@ -1,5 +1,6 @@
 import {
   type BindingName,
+  type CallExpression,
   type Expression,
   type Node,
   type ParameterDeclaration,
@@ -11,6 +12,7 @@ import {
   isIfStatement,
   isReturnStatement,
   isStatement,
+  isSpreadElement,
   isThrowStatement,
 } from 'typescript/ast';
 
@@ -21,15 +23,42 @@ import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { framedQuietData, framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { constantInitializer } from './framed-sources.ts';
 import { type MetadataArgument, metadataParameters, omittedArgument } from './input-bindings.ts';
+import { expandedInvocation } from './throw-arguments.ts';
 import { parameterInitialization } from './throw-parameters.ts';
 
 interface Failures {
   readonly reasons: readonly Expression[];
   readonly unread: boolean;
+  readonly precedingMayThrow: boolean;
   readonly returnsValue: boolean;
   readonly returnsUndefined: boolean;
 }
 const FAILURES = new WeakMap<Answering, Failures>();
+
+/** An async source method turns failures while binding its own call arguments into a rejection. */
+export function asyncMethodBindingFailure(
+  fn: Answering,
+  call: CallExpression,
+): {
+  readonly invalid: boolean;
+  readonly unread: boolean;
+} {
+  const given = expandedInvocation(call, constantInitializer).arguments;
+  const spread = given.findIndex((argument) => isSpreadElement(argument));
+  const parameters = metadataParameters(fn);
+  const exact = spread === -1 ? parameters : parameters.slice(0, spread);
+  const init = parameterInitialization({ parameters: exact }, given, constantInitializer);
+  const unread =
+    init.initializers.some(({ expression }) => accessorTargetMayThrow(expression)) ||
+    parameters.some((parameter, index) => {
+      if (spread === -1 || index < spread) return patternMayReject(parameter, given[index]);
+      return (
+        !isIdentifier(parameter.name) ||
+        (parameter.initializer !== undefined && accessorTargetMayThrow(parameter.initializer))
+      );
+    });
+  return { invalid: init.invalid, unread };
+}
 
 /** Promise callbacks bind their delivered input before the body can return or throw. */
 export function promiseBindingFailure(
@@ -104,12 +133,14 @@ function handlerFailures({ body }: Answering): Failures {
     return {
       reasons: [],
       unread: body === undefined || !framedQuietData(body),
+      precedingMayThrow: body === undefined,
       returnsValue: true,
       returnsUndefined: false,
     };
   const reasons: Expression[] = [];
   const pending: Statement[] = [];
-  let unread = false;
+  let returnMayThrow = false;
+  let precedingMayThrow = false;
   const visit = (child: Node): void => {
     if (isStatement(child)) pending.push(child);
   };
@@ -119,14 +150,15 @@ function handlerFailures({ body }: Answering): Failures {
     else if (isThrowStatement(each)) reasons.push(each.expression);
     else if (isIfStatement(each)) {
       accessorExecutionChildren(each, visit);
-      unread ||= accessorTargetMayThrow(each.expression);
+      precedingMayThrow ||= accessorTargetMayThrow(each.expression);
     } else if (isReturnStatement(each)) {
-      unread ||= each.expression !== undefined && !framedQuietData(each.expression);
-    } else unread ||= accessorStatements([each], true).throws;
+      returnMayThrow ||= each.expression !== undefined && !framedQuietData(each.expression);
+    } else precedingMayThrow ||= accessorStatements([each], true).throws;
   }
   return {
     reasons,
-    unread,
+    unread: precedingMayThrow || returnMayThrow,
+    precedingMayThrow,
     returnsValue: completion.returnsValue,
     returnsUndefined: completion.normal || completion.returnsBare,
   };

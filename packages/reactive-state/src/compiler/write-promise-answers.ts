@@ -4,17 +4,14 @@ import {
   type Node,
   SyntaxKind,
   isArrowFunction,
-  isBinaryExpression,
   isBlock,
   isReturnStatement,
   isThrowStatement,
   isAwaitExpression,
   isCallExpression,
-  isConditionalExpression,
-  isElementAccessExpression,
   isIdentifier,
   isNewExpression,
-  isPropertyAccessExpression,
+  isObjectLiteralExpression,
 } from 'typescript/ast';
 
 import { type Answering, isAnswering } from './answers.ts';
@@ -22,28 +19,28 @@ import { accessorLiteralArgument } from './array-accessor-defaults.ts';
 import { unwrapped } from './bounded.ts';
 import { thisOwner } from './class-member-entries.ts';
 import { globalPathOf } from './code-globals.ts';
-import { frameDeclarationOf, frameMemberName, frameTypeOf } from './framed-bindings.ts';
-import { framedHeldValues } from './framed-held-members.ts';
+import { frameDeclarationOf } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietData } from './framed-native-evaluation.ts';
-import { constantInitializer, constantOrigin, framedSourceValues } from './framed-sources.ts';
+import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { type MetadataArgument, metadataArguments } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
 import { answersOf } from './kept-code.ts';
-import { namesLocalMemberType } from './local-type-reading.ts';
 import { nonCallableWritten } from './throw-collections.ts';
 import type { Callees } from './write-handed-formals.ts';
 import type { Source } from './write-origin-values.ts';
+import { promiseChain, type Operation } from './write-promise-chain.ts';
 import { promiseBindingFailure, promiseHandlerFailures } from './write-promise-failures.ts';
 import { forwardedPromiseInput } from './write-promise-inputs.ts';
+import { ordinaryMethodSettlement, type Settlement } from './write-promise-method-settlements.ts';
 import { type Origin, FRESH, UNKNOWN, alternative, combined } from './write-promise-origins.ts';
+import { receiverBranches, type ReceiverBranch } from './write-promise-receivers.ts';
+import { writtenThenable } from './write-promise-return-evaluation.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { provenPromise } from './write-traced-native-calls.ts';
 
 const REJECT = 'Promise.reject';
 const RESOLVE = 'Promise.resolve';
-const PROMISE_TYPES = new Set(['Promise', 'PromiseLike']);
-const METHODS = new Set(['catch', 'finally', 'then']);
 const FACTORIES = new Set([
   'Promise.all',
   'Promise.allSettled',
@@ -51,19 +48,19 @@ const FACTORIES = new Set([
   'Promise.race',
   'Promise.try',
 ]);
-interface Settlement {
-  readonly fulfilled?: Origin | undefined;
-  readonly rejected?: Origin | undefined;
-}
 interface ReceiverSettlement {
   readonly state?: Settlement | undefined;
-  readonly mixed: boolean;
+  /** Omitted when the receiver alternatives exceed the traversal bound. */
+  readonly ordinary?: readonly Expression[] | undefined;
 }
 const UNKNOWN_SETTLEMENT: Settlement = { fulfilled: UNKNOWN, rejected: UNKNOWN };
 const MAX_RECEIVERS = 2048;
-interface Operation {
-  readonly name: string;
-  readonly call: CallExpression;
+export interface ContinuationReads {
+  readonly captures: (fn: Node, context: AnswerContext, value?: Expression) => Reached;
+  readonly ordinary: (
+    call: CallExpression,
+    source: Source,
+  ) => { readonly sources: readonly Source[]; readonly reached: Reached };
 }
 interface Read {
   readonly source: Source;
@@ -76,24 +73,123 @@ export function promiseContinuationAnswers(
   node: Expression,
   source: Source,
   callees: Callees,
-  captures: Read['captures'],
+  reads: ContinuationReads,
 ): Origin | undefined {
   const awaited = isAwaitExpression(node) || source.awaited === true;
-  const start = isAwaitExpression(node)
-    ? (constantOrigin(node.expression) ?? unwrapped(node.expression))
-    : node;
-  if (!isCallExpression(start)) return undefined;
+  const start = continuationCall(node);
+  if (start === undefined) return undefined;
   const chain = promiseChain(start) ?? adoptedFactory(start, awaited, callees);
   if (chain === undefined) return undefined;
-  const read = { source, callees, captures };
+  const read = { source, callees, captures: reads.captures };
   const receiver = promiseReceiver(chain.root, read);
-  if (receiver.mixed) return UNKNOWN;
-  let { state } = receiver;
-  if (state === undefined) return undefined;
+  if (receiver.state === undefined) return receiver.ordinary === undefined ? UNKNOWN : undefined;
   if (callees.nativeOpen('Promise')) return UNKNOWN;
-  if (!awaited && !source.deep) return FRESH;
-  for (const op of chain.links.toReversed()) state = continued(state, op, read);
-  return (awaited ? state.fulfilled : combined(state.fulfilled, state.rejected)) ?? FRESH;
+  if (!awaited && !source.deep && (receiver.ordinary?.length ?? 0) === 0) return FRESH;
+  return runContinuations(
+    chain.links,
+    { state: receiver.state, ordinary: receiver.ordinary ?? [] },
+    read,
+    {
+      awaited,
+      ordinary: reads.ordinary,
+    },
+  );
+}
+
+interface ChainRead {
+  readonly state: Settlement;
+  readonly ordinary: readonly Expression[];
+}
+interface ChainMode {
+  readonly awaited: boolean;
+  readonly ordinary: ContinuationReads['ordinary'];
+}
+
+function runContinuations(
+  links: readonly Operation[],
+  initial: ChainRead,
+  read: Read,
+  mode: ChainMode,
+): Origin {
+  const raw = !mode.awaited && !read.source.deep;
+  let { state, ordinary } = initial;
+  for (const op of links.toReversed()) {
+    state = continued(state, op, read);
+    if (ordinary.length === 0) continue;
+    const next = op === links[0] ? undefined : new Set<Expression>();
+    const other = ordinaryOperation(ordinary, op, read, { next, mode });
+    if (next === undefined && raw) return other.raw ?? FRESH;
+    if (next !== undefined && next.size > MAX_RECEIVERS) return UNKNOWN;
+    state = {
+      fulfilled: alternative(state.fulfilled, other.fulfilled),
+      rejected: alternative(state.rejected, other.rejected),
+    };
+    ordinary = [...(next ?? [])];
+  }
+  if (raw) return FRESH;
+  return (mode.awaited ? state.fulfilled : combined(state.fulfilled, state.rejected)) ?? FRESH;
+}
+
+function ordinaryOperation(
+  receivers: readonly Expression[],
+  op: Operation,
+  read: Read,
+  { next, mode }: { readonly next: Set<Expression> | undefined; readonly mode: ChainMode },
+) {
+  const { source, callees } = read;
+  return ordinaryMethodSettlement(receivers, op.name, {
+    call: op.call,
+    direct: next === undefined && !mode.awaited,
+    next,
+    fallback: () => ordinaryOrigin(op.call, source, mode.ordinary),
+    opaque: (value) => {
+      return {
+        ...FRESH,
+        argument: 'unknown',
+        sources: [value, ...op.call.arguments].map((node) => ({ ...source, node, deep: true })),
+      };
+    },
+    callees,
+    native: (value) => returnedPromise(value, read),
+    input: (value, awaited) => supplied(value, { ...source, awaited }),
+    generator: (fn) => (source.deep ? read.captures(fn, {}) : 'none'),
+    origin: (fn, value, adopted) => {
+      const reached = read.captures(fn, { awaited: adopted }, value);
+      return reached === 'own' ? UNKNOWN : supplied(value, { ...source, awaited: adopted });
+    },
+  });
+}
+
+/** A method can return a continuation just as it can return a native Promise factory. */
+function returnedPromise(value: Expression, read: Read): Settlement | undefined {
+  const root = promiseRoot(value, read);
+  if (root !== undefined || !isCallExpression(value)) return root;
+  const chain = promiseChain(value);
+  if (chain === undefined) return undefined;
+  const receiver = promiseReceiver(chain.root, read);
+  if (receiver.state === undefined || receiver.ordinary?.length !== 0) return undefined;
+  let state = receiver.state;
+  for (const link of chain.links.toReversed()) state = continued(state, link, read);
+  return state;
+}
+
+/** The call observed at an await or returned directly from the enclosing helper. */
+function continuationCall(node: Expression): CallExpression | undefined {
+  const value = isAwaitExpression(node)
+    ? (constantOrigin(node.expression) ?? unwrapped(node.expression))
+    : node;
+  return isCallExpression(value) ? value : undefined;
+}
+
+function ordinaryOrigin(
+  call: CallExpression,
+  source: Source,
+  ordinary: ContinuationReads['ordinary'],
+): Origin {
+  const answer = ordinary(call, source);
+  return answer.reached === 'none'
+    ? { ...FRESH, sources: answer.sources, argument: 'unknown' }
+    : UNKNOWN;
 }
 
 /** A returned native resolve or reject is itself adopted by the enclosing handler. */
@@ -107,89 +203,46 @@ function adoptedFactory(
   return name === RESOLVE || name === REJECT ? { root, links: [] } : undefined;
 }
 
-function promiseChain(
-  start: CallExpression,
-): { readonly root: Expression; readonly links: readonly Operation[] } | undefined {
-  const links: Operation[] = [];
-  const seen = new Set<Expression>();
-  let at: Expression = start;
-  let root: Expression = start;
-  while (isCallExpression(at) && !seen.has(at)) {
-    seen.add(at);
-    const method = unwrapped(at.expression);
-    if (!isPropertyAccessExpression(method) && !isElementAccessExpression(method)) break;
-    const name = frameMemberName(method);
-    if (name === undefined || !METHODS.has(name)) break;
-    const receiver = unwrapped(method.expression);
-    if (isIdentifier(receiver) && (framedHeldValues(receiver, [name], at)?.held.length ?? 0) > 0)
-      return undefined;
-    links.push({ name, call: at });
-    root = receiver;
-    const resolved = constantOrigin(receiver);
-    at =
-      resolved !== undefined && (isCallExpression(resolved) || isNewExpression(resolved))
-        ? resolved
-        : receiver;
-  }
-  return links.length === 0 ? undefined : { root, links };
-}
-
-interface ReceiverBranch {
-  readonly value: Expression;
-  readonly typed: boolean;
-}
-
-/** A binding's written Promise type also describes its reachable initializer alternatives. */
-function typedPromise(value: Expression): boolean {
-  const typed = frameTypeOf(value);
-  return typed !== undefined && namesLocalMemberType(typed.type, typed.keys, PROMISE_TYPES);
-}
-
 function nativePath(callee: Expression, callees: Callees): string | undefined {
   return callees.nativePathOf(callee) ?? globalPathOf(callee)?.join('.');
 }
 
 /** Each possible receiver keeps its own fulfillment or rejection before the next handler runs. */
 function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
-  const branches = receiverBranches(value);
-  if (branches === undefined) return { mixed: true };
+  const branches = receiverBranches(value, MAX_RECEIVERS);
+  if (branches === undefined) return {};
   let state: Settlement | undefined;
+  const ordinary: Expression[] = [];
   let opaque = false;
   for (const receiver of branches) {
-    const native = promiseRoot(receiver.value, read) ?? unknownReceiver(receiver);
-    if (native === undefined) opaque = true;
-    else
+    let native = promiseRoot(receiver.value, read) ?? unknownReceiver(receiver);
+    if (native === undefined) {
+      ordinary.push(receiver.value);
+      const possible = otherReceiver(receiver, read);
+      if (possible === 'mixed') native = UNKNOWN_SETTLEMENT;
+      else opaque ||= possible === 'opaque';
+    }
+    if (native !== undefined)
       state = {
         fulfilled: alternative(state?.fulfilled, native.fulfilled),
         rejected: alternative(state?.rejected, native.rejected),
       };
   }
-  return { mixed: state !== undefined && opaque, state };
+  return { ordinary, state: opaque && state !== undefined ? UNKNOWN_SETTLEMENT : state };
 }
 
-/** Follow each branch with its own type evidence, keeping precise native settlements available. */
-function receiverBranches(value: Expression): readonly ReceiverBranch[] | undefined {
-  const pending = [{ value, typed: false }];
-  const known = new Set<Expression>();
-  const untyped = new Set<Expression>();
-  const found: ReceiverBranch[] = [];
-  for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
-    const typed = item.typed || typedPromise(item.value);
-    const at = constantOrigin(item.value) ?? unwrapped(item.value);
-    const visited = typed ? known : untyped;
-    if (visited.has(at)) continue;
-    if (known.size + untyped.size >= MAX_RECEIVERS) return undefined;
-    visited.add(at);
-    const branches =
-      isConditionalExpression(at) || isBinaryExpression(at) ? framedSourceValues(at) : undefined;
-    if (branches === undefined) found.push({ value: at, typed });
-    else for (const branch of branches) pending.push({ value: branch, typed });
-  }
-  return found;
+/** An unresolved call beside a known Promise can itself return a native Promise. */
+function otherReceiver(receiver: ReceiverBranch, read: Read): 'mixed' | 'opaque' | undefined {
+  if (isObjectLiteralExpression(receiver.value) || framedQuietData(receiver.value))
+    return undefined;
+  if (receiver.type === 'mixed') return 'mixed';
+  if (!isCallExpression(receiver.value)) return undefined;
+  const resolved = read.callees.functionsOf(receiver.value.expression, []);
+  return resolved.unread || resolved.functions.length === 0 ? 'opaque' : undefined;
 }
 
 function unknownReceiver(branch: ReceiverBranch): Settlement | undefined {
-  return branch.typed ||
+  return branch.type === 'native' ||
     provenPromise(branch.value, (leaf) => [constantOrigin(leaf) ?? unwrapped(leaf)], new Set())
     ? UNKNOWN_SETTLEMENT
     : undefined;
@@ -214,18 +267,35 @@ function promiseRoot(
     if (name === undefined) return fallback;
     if (otherPromise(name, at)) return { fulfilled: UNKNOWN, rejected: UNKNOWN };
     if (!isCallExpression(at) || (name !== RESOLVE && name !== REJECT)) return fallback;
-    const args = framedArgumentPrefix(at, at.arguments, 1);
-    if (args.unknown || args.alternatives !== undefined)
-      return { fulfilled: UNKNOWN, rejected: UNKNOWN };
-    const [arg] = args.values;
-    const origin = input(arg, { ...source, awaited: true });
-    if (name === REJECT)
-      return { rejected: { ...input(arg, { ...source, awaited: false }), adopted: origin } };
-    if (arg === undefined || framedQuietData(arg)) return { fulfilled: origin };
-    fallback = { fulfilled: origin, rejected: UNKNOWN };
-    at = constantOrigin(arg) ?? unwrapped(arg);
+    const result = factorySettlement(at, name, source, input);
+    if (result.next === undefined) return result.state;
+    fallback = result.state;
+    at = result.next;
   }
   return fallback;
+}
+
+/** Promise.resolve adopts its input; Promise.reject preserves the raw reason. */
+function factorySettlement(
+  call: CallExpression,
+  name: string,
+  source: Source,
+  input: typeof supplied,
+): { readonly state: Settlement; readonly next?: Expression } {
+  const args = framedArgumentPrefix(call, call.arguments, 1);
+  if (args.unknown || args.alternatives !== undefined) return { state: UNKNOWN_SETTLEMENT };
+  const [argument] = args.values;
+  const origin = input(argument, { ...source, awaited: true });
+  if (name === REJECT) {
+    const raw = input(argument, { ...source, awaited: false });
+    return { state: { rejected: { ...raw, adopted: origin } } };
+  }
+  if (argument !== undefined && writtenThenable(argument)) return { state: UNKNOWN_SETTLEMENT };
+  if (argument === undefined || framedQuietData(argument)) return { state: { fulfilled: origin } };
+  return {
+    state: { fulfilled: origin, rejected: UNKNOWN },
+    next: constantOrigin(argument) ?? unwrapped(argument),
+  };
 }
 
 function supplied(arg: Expression | undefined, source: Source): Origin {
@@ -243,12 +313,10 @@ function continued(state: Settlement, { name, call }: Operation, read: Read): Se
   if (name === 'finally') {
     const cleanup = handled(FRESH, first, call, read);
     if (cleanup === undefined) return state;
+    const completes = cleanup.fulfilled !== undefined;
     return {
-      fulfilled: cleanup.fulfilled === undefined ? undefined : state.fulfilled,
-      rejected: alternative(
-        cleanup.fulfilled === undefined ? undefined : state.rejected,
-        cleanup.rejected,
-      ),
+      fulfilled: completes ? state.fulfilled : undefined,
+      rejected: alternative(completes ? state.rejected : undefined, cleanup.rejected),
     };
   }
   const onFulfilled = name === 'then' ? first : undefined;
@@ -386,7 +454,7 @@ function awaitedThrow(
   read: Read,
   reason: (value: Expression, awaited: boolean) => Origin,
 ): Origin {
-  const branches = receiverBranches(input);
+  const branches = receiverBranches(input, MAX_RECEIVERS);
   if (branches === undefined) return UNKNOWN;
   let result: Origin | undefined;
   for (const { value } of branches) {

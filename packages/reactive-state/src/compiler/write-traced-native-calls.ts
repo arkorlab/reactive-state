@@ -176,7 +176,7 @@ function tracedCallback(argument: Expression | undefined, sourceOnly = false): b
 }
 
 /** Whether `fn` is an `async` non-generator function, which always produces a native Promise. */
-function asyncNonGenerator(fn: Node): boolean {
+export function asyncNonGenerator(fn: Node): boolean {
   const callable = fn as Node & {
     readonly asteriskToken?: Node;
     readonly modifiers?: readonly Node[];

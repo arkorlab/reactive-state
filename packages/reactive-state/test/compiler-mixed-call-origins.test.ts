@@ -1,25 +1,10 @@
 import { isCallExpression, isFunctionDeclaration } from 'typescript/ast';
-import { assert, describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
-import { functionSources } from '../src/compiler/cross-functions.ts';
 import { answersOf } from '../src/compiler/kept-code.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
-import type { Callees } from '../src/compiler/write-handed-formals.ts';
 import { formalBehind } from '../src/compiler/write-handed-origins.ts';
-
-const CALLEES: Callees = {
-  functionsOf(callee, keys) {
-    const { functions, opaque } = functionSources(callee, keys, 'complete');
-    return { functions, unread: opaque };
-  },
-  classesOf: () => [],
-  classesAlone: () => false,
-  replacedOn: () => false,
-  nativeShadowed: () => false,
-  givenOn: vi.fn<Callees['givenOn']>(),
-  nativePathOf: vi.fn<Callees['nativePathOf']>(),
-  nativeOpen: () => false,
-};
+import { CALLEES, continuationOrigins } from './support/source-origin-callees.ts';
 
 describe('a call with written and unread alternatives', () => {
   it.each([
@@ -1807,21 +1792,7 @@ describe('awaited answers of Promise continuations', () => {
       true,
     ],
   ] as const)('traces %s', (_label, body, shallow, deep) => {
-    using api = openTypeScript();
-    using parsed = parseModule(
-      api,
-      'continuation.ts',
-      `async function outer(original) { ${body} }`,
-    );
-    const [fn] = parsed.sourceFile.statements;
-    assert(fn !== undefined && isFunctionDeclaration(fn));
-    const [answer] = answersOf(fn);
-    assert(answer !== undefined);
-
-    expect([
-      formalBehind(answer, false, CALLEES),
-      formalBehind(answer, true, CALLEES),
-    ]).toStrictEqual([shallow, deep]);
+    expect(continuationOrigins(body)).toStrictEqual([shallow, deep]);
   });
 });
 
@@ -3270,12 +3241,60 @@ describe('invoking a callable returned by a source factory', () => {
       'function make() { return () => original; } let read = make(); read = () => ({}); return read();',
       [false, false],
     ],
-  ] as const)('traces %s', (_name, body, expected) => {
+    [
+      'awaited async closure returns its creation argument',
+      'function make(value){return async () => value;} return await make(original)();',
+      [true, true],
+      true,
+    ],
+    [
+      'awaited async closure adopts a Promise',
+      'function make(value){return async () => Promise.resolve(value);} return await make(original)();',
+      [true, true],
+      true,
+    ],
+    [
+      'awaited sync closure adopts an async result',
+      'function make(value){return () => Promise.resolve(value);} return await make(original)();',
+      [true, true],
+      true,
+    ],
+    [
+      'awaited nested async closure returns its argument',
+      'function make(value){return () => async () => value;} return await make(original)()();',
+      [true, true],
+      true,
+    ],
+    [
+      'awaited async closure returns fresh data',
+      'function make(value){return async () => ({});} return await make(original)();',
+      [false, false],
+      true,
+    ],
+    [
+      'awaiting a generator does not iterate its yielded value',
+      'function make(value){return function*(){yield value;};} return await make(original)();',
+      [false, true],
+      true,
+    ],
+    [
+      'awaiting an async generator does not iterate it',
+      'function make(value){return async function*(){yield value;};} return await make(original)();',
+      [false, true],
+      true,
+    ],
+    [
+      'unawaited async closure retains a new Promise',
+      'function make(value){return async () => value;} return make(original)();',
+      [false, true],
+      true,
+    ],
+  ] as const)('traces %s', (_name, body, expected, asyncRead?: true) => {
     using api = openTypeScript();
     using parsed = parseModule(
       api,
       'returned-closure.ts',
-      `export function read(original) { ${body} }`,
+      `export ${asyncRead === true ? 'async ' : ''}function read(original) { ${body} }`,
     );
     const [fn] = parsed.sourceFile.statements;
     assert(fn !== undefined && isFunctionDeclaration(fn));
