@@ -244,11 +244,16 @@ function selectedProjection(
  * What an enumeration of an object the compile reads no literal of (`Object.values`,
  * `Object.entries`: an imported object, a spread of one) holds: its members, as a spread of the
  * object holds them. The result of the call is a fresh array of them, so the object is read whole,
- * once its members are the elements.
+ * once its members are the elements. What the code selects of an element is read of the member, not
+ * of the object: the object is not read as a list, nor at the selectors that follow the element
+ * (`[i].nested`, `[i][1]`), and an await of the member falls where the member is (an entry's value
+ * is one place further on than the element itself).
  */
 function objectMembers(call: CallExpression, scene: Scene, held: Hold): readonly HeldImport[] {
   if (!framedNativeConstructor(call.expression, ENUMERATIONS)) return [];
-  const context = returnedContext(shiftedContext(containedContext(scene), 1));
+  const entry = framedNativeConstructor(call.expression, OBJECT_ENTRIES) ? 1 : 0;
+  const members = shiftedContext(elementContext(containedContext(scene), false), entry);
+  const context = returnedContext(members);
   return nativeArgumentAt(call, call.arguments, 0).flatMap((source) =>
     held(source, [], context).map((each): HeldImport => ({ ...each, fromCall: true })),
   );

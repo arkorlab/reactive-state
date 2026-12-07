@@ -146,3 +146,87 @@ describe('a source of an Object.assign copy whose key is computed', () => {
     expect(retained(code)).toStrictEqual([]);
   });
 });
+
+describe('the members of an object kept under a name, read at an index that is not known', () => {
+  it.each([
+    [
+      'a member of a value',
+      'const source = { a: { nested: original } }; Object.values(source)[i].nested;',
+    ],
+    [
+      'the value of an entry',
+      'const source = { a: { nested: original } }; Object.entries(source)[i][1];',
+    ],
+    [
+      'a member of the value of an entry',
+      'const source = { a: { nested: original } }; Object.entries(source)[i][1].nested;',
+    ],
+    [
+      'a member of a value of a list kept under a name',
+      'const source = { a: { nested: original } }; const list = Object.values(source); list[i].nested;',
+    ],
+    [
+      'a member of the value of an entry of a list kept under a name',
+      'const source = { a: { nested: original } }; const list = Object.entries(source); list[i][1].nested;',
+    ],
+    [
+      'a member of a value of an object that spreads a literal',
+      'const source = { ...{ a: { nested: original } } }; Object.values(source)[i].nested;',
+    ],
+  ])('keeps the import of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
+    [
+      'a member of a value of fresh objects',
+      'const source = { a: { nested: {} } }; Object.values(source)[i].nested;',
+    ],
+    [
+      'the value of an entry of fresh objects',
+      'const source = { a: { nested: {} } }; Object.entries(source)[i][1].nested;',
+    ],
+  ])('holds nothing of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual([]);
+  });
+});
+
+describe('an await of a member that Object.values and Object.entries list of an object kept under a name', () => {
+  it.each([
+    [
+      'a value',
+      'const source = { a: Promise.resolve(original) }; (await Object.values(source)[0]).x;',
+    ],
+    [
+      'a value at an index that is not known',
+      'const source = { a: Promise.resolve(original) }; (await Object.values(source)[i]).x;',
+    ],
+    [
+      'the value of an entry',
+      'const source = { a: Promise.resolve(original) }; (await Object.entries(source)[0][1]).x;',
+    ],
+    [
+      'the value of an entry at an index that is not known',
+      'const source = { a: Promise.resolve(original) }; (await Object.entries(source)[i][1]).x;',
+    ],
+    [
+      'a value that is no promise',
+      'const source = { a: { nested: original } }; (await Object.values(source)[0]).nested;',
+    ],
+  ])('keeps the import of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
+    [
+      'a value that a promise of a fresh object fulfills',
+      'const source = { a: Promise.resolve({}) }; (await Object.values(source)[0]).x;',
+    ],
+    [
+      'the value of an entry that a promise of a fresh object fulfills',
+      'const source = { a: Promise.resolve({}) }; (await Object.entries(source)[0][1]).x;',
+    ],
+  ])('holds nothing of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual([]);
+  });
+});
