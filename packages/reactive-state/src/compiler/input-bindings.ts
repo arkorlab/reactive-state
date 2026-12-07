@@ -3,13 +3,18 @@ import {
   type Expression,
   type Identifier,
   isBinaryExpression,
+  isBindingElement,
   isBlock,
+  isCallExpression,
+  isComputedPropertyName,
   isConditionalExpression,
+  isElementAccessExpression,
   isExpressionStatement,
   isForInStatement,
   isForOfStatement,
   isForStatement,
   isIdentifier,
+  isShorthandPropertyAssignment,
   isSignatureDeclaration,
   isSourceFile,
   isVoidExpression,
@@ -457,8 +462,8 @@ function repeatsRead(loop: Node, read: Node): boolean {
 /**
  * Whether what a loop that cannot repeat still runs before a read in its body rebinds the
  * parameter: a `for…of` evaluates its iterable and assigns its target on the first pass, before the
- * body does. A default inside a destructuring target runs only for an element that lacks the member,
- * so only the names the target assigns are read.
+ * body does. A target with a default or a computed key may run code, and which one depends on the
+ * element, so it is checked whole; any other target is read only for the names it assigns.
  */
 function reassignedBeforeBody(
   loop: Node,
@@ -467,14 +472,36 @@ function reassignedBeforeBody(
 ): boolean {
   if (!isForOfStatement(loop) || read.pos < loop.statement.pos || read.end > loop.statement.end)
     return false;
+  const scan = (part: Node) => mayReassignParameter(part, parameter, read.text, parameterOf);
+  if (runsOnSelection(loop.initializer)) return scan(loop.initializer) || scan(loop.expression);
   const target = writtenBy(loop);
   return (
     (target !== undefined &&
       targetsOf(target).some(
         (each) => isIdentifier(each) && each.text === read.text && parameterOf(each) === parameter,
       )) ||
-    mayReassignParameter(loop.expression, parameter, read.text, parameterOf)
+    scan(loop.expression)
   );
+}
+
+/** A default, a computed key or an evaluated target inside a destructuring pattern. */
+function runsOnSelection(target: Node): boolean {
+  const pending = [target];
+  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+    if (
+      isComputedPropertyName(at) ||
+      isBinaryExpression(at) ||
+      isCallExpression(at) ||
+      isElementAccessExpression(at) ||
+      (isBindingElement(at) && at.initializer !== undefined) ||
+      (isShorthandPropertyAssignment(at) && at.objectAssignmentInitializer !== undefined)
+    )
+      return true;
+    at.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return false;
 }
 
 function iteratedExpression(loop: Node): Expression | undefined {
