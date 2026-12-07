@@ -17,13 +17,14 @@ import { environmentAsyncCallbackInputs } from './environment-async-callback-inp
 import { eventSourceCalls } from './event-parameter-inputs.ts';
 import { framedEnvironmentArrayCallbackError } from './framed-array-callback-errors.ts';
 import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
-import { framedFactoryArguments } from './framed-factory-arguments.ts';
+import { framedFactoryArguments, framedParameterInputs } from './framed-factory-arguments.ts';
 import { framedFactoryCall } from './framed-factory-calls.ts';
-import { framedSelectedValues } from './framed-forwarded-selections.ts';
+import { framedSelectedMembers, framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedHeldValues } from './framed-held-members.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedParameterWrites } from './framed-parameter-writes.ts';
 import { framedLocalCallable } from './framed-values.ts';
+import { framedWrittenTargets } from './framed-written-targets.ts';
+import type { Keys } from './write-assignments.ts';
 
 const LIMIT = 2048;
 const NO_TYPES: ReadonlySet<string> = new Set();
@@ -34,15 +35,19 @@ export function environmentFormalWrite(
   target: Node,
   isEnvironment: (value: Node) => boolean,
 ): boolean {
-  if (isBinaryExpression(node) && node.left === target && isIdentifier(target)) return false;
+  if (
+    isIdentifier(target) &&
+    isBinaryExpression(node) &&
+    framedWrittenTargets(node).includes(target)
+  )
+    return false;
   let current = target;
-  const keys: string[] = [];
+  const keys: (string | undefined)[] = [];
   while (isExpression(current)) {
+    current = unwrapped(current);
     if (isIdentifier(current) && formalEnvironment(current, node, isEnvironment, keys)) return true;
     if (!isPropertyAccessExpression(current) && !isElementAccessExpression(current)) break;
-    const key = frameMemberName(current);
-    if (key === undefined) keys.length = 0;
-    else keys.unshift(key);
+    keys.unshift(frameMemberName(current));
     current = current.expression;
   }
   return false;
@@ -53,7 +58,7 @@ function formalEnvironment(
   name: Expression,
   point: Node,
   isEnvironment: (value: Node) => boolean,
-  keys: readonly string[],
+  keys: Keys,
 ): boolean {
   const pending: { value: Expression; point: Node }[] = [{ value: name, point }];
   const seen = new Set<Node>();
@@ -85,7 +90,7 @@ function formalEnvironment(
 function callbackEnvironment(
   name: Expression,
   point: Node,
-  path: readonly string[],
+  path: Keys,
   isEnvironment: (value: Node) => boolean,
 ): boolean {
   if (!isIdentifier(name)) return false;
@@ -103,22 +108,74 @@ function callbackEnvironment(
   );
 }
 
-/** Every selected prefix keeps the original actual value and the point that read it. */
+/** Each selected prefix retains its source. An unread key can select any written member there. */
 function selectedEnvironment(
   value: Expression,
   point: Node,
-  paths: { readonly keys: readonly string[]; readonly path: readonly string[] },
+  paths: { readonly keys: readonly string[]; readonly path: Keys },
   isEnvironment: (value: Node) => boolean,
 ): boolean {
-  for (let end = 0; end <= paths.path.length; end += 1) {
-    const selected = framedSelectedValues(
-      value,
-      [...paths.keys, ...paths.path.slice(0, end)],
-      point,
-    );
-    if (selected.some((each) => each.keys.length === 0 && isEnvironment(each.value))) return true;
+  let sources: readonly Expression[] = [value];
+  let keys = [...paths.keys];
+  for (const key of paths.path) {
+    if (environmentAt(sources, keys, point, isEnvironment)) return true;
+    if (key !== undefined) {
+      keys.push(key);
+      continue;
+    }
+    const members = selectThroughFormals(sources, keys, point, framedSelectedMembers);
+    if (members === undefined) return true;
+    sources = members;
+    keys = [];
   }
-  return false;
+  return environmentAt(sources, keys, point, isEnvironment);
+}
+
+/** Whether a written path reaches an environment value from one of the possible sources. */
+function environmentAt(
+  sources: readonly Expression[],
+  keys: readonly string[],
+  point: Node,
+  isEnvironment: (value: Node) => boolean,
+): boolean {
+  const selected = selectThroughFormals(sources, keys, point, framedSelectedValues);
+  return selected === undefined || selected.some((each) => isEnvironment(each));
+}
+
+/** Select members at their written read points, including paths through forwarded formals. */
+function selectThroughFormals(
+  sources: readonly Expression[],
+  keys: readonly string[],
+  point: Node,
+  select: typeof framedSelectedValues,
+): readonly Expression[] | undefined {
+  const members = new Set<Expression>();
+  const pending = sources.map((value) => ({ value, keys, point }));
+  let reads = 0;
+  for (let read = pending.pop(); read !== undefined; read = pending.pop()) {
+    for (const selected of select(read.value, read.keys, read.point)) {
+      reads += 1;
+      if (reads >= LIMIT) return undefined;
+      if (selected.keys.length === 0) {
+        members.add(selected.value);
+        continue;
+      }
+      const actuals = memberArguments(selected.value);
+      if (pending.length + actuals.length >= LIMIT) return undefined;
+      for (const value of actuals) pending.push({ value, keys: selected.keys, point: value });
+    }
+  }
+  return [...members];
+}
+
+/** An unread prefix of a forwarded formal is selected again at its original actual. */
+function memberArguments(source: Expression): readonly Expression[] {
+  const value = unwrapped(source);
+  if (!isIdentifier(value)) return [];
+  const declared = frameDeclarationOf(value);
+  return declared !== undefined && isParameterDeclaration(declared)
+    ? originValues(value, declared, value)
+    : [];
 }
 
 /** A definite preceding parameter write replaces its input; local aliases retain their held values at the original read. */
@@ -155,6 +212,7 @@ function formalInputs(name: Expression, fn: Answering): readonly Expression[] {
       ...framedFactoryArguments(name, call, frame.fn, {
         resolve: frameDeclarationOf,
         given: frame.given,
+        laterSpreadPositions: true,
       }),
     );
   }
@@ -170,15 +228,11 @@ function destructuredInputs(
   if (!isIdentifier(name)) return undefined;
   const selected = frameBindingOf(name);
   if (selected === undefined || selected.keys.length === 0) return undefined;
-  const parameters = frame.fn.parameters.filter(
-    (parameter) => !isIdentifier(parameter.name) || parameter.name.text !== 'this',
-  );
-  const index = parameters.indexOf(selected.binding as (typeof parameters)[number]);
-  if (index === -1 || frame.given === null) return [];
-  const prefix = framedArgumentPrefix(call, frame.given, index + 1);
-  const actual = prefix.values[index];
-  if (actual === undefined || prefix.unknown || prefix.alternatives !== undefined) return [];
-  return framedSelectedValues(actual, selected.keys, call)
-    .filter((each) => each.keys.length === 0)
-    .map((each) => each.value);
+  if (!isParameterDeclaration(selected.binding)) return undefined;
+  const inputs = framedParameterInputs(call, frame.fn, selected.binding, frame.given) ?? [];
+  return inputs.flatMap((input) => {
+    return framedSelectedValues(input, selected.keys, call)
+      .filter((each) => each.keys.length === 0)
+      .map((each) => each.value);
+  });
 }

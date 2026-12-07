@@ -1,17 +1,11 @@
-import {
-  type CallExpression,
-  type Expression,
-  isComputedPropertyName,
-  isIdentifier,
-  isObjectLiteralExpression,
-  isPropertyAssignment,
-} from 'typescript/ast';
+import type { CallExpression, Expression } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { literalKey } from './exported-values.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { writtenDescriptors } from './throw-definitions.ts';
+import { prototypeOf } from './throw-writes.ts';
 import type { Keys } from './write-declarations.ts';
 
 /** Native Reflect.set installs its raw value on the receiver, defaulting to the target. */
@@ -41,37 +35,36 @@ export function reflectSetPublications(
     if (path === undefined) return [];
     return keys.flatMap((selected) => {
       const key = literalKey(unwrapped(selected));
+      if (receiverBlocksData(receiver, key)) return [];
       const possible = targets.some((target) => !targetBlocksData(target, key));
       return possible ? values.map((value) => ({ value, path: [...path, key], ...whole })) : [];
     });
   });
 }
 
-/** Literal accessors block raw receiver installation; mutable native call results stay conservative. */
+/** A known inherited or own accessor does not install raw data on the receiver. */
 function targetBlocksData(target: Expression, key: string | undefined): boolean {
   if (key === undefined) return false;
-  let value = unwrapped(target);
   const seen = new Set<Expression>();
-  while (isObjectLiteralExpression(value) && !seen.has(value)) {
+  for (
+    let value: Expression | undefined = target;
+    value !== undefined && !seen.has(value);
+    value = prototypeOf(value, undefined)
+  ) {
     seen.add(value);
     const known = writtenDescriptors(value, undefined);
     if (known === undefined) return false;
     const property = known.properties.get(key);
     if (property !== undefined) return property.kind === 'accessor' || !property.writable;
-    const prototype = literalPrototype(value);
-    if (prototype === undefined) return false;
-    value = unwrapped(prototype);
   }
   return false;
 }
 
-/** A written prototype-setting field is distinct from computed and shorthand data entries. */
-function literalPrototype(value: Expression): Expression | undefined {
-  if (!isObjectLiteralExpression(value)) return undefined;
-  for (const property of value.properties) {
-    if (!isPropertyAssignment(property) || isComputedPropertyName(property.name)) continue;
-    const key = isIdentifier(property.name) ? property.name.text : literalKey(property.name);
-    if (key === '__proto__') return property.initializer;
-  }
-  return undefined;
+/** The receiver must be able to define or update its own selected property. */
+function receiverBlocksData(receiver: Expression, key: string | undefined): boolean {
+  if (key === undefined) return false;
+  const known = writtenDescriptors(receiver, undefined);
+  if (known === undefined) return false;
+  const own = known.properties.get(key);
+  return own === undefined ? !known.extensible : own.kind === 'accessor' || !own.writable;
 }

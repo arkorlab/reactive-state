@@ -28,7 +28,8 @@ import { isTypeOnly, readsBinding } from './scope.ts';
  * Selected constructor aliases do not excuse earlier own bind replacements or prototype exposures.
  * A reader whose proof an exposure drops passes `reach` false to count only a loop body's uses.
  * A function `reach` names the reads that leave the bind unchanged under the normal loop rule.
- * A reader checking native members also looks through accesses via the global object.
+ * A reader checking native members passes `{ members: true }` and also looks through accesses via
+ * the global object.
  */
 export function unchangedNativeBind(
   target: Expression,
