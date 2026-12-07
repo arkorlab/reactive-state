@@ -34,16 +34,18 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { keyOf, memberEntries, ownsThis } from './class-member-entries.ts';
+import { opaqueTable, receiverAlternatives, replacementsOf } from './constructor-replacements.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { constructorCallables, definedExpressions } from './held-class-methods.ts';
 import { objectMethods } from './held-object-methods.ts';
 import { answersOf, targetsOf } from './kept-code.ts';
-import { methodBodies } from './method-bodies.ts';
+import { methodBodies, withBodies } from './method-bodies.ts';
 import { deferredBody } from './method-deferred.ts';
 import { calleeOf, isInvocation } from './method-invocations.ts';
-import { combinedUncertainty, unknownMethod } from './method-uncertainty.ts';
+import { combinedUncertainty, uncertainMethods, unknownMethod } from './method-uncertainty.ts';
 import { MethodWalk } from './method-walk.ts';
+import { privateGetterWrites, returnedGetterArrows } from './private-getter-writes.ts';
 import { nestedMethodWrites, type ThisWriting } from './receiver-method-writes.ts';
 import { combinedSuperMethods, rememberSuperMethods } from './super-methods.ts';
 import { receiverOf, receiverWrite } from './this-aliases.ts';
@@ -123,12 +125,16 @@ function collectIdentifier(name: Identifier, collecting: Collecting): void {
   if (initializer !== undefined) collectMethods(initializer, collecting);
 }
 
-/** One map of the alternatives, wherever the candidates differ: every body a name may hold. */
+/**
+ * One map of the alternatives, wherever the candidates differ: every body a name may hold, each
+ * once, so that alternatives which share a body, as a constructor's prototype alternative shares
+ * those of the table it extends, do not double the list at every constructor of a chain.
+ */
 function unionMethods(candidates: readonly HeldMethods[]): HeldMethods {
   const methods = new Map<string, readonly Node[]>();
   for (const candidate of candidates) {
     for (const [key, method] of candidate) {
-      methods.set(key, [...(methods.get(key) ?? []), ...methodBodies(method)]);
+      methods.set(key, withBodies(methods.get(key), method));
     }
   }
   combinedUncertainty(methods, candidates);
@@ -183,10 +189,59 @@ export function madeMethods(
   if (declaredClass === undefined) {
     return new Map();
   }
-  const replacement = returnedObject(declaredClass);
-  return replacement === undefined
-    ? receiverMethods(declaredClass, false, base)
-    : objectMethods(replacement);
+  const classes = baseClasses(declaredClass, base);
+  return returnedInstanceMethods(classes) ?? methodsForClasses(classes, false);
+}
+
+/** The effective returned object after derived fields and constructor-installed methods run. */
+export function returnedInstanceMethods(
+  classes: readonly ClassLikeDeclaration[],
+  inheritedOnly = false,
+): HeldMethods | undefined {
+  const derivedFirst = [...classes.entries()].toReversed();
+  for (const [index, declaring] of derivedFirst) {
+    const replacement = returnedObject(declaring);
+    if (replacement === undefined) continue;
+    const source = objectMethods(replacement);
+    if (index === classes.length - 1) return inheritedOnly ? undefined : source;
+    let effective = source;
+    const descendants = classes.slice(index + 1);
+    for (const child of descendants) {
+      const methods = new Map(effective);
+      combinedUncertainty(methods, [effective]);
+      memberEntries(child, methods, { statics: false, fields: false, privateOnly: true });
+      memberEntries(child, methods, { statics: false, fields: true });
+      constructorCallables(child, methods);
+      const alternatives = constructorAlternatives(child, methods);
+      effective = alternatives.length === 0 ? methods : unionMethods([methods, ...alternatives]);
+    }
+    const unresolved = classes[0]?.heritageClauses?.some(
+      (clause) => clause.token === SyntaxKind.ExtendsKeyword,
+    );
+    combinedSuperMethods(effective, [methodsForClasses(classes, false, unresolved)]);
+    return effective;
+  }
+  return undefined;
+}
+
+/** A descendant can return its own object on a path that does not keep the result of super(). */
+function constructorAlternatives(
+  declared: ClassLikeDeclaration,
+  own: HeldMethods,
+): readonly HeldMethods[] {
+  const constructor = declared.members.find(
+    (each) => isConstructorDeclaration(each) && each.body !== undefined,
+  );
+  if (constructor === undefined) return [];
+  const found: HeldMethods[] = [];
+  for (const value of replacementsOf(constructor)) {
+    if (isObjectLiteralExpression(value) && !unknownReplacement(value)) {
+      found.push(objectMethods(value));
+    } else {
+      found.push(opaqueTable());
+    }
+  }
+  return [...found, ...receiverAlternatives(constructor, own)];
 }
 
 /**
@@ -346,18 +401,26 @@ export function methodWritesThis(
   methods: HeldMethods,
   method: Node,
   writtenBy: (node: Node) => Node | undefined,
-  context: ThisWriting,
+  context: ThisWriting & { readonly observedGetter?: Node | undefined },
 ): boolean {
   const { call } = context;
   const seen = new Set([...context.seen, methodKey(method)]);
   const deferred = deferredBody(method, call);
   const walked = context.walked ?? new MethodWalk();
-  if (!walked.enter(methods, method, deferred, context)) return false;
+  const observeResult = context.observedGetter === method;
+  if (!walked.enter(methods, method, observeResult ? method : deferred, context)) return false;
   const invokedOn = context.invokedOn ?? directReceiver(context);
   const reading = invokedOn === undefined ? context : { ...context, invokedOn };
+  const next = { ...reading, seen, walked };
+  const suspended = observeResult ? returnedGetterArrows(method) : undefined;
   let found = false;
   const visit = (node: Node): void => {
-    if (node === deferred || (found && context.onWrite === undefined)) return;
+    if (
+      node === deferred ||
+      suspended?.has(node) === true ||
+      (found && context.onWrite === undefined)
+    )
+      return;
     if (node !== method && ownsThis(node)) {
       for (const each of definedExpressions(node)) visit(each);
       return;
@@ -367,10 +430,25 @@ export function methodWritesThis(
     const nested =
       invocation !== undefined &&
       nestedMethodWrites(methods, invocation, writtenBy, {
-        context: { ...reading, seen, walked },
+        context: next,
         walking: { writesThis, methodWritesThis, methodKey, thisCalled },
       });
-    found = changes || nested || found;
+    const getter = privateGetterWrites(
+      node,
+      methods,
+      context.projection,
+      (body, projection, observe) => {
+        return (
+          !seen.has(methodKey(body)) &&
+          methodWritesThis(methods, body, writtenBy, {
+            ...next,
+            projection,
+            observedGetter: observe ? body : undefined,
+          })
+        );
+      },
+    );
+    found = changes || nested || getter || found;
     if (!found || context.onWrite !== undefined) node.forEachChild(visit);
   };
   visit(method);
@@ -407,7 +485,9 @@ function writesReceiver(
       ? stream
       : writtenBy(node);
   const targets = new Set(
-    written === undefined ? [] : targetsOf(written).filter((each) => receiverWrite(each, node)),
+    written === undefined
+      ? []
+      : targetsOf(written).filter((each) => receiverWrite(each, node, context.includeAwaited)),
   );
   if (stream !== undefined && receiverOf(stream)) targets.add(stream);
   for (const each of targets) context.onWrite?.(each, node, context.projection);
@@ -449,6 +529,7 @@ export function ownReceiverMethods(declared: ClassLikeDeclaration, statics: bool
   const methods = new Map<string, Node | readonly Node[]>();
   memberEntries(declared, methods, { statics, fields: false });
   memberEntries(declared, methods, { statics, fields: true });
+  if (!statics) constructorCallables(declared, methods);
   return methods;
 }
 
@@ -471,8 +552,16 @@ export function receiverMethods(
   statics: boolean,
   base?: BaseReading,
 ): HeldMethods {
+  return methodsForClasses(baseClasses(declared, base), statics);
+}
+
+function methodsForClasses(
+  classes: readonly ClassLikeDeclaration[],
+  statics: boolean,
+  unresolvedBase = false,
+): HeldMethods {
   const methods = new Map<string, Node | readonly Node[]>();
-  const classes = baseClasses(declared, base);
+  if (unresolvedBase) uncertainMethods(methods, new Set());
   for (const each of classes) {
     rememberSuperMethods(methods, each);
     memberEntries(each, methods, { statics, fields: false });

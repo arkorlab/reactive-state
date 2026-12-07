@@ -1,17 +1,24 @@
 import {
+  type Expression,
   isArrowFunction,
   isCallExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
+  isPrivateIdentifier,
+  isMethodDeclaration,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { globalPathOf } from './code-globals.ts';
 import { ownCallerBefore } from './cross-calls.ts';
+import { executionOwner } from './framed-array-mutations.ts';
+import { framedLiteralObject } from './framed-literal-data.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import type { HeldMethods } from './held-methods.ts';
 import { methodBodies } from './method-bodies.ts';
-import { calleeOf, type Invocation } from './method-invocations.ts';
+import { calleeOf, isInvocation, type Invocation } from './method-invocations.ts';
 import { hasUnknownMethods, unknownMethod } from './method-uncertainty.ts';
 import type { MethodWalk } from './method-walk.ts';
 import {
@@ -21,6 +28,7 @@ import {
   receiverMethodCalls,
 } from './receiver-method-calls.ts';
 import { superMethodsOf } from './super-methods.ts';
+import { receiverOf } from './this-aliases.ts';
 import type { StreamReceiver } from './written-streams.ts';
 
 /** One receiver-method walk, optionally retaining every concrete receiver write. */
@@ -31,6 +39,7 @@ export interface ThisWriting {
   readonly call: Invocation | undefined;
   readonly projection?: ReceiverProjection;
   readonly invokedOn?: StreamReceiver;
+  readonly includeAwaited?: true;
   readonly onWrite?: (target: Node, operation: Node, projection?: ReceiverProjection) => void;
 }
 
@@ -95,7 +104,10 @@ function dispatchWrites(
   if (direct === null && selectsPublicMethod(methods, callee, context)) {
     return publicNames(methods).some((name) => walking.writesThis(methods, name, writtenBy, run));
   }
-  if (direct === null || context.projection?.foreign === true) {
+  if (
+    direct === null ||
+    (context.projection?.foreign === true && !privateMethod(methods, callee, direct))
+  ) {
     if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
     context.onWrite?.(callee.expression, call, context.projection);
     return true;
@@ -106,6 +118,15 @@ function dispatchWrites(
     changed = walking.writesThis(lookup, direct, writtenBy, run) || changed;
   }
   return changed;
+}
+
+/** A branded private method keeps the same implementation when the receiver is a peer instance. */
+function privateMethod(methods: HeldMethods, callee: Node, name: string): boolean {
+  if (!isPropertyAccessExpression(callee) || !isPrivateIdentifier(callee.name)) return false;
+  const entry = methods.get(name);
+  if (entry === undefined) return false;
+  const bodies = methodBodies(entry);
+  return bodies.length > 0 && bodies.every(isMethodDeclaration);
 }
 
 /**
@@ -137,6 +158,13 @@ function borrowedMethodWrites(
 ): boolean {
   const { context } = reading;
   const projection = projectReceiver(borrowed, context.projection);
+  if (
+    context.call === borrowed.call &&
+    context.projection?.receiver === projection.receiver &&
+    projection.keys.length === 0 &&
+    scratchReceiver(projection.receiver, borrowed.call)
+  )
+    return false;
   if (borrowed.method === undefined) {
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, context.projection);
   }
@@ -171,7 +199,8 @@ function borrowedCandidateWrites(
   const selected = isArrowFunction(candidate)
     ? context.projection
     : projectReceiver(borrowed, context.projection);
-  if (context.seen.has(walking.methodKey(candidate))) {
+  const scratch = selected?.keys.length === 0 && scratchReceiver(selected.receiver, borrowed.call);
+  if (!scratch && context.seen.has(walking.methodKey(candidate))) {
     if (selected?.foreign !== true) return false;
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, selected);
     return true;
@@ -180,11 +209,48 @@ function borrowedCandidateWrites(
   if (unknownReceiver) {
     context.onWrite?.(borrowed.sourceReceiver, borrowed.call, context.projection);
   }
+  let retained = unknownReceiver;
+  const changed = walking.methodWritesThis(methods, candidate, writtenBy, {
+    ...context,
+    call: borrowed.call,
+    ...(selected !== undefined && { projection: selected }),
+    ...(scratch && {
+      onWrite(target: Node, operation: Node, projection?: ReceiverProjection): void {
+        context.onWrite?.(target, operation, projection);
+        const localSlot =
+          projection?.receiver === selected.receiver &&
+          projection?.keys.length === 0 &&
+          localScratchWrite(target, operation);
+        if (!localSlot) retained = true;
+      },
+    }),
+  });
+  return scratch ? retained : changed || unknownReceiver;
+}
+
+/** An immediate slot write or a native plain-data copy changes only the scratch object itself. */
+function localScratchWrite(target: Node, operation: Node): boolean {
+  if (!isInvocation(operation))
+    return (
+      (isPropertyAccessExpression(target) || isElementAccessExpression(target)) &&
+      receiverOf(target.expression, true)
+    );
   return (
-    walking.methodWritesThis(methods, candidate, writtenBy, {
-      ...context,
-      call: borrowed.call,
-      ...(selected !== undefined && { projection: selected }),
-    }) || unknownReceiver
+    isCallExpression(operation) &&
+    globalPathOf(unwrapped(operation.expression))?.join('.') === 'Object.assign' &&
+    operation.arguments[0]?.pos === target.pos &&
+    receiverOf(target, true) &&
+    operation.arguments.slice(1).every((source) => framedLiteralObject(source))
+  );
+}
+
+/** Only an unexposed plain scratch object created afresh in this invocation owns these writes. */
+function scratchReceiver(value: Expression | undefined, call: Node): boolean {
+  if (value === undefined) return false;
+  const source = framedQuietSource(value, true);
+  return (
+    source !== undefined &&
+    executionOwner(source) === executionOwner(call) &&
+    framedLiteralObject(source)
   );
 }
