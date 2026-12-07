@@ -22,19 +22,98 @@ function looped(loop: string): string {
 
 const CASES = [
   {
-    id: 'one pass: for…of over a one-element array',
+    id: 'known limit: one pass: for…of over a one-element array',
     body: looped('for(const each of [1]){if(maybe)return new Inner(value);value=input}'),
-    expected: undefined,
+    expected: FROZEN_REASON,
   },
   {
-    id: 'one pass: for…of over a one-element array in parentheses',
+    id: 'known limit: one pass: for…of over a one-element array in parentheses',
     body: looped('for(const each of ([1])){if(maybe)return new Inner(value);value=input}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'known limit: one pass: do while a constant false',
+    body: looped('do{if(maybe)return new Inner(value);value=input}while(false)'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a for…of target that assigns the forwarded parameter',
+    body: looped('for(value of [input]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a for…of destructuring target that assigns it',
+    body: looped('for([value] of [[input]]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a for…of iterable that assigns it before the body',
+    body: looped('for(const each of [value=input]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a for…of target that assigns it, in parentheses',
+    body: looped('for(value of ([input])){if(maybe)return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a for…of target that assigns another name',
+    body: looped('let other:unknown;for(other of [input]){return new Inner(value)}'),
     expected: undefined,
   },
   {
-    id: 'one pass: do while a constant false',
-    body: looped('do{if(maybe)return new Inner(value);value=input}while(false)'),
+    id: 'header: a for…of iterable that assigns another name',
+    body: looped('let other:unknown;for(const each of [other=input]){return new Inner(value)}'),
     expected: undefined,
+  },
+  {
+    id: 'header: a default in a declared target that the element needs',
+    body: looped('for(const {x=(value=input)} of [{}]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a default that calls a function that assigns',
+    body: looped(
+      'function prepare(){value=input;return 1}for(const {x=prepare()} of [{}]){return new Inner(value)}',
+    ),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a computed key in a declared target that assigns',
+    body: looped("for(const {[(value=input,'x')]:x} of [{x:1}]){return new Inner(value)}"),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a default in an assignment target that the element needs',
+    body: looped('let x:unknown;for({x=(value=input)} of [{}]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a default the element skips is refused with the loop',
+    body: looped('for({x=(value=input)} of [{x:1}]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'known limit: a destructuring target of a loop that rebinds after the forward',
+    body: looped('for(const {x} of [{x:1}]){if(maybe)return new Inner(value);value=input}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a destructuring target that assigns the forwarded parameter',
+    body: looped('for({x:value} of [{x:input}]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a mixed target assigns the parameter beside a default',
+    body: looped('let other:unknown;for([value,other=0] of [[input]]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
+    id: 'header: a property target whose setter assigns the parameter',
+    body: looped(
+      'const holder={set slot(next:unknown){value=input}};for(holder.slot of [1]){return new Inner(value)}',
+    ),
+    expected: FROZEN_REASON,
   },
   {
     id: 'more passes: for…of over two elements',
@@ -71,7 +150,7 @@ const CASES = [
   },
 ] as const;
 
-describe('forwarding an omitted argument from a loop that cannot repeat', () => {
+describe('forwarding an omitted argument from inside a loop', () => {
   let api: API;
 
   beforeAll(() => {

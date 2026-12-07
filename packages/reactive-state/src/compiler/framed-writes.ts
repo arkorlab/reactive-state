@@ -466,7 +466,7 @@ export function loopBody(node: Node): Statement | undefined {
 }
 
 /** A false loop condition or a fixed singleton iterable cannot produce a second iteration. */
-export function canRepeat(node: Node): boolean {
+function canRepeat(node: Node): boolean {
   if (isWhileStatement(node) || isDoStatement(node))
     return framedCondition(node.expression) !== false;
   if (isForStatement(node))
