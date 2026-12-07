@@ -1,45 +1,39 @@
 import {
-  type ArrowFunction,
   type CallExpression,
   type Expression,
-  type FunctionDeclaration,
-  type FunctionExpression,
   type Identifier,
   isArrayLiteralExpression,
-  isArrowFunction,
-  isBlock,
   isCallExpression,
   isComputedPropertyName,
   isConstructorDeclaration,
   isElementAccessExpression,
-  isExpressionStatement,
-  isFunctionDeclaration,
-  isFunctionExpression,
   isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
   isOmittedExpression,
   isPropertyAccessExpression,
-  isReturnStatement,
   isSetAccessorDeclaration,
   isSourceFile,
   isSpreadElement,
-  isStringLiteral,
-  isVariableDeclaration,
-  isVariableDeclarationList,
   type Node,
-  type ParameterDeclaration,
 } from 'typescript/ast';
 
-import { answersLater, isAnswering } from './answers.ts';
+import { isAnswering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
+import {
+  inputReturn,
+  type Mapper,
+  mapperOf,
+  mapperReturn,
+  parametersOf,
+} from './framed-array-from-mapper-functions.ts';
 import {
   copiedCharacter,
   copiedOwnField,
   literalMapperText,
   spreadMapperPrefix,
 } from './framed-array-from-prefix.ts';
-import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { frameMemberName } from './framed-bindings.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
@@ -55,7 +49,6 @@ import { framedNativeErrorCreation } from './framed-receivers.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { framedQuietTextPrefix, quietJsonParse } from './framed-text-prefix.ts';
 import { type Expansion, expandsList, startExpansion } from './framed-tuple-entries.ts';
-import { framedAssignedValues } from './framed-writes.ts';
 import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 import { isTypeOnly } from './scope.ts';
 
@@ -67,8 +60,6 @@ const PROMISE = new Set(['Promise']);
 const ERRORS = new Set([...STANDARD_ERRORS, 'AggregateError', 'DOMException']);
 const NATIVES = new Set(FROM);
 for (const name of ERRORS) NATIVES.add(name);
-type Mapper = ArrowFunction | FunctionExpression | FunctionDeclaration;
-
 interface Selection {
   readonly call: CallExpression;
   readonly index: number;
@@ -392,13 +383,6 @@ function constructionOwner(consumer: Expression): Node {
   }
 }
 
-/** A source callback parameter has an actual declaration before it can denote the selected input. */
-function inputReturn(fn: Mapper, returned: Expression): boolean {
-  const first = parametersOf(fn)[0];
-  const value = unwrapped(returned);
-  return first !== undefined && isIdentifier(value) && frameDeclarationOf(value) === first;
-}
-
 /** Literal selectors retain their original order; effects inside a selector keep their opacity. */
 function selectionOf(node: Expression, keys: readonly string[]): Selection | undefined {
   let value = unwrapped(node);
@@ -438,69 +422,6 @@ function nativeSelection(value: Expression, path: readonly string[]): Selection 
     framedNativeConstructor(value.expression, FROM)
     ? { call: value, index: Number(key), keys }
     : undefined;
-}
-
-/** The callback identity is immutable; unknown or reassigned local implementations remain opaque. */
-function mapperOf(expression: Expression): Mapper | undefined {
-  let value: Node = unwrapped(expression);
-  const seen = new Set<Node>();
-  for (;;) {
-    if (seen.has(value)) return undefined;
-    seen.add(value);
-    if (isArrowFunction(value) || isFunctionExpression(value) || isFunctionDeclaration(value))
-      return value;
-    if (!isIdentifier(value) || framedAssignedValues(value).length > 0) return undefined;
-    const declared = frameDeclarationOf(value);
-    if (declared !== undefined && isFunctionDeclaration(declared)) return declared;
-    if (
-      declared === undefined ||
-      !isVariableDeclaration(declared) ||
-      !isVariableDeclarationList(declared.parent) ||
-      !/^const\b/u.test(declared.parent.getText(declared.getSourceFile())) ||
-      declared.initializer === undefined
-    )
-      return undefined;
-    value = unwrapped(declared.initializer);
-  }
-}
-
-/** A synchronous direct return after optional literal directives performs no earlier mapper work. */
-function mapperReturn(fn: Mapper | undefined): Expression | undefined {
-  if (fn === undefined) return undefined;
-  if (
-    answersLater(fn) ||
-    parametersOf(fn).some((parameter) => {
-      return (
-        !isIdentifier(parameter.name) ||
-        parameter.initializer !== undefined ||
-        parameter.dotDotDotToken !== undefined
-      );
-    })
-  )
-    return undefined;
-  const { body } = fn;
-  if (body === undefined) return undefined;
-  if (!isBlock(body)) return body;
-  const statements = [...body.statements];
-  const last = statements.pop();
-  return last !== undefined &&
-    isReturnStatement(last) &&
-    statements.every(
-      (statement) => isExpressionStatement(statement) && isStringLiteral(statement.expression),
-    )
-    ? last.expression
-    : undefined;
-}
-
-/** The optional syntax list excludes a leading this declaration, which consumes no runtime input. */
-function parametersOf(fn: {
-  readonly parameters: readonly ParameterDeclaration[];
-}): readonly ParameterDeclaration[] {
-  const parameters = fn.parameters;
-  const [first, ...rest] = parameters;
-  return first !== undefined && isIdentifier(first.name) && first.name.text === 'this'
-    ? rest
-    : parameters;
 }
 
 /** Each call's answer of `quietArguments`, read once: every slot of a call asks the same. */
