@@ -15,7 +15,11 @@ import { useOf } from './code-globals.ts';
 import { arrayWritesUnfollowed, literalArrayBinding } from './framed-array-elements.ts';
 import { framedWrittenArray } from './framed-array-factories.ts';
 import { selectedRunItems } from './framed-array-flatten-runs.ts';
-import { expandedReturnRun, flatMappedSourceIndex } from './framed-array-flatten.ts';
+import {
+  expandedReturnRun,
+  flatMappedSourceIndex,
+  returnedArrays,
+} from './framed-array-flatten.ts';
 import { executionOwner } from './framed-array-mutations.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { literalArraySlots } from './framed-array-slots.ts';
@@ -48,13 +52,17 @@ export function flatMapSourceViews(
   const { receiver, capture, index, unique, fixedReceiver, stable } = mapping;
   const proven = (value: Expression) =>
     stable(value) && framedWrittenArray(value, true) !== undefined;
-  let unread = false;
-  const run = expandedReturnRun(source, (value) => {
-    if (proven(value)) return true;
-    const point = value === source ? capture : value;
-    unread = literalArrayBinding(value) === undefined || arrayWritesUnfollowed(value, point);
-    return false;
-  });
+  // The expansion stops at the first array it cannot expand, so every written array the source is or
+  // spreads is checked for the writes the compile does not follow: one after it could hold an Error unseen.
+  const unfollowed = (value: Expression) => {
+    return (
+      !proven(value) &&
+      (literalArrayBinding(value) === undefined ||
+        arrayWritesUnfollowed(value, value === source ? capture : value))
+    );
+  };
+  const run = expandedReturnRun(source, proven);
+  const unread = run === undefined && returnedArrays(source).some((value) => unfollowed(value));
   const slots =
     run === undefined
       ? editedSlots(source, mapping)
