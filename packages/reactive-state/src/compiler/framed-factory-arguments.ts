@@ -1,5 +1,6 @@
 import {
   type CallExpression,
+  type ConstructorDeclaration,
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
@@ -11,6 +12,7 @@ import {
   isVariableDeclaration,
   isVariableStatement,
   isVoidExpression,
+  type NewExpression,
   type Node,
   type ParameterDeclaration,
   SyntaxKind,
@@ -40,8 +42,8 @@ interface FactoryArguments extends WrittenArguments {
 /** A returned bare parameter or immutable alias keeps its call-site value and selected default. */
 export function framedFactoryArguments(
   returned: Expression,
-  call: CallExpression,
-  fn: Answering,
+  call: CallExpression | NewExpression,
+  fn: Answering | ConstructorDeclaration,
   context: Resolve | FactoryArguments,
 ): readonly Expression[] {
   const args = argumentContext(call, context);
@@ -62,8 +64,8 @@ export function framedParameterInputs(
 
 /** Existing return readers keep the formal's type past the first two spread positions. */
 function parameterInputs(
-  call: CallExpression,
-  fn: Answering,
+  call: CallExpression | NewExpression,
+  fn: Answering | ConstructorDeclaration,
   parameter: ParameterDeclaration,
   { given, laterSpreadPositions }: WrittenArguments,
 ): readonly Expression[] | undefined {
@@ -99,7 +101,7 @@ function valuesWithDefault(
 /** Immutable aliases retain the original read position; visible writes leave the prior proof opaque. */
 function returnedParameter(
   returned: Expression,
-  fn: Answering,
+  fn: Answering | ConstructorDeclaration,
   resolve: Resolve,
 ): ParameterDeclaration | undefined {
   let value = unwrapped(returned);
@@ -156,8 +158,10 @@ function presentValue(value: Expression): boolean {
 
 /** An ordinary invocation uses its own arguments; normalized wrappers retain that original call identity. */
 function argumentContext(
-  call: CallExpression,
+  call: CallExpression | NewExpression,
   context: Resolve | FactoryArguments,
 ): FactoryArguments {
-  return typeof context === 'function' ? { resolve: context, given: call.arguments } : context;
+  return typeof context === 'function'
+    ? { resolve: context, given: call.arguments ?? [] }
+    : context;
 }

@@ -136,14 +136,19 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
   }
 }
 
-/** Type-only method signatures, accessors and declared fields emit no runtime entry. */
-function typeOnlyMember(member: ClassMember): boolean {
-  if (!isPropertyDeclaration(member)) return member.body === undefined;
+/** A declared or abstract field contributes no runtime instance or static entry. */
+export function typeOnlyField(member: Node): boolean {
   return (
+    isPropertyDeclaration(member) &&
     member.modifiers?.some(
       (each) => each.kind === SyntaxKind.DeclareKeyword || each.kind === SyntaxKind.AbstractKeyword,
     ) === true
   );
+}
+
+/** Type-only method signatures, accessors and declared fields emit no runtime entry. */
+function typeOnlyMember(member: ClassMember): boolean {
+  return isPropertyDeclaration(member) ? typeOnlyField(member) : member.body === undefined;
 }
 
 /** A method or field's available function bodies and any unresolved callable alternatives. */
