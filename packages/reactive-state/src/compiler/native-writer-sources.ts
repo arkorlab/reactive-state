@@ -14,9 +14,11 @@ import {
   isPrivateIdentifier,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
+  isVariableStatement,
   type Identifier,
   type Node,
   type PropertyDeclaration,
+  type Statement,
   SyntaxKind,
   isExpression,
   isIdentifier,
@@ -215,35 +217,46 @@ function initializesWriter(ctor: ConstructorDeclaration, member: string): boolea
     first.expression.expression.kind !== SyntaxKind.SuperKeyword
   )
     return false;
-  return (
-    statements?.slice(1).every((stmt) => {
-      if (isReturnStatement(stmt))
-        return (
-          stmt.expression === undefined ||
-          unwrapped(stmt.expression).kind === SyntaxKind.ThisKeyword
-        );
-      if (!isExpressionStatement(stmt)) return false;
-      const set = unwrapped(stmt.expression);
-      if (!isBinaryExpression(set) || set.operatorToken.kind !== SyntaxKind.EqualsToken)
-        return false;
-      const field = unwrapped(set.left);
-      if (!isPropertyAccessExpression(field) && !isElementAccessExpression(field)) return false;
-      const name = frameMemberName(field);
-      if (
-        name === undefined ||
-        name === member ||
-        unwrapped(field.expression).kind !== SyntaxKind.ThisKeyword
-      )
-        return false;
-      const input = unwrapped(set.right);
+  return statements?.slice(1).every((stmt) => keepsWriter(stmt, ctor, member)) === true;
+}
+
+/** A statement that returns the instance, declares a quiet local, or sets a field other than the member. */
+function keepsWriter(stmt: Statement, ctor: ConstructorDeclaration, member: string): boolean {
+  if (isReturnStatement(stmt))
+    return (
+      stmt.expression === undefined || unwrapped(stmt.expression).kind === SyntaxKind.ThisKeyword
+    );
+  if (isVariableStatement(stmt))
+    return stmt.declarationList.declarations.every((declared) => {
       return (
-        (isIdentifier(input) &&
-          ctor.parameters.some(
-            (param) => isIdentifier(param.name) && param.name.text === input.text,
-          )) ||
-        framedQuietInputs([input], NO_NATIVE_CALLS)
+        isIdentifier(declared.name) &&
+        declared.initializer !== undefined &&
+        quietConstructorValue(declared.initializer, ctor)
       );
-    }) === true
+    });
+  if (!isExpressionStatement(stmt)) return false;
+  const set = unwrapped(stmt.expression);
+  if (!isBinaryExpression(set) || set.operatorToken.kind !== SyntaxKind.EqualsToken) return false;
+  const field = unwrapped(set.left);
+  if (!isPropertyAccessExpression(field) && !isElementAccessExpression(field)) return false;
+  const name = frameMemberName(field);
+  return (
+    name !== undefined &&
+    name !== member &&
+    unwrapped(field.expression).kind === SyntaxKind.ThisKeyword &&
+    quietConstructorValue(set.right, ctor)
+  );
+}
+
+/** A parameter of the constructor, or a value that runs no native call. */
+function quietConstructorValue(value: Expression, ctor: ConstructorDeclaration): boolean {
+  const input = unwrapped(value);
+  return (
+    (isIdentifier(input) &&
+      ctor.parameters.some(
+        (param) => isIdentifier(param.name) && param.name.text === input.text,
+      )) ||
+    framedQuietInputs([input], NO_NATIVE_CALLS)
   );
 }
 

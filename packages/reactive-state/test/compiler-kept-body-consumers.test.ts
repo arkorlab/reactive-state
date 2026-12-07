@@ -439,6 +439,31 @@ describe('readers and writers on source-defined native instances', () => {
     },
     {
       source:
+        "class Local extends WritableStream { constructor() { super(); const label = 'audit'; this.label = label; } } new Local().getWriter();",
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream { constructor(name: string) { super(); const label = name; this.label = label; } } new Local().getWriter();',
+      native: true,
+    },
+    {
+      source:
+        "class Local extends TransformStream { constructor() { super(); const label = 'audit'; this.label = label; } } new Local().writable.getWriter();",
+      native: true,
+    },
+    {
+      source:
+        'class Local extends WritableStream { constructor() { super(); const factory = custom; this.getWriter = factory; } } new Local().getWriter();',
+      native: false,
+    },
+    {
+      source:
+        'class Local extends WritableStream { constructor() { super(); const registered = register(this); this.label = registered; } } new Local().getWriter();',
+      native: false,
+    },
+    {
+      source:
         'class Local extends WritableStream { constructor() { super(); this.getWriter=custom; } } new Local().getWriter();',
       native: false,
     },
