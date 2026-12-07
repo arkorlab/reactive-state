@@ -248,7 +248,7 @@ function keepsWriter(stmt: Statement, ctor: ConstructorDeclaration, member: stri
   );
 }
 
-/** A parameter of the constructor, or a value that runs no native call. */
+/** A parameter of the constructor, a value that never names the instance, or one that runs no native call. */
 function quietConstructorValue(value: Expression, ctor: ConstructorDeclaration): boolean {
   const input = unwrapped(value);
   return (
@@ -256,6 +256,7 @@ function quietConstructorValue(value: Expression, ctor: ConstructorDeclaration):
       ctor.parameters.some(
         (param) => isIdentifier(param.name) && param.name.text === input.text,
       )) ||
+    !namesReceiver(input) ||
     framedQuietInputs([input], NO_NATIVE_CALLS)
   );
 }
