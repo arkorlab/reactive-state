@@ -11,10 +11,11 @@ import {
   type ParameterDeclaration,
 } from 'typescript/ast';
 
-import type { Answering } from './answers.ts';
+import { answeringOwner, type Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { flatMappedSourceIndex, flattenedArrayViews } from './framed-array-flatten.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
+import { framedAtMethod } from './framed-at-methods.ts';
 import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
 import { concatSource } from './framed-concat-properties.ts';
 import { framedGroupByOwnedInput } from './framed-groupby-inputs.ts';
@@ -27,8 +28,11 @@ import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedOriginPrefix } from './framed-origin-prefix.ts';
 import { framedAssignedValues } from './framed-writes.ts';
 
-/** Native map and flatMap give each rest binding a fresh array of their remaining three arguments. */
-const MAPPER_ARGUMENTS = { count: 3, receiver: 2 } as const;
+/** Array.from passes item and index. Array methods also pass their receiver. */
+const MAPPER_ARGUMENTS = { method: 3, factory: 2, receiver: 2 } as const;
+function argumentCount(read: MapperDefaultRead): number {
+  return read.factory === true ? MAPPER_ARGUMENTS.factory : MAPPER_ARGUMENTS.method;
+}
 const INDEX = /^(?:0|[1-9]\d*)$/u;
 
 interface RestBinding {
@@ -36,6 +40,33 @@ interface RestBinding {
   readonly parameter: ParameterDeclaration;
   readonly offset: number;
   readonly keys: readonly string[];
+}
+
+/** A freshly allocated literal and its quiet rest callback preserve the arguments passed by Array.from. */
+export function factoryRestViews(
+  callback: Expression | undefined,
+  read: MapperDefaultRead & { readonly method: string },
+): readonly ArrayElementView[] | undefined {
+  const source = unwrapped(read.receiver);
+  if (
+    callback === undefined ||
+    !isArrayLiteralExpression(source) ||
+    source.elements.some((element) => isSpreadElement(element))
+  )
+    return undefined;
+  if (
+    source.elements.length === 0 ||
+    (read.index !== undefined && source.elements.at(read.index) === undefined)
+  )
+    return [];
+  const found: ArrayElementView[] = [];
+  const other = framedAtMethod(callback, (returned) => {
+    const views = mapperRestReturnedViews(returned, read, answeringOwner(returned.parent));
+    if (views === undefined) return true;
+    found.push(...views);
+    return false;
+  });
+  return other === false ? found : undefined;
 }
 
 /** A returned rest binding keeps its packed array layer before any following member is selected. */
@@ -47,19 +78,21 @@ export function mapperRestReturnedViews(
   const selected = restBinding(value, owner, read);
   if (selected === undefined) return undefined;
   if (read.method === 'flatMap' && selected.keys.length === 0)
-    return Array.from(
-      { length: Math.max(0, MAPPER_ARGUMENTS.count - selected.offset) },
-      (_, at) => {
-        return {
-          value,
+    return Array.from({ length: Math.max(0, argumentCount(read) - selected.offset) }, (_, at) => {
+      return {
+        value,
+        index: undefined,
+        element: true,
+        capture: read.capture,
+        keys: [String(at)],
+        packedRest: {
+          receiver: read.receiver,
           index: undefined,
-          element: true,
-          capture: read.capture,
-          keys: [String(at)],
-          packedRest: { receiver: read.receiver, index: undefined, offset: selected.offset },
-        };
-      },
-    );
+          offset: selected.offset,
+          count: argumentCount(read),
+        },
+      };
+    });
   return [
     {
       value,
@@ -67,7 +100,12 @@ export function mapperRestReturnedViews(
       element: true,
       capture: read.capture,
       keys: selected.keys,
-      packedRest: { receiver: read.receiver, index: read.index, offset: selected.offset },
+      packedRest: {
+        receiver: read.receiver,
+        index: read.index,
+        offset: selected.offset,
+        count: argumentCount(read),
+      },
     },
     ...restDefaults(selected, read),
   ];
@@ -82,7 +120,7 @@ export function mapperRestFlatViews(
   const selected = restBinding(value, owner, read);
   if (selected === undefined) return undefined;
   if (selected.keys.length > 0) return flatArgumentViews(selected, read);
-  const length = MAPPER_ARGUMENTS.count - selected.offset;
+  const length = argumentCount(read) - selected.offset;
   if (length <= 0) return [];
   const fixed = read.index !== undefined && read.index >= 0;
   const sourceIndex = fixed ? Math.floor(read.index / length) : undefined;
@@ -98,7 +136,12 @@ export function mapperRestFlatViews(
       element: true,
       keys: [String(at)],
       capture: read.capture,
-      packedRest: { receiver: read.receiver, index, offset: selected.offset },
+      packedRest: {
+        receiver: read.receiver,
+        index,
+        offset: selected.offset,
+        count: argumentCount(read),
+      },
     };
   });
 }
@@ -141,6 +184,7 @@ export function mapperRestReadingViews(
   if (key === undefined || !INDEX.test(key)) return [];
   const argument = packed.offset + Number(key);
   const { receiver } = packed;
+  if (argument >= packed.count) return [];
   if (argument === 0)
     return [{ value: receiver, index: packed.index, keys, capture: reading.capture }];
   return argument === MAPPER_ARGUMENTS.receiver
@@ -173,8 +217,11 @@ function restBinding(
   const parameter = binding.binding;
   if (parameter.dotDotDotToken === undefined) return undefined;
   if (
-    !framedOriginPrefix(value) &&
-    !quietMapperCall(parameter, read.capture, read.receiver, { packedRest: parameter })
+    ((read.factory === true && read.direct !== true) || !framedOriginPrefix(value)) &&
+    !quietMapperCall(parameter, read.capture, read.receiver, {
+      packedRest: parameter,
+      direct: read.direct === true,
+    })
   )
     return undefined;
   const parameters = owner.parameters;
@@ -193,15 +240,21 @@ function restDefaults(selected: RestBinding, read: MapperDefaultRead): readonly 
   if (
     source === undefined ||
     !isArrayLiteralExpression(source) ||
-    !quietMapperCall(selected.parameter, read.capture, source, { packedRest: selected.parameter })
+    !quietMapperCall(selected.parameter, read.capture, source, {
+      packedRest: selected.parameter,
+      direct: read.direct === true,
+    })
   )
     return [];
   const defaults = packedParameterDefaults(selected.name, selected.parameter, (key) => {
     if (!INDEX.test(key)) return ['unknown'];
     const argument = selected.offset + Number(key);
-    if (argument === 0) return selectedInputSlots(source.elements, read.index);
+    if (argument === 0)
+      return selectedInputSlots(source.elements, read.index, read.factory === true);
     if (argument === 1) return ['defined'];
-    return [argument === MAPPER_ARGUMENTS.receiver ? source : 'absent'];
+    return [
+      argument < argumentCount(read) && argument === MAPPER_ARGUMENTS.receiver ? source : 'absent',
+    ];
   });
   const values = defaults.map(({ value }) => ({ value }));
   if (
@@ -224,7 +277,13 @@ function restDefaults(selected: RestBinding, read: MapperDefaultRead): readonly 
 function selectedInputSlots(
   elements: readonly Expression[],
   index: number | undefined,
+  factory: boolean,
 ): MapperSlot[] {
-  const chosen = index === undefined ? elements : elements.slice(index, index + 1);
-  return chosen.flatMap((each) => (isOmittedExpression(each) ? [] : mapperSlotValues(each)));
+  const slots = (each: Expression): MapperSlot[] => {
+    if (isOmittedExpression(each)) return factory ? ['absent'] : [];
+    return mapperSlotValues(each);
+  };
+  if (index === undefined) return elements.flatMap((element) => slots(element));
+  const selected = elements.at(index);
+  return selected === undefined ? [] : slots(selected);
 }

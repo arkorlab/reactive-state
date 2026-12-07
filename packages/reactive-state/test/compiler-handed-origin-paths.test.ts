@@ -503,6 +503,9 @@ describe('native JSON reviver results and reflected receiver descriptors', () =>
     ['return JSON.parse.call(null, "{}", () => original, ...unused);', false, true],
     ['return JSON.parse.call(null, "invalid", ...callbacks);', false, false],
     ['return JSON.parse.call(null, "{}", function() { return this; });', false, false],
+    ['return JSON.parse("0", (_k, _v, ...{ source = original }) => source);', false, true],
+    ['return JSON.parse("0", (_k, _v, ...{ source: text = original }) => text);', true, true],
+    ['return JSON.parse("0", (_k, _v, ...{ source = "fresh" }) => source);', false, false],
     [
       'return JSON.parse.apply(null, ["0", (_k, _v, { source = original }) => source]);',
       false,

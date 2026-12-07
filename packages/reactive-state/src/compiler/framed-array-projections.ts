@@ -7,20 +7,17 @@ import {
   isFunctionDeclaration,
   isIdentifier,
   isOmittedExpression,
-  isObjectLiteralExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSpreadElement,
-  isSourceFile,
   isVariableDeclaration,
   isVariableStatement,
-  isTypeReferenceNode,
   type Node,
   type ParameterDeclaration,
   type VariableDeclaration,
 } from 'typescript/ast';
 
-import { isAnswering, type Answering } from './answers.ts';
+import { answeringOwner, parametersOf, type Answering } from './answers.ts';
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
@@ -37,12 +34,7 @@ import { sourceArrayFunction } from './framed-array-functions.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { framedAtMethod } from './framed-at-methods.ts';
-import {
-  frameBindingOf,
-  frameDeclarationOf,
-  frameMemberName,
-  frameTypeOf,
-} from './framed-bindings.ts';
+import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { concatSource } from './framed-concat-properties.ts';
 import { framedUnreadCallback } from './framed-copied-inputs.ts';
 import { flatReturnAlternatives } from './framed-flat-alternatives.ts';
@@ -53,20 +45,26 @@ import {
   flatMapWrittenArray,
   quietFlatMapReturn,
 } from './framed-flat-map-guards.ts';
+import {
+  fixedIdentityViews,
+  scalarIdentityInputs,
+  identityOriginViews,
+} from './framed-flat-map-identity.ts';
 import { flatMapSourceViews } from './framed-flat-map-source-views.ts';
 import { framedGroupByOwnedInput } from './framed-groupby-inputs.ts';
 import type { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
-import { framedMapKey } from './framed-map-keys.ts';
 import { mapperDefaultViews } from './framed-mapper-defaults.ts';
 import { mapperReturnedMemberViews } from './framed-mapper-member-returns.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
-import { mapperRestFlatViews, mapperRestReturnedViews } from './framed-mapper-rest.ts';
-import { mapperSlotValues } from './framed-mapper-slots.ts';
+import {
+  factoryRestViews,
+  mapperRestFlatViews,
+  mapperRestReturnedViews,
+} from './framed-mapper-rest.ts';
 import { mapperSpreadViews } from './framed-mapper-spreads.ts';
-import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
+import { framedSourceValues } from './framed-sources.ts';
 import { framedAssignedValues } from './framed-writes.ts';
-import { STANDARD_ERRORS } from './local-type-utility-readings.ts';
 import { constantValue } from './numbers.ts';
 
 /**
@@ -82,8 +80,10 @@ export function arrayProjectedViews(
 ): readonly ArrayElementView[] | undefined {
   const values = enumeratedArrayViews(call, index);
   if (values !== undefined) return values;
-  const selected = (origins === undefined ? undefined : arrayFromMapping(call)) ?? mappedCall(call);
+  const selected = mappedCall(call) ?? arrayFromMapping(call);
   if (selected === undefined) return undefined;
+  if (origins === undefined && selected.factory === true)
+    return factoryRestViews(selected.callback, { ...selected, index, capture: call, stable });
   if (!selected.borrowed && sourceArrayFunction(call.expression)) return undefined;
   const memberViews: ArrayElementView[] = [];
   const mapping = { ...selected, memberViews, heldValues: origins?.heldValues };
@@ -227,7 +227,11 @@ function mappedReturns(
       pending.push(...sources);
       continue;
     }
-    const packed = mapperRestReturnedViews(value, mapping, owner);
+    const packed = mapperRestReturnedViews(
+      value,
+      { ...mapping, direct: mapping.heldValues !== undefined },
+      owner,
+    );
     if (packed !== undefined) {
       found.push(...packed);
       continue;
@@ -242,7 +246,8 @@ function mappedReturns(
       declared !== undefined &&
       isParameterDeclaration(declared) &&
       retainsMapperInput(inputValue, declared) &&
-      owner?.parameters[0] === declared;
+      owner !== undefined &&
+      parametersOf(owner)[0] === declared;
     if (input && isIdentifier(inputValue))
       found.push(
         ...mapperDefaultViews(inputValue, declared, mapping),
@@ -279,12 +284,6 @@ function retainsMapperInput(value: Expression, parameter: ParameterDeclaration):
     parameter.dotDotDotToken === undefined ||
     (isIdentifier(value) && framedAssignedValues(value).length === 0)
   );
-}
-
-/** Callable syntax boundaries preserve outer captures instead of treating them as mapper parameters. */
-function answeringOwner(value: Node): Answering | undefined {
-  for (let at = value; !isSourceFile(at); at = at.parent) if (isAnswering(at)) return at;
-  return undefined;
 }
 
 /** A mapper's named binding keeps its written callable only before possible reassignment. */
@@ -390,55 +389,32 @@ function identityMappedViews(
     emptyMapPosition(source, undefined)
   )
     return original;
+  const replacements = mapperReplacementViews(name, declaration, mapping);
   const origins = (at: number | undefined) => {
     const read = { ...mapping, index: at };
-    return [
-      ...mapperDefaultViews(name, declaration, read),
-      ...mapperReplacementViews(name, declaration, read),
-    ];
+    return [...mapperDefaultViews(name, declaration, read), ...replacements];
   };
-  const all = origins(undefined);
-  const scalars =
-    source.elements.every((each) => isOmittedExpression(each) || identityScalar(each)) &&
-    all.every((each) => (each.keys?.length ?? 0) === 0 && identityScalar(each.value));
-  if (!scalars && !singleMapInput(source)) return original;
+  const defaults = mapperDefaultViews(name, declaration, { ...mapping, index: undefined });
+  const all = [...defaults, ...replacements];
+  const unprovedAssignment = replacements.length === 0 && framedAssignedValues(name).length > 0;
+  const scalars = scalarIdentityInputs(source.elements, all);
+  if (unprovedAssignment || (!scalars && !singleMapInput(source))) {
+    const fixed = unprovedAssignment
+      ? undefined
+      : fixedIdentityViews(source, {
+          index,
+          stable,
+          replacements,
+          defaults: declaration.initializer === undefined ? undefined : defaults,
+        });
+    if (fixed !== undefined) return fixed;
+    const candidates = flattenedArrayViews(receiver, undefined, 1, { stable, capture });
+    return [...candidates, ...all.flatMap((each) => identityOriginViews(each, undefined))];
+  }
   const at = flatMappedSourceIndex(source, index);
   if (at === Infinity && scalars) return original;
   const added = scalars ? origins(at) : all;
   return [...original, ...added.flatMap((each) => identityOriginViews(each, scalars ? 0 : index))];
-}
-
-/** Literal data and native Error identities occupy one flatMap slot rather than an array layer. */
-function identityScalar(source: Expression): boolean {
-  return mapperSlotValues(source).every((value) => {
-    if (value === 'absent') return true;
-    if (typeof value === 'string') return false;
-    const actual = unwrapped(value);
-    if (isObjectLiteralExpression(actual) || framedMapKey(actual) !== undefined) return true;
-    if (isNewExpression(actual) && framedNativeConstructor(actual.expression, STANDARD_ERRORS))
-      return true;
-    const selected = frameTypeOf(actual);
-    return (
-      selected?.keys.length === 0 &&
-      isTypeReferenceNode(selected.type) &&
-      isIdentifier(selected.type.typeName) &&
-      framedNativeConstructor(selected.type.typeName, STANDARD_ERRORS)
-    );
-  });
-}
-
-/** An added array result loses one native layer; a scalar occupies only the first output position. */
-function identityOriginViews(
-  view: ArrayElementView,
-  index: number | undefined,
-): readonly ArrayElementView[] {
-  const value = unwrapped(view.value);
-  const array =
-    isArrayLiteralExpression(value) ||
-    flattenedReturnValues(value) !== undefined ||
-    flatMapWrittenArray(value);
-  if (array) return [{ ...view, index, element: false }];
-  return index === undefined || index === 0 ? [view] : [];
 }
 
 /** A fixed callback result length maps a flattened output position back to its original input. */

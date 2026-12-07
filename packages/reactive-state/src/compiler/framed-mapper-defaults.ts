@@ -33,6 +33,8 @@ import { bindingIdentifiers } from './scope.ts';
 
 /** The native call that maps a written receiver, and whether that receiver keeps its written slots. */
 export interface MapperDefaultRead {
+  readonly factory?: boolean;
+  readonly direct?: boolean;
   readonly receiver: Expression;
   readonly index: number | undefined;
   readonly capture: CallExpression;

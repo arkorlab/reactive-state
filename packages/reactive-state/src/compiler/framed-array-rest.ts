@@ -25,6 +25,7 @@ export interface ArrayElementView {
     readonly receiver: Expression;
     readonly index: number | undefined;
     readonly offset: number;
+    readonly count: number;
   };
   /** Only the written annotation of the value is read, none of its initializer or writes. */
   readonly typeOnly?: boolean;

@@ -314,6 +314,7 @@ export function directMappedInput(returned: Expression, owner: Answering | undef
   return (
     binding?.keys.length === 0 &&
     isParameterDeclaration(binding.binding) &&
-    binding.binding === owner?.parameters[0]
+    owner !== undefined &&
+    binding.binding === parametersOf(owner)[0]
   );
 }
