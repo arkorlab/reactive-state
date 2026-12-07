@@ -2616,7 +2616,18 @@ describe('the compile’s judgement of whether a route’s document may be share
     const store = file("export { db as store } from '@/db';");
     const root = await rootCalling('removeTodo');
     const cases: readonly (readonly [string, string, string, Partial<RouteRegistration>])[] = [
-      ['@/store#store', 'store', 'store', { shared: true }],
+      // The route's own write through `store` is a commit; the fixture's writes through `db`, which
+      // the option does not name, are writes of `db.ts`'s state that the route reads through it.
+      [
+        '@/store#store',
+        'store',
+        'store',
+        {
+          private:
+            "reads `db` of `db.ts`, which `actions/todos.ts` writes between calls: what one request leaves there, another's reads",
+          shared: false,
+        },
+      ],
       [
         '@/store#store',
         'db',
