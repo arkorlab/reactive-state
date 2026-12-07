@@ -27,7 +27,7 @@ export function framedCreatedResult(
   const [prototype, map] = prefix.values;
   const key = keys[0];
   if (prototype === undefined || map === undefined || key === undefined) return undefined;
-  const descriptors = descriptorFields(map);
+  const descriptors = framedDescriptorFields(map);
   if (descriptors === undefined) return undefined;
   const descriptor = descriptors.get(key);
   if (descriptor === undefined) return selectedError(prototype, keys, error) ? true : undefined;
@@ -41,7 +41,7 @@ function installedError(
   keys: readonly string[],
   error: (value: Expression, path: readonly string[]) => boolean,
 ): boolean | undefined {
-  const fields = descriptorFields(descriptor);
+  const fields = framedDescriptorFields(descriptor);
   if (fields === undefined) return undefined;
   const value = fields.get('value');
   const getter = fields.get('get');
@@ -55,7 +55,7 @@ function installedError(
 }
 
 /** Accessor-backed descriptor attributes and unknown keys keep the installed value opaque. */
-function descriptorFields(
+export function framedDescriptorFields(
   expression: Expression,
 ): ReadonlyMap<string, Expression | MethodDeclaration> | undefined {
   const value = unwrapped(expression);

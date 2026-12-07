@@ -1,8 +1,12 @@
 import {
   type BindingElement,
+  type Expression,
   type Identifier,
-  type VariableDeclaration,
+  isBinaryExpression,
   isBindingElement,
+  isConditionalExpression,
+  isImportDeclaration,
+  isStringLiteral,
   isCallExpression,
   isClassDeclaration,
   isClassExpression,
@@ -19,6 +23,7 @@ import {
   isObjectBindingPattern,
   isParameterDeclaration,
   isPropertyAccessExpression,
+  isSourceFile,
   isVariableDeclaration,
   isVariableDeclarationList,
   isVariableStatement,
@@ -26,12 +31,19 @@ import {
   type SourceFile,
   type Statement,
   SyntaxKind,
+  type VariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { GLOBAL_OBJECTS, KEY_READERS, patternKey } from './code-globals.ts';
-import { constantKey, frameMemberName } from './framed-bindings.ts';
+import type { AssignedFrameSource } from './framed-assignment-patterns.ts';
+import { constantKey, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
+import { framedCapturedValues } from './framed-captured-selections.ts';
+import { definitelyBefore, framedHeldValues } from './framed-held-members.ts';
+import { framedVariableWritesOf } from './framed-member-writes.ts';
+import { constantOrigin, framedSourceValues } from './framed-sources.ts';
 import { isBlockScoped, readsBinding } from './scope.ts';
+import { useOf } from './uses.ts';
 import { assignedTo, declaringOf, type Imported, readsGlobal } from './write-declarations.ts';
 
 /**
@@ -69,9 +81,10 @@ const HOLDERS: ReadonlySet<string> = new Set([...GLOBAL_OBJECTS, 'module', 'proc
 const CODE: ReadonlySet<string> = new Set(['eval', 'Function']);
 
 /** Node globals, process bindings and module loaders that load or evaluate runtime modules. */
+const CREATE_REQUIRE = 'module.createRequire';
 const LOADERS: ReadonlySet<string> = new Set([
+  CREATE_REQUIRE,
   'module._load',
-  'module.createRequire',
   'module.prototype',
   'module.require',
   'process._linkedBinding',
@@ -117,14 +130,141 @@ export function isAmbientDeclaration(node: Node): boolean {
   return node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) === true;
 }
 
-/** Whether `node` dynamically imports a code or loader module, inline data, or an unread specifier. */
+/** A dynamic import or a createRequire handle loads a code or loader module, inline data, or an unread specifier. */
 export function loadsRuntimeModule(node: Node): boolean {
-  if (!isCallExpression(node) || node.expression.kind !== SyntaxKind.ImportKeyword) return false;
+  if (!isCallExpression(node)) return false;
+  if (node.expression.kind !== SyntaxKind.ImportKeyword && !createdRequire(node.expression))
+    return false;
   const [specifier] = node.arguments;
   const key = specifier === undefined ? undefined : constantKey(specifier);
   if (key === undefined || key.startsWith(DATA_PREFIX)) return true;
   const bare = bareModuleName(key);
   return CODE_IMPORTS.has(bare) || bare === 'module' || bare === 'process';
+}
+
+const REQUIRE_HANDLES = new WeakMap<Expression, boolean>();
+const MODULE_IMPORTS = new WeakMap<SourceFile, boolean>();
+const REQUIRE_PATHS = { module: 'module', factory: CREATE_REQUIRE } as const;
+type LoaderRole = 'factory' | 'handle' | 'module';
+interface LoaderRead {
+  readonly value: Expression;
+  readonly role: LoaderRole;
+}
+
+/** A loader created by Node's createRequire, including a factory alias or a reaching handle assignment. */
+function createdRequire(callee: Expression): boolean {
+  const known = REQUIRE_HANDLES.get(callee);
+  if (known !== undefined) return known;
+  const made = constantOrigin(callee);
+  const factory = made !== undefined && isCallExpression(made) ? made.expression : undefined;
+  const direct =
+    factory !== undefined &&
+    globalPath(constantOrigin(factory) ?? factory)?.join('.') === CREATE_REQUIRE;
+  const result = direct || (importsModule(callee.getSourceFile()) && reachesFactory(callee));
+  REQUIRE_HANDLES.set(callee, result);
+  return result;
+}
+
+/** Other modules need only the direct global-loader proof. */
+function importsModule(file: SourceFile): boolean {
+  const cached = MODULE_IMPORTS.get(file);
+  if (cached !== undefined) return cached;
+  const found = file.statements.some((each) => {
+    return (
+      isImportDeclaration(each) &&
+      isStringLiteral(each.moduleSpecifier) &&
+      bareModuleName(each.moduleSpecifier.text) === 'module'
+    );
+  });
+  MODULE_IMPORTS.set(file, found);
+  return found;
+}
+
+function reachesFactory(callee: Expression): boolean {
+  const pending: LoaderRead[] = [{ value: callee, role: 'handle' }];
+  const seen = {
+    handle: new Set<Expression>(),
+    factory: new Set<Expression>(),
+    module: new Set<Expression>(),
+  };
+  for (let read = pending.pop(); read !== undefined; read = pending.pop()) {
+    const { role } = read;
+    const value = unwrapped(read.value);
+    if (seen[role].has(value)) continue;
+    seen[role].add(value);
+    if (role !== 'handle' && globalPath(value)?.join('.') === REQUIRE_PATHS[role]) return true;
+    addLoaderSources(value, role, pending);
+  }
+  return false;
+}
+
+/** Expressions that can supply a handle, its factory, or the module owning that factory. */
+function addLoaderSources(value: Expression, role: LoaderRole, pending: LoaderRead[]): void {
+  if (role === 'handle' && isCallExpression(value))
+    pending.push({ value: value.expression, role: 'factory' });
+  else if (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+    const chain = memberChain(value);
+    if (chain !== undefined && isExpression(chain.root))
+      addLoaderSelection({ value: chain.root, keys: chain.names }, value, role, pending);
+  } else if (isIdentifier(value)) addLoaderBindings(value, role, pending);
+  else if (isBinaryExpression(value) || isConditionalExpression(value)) {
+    const values = framedSourceValues(value) ?? [];
+    for (const branch of values) pending.push({ role, value: branch });
+  }
+}
+
+/**
+ * What a name may hold at its read: the values assigned to it, and its declaration's initializer
+ * unless an assignment certainly replaced it first, which `framedHeldValues` does not tell for a
+ * destructured binding.
+ */
+function addLoaderBindings(value: Identifier, role: LoaderRole, pending: LoaderRead[]): void {
+  const held = framedHeldValues(value, [], value);
+  if (held === undefined) return;
+  const possible =
+    held.initial === undefined || replacedBeforeRead(value)
+      ? held.held
+      : [...held.held, held.initial];
+  for (const candidate of possible) addLoaderSelection(candidate, candidate.value, role, pending);
+}
+
+/**
+ * Whether a plain assignment statement of the name, in a block around the read and after the
+ * declaration (a `var` may be assigned above it), runs before the read. The module's assignments
+ * of the declaration are indexed once, so a name nothing assigns costs a lookup at each read, and
+ * one that is assigned costs its own assignments, not the statements around the read. A pattern's
+ * names share its declaration, so an assignment counts only where it targets the name read.
+ */
+function replacedBeforeRead(read: Identifier): boolean {
+  const declared = frameDeclarationOf(read);
+  if (declared === undefined || !isVariableDeclaration(declared)) return false;
+  return framedVariableWritesOf(read.getSourceFile(), declared).some(({ node }) => {
+    const target = unwrapped(node.left);
+    return (
+      isIdentifier(target) &&
+      target.text === read.text &&
+      node.pos >= declared.end &&
+      definitelyBefore(useOf(node).at, read)
+    );
+  });
+}
+
+/** A holder member supplies its selected value. A native namespace supplies its named factory. */
+function addLoaderSelection(
+  source: AssignedFrameSource,
+  point: Node,
+  role: LoaderRole,
+  pending: LoaderRead[],
+): void {
+  for (const selected of framedCapturedValues(source, point)) {
+    if (selected.keys.length === 0) pending.push({ role, value: selected.value });
+    else if (
+      role === 'factory' &&
+      selected.keys.length === 1 &&
+      selected.keys[0] === 'createRequire'
+    )
+      pending.push({ role: 'module', value: selected.value });
+  }
 }
 
 /** Strips Node's `node:` scheme from a builtin module specifier. */
@@ -207,7 +347,14 @@ function isDeclaredIdentifier(name: Identifier): boolean {
   return false;
 }
 
-/** Maps an import of Node's `process`, `module`, `vm`, `repl` or `inspector` to its path. */
+/** A runtime reference to an import from a code-evaluating Node builtin. */
+export function readsCodeImport(node: Node): boolean {
+  if (!isIdentifier(node) || !readsBinding(node) || isDeclaredIdentifier(node)) return false;
+  const imported = declaringOf(node)?.imported;
+  return imported !== undefined && importedRoot(imported)?.[0] === 'vm';
+}
+
+/** Maps an import of Node's process, module or code-evaluating builtins to its path. */
 function importedRoot(imported: Imported): readonly string[] | undefined {
   const bare = bareModuleName(imported.specifier);
   if (CODE_IMPORTS.has(bare)) return ['vm'];
@@ -320,13 +467,25 @@ export function heldWhole(parent: Node, at: Node): boolean {
     !isVariableDeclarationList(parent.parent) ||
     !isBlockScoped(parent.parent) ||
     assignedTo(parent).length > 0 ||
-    exportedNames(parent.getSourceFile()).has(parent.name.text)
+    hasSeparateRuntimeExport(parent)
   )
     return false;
   const statement = parent.parent.parent;
   return (
     !isVariableStatement(statement) ||
     statement.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) !== true
+  );
+}
+
+/** A separate value export names a variable statement of the module's own scope. */
+export function hasSeparateRuntimeExport(variable: VariableDeclaration): boolean {
+  const { name } = variable;
+  const statement = variable.parent.parent;
+  return (
+    isIdentifier(name) &&
+    isVariableStatement(statement) &&
+    isSourceFile(statement.parent) &&
+    exportedNames(statement.parent).has(name.text)
   );
 }
 
