@@ -9,12 +9,11 @@ import {
   isCallExpression,
   isConditionalExpression,
   isDeleteExpression,
-  isDoStatement,
   isElementAccessExpression,
   isExpression,
+  isExpressionWithTypeArguments,
   isForInStatement,
   isForOfStatement,
-  isForStatement,
   isIdentifier,
   isObjectLiteralExpression,
   isParameterDeclaration,
@@ -27,11 +26,10 @@ import {
   isSignatureDeclaration,
   isSourceFile,
   isSpreadElement,
-  isTypeNode,
+  isTaggedTemplateExpression,
   isTypeOfExpression,
   isVariableDeclaration,
   isVariableDeclarationList,
-  isWhileStatement,
   type Node,
   type ParameterDeclaration,
   SyntaxKind,
@@ -42,9 +40,10 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf, useOf } from './code-globals.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { readsBinding } from './scope.ts';
-import { assignedTo, declaringOf } from './write-declarations.ts';
+import { isTypeOnly, readsBinding } from './scope.ts';
+import { assignedTo, declaringOf, type Variable } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
+import { type LeafValues, tracedNativeReceiver } from './write-traced-native-calls.ts';
 
 /**
  * Whether a formal parameter — and every whole `const` alias of it within its declaring function —
@@ -55,6 +54,7 @@ import { membersGiven } from './write-members.ts';
 interface FormalUseContext {
   readonly leaf: Node;
   readonly owner: Node;
+  readonly nativeLeaves?: LeafValues | undefined;
   /** The source callbacks whose parameters are being proven around this use. */
   readonly active?: ReadonlySet<Node>;
   /** The bindings hold values of any kind, whose own methods may act on them: no call is the language's. */
@@ -193,7 +193,7 @@ function readsOwnArguments(fn: Node): boolean {
   if (isArrowFunction(fn)) return false;
   const pending: Node[] = [fn];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeNode(each) || nestedArgumentsScope(each, fn)) continue;
+    if (isTypeOnly(each) || nestedArgumentsScope(each, fn)) continue;
     if (
       isIdentifier(each) &&
       each.text === 'arguments' &&
@@ -229,7 +229,7 @@ function unmutatedCallbackParameter(
   )
     return false;
   const context = { leaf: fn, owner: fn, active, arbitrary: true } as const;
-  return allFormalUsesReadonly(formalBindingsIn(param, fn), context);
+  return allFormalUsesReadonly(formalBindingsIn(param), context);
 }
 
 /**
@@ -255,31 +255,13 @@ function safeReaderCallback(
 ): boolean {
   if (argument === undefined) return false;
   const value = unwrapped(argument);
-  const { functions, imports } = functionSources(value);
+  const { functions, imports, opaque } = functionSources(value, [], 'complete');
   return (
+    !opaque &&
     functions.length > 0 &&
     imports.length === 0 &&
     functions.every((fn) => unbindingCallback(fn, limit, active))
   );
-}
-
-/** Whether `node` is a loop statement whose body may run more than once. */
-function loopNode(node: Node): boolean {
-  return (
-    isForStatement(node) ||
-    isForInStatement(node) ||
-    isForOfStatement(node) ||
-    isWhileStatement(node) ||
-    isDoStatement(node)
-  );
-}
-
-/** Whether `node` executes at most once per call of `owner`, outside loops and nested callables. */
-function singlePassAt(node: Node, owner: Node): boolean {
-  for (let at: Node = node.parent; at !== owner && !isSourceFile(at); at = at.parent) {
-    if (loopNode(at) || isSignatureDeclaration(at)) return false;
-  }
-  return true;
 }
 
 /** Whether `node` sits inside an array or object destructuring assignment or loop target. */
@@ -309,22 +291,11 @@ function patternWriteTarget(node: Node): boolean {
 /** Whether `member` is mutated, deleted, or assigned through a pattern by `parent`. */
 function writtenPropertyTarget(member: Node, parent: Node): boolean {
   if (isDeleteExpression(parent)) return true;
-  if (
-    (isForInStatement(parent) || isForOfStatement(parent)) &&
-    Object.is(parent.initializer, member)
-  )
-    return true;
   if (isPrefixUnaryExpression(parent) || isPostfixUnaryExpression(parent)) {
     return (
       parent.operator === SyntaxKind.PlusPlusToken || parent.operator === SyntaxKind.MinusMinusToken
     );
   }
-  if (
-    isBinaryExpression(parent) &&
-    Object.is(parent.left, member) &&
-    ASSIGNMENT_OPERATORS.has(parent.operatorToken.kind)
-  )
-    return true;
   return patternWriteTarget(member);
 }
 
@@ -371,6 +342,15 @@ function returnedElementUse(value: Expression, owner: Node): boolean {
   }
 }
 
+/** A generic instantiation retains the member's receiver when invoked directly. */
+function memberUseOf(member: Expression): ReturnType<typeof useOf> {
+  let use = useOf(member);
+  while (isExpressionWithTypeArguments(use.parent) && use.parent.expression === use.at) {
+    use = useOf(use.parent);
+  }
+  return use;
+}
+
 /** Whether a fresh collection copy or iterator `value` stays unmutated and unexposed in `owner`. */
 function readonlyCopyUse(value: Expression, context: FormalUseContext): boolean {
   let { at, parent } = useOf(value);
@@ -383,10 +363,11 @@ function readonlyCopyUse(value: Expression, context: FormalUseContext): boolean 
     parent.expression !== at
   )
     return returnedElementUse(at, context.owner);
-  const { at: member, parent: memberParent } = useOf(parent);
+  const { at: member, parent: memberParent } = memberUseOf(parent);
   if (isCallExpression(memberParent) && memberParent.expression === member) {
     return readonlyMethodCall(parent, memberParent, context);
   }
+  if (isTaggedTemplateExpression(memberParent) && memberParent.tag === member) return false;
   if (writtenPropertyTarget(member, memberParent)) return false;
   if (isPropertyAccessExpression(parent) && READONLY_PROPERTIES.has(parent.name.text)) {
     return true;
@@ -418,18 +399,12 @@ function readonlyMethodCall(
     return false;
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return false;
   const method = frameMemberName(member);
-  if (method === undefined) return false;
+  if (method === undefined || context.nativeLeaves === undefined) return false;
+  if (!tracedNativeReceiver(call, member.expression, method, context.nativeLeaves)) return false;
   if (PRIMITIVE_METHODS.has(method)) return true;
   if (LEAF_STRING_METHODS.has(method)) return Object.is(call, context.leaf);
   if (COPY_METHODS.has(method)) return readonlyCopyUse(call, context);
   if (ELEMENT_METHODS.has(method)) return returnedElementUse(call, context.owner);
-  if (method === 'pop' || method === 'shift') {
-    return (
-      Object.is(call, context.leaf) &&
-      singlePassAt(member, context.owner) &&
-      returnedElementUse(call, context.owner)
-    );
-  }
   return readonlyCallbackCall(method, call, context);
 }
 
@@ -440,10 +415,11 @@ function readonlyMemberUse(parent: Node, at: Node, context: FormalUseContext): b
     parent.expression !== at
   )
     return false;
-  const { at: member, parent: memberParent } = useOf(parent);
+  const { at: member, parent: memberParent } = memberUseOf(parent);
   if (isCallExpression(memberParent) && memberParent.expression === member) {
     return readonlyMethodCall(parent, memberParent, context);
   }
+  if (isTaggedTemplateExpression(memberParent) && memberParent.tag === member) return false;
   return (
     isPropertyAccessExpression(parent) &&
     READONLY_PROPERTIES.has(parent.name.text) &&
@@ -487,8 +463,8 @@ function readonlyFormalUse(
   return arrayIsArrayArgument(parent, at);
 }
 
-/** Whether `declaration` is an unmutated `const` alias initialized directly from `bindings`. */
-function constAliasOf(declaration: VariableDeclaration, bindings: ReadonlySet<Node>): boolean {
+/** The source binding of an unmutated `const` alias with a whole initializer. */
+function constAliasSource(declaration: VariableDeclaration): Variable | undefined {
   if (
     !isIdentifier(declaration.name) ||
     declaration.initializer === undefined ||
@@ -497,35 +473,53 @@ function constAliasOf(declaration: VariableDeclaration, bindings: ReadonlySet<No
     assignedTo(declaration).length > 0 ||
     membersGiven(declaration.name).length > 0
   )
-    return false;
+    return undefined;
   const source = unwrapped(declaration.initializer);
-  if (!isIdentifier(source) || !readsBinding(source)) return false;
-  const target = declaringOf(source)?.variable;
-  return target !== undefined && bindings.has(target);
+  return isIdentifier(source) && readsBinding(source) ? declaringOf(source)?.variable : undefined;
 }
 
-/** All whole `const` aliases of `formal` within `owner`, together with `formal` itself. */
-function formalBindingsIn(formal: ParameterDeclaration, owner: Node): ReadonlySet<Node> {
-  const bindings = new Set<Node>([formal]);
-  const declarations: VariableDeclaration[] = [];
+type FormalAliasIndex = ReadonlyMap<Variable, readonly VariableDeclaration[]>;
+const ALIASES_BY_OWNER = new WeakMap<Node, FormalAliasIndex>();
+const BINDINGS_BY_FORMAL = new WeakMap<ParameterDeclaration, ReadonlySet<Node>>();
+
+/** A callable's const alias links indexed by their source bindings. */
+function formalAliasesIn(owner: Node): FormalAliasIndex {
+  const known = ALIASES_BY_OWNER.get(owner);
+  if (known !== undefined) return known;
+  const aliases = new Map<Variable, VariableDeclaration[]>();
   const pending: Node[] = [owner];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeNode(each)) continue;
-    if (isVariableDeclaration(each)) declarations.push(each);
+    if (isTypeOnly(each)) continue;
+    if (isVariableDeclaration(each)) {
+      const source = constAliasSource(each);
+      if (source !== undefined) {
+        const linked = aliases.get(source);
+        if (linked === undefined) aliases.set(source, [each]);
+        else linked.push(each);
+      }
+    }
     each.forEachChild((child) => {
       pending.push(child);
     });
   }
-  let added = true;
-  while (added) {
-    added = false;
-    for (const declaration of declarations) {
-      if (!bindings.has(declaration) && constAliasOf(declaration, bindings)) {
-        bindings.add(declaration);
-        added = true;
-      }
-    }
+  ALIASES_BY_OWNER.set(owner, aliases);
+  return aliases;
+}
+
+/** A formal and every whole const alias reachable through its callable's indexed links. */
+function formalBindingsIn(formal: ParameterDeclaration): ReadonlySet<Node> {
+  const known = BINDINGS_BY_FORMAL.get(formal);
+  if (known !== undefined) return known;
+  const aliases = formalAliasesIn(formal.parent);
+  const bindings = new Set<Variable>();
+  const pending: Variable[] = [formal];
+  for (let binding = pending.pop(); binding !== undefined; binding = pending.pop()) {
+    if (bindings.has(binding)) continue;
+    bindings.add(binding);
+    const linked = aliases.get(binding) ?? [];
+    for (const alias of linked) pending.push(alias);
   }
+  BINDINGS_BY_FORMAL.set(formal, bindings);
   return bindings;
 }
 
@@ -533,7 +527,7 @@ function formalBindingsIn(formal: ParameterDeclaration, owner: Node): ReadonlySe
 function allFormalUsesReadonly(bindings: ReadonlySet<Node>, context: FormalUseContext): boolean {
   const pending: Node[] = [context.owner];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeNode(each)) continue;
+    if (isTypeOnly(each)) continue;
     if (isIdentifier(each) && readsBinding(each)) {
       const target = declaringOf(each)?.variable;
       if (
@@ -551,8 +545,18 @@ function allFormalUsesReadonly(bindings: ReadonlySet<Node>, context: FormalUseCo
   return true;
 }
 
+/** Native receiver checks can read the caller's actual from any whole alias of the formal. */
+function actualLeaves(actual: Expression, bindings: ReadonlySet<Node>): LeafValues {
+  const given = [unwrapped(actual)];
+  return (value) => {
+    const at = unwrapped(value);
+    const binding = isIdentifier(at) ? declaringOf(at)?.variable : undefined;
+    return binding !== undefined && bindings.has(binding) ? given : [at];
+  };
+}
+
 /** Whether `name` reads an undefaulted formal parameter that `name`'s function never mutates. */
-export function unmutatedFormal(name: Identifier, leaf: Node): boolean {
+export function unmutatedFormal(name: Identifier, leaf: Node, actual?: Expression): boolean {
   const variable = declaringOf(name)?.variable;
   if (
     variable === undefined ||
@@ -566,6 +570,7 @@ export function unmutatedFormal(name: Identifier, leaf: Node): boolean {
     return false;
   const owner = variable.parent;
   if (readsOwnArguments(owner)) return false;
-  const bindings = formalBindingsIn(variable, owner);
-  return allFormalUsesReadonly(bindings, { leaf, owner });
+  const bindings = formalBindingsIn(variable);
+  const nativeLeaves = actual === undefined ? undefined : actualLeaves(actual, bindings);
+  return allFormalUsesReadonly(bindings, { leaf, owner, nativeLeaves });
 }

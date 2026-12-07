@@ -57,6 +57,7 @@ function forwardedMapperValue(value: Expression, fn: Node): Expression | undefin
     selected.keys.length > 0 ||
     (executionOwner(binding) !== fn && mapperReceiverOwner(binding) !== fn) ||
     !isVariableDeclaration(binding) ||
+    !isIdentifier(binding.name) ||
     !isVariableDeclarationList(binding.parent) ||
     !/^const\b/u.test(binding.parent.getText(binding.getSourceFile()))
   )

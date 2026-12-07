@@ -31,6 +31,6 @@ export function frameInto(frames: CallFrame | undefined, fn: Node): CallFrame | 
 export function framesKey(frames: CallFrame | undefined): readonly (readonly [string, number])[] {
   const key: (readonly [string, number])[] = [];
   for (let each = frames; each !== undefined; each = each.outer)
-    key.push([each.call.call.getSourceFile().fileName, each.call.call.pos]);
+    key.push([each.call.call.getSourceFile().fileName, each.call.call.end]);
   return key;
 }

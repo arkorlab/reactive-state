@@ -2,6 +2,7 @@ import {
   type BinaryExpression,
   type Expression,
   type CallExpression,
+  type Identifier,
   type Node,
   type VariableDeclaration,
   type ArrayLiteralExpression,
@@ -13,7 +14,6 @@ import {
   isIdentifier,
   isObjectLiteralExpression,
   isPropertyAccessExpression,
-  isSpreadElement,
   isVariableDeclaration,
   isSourceFile,
   SyntaxKind,
@@ -46,6 +46,7 @@ import { madeWithin } from './framed-recursion.ts';
 import { framedCondition } from './framed-sources.ts';
 import { framedConsumedArguments } from './framed-text-arguments.ts';
 import { framedPossibleBranch, repeatedFrameRead } from './framed-writes.ts';
+import { nativeSpliceArguments } from './native-call-arguments.ts';
 import { constantValue } from './numbers.ts';
 import { isTypeOnly } from './scope.ts';
 
@@ -93,7 +94,7 @@ function collectWrittenElements(
 ): readonly WrittenArrayElement[] {
   const root = literalArrayBinding(value);
   if (root === undefined) return [];
-  const candidates = candidatesOf(root, read);
+  const candidates = arrayCandidatesBefore(root, read);
   const selected =
     index !== undefined && index >= 0 && candidates.every((node) => !positionsMove(node, root))
       ? index
@@ -113,7 +114,7 @@ function collectWrittenElements(
 }
 
 /** The nodes that may run before the read and may write the array: the program's, as its branches allow. */
-function candidatesOf(root: FrameBinding, read: Node): readonly Node[] {
+export function arrayCandidatesBefore(root: FrameBinding, read: Node): readonly Node[] {
   const owner = executionOwner(read);
   const candidates: Node[] = [];
   const pending: Node[] = [read.getSourceFile()];
@@ -181,7 +182,7 @@ export function arrayWritesUnfollowed(
   // given: what is written to it in the function is not every write to it.
   if (!isVariableDeclaration(root)) return true;
   if (arrayIdentity(value) === undefined) return true;
-  if (candidatesOf(root, read).some((node) => mutatesRoot(node, root))) return true;
+  if (arrayCandidatesBefore(root, read).some((node) => mutatesRoot(node, root))) return true;
   const owner = executionOwner(read);
   const lists =
     scalar !== undefined &&
@@ -225,7 +226,7 @@ export function writtenArrayReordered(
 ): boolean {
   const root = literalArrayBinding(value);
   if (root === undefined) return false;
-  return candidatesOf(root, read).some(
+  return arrayCandidatesBefore(root, read).some(
     (node) => isCallExpression(node) && positionsMove(node, root, REORDERS) && native(node),
   );
 }
@@ -362,11 +363,10 @@ function insertedArguments(
   if (method !== 'push' && method !== 'unshift' && method !== 'splice' && method !== 'fill')
     return [];
   if (method === 'fill') return framedConsumedArguments(call, given, 1);
-  if (method !== 'splice') return given;
-  const spread = given.findIndex((each) => isSpreadElement(each));
-  return given.slice(spread === -1 ? 2 : Math.min(spread, 2));
+  return method === 'splice' ? nativeSpliceArguments(given) : given;
 }
 
+const REMOVALS = new Set(['pop', 'shift', 'splice']);
 const MOVING = new Set(['copyWithin', 'reverse', 'shift', 'sort', 'splice', 'unshift']);
 
 /** Whether an expression is the array a binding holds: its name, or the literal it was initialized with. */
@@ -386,17 +386,45 @@ export function mayBeArrayOf(receiver: Expression, root: FrameBinding): boolean 
 /** A possible position-moving mutator leaves every assigned numeric entry reachable. */
 export function positionsMove(node: Node, root: FrameBinding, methods = MOVING): boolean {
   if (!isCallExpression(node)) return false;
+  const movement = arrayMovement(node, methods);
+  return movement !== undefined && mayBeArrayOf(movement.receiver, root);
+}
+
+interface ArrayMovement {
+  readonly call: CallExpression;
+  readonly removes: boolean;
+}
+const INDEX_CHANGES = new Set([...MOVING, 'pop']);
+
+/** Native movements and removals that may precede an unknown-index read. */
+export function priorArrayMovements(
+  holder: Identifier,
+  selected: (receiver: Expression) => boolean,
+): readonly ArrayMovement[] {
+  const binding = frameBindingOf(holder);
+  if (binding === undefined) return [];
+  const result: ArrayMovement[] = [];
+  for (const node of arrayCandidatesBefore(binding.binding, holder)) {
+    if (!isCallExpression(node)) continue;
+    const movement = arrayMovement(node, INDEX_CHANGES);
+    if (movement !== undefined && selected(movement.receiver))
+      result.push({ call: node, removes: REMOVALS.has(movement.method) });
+  }
+  return result;
+}
+
+function arrayMovement(
+  node: CallExpression,
+  methods: ReadonlySet<string>,
+): { readonly method: string; readonly receiver: Expression } | undefined {
   const borrowed = borrowedArrayMutation(node);
-  if (borrowed !== undefined)
-    return mayBeArrayOf(borrowed.receiver, root) && methods.has(borrowed.method);
+  if (borrowed !== undefined) return methods.has(borrowed.method) ? borrowed : undefined;
   const member = unwrapped(node.expression);
-  if (
-    (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
-    !mayBeArrayOf(member.expression, root) ||
-    sourceArrayFunction(member)
-  )
-    return false;
-  return methods.has(frameMemberName(member) ?? '');
+  if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return undefined;
+  const method = frameMemberName(member);
+  return method !== undefined && methods.has(method) && !sourceArrayFunction(member)
+    ? { receiver: member.expression, method }
+    : undefined;
 }
 
 /**

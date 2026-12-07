@@ -1,8 +1,13 @@
 import {
   type CallExpression,
+  type ClassLikeDeclaration,
   type Expression,
   isArrowFunction,
+  isClassDeclaration,
   isClassExpression,
+  isComputedPropertyName,
+  isConstructorDeclaration,
+  isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isFunctionExpression,
   isGetAccessorDeclaration,
@@ -10,6 +15,7 @@ import {
   isMethodDeclaration,
   isObjectLiteralExpression,
   isPropertyAssignment,
+  isSetAccessorDeclaration,
   isShorthandPropertyAssignment,
   isSpreadAssignment,
   isSpreadElement,
@@ -20,6 +26,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { constantKey } from './framed-bindings.ts';
+import { isTypeOnly, readsBinding } from './scope.ts';
 import { memberName } from './write-member-names.ts';
 
 /**
@@ -195,17 +202,53 @@ function readableGetter(property: ObjectLiteralElementLike): boolean {
 export function readsThis(fn: Node): boolean {
   const pending: Node[] = [];
   fn.forEachChild((child) => {
-    pending.push(child);
+    if (!isComputedPropertyName(child)) pending.push(child);
   });
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeOnly(node)) continue;
     if (node.kind === SyntaxKind.ThisKeyword) return true;
-    if (isIdentifier(node) && node.text === 'arguments') return true;
-    if (isFunctionDeclaration(node) || isFunctionExpression(node) || isClassExpression(node)) {
-      continue;
-    }
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
+    if (isIdentifier(node) && node.text === 'arguments' && readsBinding(node)) return true;
+    receiverChildren(node, pending);
   }
   return false;
+}
+
+/** A nested class evaluates its base and keys in the outer scope, then binds a receiver of its own. */
+function receiverChildren(node: Node, pending: Node[]): void {
+  if (isClassDeclaration(node) || isClassExpression(node)) {
+    evaluatedBases(node, pending);
+    for (const member of node.members) computedName(member, pending);
+    return;
+  }
+  if (isFunctionDeclaration(node) || isFunctionExpression(node) || isConstructorDeclaration(node))
+    return;
+  if (
+    isMethodDeclaration(node) ||
+    isGetAccessorDeclaration(node) ||
+    isSetAccessorDeclaration(node)
+  ) {
+    computedName(node, pending);
+    return;
+  }
+  node.forEachChild((child) => {
+    pending.push(child);
+  });
+}
+
+/** Only the class's `extends` expressions run in its enclosing scope. */
+function evaluatedBases(node: ClassLikeDeclaration, pending: Node[]): void {
+  const heritage = node.heritageClauses?.find(
+    (clause) => clause.token === SyntaxKind.ExtendsKeyword,
+  );
+  if (heritage === undefined) return;
+  for (const base of heritage.types) {
+    if (isExpressionWithTypeArguments(base)) pending.push(base.expression);
+  }
+}
+
+/** A method or field's computed name is evaluated before its own receiver is established. */
+function computedName(node: Node, pending: Node[]): void {
+  node.forEachChild((child) => {
+    if (isComputedPropertyName(child)) pending.push(child.expression);
+  });
 }

@@ -1,9 +1,12 @@
-import type { CallExpression, Expression } from 'typescript/ast';
+import { type CallExpression, type Expression, isIdentifier } from 'typescript/ast';
 
-import { boundCallOf } from './bound-calls.ts';
+import { boundCallOf, type BoundCall } from './bound-calls.ts';
+import { unwrapped } from './bounded.ts';
+import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { framedAssignedValues } from './framed-writes.ts';
 import { regexpRevocableSelections } from './render-regexp-revocable.ts';
-import { nativeBoundPrefixArguments } from './write-prototype-arguments.ts';
+import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
 interface SourceReading {
   readonly value: Expression;
@@ -24,11 +27,30 @@ export function environmentRevocableSources(
     const remaining = keys.slice(1);
     return { value, keys: remaining };
   });
-  const bound = boundCallOf(call);
-  if (bound === undefined || !framedNativeConstructor(bound.source, REVOCABLE)) return sources;
-  const given = nativeBoundPrefixArguments(call, REVOCABLE, 1, bound);
-  if (given === undefined) return undefined;
-  const target = given[0];
+  const target = boundRevocableTarget(call);
+  if (target === null) return undefined;
   if (target !== undefined) sources.push({ value: target, keys: keys.slice(1) });
   return sources;
+}
+
+/** A bound target keeps its earliest argument, across the ordinary native call wrappers. */
+function boundRevocableTarget(call: CallExpression): Expression | undefined | null {
+  const matched: { bound?: BoundCall } = {};
+  const given = nativePrefixArguments(
+    call,
+    (expression) => {
+      const target = unwrapped(expression);
+      if (isIdentifier(target) && framedAssignedValues(target).length > 0) return false;
+      const bound = boundCallOf({ expression: target });
+      if (bound === undefined || !framedNativeConstructor(bound.source, REVOCABLE)) return false;
+      matched.bound = bound;
+      return true;
+    },
+    1,
+  );
+  const { bound } = matched;
+  if (bound === undefined) return undefined;
+  const prefix = framedArgumentPrefix(bound.binding, bound.binding.arguments, 2);
+  if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return null;
+  return prefix.values[1] ?? (given === undefined ? null : given[0]);
 }

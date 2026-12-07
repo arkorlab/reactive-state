@@ -11,6 +11,7 @@ import {
   isPrefixUnaryExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isSpreadAssignment,
   isSpreadElement,
   type Node,
@@ -26,6 +27,7 @@ import { useOf } from './code-globals.ts';
  */
 function patternPart(parent: Node, child: Node): boolean {
   if (isPropertyAssignment(parent)) return parent.initializer === child;
+  if (isShorthandPropertyAssignment(parent)) return parent.name === child;
   return (
     isArrayLiteralExpression(parent) ||
     isObjectLiteralExpression(parent) ||

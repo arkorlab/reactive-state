@@ -12,15 +12,15 @@ import {
   isPropertyAccessExpression,
   isPropertyDeclaration,
   isSetAccessorDeclaration,
+  isTaggedTemplateExpression,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { frameMemberName } from './framed-bindings.ts';
-import { listedParameters, sameNode } from './write-handed-formals.ts';
-import { assignedPattern } from './write-handed-patterns.ts';
+import { chainWritten } from './member-writes.ts';
+import { listedParameters } from './write-handed-formals.ts';
 import { outerOf } from './write-handed-syntax.ts';
-import { writtenBy } from './written.ts';
 
 /**
  * What a class's own code reaches of its base by `super` (`write-handed-native-open.ts`), by an
@@ -110,6 +110,23 @@ function superQuiet(node: Node, reach: SuperReach): boolean {
   if (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) return false;
   const name = frameMemberName(parent);
   if (name === undefined || reach.prototypeText.has(name)) return false;
-  const read = outerOf(parent);
-  return !sameNode(writtenBy(read.parent), read) && !assignedPattern(read);
+  return !chainWritten(parent) && !callsNestedReceiver(outerOf(parent));
+}
+
+/** A call on a member of a base-shared value runs with that shared receiver. */
+function callsNestedReceiver(read: Node): boolean {
+  let at = read;
+  let { parent } = at;
+  while (
+    (isPropertyAccessExpression(parent) || isElementAccessExpression(parent)) &&
+    parent.expression === at
+  ) {
+    at = outerOf(parent);
+    ({ parent } = at);
+  }
+  return (
+    at !== read &&
+    ((isCallExpression(parent) && parent.expression === at) ||
+      (isTaggedTemplateExpression(parent) && parent.tag === at))
+  );
 }

@@ -23,7 +23,8 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedArgumentAt, type SelectedArgument } from './cross-call-arguments.ts';
-import { declarationOf } from './framed.ts';
+import { executionOwner } from './framed-array-mutations.ts';
+import { declarationOf } from './framed-declarations.ts';
 import { readsBinding } from './scope.ts';
 import type { Keys } from './write-declarations.ts';
 import { membersGiven } from './write-members.ts';
@@ -150,7 +151,8 @@ function callerAssigned(name: Identifier, method: string, call: CallExpression):
     !isExpressionStatement(statement) ||
     statement.expression !== assignment ||
     !isSourceFile(statement.parent) ||
-    (statement.getSourceFile() === call.getSourceFile() && statement.end > call.pos)
+    statement.parent !== executionOwner(call) ||
+    statement.end > call.pos
   ) {
     return undefined;
   }
@@ -159,29 +161,24 @@ function callerAssigned(name: Identifier, method: string, call: CallExpression):
 
 /** A sole unconditional own caller replaces native forwarding, except with Reflect.apply. */
 export function ownCallerBefore(fn: Node, call: CallExpression): boolean {
-  if (globalPathOf(unwrapped(call.expression))?.join('.') === 'Reflect.apply') {
-    return false;
-  }
+  const callee = unwrapped(call.expression);
+  if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
+  if (globalPathOf(callee)?.join('.') === 'Reflect.apply') return false;
   const method = methodOf(call);
   const name = functionName(fn);
   if (name === undefined || (method !== 'call' && method !== 'apply' && method !== 'bind')) {
     return false;
   }
-  const assigned = callerAssigned(name, method, call);
-  if (assigned === undefined || otherCallerReads(name, assigned, call)) {
+  const source = unwrapped(callee.expression);
+  const binding = declarationOf(name);
+  if (
+    binding === undefined ||
+    !isIdentifier(source) ||
+    source.getSourceFile() !== name.getSourceFile() ||
+    declarationOf(source) !== binding
+  ) {
     return false;
   }
-  if (name.getSourceFile() === call.getSourceFile()) {
-    return true;
-  }
-  const callee = unwrapped(call.expression);
-  const source =
-    method === 'bind' && (isPropertyAccessExpression(callee) || isElementAccessExpression(callee))
-      ? callee.expression
-      : borrowedCallOf(call)?.source;
-  return (
-    source !== undefined &&
-    isIdentifier(source) &&
-    !otherCallerReads(source, unwrapped(call.expression), call)
-  );
+  const assigned = callerAssigned(name, method, call);
+  return assigned !== undefined && !otherCallerReads(name, assigned, call);
 }
