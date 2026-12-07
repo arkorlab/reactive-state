@@ -5,10 +5,12 @@ import {
   type FunctionDeclaration,
   type Expression,
   type ParameterDeclaration,
+  isArrayLiteralExpression,
   isArrowFunction,
   isElementAccessExpression,
   isFunctionExpression,
   isIdentifier,
+  isOmittedExpression,
   isParameterDeclaration,
   isPropertyAccessExpression,
   isSpreadElement,
@@ -27,6 +29,7 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { parameterDefaults } from './framed-mapper-defaults.ts';
 import { quietMapperFunction } from './framed-mapper-quiet.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
+import { framedWrittenSource } from './framed-native-evaluation.ts';
 import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedReductionAlias, framedReductionAliasesQuiet } from './framed-reduction-aliases.ts';
 import { reductionDefaults } from './framed-reduction-defaults.ts';
@@ -49,6 +52,31 @@ type ElementProof = Parameters<typeof selectedError>[2];
 /** The first element's index, and the last's from the end, where a receiver's slots are not read. */
 const ENDS = { first: 0, last: -1 } as const;
 
+/** The index of the first and of the last present element of an array; none where not established. */
+interface Ends {
+  readonly first: number | undefined;
+  readonly last: number | undefined;
+}
+
+/**
+ * The ends of an array held by a name: its first element at `0`, its last at `-1`, where the
+ * literal written for it (`framedWrittenSource`) shows each one present. Native reduction skips a
+ * hole, so with one at an end the first or last present element is another, and no index is given
+ * there: the reduction is read over every element. None of an array no literal is written for.
+ */
+function namedEnds(receiver: Expression): Ends {
+  const written = framedWrittenSource(receiver);
+  const literal = written === undefined ? undefined : unwrapped(written);
+  if (literal === undefined || !isArrayLiteralExpression(literal))
+    return { first: undefined, last: undefined };
+  const present = (element: Expression | undefined): boolean =>
+    element !== undefined && !isOmittedExpression(element) && !isSpreadElement(element);
+  return {
+    first: present(literal.elements[0]) ? ENDS.first : undefined,
+    last: present(literal.elements.at(-1)) ? ENDS.last : undefined,
+  };
+}
+
 /** The native reduction's possible final accumulator, preserving own method implementations. */
 export function framedArrayReduction(
   call: CallExpression,
@@ -66,9 +94,13 @@ export function framedArrayReduction(
   if (carried === undefined) return undefined;
   const initial = selected.given[1];
   const slots = literalArraySlots(selected.receiver);
-  // A receiver whose slots are not read has its endpoints by index: the first element, or the last.
-  const first =
-    selected.method === 'reduceRight' ? (slots?.at(-1) ?? ENDS.last) : (slots?.[0] ?? ENDS.first);
+  // The element the accumulator starts at, and the one a reducer that returns its current one
+  // returns last: by the present slots of an array written in the call, by index for a named one.
+  const ends: Ends =
+    slots === undefined ? namedEnds(selected.receiver) : { first: slots[0], last: slots.at(-1) };
+  const reverse = selected.method === 'reduceRight';
+  const first = reverse ? ends.last : ends.first;
+  const last = reverse ? ends.first : ends.last;
   const accumulator = () => {
     return initial === undefined
       ? selectedError(selected.receiver, first, carried, call)
@@ -88,7 +120,7 @@ export function framedArrayReduction(
     carried,
     initial,
     first,
-    slots,
+    last,
     projectMembers: options.projectMembers ?? false,
     awaited: options.awaited ?? false,
   });
@@ -110,7 +142,7 @@ interface ReductionContext {
   readonly carried: ElementProof;
   readonly initial: Expression | undefined;
   readonly first: number | undefined;
-  readonly slots: ReturnType<typeof literalArraySlots>;
+  readonly last: number | undefined;
   readonly projectMembers: boolean;
   readonly awaited: boolean;
 }
@@ -120,7 +152,7 @@ function reductionResults(
   functions: readonly Reducer[],
   context: ReductionContext,
 ): boolean | undefined {
-  const { selected, call, carried, initial, first, slots, projectMembers, awaited } = context;
+  const { selected, call, carried, initial, first, last, projectMembers, awaited } = context;
   const results = new Set(
     functions.map((fn) => {
       const parameters = runtimeParameters(fn);
@@ -179,10 +211,6 @@ function reductionResults(
                   defaulted(candidate, incomingAccumulators(selected, first, outputs, fn))
                 );
               if (declaration !== parameters[1]) return;
-              const last =
-                selected.method === 'reduceRight'
-                  ? (slots?.[0] ?? ENDS.first)
-                  : (slots?.at(-1) ?? ENDS.last);
               return (
                 selectedError(selected.receiver, carries ? undefined : last, projected, call) ||
                 defaulted(
