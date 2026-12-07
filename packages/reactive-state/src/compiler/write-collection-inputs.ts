@@ -13,6 +13,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import {
   elementContext,
+  followedWithin,
   originQuery,
   returnedContext,
   unreadContext,
@@ -28,6 +29,9 @@ const COLLECTIONS: ReadonlySet<string> = new Set(['Map', 'Set']);
  * Where a native Set or Map is iterated (`scene.elements`), its elements are the elements of the
  * input it was made of: a Set's, deduplicated, and a Map's entry pairs. The input is read for them
  * as an array spread reads its input, so a shallow copy of an imported collection keeps the import.
+ * A layer that copies the one before in both arms of a conditional reads it once for each arm, in a
+ * scene of its own, so the reads of a chain of them count as follows of the construction
+ * (`followedWithin`): past the bound the collection holds what the code does not show.
  */
 export function heldByCollectionInput(
   call: NewExpression,
@@ -40,9 +44,11 @@ export function heldByCollectionInput(
   if (scene.get(call)?.has(marker) === true) return [];
   const context = returnedContext(scene);
   context.set(call, new Set([...(context.get(call) ?? []), marker]));
-  return nativeArgumentAt(call, call.arguments ?? [], 0).flatMap((input) => {
-    const found = heldByElements(input, path, context, held);
-    return found.map((each): HeldImport => ({ ...each, fromCall: true }));
+  return followedWithin(call, () => {
+    return nativeArgumentAt(call, call.arguments ?? [], 0).flatMap((input) => {
+      const found = heldByElements(input, path, context, held);
+      return found.map((each): HeldImport => ({ ...each, fromCall: true }));
+    });
   });
 }
 
