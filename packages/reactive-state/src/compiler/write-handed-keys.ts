@@ -1,8 +1,9 @@
 import type { Keys } from './write-declarations.ts';
 
 /**
- * A path uses this key to represent any member copied by an object spread. It carries the key
- * through subsequent copies, including reads of `length` and method names.
+ * A path uses this key for an unknown computed object property or any member an object spread
+ * copied. It carries the key through subsequent copies, including reads of `length` and method
+ * names.
  */
 export const SPREAD_KEY = '\0spread';
 

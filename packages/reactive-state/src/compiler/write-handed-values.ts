@@ -10,9 +10,6 @@ import {
   isConditionalExpression,
   isElementAccessExpression,
   isExpression,
-  isVoidExpression,
-  isParenthesizedExpression,
-  isExpressionStatement,
   isIdentifier,
   isNewExpression,
   isObjectLiteralExpression,
@@ -31,6 +28,7 @@ import { globalOf, unwrapped } from './bounded.ts';
 import { followed } from './cross-write-origins.ts';
 import type { Held, WriteReading } from './cross-write-types.ts';
 import { databaseNames, tableNames } from './database-handle.ts';
+import { discardedRead } from './discarded-binding-read.ts';
 import { isKept } from './kept.ts';
 import { readsBinding } from './scope.ts';
 import { isScript } from './typescript.ts';
@@ -83,7 +81,7 @@ export function handedValues(node: Node, callees: Callees): readonly Handed[] {
   const handed: Handed[] = [];
   let read = true;
   // What a function only answers is written where the call's answer is used: not one discarded.
-  const used = !discarded(node);
+  const used = !discardedRead(node);
   for (const { resolved, actuals, receiver, idle } of invocationsOf(node, callees)) {
     // What a `bind` no code may run is handed lands at a call that never comes.
     if (idle === true) continue;
@@ -117,13 +115,6 @@ function receiverChanged(
 ): boolean {
   const bound = boundMethodUse(node, receiver, callees, (fn) => formalsWritten(fn, callees));
   return bound === undefined ? changesReceiver(resolved) : bound === 'writes';
-}
-
-/** Whether what `node`, a call, answers is discarded where it stands: a statement of its own, `void`. */
-function discarded(node: Node): boolean {
-  let at = node;
-  while (isParenthesizedExpression(at.parent)) at = at.parent;
-  return isExpressionStatement(at.parent) || isVoidExpression(at.parent);
 }
 
 /**
@@ -280,13 +271,18 @@ function rootsOf(value: Node): readonly Identifier[] {
 }
 
 /** The names each file holds the application's database by, or a table of it, read once. */
-const DATABASE_NAMES = new WeakMap<SourceFile, ReadonlySet<string>>();
+const DATABASE_NAMES = new WeakMap<WriteReading, WeakMap<SourceFile, ReadonlySet<string>>>();
 
 /** The names `sourceFile` holds the application's database by (`databaseNames`), or a table of it (`tableNames`). */
 function databaseNamesOf(sourceFile: SourceFile, reading: WriteReading): ReadonlySet<string> {
   const { database } = reading;
   if (database === undefined) return new Set();
-  let names = DATABASE_NAMES.get(sourceFile);
+  let byFile = DATABASE_NAMES.get(reading);
+  if (byFile === undefined) {
+    byFile = new WeakMap();
+    DATABASE_NAMES.set(reading, byFile);
+  }
+  let names = byFile.get(sourceFile);
   if (names === undefined) {
     const handlesOf = (each: SourceFile): ReadonlySet<string> =>
       databaseNames(each, database, (specifier) => reading.targetOf(specifier, each.fileName));
@@ -298,7 +294,7 @@ function databaseNamesOf(sourceFile: SourceFile, reading: WriteReading): Readonl
       },
     });
     names = new Set([...handlesOf(sourceFile), ...tables]);
-    DATABASE_NAMES.set(sourceFile, names);
+    byFile.set(sourceFile, names);
   }
   return names;
 }

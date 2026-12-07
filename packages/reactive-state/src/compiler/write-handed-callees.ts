@@ -45,12 +45,13 @@ import { importedCallableSourcesBounded } from './cross-write-returns.ts';
 import type { Held, WriteReading } from './cross-write-types.ts';
 import { frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { constantInitializer } from './framed-sources.ts';
+import { isListingMethod } from './native-member-values.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
 import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { isScript } from './typescript.ts';
 import { takenApart } from './write-binding-paths.ts';
-import { assignedTo, type Keys } from './write-declarations.ts';
+import { assignedTo, declaringOf, type Keys } from './write-declarations.ts';
 import {
   type Alternatives,
   alternativesOf,
@@ -60,9 +61,9 @@ import {
   PRIMITIVES,
 } from './write-handed-alternatives.ts';
 import { boundActuals, exposedReceiver } from './write-handed-bound.ts';
-import { exposedHeld } from './write-handed-exposure.ts';
+import { exposedHeld, exposedImportedReceiver } from './write-handed-exposure.ts';
 import { type Callees, type Resolved, sameNode } from './write-handed-formals.ts';
-import { type Sight } from './write-handed-importers.ts';
+import { outsideOf, type Sight } from './write-handed-importers.ts';
 import { isLanguageMethod } from './write-handed-methods.ts';
 import { isNativeMethod } from './write-handed-native-instances.ts';
 import { nativeOpen } from './write-handed-native-open.ts';
@@ -120,15 +121,18 @@ export function handedCallees(reading: WriteReading, files?: readonly string[]):
   const opened = new Map<string, boolean>();
   const callees: HandedCallees = {
     reading,
+    importedReceiver: (name, method) => importedReceiver(name, method, sight, callees),
     classesOf: (callee) => [...localClasses(callee), ...importedClasses(callee, reading)],
     classesAlone: (callee) => classesAlone(callee, callees, sight),
     replacedOn: (fn, name) => memberReplaced(fn, name, sight),
     nativeShadowed: (fn, name, at) => nativeShadowed(fn, name, at, sight),
-    nativeOpen: (name) => {
-      const known = opened.get(name);
+    nativeOpen: (name, localFile) => {
+      const local = sight.files === undefined && localFile !== undefined;
+      const key = local ? `${localFile}\0${name}` : name;
+      const known = opened.get(key);
       if (known !== undefined) return known;
-      const open = nativeOpen(name, sight);
-      opened.set(name, open);
+      const open = nativeOpen(name, local ? { reading, files: [localFile] } : sight);
+      opened.set(key, open);
       return open;
     },
     givenOn: (made, name, statics) => givenOn(made, name, statics, sight),
@@ -150,6 +154,35 @@ export function handedCallees(reading: WriteReading, files?: readonly string[]):
   return callees;
 }
 
+/** Ignore the very handoff being analyzed while retaining other escapes and member replacements. */
+function importedReceiver(
+  name: Identifier,
+  method: string,
+  sight: Sight,
+  callees: Callees,
+): Expression | undefined {
+  if (declaringOf(name)?.imported === undefined || sight.files === undefined) return undefined;
+  const exposedOutside = (binding: Identifier): boolean => {
+    const outside = outsideOf(binding, sight, name);
+    return (
+      outside.open ||
+      outside.given.some(({ path }) => {
+        const [key] = path;
+        return key === undefined || key === method || key === 'constructor' || key === '__proto__';
+      })
+    );
+  };
+  if (exposedOutside(name)) return undefined;
+  const actual = importedValue(name, sight.reading);
+  if (
+    actual !== undefined &&
+    isIdentifier(actual) &&
+    exposedImportedReceiver(actual, method, callees, exposedOutside)
+  )
+    return undefined;
+  return actual !== undefined && isExpression(actual) ? actual : undefined;
+}
+
 /**
  * How `callee`, with `keys` taken off it, resolves through every value it may be
  * (`alternativesOf`): unread where code may have replaced it through a name it was read through
@@ -168,7 +201,7 @@ function resolvedAlternatives(
   // Code a name it was read through is handed to may have replaced it, as of several.
   const exposed = alternatives.held.some((each) => exposedHeld(each, callees));
   // None a call runs — a primitive, `void`, a member nothing supplies — runs no code.
-  if (running === 0) return { functions: [], unread: exposed };
+  if (running === 0) return { functions: [], unread: exposed, idle: idle > 0 && !exposed };
   // Methods alone, of objects the code writes, as written: those.
   if (values.length === 0 && formals.length === 0) return { functions, unread: exposed };
   // One value: as it resolves itself, through what holds it.
@@ -218,7 +251,7 @@ function resolvedSources(callee: Expression, keys: Keys, callees: HandedCallees)
   const found = new Set<Node>(sources.functions);
   for (const each of imported) for (const fn of each.functions) found.add(fn);
   for (const fn of methods.functions) found.add(fn);
-  const passed = passedOn(callee, callees, whole && found.size === 0);
+  const passed = passedOn(callee, callees, whole);
   for (const fn of passed.functions) found.add(fn);
   const functions = [...found];
   const overflow = imported.some((each) => each.overflow);
@@ -497,11 +530,13 @@ function nextStep(at: Expression, callees: HandedCallees, keys: MutableKeys): St
   if (keys.length === 1 && isNativeMethod(at, keys[0] ?? '', callees)) return KNOWN;
   if (keys.length > 0 && (isObjectLiteralExpression(at) || isArrayLiteralExpression(at)))
     return literalStep(at, keys.pop());
-  if (isLiteral(at) || callees.nativePathOf(at) !== undefined) return KNOWN;
+  if (isLiteral(at)) return literalCallee(at, keys);
+  if (callees.nativePathOf(at) !== undefined) return KNOWN;
   if (isPropertyAccessExpression(at) || isElementAccessExpression(at)) {
     const name = frameMemberName(at);
     // An array's or text's own method, by its name, whatever it is called on.
-    if (keys.length === 0 && isLanguageMethod(name)) return KNOWN;
+    if (keys.length === 0 && isLanguageMethod(name) && !isLiteral(unwrapped(at.expression)))
+      return KNOWN;
     keys.push(name);
     return onTo(at.expression);
   }
@@ -509,6 +544,23 @@ function nextStep(at: Expression, callees: HandedCallees, keys: MutableKeys): St
   if (isCallExpression(at)) return callStep(at, callees);
   if (isNewExpression(at)) return madeStep(at, callees);
   return isIdentifier(at) ? nameStep(at, callees, keys) : UNKNOWN;
+}
+
+/** A literal may inherit an application-supplied method; only its native member names are known. */
+function literalCallee(value: Expression, keys: Keys): Step {
+  const [member] = keys;
+  if (keys.length === 0) return KNOWN;
+  if (member === undefined || keys.length !== 1) return UNKNOWN;
+  if (member === 'valueOf' || member === 'toString') return KNOWN;
+  if (isRegularExpressionLiteral(value))
+    return member === 'exec' || member === 'test' || member === 'compile' ? KNOWN : UNKNOWN;
+  if (
+    isStringLiteral(value) ||
+    isNoSubstitutionTemplateLiteral(value) ||
+    isTemplateExpression(value)
+  )
+    return isListingMethod('String', member) ? KNOWN : UNKNOWN;
+  return KNOWN;
 }
 
 /** Whether `member` may supply members an object does not write: a spread, a `__proto__`. */

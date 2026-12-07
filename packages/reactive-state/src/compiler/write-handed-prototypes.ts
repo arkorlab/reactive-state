@@ -27,7 +27,7 @@ import { declaredName, isStatic, lineOf } from './write-handed-classes.ts';
 import { type Callees, type Resolved, sameNode } from './write-handed-formals.ts';
 import { outsideOf, type Sight } from './write-handed-importers.ts';
 import { referencesOf } from './write-handed-references.ts';
-import { membersGiven } from './write-members.ts';
+import { membersGiven, staticMembersGiven } from './write-members.ts';
 import { writtenBy } from './written.ts';
 
 /**
@@ -118,10 +118,12 @@ export function givenOn(
   if (named === undefined) return undefined;
   const outside = outsideOf(named, sight);
   if (outside.open || (!statics && prototypeHandedOn(named, made))) return UNREAD;
-  const given = [...membersGiven(named), ...outside.given].flatMap(({ path, value }) => {
-    const keys = statics ? path : besidePrototype(path);
-    return keys === undefined ? [] : givenAt(keys, value, name);
-  });
+  const given = [...membersGiven(named), ...staticMembersGiven(made), ...outside.given].flatMap(
+    ({ path, value }) => {
+      const keys = statics ? path : besidePrototype(path);
+      return keys === undefined ? [] : givenAt(keys, value, name);
+    },
+  );
   if (given.length === 0) return undefined;
   const functions = given.map((value) =>
     value === undefined ? undefined : writtenFunction(value),

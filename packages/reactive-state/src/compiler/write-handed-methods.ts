@@ -34,6 +34,7 @@ import { constantInitializer, constantOrigin } from './framed-sources.ts';
 import { outermost } from './write-handed-bound.ts';
 import { type Callees, neverRun, sameNode, type Written } from './write-handed-formals.ts';
 import { argumentWrites, CALLBACKS, writesAny, writtenContainer } from './write-handed-natives.ts';
+import { callbackMethodMayWrite } from './write-handed-receiver-methods.ts';
 import { referencesOf } from './write-handed-references.ts';
 import { membersGiven, prototypesGiven } from './write-members.ts';
 import { methodOf } from './written.ts';
@@ -139,6 +140,11 @@ export function isLanguageMethod(name: string | undefined): boolean {
   return name !== undefined && (READING.has(name) || ANSWERING.has(name) || CALLING.has(name));
 }
 
+/** Names that read a container's own API, instead of one of its iterated elements. */
+export function isContainerMember(name: string): boolean {
+  return name === 'length' || name === 'size' || isLanguageMethod(name) || HOLDING.has(name);
+}
+
 /**
  * How a call of the method `name` uses what it is called on: `writes` where it is none of the
  * language's reading methods, or where a function it is given may write what it is handed
@@ -154,6 +160,13 @@ export function methodUse(
   if (name === undefined) return 'writes';
   if (CALLING.has(name)) return 'reads';
   if (!READING.has(name) && !ANSWERING.has(name)) return 'writes';
+  if (
+    at !== undefined &&
+    callees !== undefined &&
+    CALLBACKS.has(name) &&
+    callbackMethodMayWrite(at, name, callees)
+  )
+    return 'writes';
   if (writesGiven()) return 'writes';
   if (name === 'keys' && at !== undefined && callees !== undefined)
     return memberKeysReadOnly(at, callees) ? 'reads' : 'answers';

@@ -28,7 +28,7 @@ import { nativeCloneCall as localNativeCloneCall, nativeClonePath } from './nati
 import { importedNativeReceiverChanges } from './native-borrowed-receivers.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
 import { nativeDescriptorValueSource } from './native-descriptor-value-sources.ts';
-import { nativeCallableSource, type NativeOutputCall } from './native-out-writes.ts';
+import { nativeCallableSource, type NativeInvocation } from './native-out-writes.ts';
 import { importedNativePipeWrites } from './native-pipe-writes.ts';
 import { nativeRegExpSymbolPath } from './native-regexp-callables.ts';
 import { nativeStreamLockWrites } from './native-stream-lock-writes.ts';
@@ -62,10 +62,6 @@ interface ImportSelection {
 
 export type Selection = ValueSelection | ImportSelection;
 type ValueSelector = (value: Expression, keys: readonly string[]) => ValueSelection | undefined;
-
-interface NativeInvocation extends NativeOutputCall {
-  readonly receiver: Expression | undefined;
-}
 
 const LIMIT = {
   follows: 32,
@@ -488,42 +484,37 @@ function cloneAppliedArguments(
 }
 
 /** A known receiver prefix survives unread later arguments beside the old full-argument records. */
-export function receiverInvocations(call: CallExpression): readonly NativeInvocation[] {
+export function receiverInvocations(
+  call: CallExpression,
+  reading?: Reading,
+): readonly NativeInvocation[] {
   const bound = boundCallOf(call);
   return [
-    ...borrowedReceivers(call),
+    ...borrowedReceivers(call, reading),
     ...(bound === undefined ? [] : fixedReceiver(bound.binding, bound.source)),
   ];
 }
 
 /** Receiver-only candidates never infer the positions of later unread argument values. */
-function borrowedReceivers(call: CallExpression): readonly NativeInvocation[] {
+function borrowedReceivers(call: CallExpression, reading?: Reading): readonly NativeInvocation[] {
   const callee = unwrapped(call.expression);
-  if (globalPathOf(callee)?.join('.') === 'Reflect.apply') return reflectedReceiver(call);
+  const path =
+    nativeCallableSource(callee).path?.join('.') ??
+    (reading === undefined ? undefined : importedNativePath(callee, reading));
+  if (path === 'Reflect.apply') return fixedReceiver(call);
   if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return [];
   const method = frameMemberName(callee);
   return method === 'call' || method === 'apply' ? fixedReceiver(call, callee.expression) : [];
 }
 
-/** A native Reflect.apply prefix selects its target and actual receiver before the applied list. */
-function reflectedReceiver(call: CallExpression): readonly NativeInvocation[] {
-  const prefix = framedArgumentPrefix(call, call.arguments, 2);
-  const [source, receiver] = prefix.values;
-  return source === undefined ||
-    receiver === undefined ||
-    prefix.unknown ||
-    (prefix.alternatives?.length ?? 0) > 0
-    ? []
-    : [{ source, receiver, given: [] }];
-}
-
-/** Call, apply and an invoked bind all capture the actual receiver in their first fixed slot. */
-function fixedReceiver(call: CallExpression, source: Expression): readonly NativeInvocation[] {
-  const prefix = framedArgumentPrefix(call, call.arguments, 1);
-  const receiver = prefix.values[0];
-  return receiver === undefined || prefix.unknown || (prefix.alternatives?.length ?? 0) > 0
-    ? []
-    : [{ source, receiver, given: [] }];
+/** A reflected invocation carries its target before its receiver. Other wrappers supply the target. */
+function fixedReceiver(call: CallExpression, target?: Expression): readonly NativeInvocation[] {
+  const prefix = framedArgumentPrefix(call, call.arguments, target === undefined ? 2 : 1);
+  if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return [];
+  const [first, second] = prefix.values;
+  const source = target ?? first;
+  const receiver = target === undefined ? second : first;
+  return source === undefined || receiver === undefined ? [] : [{ source, receiver, given: [] }];
 }
 
 /** A selected call target or applied list keeps the same native writable argument positions. */

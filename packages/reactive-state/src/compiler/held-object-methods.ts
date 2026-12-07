@@ -34,6 +34,7 @@ import { assignedTo, declaringOf, memberName, readsGlobal } from './write-declar
 import { membersGiven } from './write-members.ts';
 
 type Methods = ReadonlyMap<string, Node | readonly Node[]>;
+const FIELD_VALUES = new WeakMap<Node | readonly Node[], Expression>();
 const OBJECTS = new WeakMap<ObjectLiteralExpression, Methods>();
 const OWN_OBJECTS = new WeakMap<ObjectLiteralExpression, Methods>();
 const STABLE = new WeakMap<VariableDeclaration, boolean>();
@@ -147,15 +148,20 @@ function functionsOf(property: ObjectLiteralElementLike): {
   readonly unread: boolean;
 } {
   if (isMethodDeclaration(property)) return { functions: [property], unread: false };
-  let source: Node | undefined;
+  let source: Expression | undefined;
   if (isPropertyAssignment(property)) source = property.initializer;
-  else if (isShorthandPropertyAssignment(property)) source = property.name;
+  else if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
+    source = property.name;
   if (source === undefined) return { functions: [], unread: false };
   const { functions, imports, opaque } = functionSources(source, [], 'complete', nonCallable);
-  return {
-    functions: functions.filter((fn) => !isArrowFunction(fn)),
-    unread: opaque || imports.length > 0,
-  };
+  const own = functions.filter((fn) => !isArrowFunction(fn));
+  FIELD_VALUES.set(own, source);
+  return { functions: own, unread: opaque || imports.length > 0 };
+}
+
+/** The original data initializer of an effective method, preserved when its entry is copied or inherited. */
+export function objectMethodValue(entry: Node | readonly Node[]): Expression | undefined {
+  return FIELD_VALUES.get(entry);
 }
 
 interface Entries {
