@@ -45,17 +45,21 @@ type Scene = Map<Node, Set<string>> & {
 
 type Hold = (value: Expression, keys: readonly string[], seen: Scene) => readonly HeldImport[];
 
-const LIMIT = { paths: 8, repeats: 16 } as const;
+const LIMIT = { paths: 8, slack: 256, perCall: 16 } as const;
 
 /**
- * How often each call has been followed while the outermost call being read is, and how deep the
- * calls being followed stand. A scene is copied for each function a call is followed into, and a
- * copy keeps none of the calls it follows past its return, so a helper two branches both call is
- * followed again for each: with each of a chain of helpers calling the next from both arms of a
- * conditional, the reads double at every level. Past `LIMIT.repeats` follows of one call the call
- * is taken to answer what the code does not show (`unresolvedOrigin`) rather than read again.
+ * How many calls have been followed while the outermost call being read is, which calls they were,
+ * and how deep the calls being followed stand. A scene is copied for each function a call is
+ * followed into, and a copy keeps none of the calls it follows past its return, so a helper two
+ * branches both call is followed again for each: with each of a chain of helpers calling the next
+ * from both arms of a conditional, the reads double at every level. A read follows at most
+ * `LIMIT.perCall` calls for each call the code has that it follows, and `LIMIT.slack` more, so a
+ * helper many callers share is read for each of them (the callers are calls of their own), and the
+ * work stays in proportion to the code however its calls reach each other. Past that, a call is
+ * taken to answer what the code does not show (`unresolvedOrigin`) rather than read again, and the
+ * origin it answers refuses a write through the result, as one unresolved call already does.
  */
-const FOLLOWING = { depth: 0, calls: new Map<Node, number>() };
+const FOLLOWING = { depth: 0, followed: 0, calls: new Set<Node>() };
 
 /** Async returns supply a holder only after await; generator calls retain their wrapper. */
 export function callableAnswers(fn: Node, awaited = false): readonly Expression[] {
@@ -440,15 +444,19 @@ export function heldByCall(
   const by = followed.size < LIMIT.paths ? path : [];
   followed.add(originQuery(by, scene));
   scene.set(call, followed);
-  const repeats = (FOLLOWING.calls.get(call) ?? 0) + 1;
-  FOLLOWING.calls.set(call, repeats);
-  if (repeats > LIMIT.repeats) return [unresolvedOrigin(call)];
+  FOLLOWING.calls.add(call);
+  if (FOLLOWING.followed >= LIMIT.slack + LIMIT.perCall * FOLLOWING.calls.size)
+    return [unresolvedOrigin(call)];
+  FOLLOWING.followed += 1;
   FOLLOWING.depth += 1;
   try {
     return followedCall(call, { path, by }, scene, held);
   } finally {
     FOLLOWING.depth -= 1;
-    if (FOLLOWING.depth === 0) FOLLOWING.calls.clear();
+    if (FOLLOWING.depth === 0) {
+      FOLLOWING.followed = 0;
+      FOLLOWING.calls.clear();
+    }
   }
 }
 
