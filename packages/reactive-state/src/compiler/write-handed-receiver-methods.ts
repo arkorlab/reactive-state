@@ -63,6 +63,13 @@ const ARRAY_COPIES: ReadonlySet<string> = new Set([
   'with',
 ]);
 
+/**
+ * How many paths one walk reads. Which field a helper is handed makes a path of its own, so helpers
+ * that each hand the next two fields of objects that share their members give twice as many paths
+ * at every level, though they reach the same few objects; past this the walk ends as written.
+ */
+const WALK_PATHS = 4096;
+
 /** A callback method may be supplied by application code with a writing receiver. */
 export function callbackMethodMayWrite(member: Node, name: string, callees: Callees): boolean {
   if (!isExpression(member)) return true;
@@ -198,6 +205,7 @@ function projectedReceiverInputs(
     handed,
     entered: new Set(),
     done: new Map(),
+    paths: { left: WALK_PATHS },
   });
 }
 
@@ -218,6 +226,8 @@ interface Walk {
   readonly handed: Handed;
   readonly entered: Set<Expression>;
   readonly done: Map<Expression, Map<string, readonly Expression[]>>;
+  /** The paths the walk may still read (`WALK_PATHS`). */
+  readonly paths: { left: number };
 }
 
 /**
@@ -234,6 +244,8 @@ function pathInputs(path: MemberPath, name: string, walk: Walk): readonly Expres
   const key = JSON.stringify([...keys, name]);
   const finished = done.get(root)?.get(key);
   if (finished !== undefined) return finished;
+  if (walk.paths.left <= 0) return undefined;
+  walk.paths.left -= 1;
   entered.add(root);
   const found = memberValues(path, name, walk);
   entered.delete(root);
