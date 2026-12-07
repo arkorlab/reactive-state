@@ -17,7 +17,10 @@ type Scene = Map<Node, Set<string>> & Parameters<typeof returnedContext>[0];
 type Hold = (value: Expression, path: readonly string[], scene: Scene) => readonly HeldImport[];
 const NO_TYPES: ReadonlySet<string> = new Set();
 
-/** A lookup contributes possible values without treating the Map's fresh shell as the value. */
+/**
+ * A lookup contributes possible values without treating the Map's fresh shell as the value. A Map
+ * copied in place (`new Map(map)`) holds the entries of the one it copies, so they are read there.
+ */
 export function heldByMapGet(
   call: CallExpression,
   path: readonly string[],
@@ -26,7 +29,11 @@ export function heldByMapGet(
 ): readonly HeldImport[] {
   const values = new Set<Expression>();
   // A formal receiver reads on from what the call a frame stands for hands it.
-  const options = { made: false, formals: (name: Expression) => framedActuals(name, scene) };
+  const options = {
+    made: false,
+    nativeCopies: true,
+    formals: (name: Expression) => framedActuals(name, scene),
+  };
   framedMapResult(call, options, NO_TYPES, (value) => {
     values.add(value);
     return false;
