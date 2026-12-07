@@ -67,6 +67,16 @@ const CASES = [
     expected: undefined,
   },
   {
+    id: 'header: a default of the destructuring target that the element skips',
+    body: looped('for({x=(value=input)} of [{x:1}]){return new Inner(value)}'),
+    expected: undefined,
+  },
+  {
+    id: 'header: a destructuring target that assigns the forwarded parameter',
+    body: looped('for({x:value} of [{x:input}]){return new Inner(value)}'),
+    expected: FROZEN_REASON,
+  },
+  {
     id: 'more passes: for…of over two elements',
     body: looped('for(const each of [1,2]){if(each===2)return new Inner(value);value=input}'),
     expected: FROZEN_REASON,
