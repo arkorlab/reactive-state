@@ -14,7 +14,10 @@ import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
  * returns fixed data was refused for an Error that sits in the middle. Native reduction skips a
  * hole, so an endpoint index is taken only where the written array shows its element present: at a
  * hole at the end (`[, error]`, `[error, ,]`) the first or last present element is another one, and
- * the reduction is read over every element.
+ * the reduction is read over every element. The written ends are not the array's where a native
+ * call that moves or removes elements (`reverse`, `shift`, `pop`, `splice`, `copyWithin`) can run
+ * first, and a reducer that is not read (passed by name, where the caller reads none) may return
+ * any element: both stay read over every element, as before the endpoints were read.
  */
 const DATA = '{ stack: "fixed" }';
 
@@ -98,6 +101,66 @@ const CASES: readonly Case[] = [
   {
     id: 'reduce-named-mapped-elsewhere (pin)',
     body: `const values = [error, ${DATA}]; const copy = values.map((value) => value); return values.reduceRight(() => (${DATA})).stack + copy.length;`,
+    refused: false,
+  },
+  {
+    id: 'reduce-named-reducer-returns-later-error',
+    body: `const pick = (_total: any, item: any) => item; const values = [${DATA}, error]; return values.reduce(pick).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-right-named-declaration-returns-earlier-error',
+    body: `function pick(_total: any, item: any) { return item; } const values = [error, ${DATA}]; return values.reduceRight(pick).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-named-reducer-data-only (pin)',
+    body: `const pick = (_total: any, item: any) => item; const values = [${DATA}, ${DATA}]; return values.reduce(pick).stack;`,
+    refused: false,
+  },
+  {
+    id: 'reduce-named-reversed-first-is-error',
+    body: `const values = [${DATA}, error]; values.reverse(); return values.reduce((total: any) => total).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-named-reversed-returned-item-is-error',
+    body: `const values = [error, ${DATA}]; values.reverse(); return values.reduce((_total: any, item) => item, ${DATA}).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-right-named-reversed-first-is-error',
+    body: `const values = [${DATA}, error]; values.reverse(); return values.reduceRight((_total: any, item) => item, ${DATA}).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-named-shifted-first-is-error',
+    body: `const values = [${DATA}, error, ${DATA}]; values.shift(); return values.reduce((total: any) => total).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-named-popped-last-is-error',
+    body: `const values = [${DATA}, error, ${DATA}]; values.pop(); return values.reduce((_total: any, item) => item, ${DATA}).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-named-spliced-last-is-error',
+    body: `const values = [${DATA}, error, ${DATA}]; values.splice(2, 1); return values.reduce((_total: any, item) => item, ${DATA}).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-named-copied-within-first-is-error',
+    body: `const values = [${DATA}, error]; values.copyWithin(0, 1); return values.reduce((total: any) => total).stack;`,
+    refused: true,
+  },
+  {
+    id: 'reduce-named-other-array-reversed (pin)',
+    body: `const other = [${DATA}, ${DATA}]; other.reverse(); const values = [${DATA}, error]; return values.reduce(() => (${DATA})).stack + other.length;`,
+    refused: false,
+  },
+  {
+    id: 'reduce-named-reversed-after-the-reduction (pin)',
+    body: `const values = [${DATA}, error]; const found = values.reduce(() => (${DATA})).stack; values.reverse(); return found;`,
     refused: false,
   },
   {

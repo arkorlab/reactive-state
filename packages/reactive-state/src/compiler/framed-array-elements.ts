@@ -413,6 +413,26 @@ export function priorArrayMovements(
   return result;
 }
 
+const POSITIONS_KEPT = new WeakMap<Expression, WeakMap<Node, boolean>>();
+
+/**
+ * Whether the array a name holds is shown to keep the positions its literal wrote: it is a literal's
+ * (`literalArrayBinding`) and no native call that moves or removes elements can run before the read.
+ * One answer for each array and read, found by one walk of the file.
+ */
+export function writtenArrayPositionsKept(value: Expression, read: Node): boolean {
+  const byRead = POSITIONS_KEPT.get(value) ?? new WeakMap<Node, boolean>();
+  const cached = byRead.get(read);
+  if (cached !== undefined) return cached;
+  const root = literalArrayBinding(value);
+  const kept =
+    root !== undefined &&
+    arrayCandidatesBefore(root, read).every((node) => !positionsMove(node, root, INDEX_CHANGES));
+  byRead.set(read, kept);
+  POSITIONS_KEPT.set(value, byRead);
+  return kept;
+}
+
 function arrayMovement(
   node: CallExpression,
   methods: ReadonlySet<string>,

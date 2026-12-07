@@ -18,6 +18,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
+import { writtenArrayPositionsKept } from './framed-array-elements.ts';
 import { selectedError } from './framed-array-selections.ts';
 import { literalArrayElements, literalArraySlots } from './framed-array-slots.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
@@ -62,12 +63,19 @@ interface Ends {
  * The ends of an array held by a name: its first element at `0`, its last at `-1`, where the
  * literal written for it (`framedWrittenSource`) shows each one present. Native reduction skips a
  * hole, so with one at an end the first or last present element is another, and no index is given
- * there: the reduction is read over every element. None of an array no literal is written for.
+ * there: the reduction is read over every element. So it is where a native call that moves or
+ * removes elements (`reverse`, `sort`, `shift`, `pop`, `splice`, `copyWithin`) can have run before
+ * the reduction: the written ends are then not the array's. None of an array no literal is written
+ * for.
  */
-function namedEnds(receiver: Expression): Ends {
+function namedEnds(receiver: Expression, call: CallExpression): Ends {
   const written = framedWrittenSource(receiver);
   const literal = written === undefined ? undefined : unwrapped(written);
-  if (literal === undefined || !isArrayLiteralExpression(literal))
+  if (
+    literal === undefined ||
+    !isArrayLiteralExpression(literal) ||
+    !writtenArrayPositionsKept(receiver, call)
+  )
     return { first: undefined, last: undefined };
   const present = (element: Expression | undefined): boolean =>
     element !== undefined && !isOmittedExpression(element) && !isSpreadElement(element);
@@ -97,7 +105,9 @@ export function framedArrayReduction(
   // The element the accumulator starts at, and the one a reducer that returns its current one
   // returns last: by the present slots of an array written in the call, by index for a named one.
   const ends: Ends =
-    slots === undefined ? namedEnds(selected.receiver) : { first: slots[0], last: slots.at(-1) };
+    slots === undefined
+      ? namedEnds(selected.receiver, call)
+      : { first: slots[0], last: slots.at(-1) };
   const reverse = selected.method === 'reduceRight';
   const first = reverse ? ends.last : ends.first;
   const last = reverse ? ends.first : ends.last;
@@ -113,7 +123,7 @@ export function framedArrayReduction(
   const callback = selected.given[0];
   if (callback === undefined) return undefined;
   const functions = reducerFunctions(callback, sources);
-  if (functions.length === 0) return undefined;
+  if (functions.length === 0) return unreadReducerResult(selected, call, carried);
   return reductionResults(functions, {
     selected,
     call,
@@ -127,6 +137,22 @@ export function framedArrayReduction(
 }
 
 type Reducer = ArrowFunction | FunctionExpression | FunctionDeclaration;
+
+/**
+ * A reducer not read (one passed by name, where the caller reads none) may return any element: an
+ * unseeded reduction of an array whose slots are not read stays read over every element, as it was
+ * before the endpoints were read. None where the reduction is seeded or the slots are written in
+ * the call.
+ */
+function unreadReducerResult(
+  selected: Reduction,
+  call: CallExpression,
+  carried: ElementProof,
+): true | undefined {
+  const open =
+    selected.given[1] === undefined && literalArraySlots(selected.receiver) === undefined;
+  return open && selectedError(selected.receiver, undefined, carried, call) ? true : undefined;
+}
 
 function reducerFunctions(
   callback: Expression,
