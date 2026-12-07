@@ -184,3 +184,59 @@ describe('a member of an element of a Set or a Map made of a written list', () =
     expect(retained(code)).toStrictEqual([]);
   });
 });
+
+describe('a member of an element of a Set or a Map made of a list a name stands for', () => {
+  it.each([
+    [
+      'a list kept under a name',
+      'const list = [{ nested: { box: original } }]; Array.from(new Set(list))[0].nested.box;',
+    ],
+    [
+      'an element that holds a fresh object beside it',
+      'const list = [{ box: {}, nested: { box: original } }]; Array.from(new Set(list))[0].nested.box;',
+    ],
+    [
+      'a member three keys in',
+      'const list = [{ other: {}, nested: { box: { deep: original } } }]; Array.from(new Set(list))[0].nested.box.deep;',
+    ],
+    [
+      'a list of entries kept under a name',
+      "const list: [string, any][] = [['a', { box: {}, nested: { box: original } }]]; Array.from(new Map(list))[0][1].nested.box;",
+    ],
+    [
+      'a list spread within a list',
+      'const list = [{ box: {}, nested: { box: original } }]; Array.from(new Set([...list]))[0].nested.box;',
+    ],
+    [
+      'a list a helper returns',
+      'function rows() { return [{ box: {}, nested: { box: original } }]; } Array.from(new Set(rows()))[0].nested.box;',
+    ],
+    [
+      'a list held by a member',
+      'const holder = { rows: [{ box: {}, nested: { box: original } }] }; Array.from(new Set(holder.rows))[0].nested.box;',
+    ],
+    [
+      'a Set kept under a name, made into a Set',
+      'const list = [{ box: {}, nested: { box: original } }]; const rows = new Set(list); Array.from(new Set(rows))[0].nested.box;',
+    ],
+  ])('keeps the import of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual(['original']);
+  });
+
+  it.each([
+    [
+      'a member the element holds a fresh object under, beside an import',
+      'const list = [{ box: original, nested: { box: {} } }]; Array.from(new Set(list))[0].nested.box;',
+    ],
+    [
+      'a member of an entry that holds a fresh object, beside an import',
+      "const list: [string, any][] = [['a', { box: original, nested: { box: {} } }]]; Array.from(new Map(list))[0][1].nested.box;",
+    ],
+    [
+      'a member the element holds no import under',
+      'const list = [{ id: 1, nested: { box: original } }]; Array.from(new Set(list))[0].id;',
+    ],
+  ])('holds nothing of %s', (_name, code) => {
+    expect(retained(code)).toStrictEqual([]);
+  });
+});

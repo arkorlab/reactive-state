@@ -10,7 +10,12 @@ import {
 import { unwrapped } from './bounded.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
-import { elementContext, originQuery, returnedContext } from './write-call-returns.ts';
+import {
+  elementContext,
+  originQuery,
+  returnedContext,
+  unreadContext,
+} from './write-call-returns.ts';
 import type { HeldImport } from './write-import-origins.ts';
 
 /** A native Set or Map made of an input iterates what the input iterates. */
@@ -44,7 +49,7 @@ export function heldByCollectionInput(
  * What an input holds of `path` within each element it iterates. A written list's elements are
  * read one by one, for `path` within the element (a list's own reader takes the first key of a
  * path for the position of an element, which `path` has already passed), and a spread of another
- * list in it the same; any other input is read as iterated.
+ * list in it the same; any other input is read as a list (`heldByIterable`).
  */
 function heldByElements(
   input: Expression,
@@ -53,7 +58,7 @@ function heldByElements(
   held: Hold,
 ): readonly HeldImport[] {
   const list = unwrapped(input);
-  if (!isArrayLiteralExpression(list)) return held(input, path, scene);
+  if (!isArrayLiteralExpression(list)) return heldByIterable(input, path, scene, held);
   const within = elementContext(scene, false);
   return list.elements.flatMap((element): readonly HeldImport[] => {
     if (isOmittedExpression(element)) return [];
@@ -61,4 +66,21 @@ function heldByElements(
       ? heldByElements(element.expression, path, scene, held)
       : held(element, path, within);
   });
+}
+
+/**
+ * An input not written as a list (a name, a call, a member, another collection) is read as the
+ * list it iterates, at a position it does not know and then `path` within the element, as
+ * `input[index].path` is read: a list's reader takes the first key of a path for the position of
+ * an element, so `path` alone would be read one element's key too far in, past the keys it names.
+ * A read already at an unknown position (`scene.unread`) carries that selection with it.
+ */
+function heldByIterable(
+  input: Expression,
+  path: readonly string[],
+  scene: Scene,
+  held: Hold,
+): readonly HeldImport[] {
+  if (path.length === 0 || scene.unread !== undefined) return held(input, path, scene);
+  return held(input, [], unreadContext(scene, { offset: 0, tail: [undefined, ...path] }));
 }
