@@ -3,6 +3,7 @@ import {
   type NewExpression,
   type Node,
   isArrayLiteralExpression,
+  isNewExpression,
   isOmittedExpression,
   isSpreadElement,
 } from 'typescript/ast';
@@ -69,11 +70,14 @@ function heldByElements(
 }
 
 /**
- * An input not written as a list (a name, a call, a member, another collection) is read as the
- * list it iterates, at a position it does not know and then `path` within the element, as
- * `input[index].path` is read: a list's reader takes the first key of a path for the position of
- * an element, so `path` alone would be read one element's key too far in, past the keys it names.
- * A read already at an unknown position (`scene.unread`) carries that selection with it.
+ * An input not written as a list (a name, a call, a member) is read as the list it iterates, at a
+ * position it does not know and then `path` within the element, as `input[index].path` is read: a
+ * list's reader takes the first key of a path for the position of an element, so `path` alone
+ * would be read one element's key too far in, past the keys it names. Another Set or Map is
+ * handed `path` as it is, to read it for each element it is written of; so is a read whose unknown
+ * position the scene already names (`unread` reached by `path`). A key read later that the scene
+ * leaves unknown (`unread` past `path`, its offset not shifted by the position taken) follows
+ * `path` as an unknown key, and what lies below it is read whole.
  */
 function heldByIterable(
   input: Expression,
@@ -81,6 +85,14 @@ function heldByIterable(
   scene: Scene,
   held: Hold,
 ): readonly HeldImport[] {
-  if (path.length === 0 || scene.unread !== undefined) return held(input, path, scene);
-  return held(input, [], unreadContext(scene, { offset: 0, tail: [undefined, ...path] }));
+  const { unread } = scene;
+  const collection = unwrapped(input);
+  if (
+    path.length === 0 ||
+    (unread !== undefined && unread.offset <= path.length) ||
+    (isNewExpression(collection) && framedNativeConstructor(collection.expression, COLLECTIONS))
+  )
+    return held(input, path, scene);
+  const tail = [undefined, ...path, ...(unread === undefined ? [] : [undefined])];
+  return held(input, [], unreadContext(scene, { offset: 0, tail }));
 }

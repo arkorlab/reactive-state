@@ -219,6 +219,22 @@ describe('a member of an element of a Set or a Map made of a list a name stands 
       'a Set kept under a name, made into a Set',
       'const list = [{ box: {}, nested: { box: original } }]; const rows = new Set(list); Array.from(new Set(rows))[0].nested.box;',
     ],
+    [
+      'a member read by a key that is not known',
+      'declare const key: string; const list = [{ other: {}, nested: { box: original } }]; Array.from(new Set(list))[0].nested.box[key];',
+    ],
+    [
+      'a member read by a key that is not known, two keys further',
+      'declare const key: string; const list = [{ other: {}, nested: { box: { deep: original } } }]; Array.from(new Set(list))[0].nested.box.deep[key];',
+    ],
+    [
+      'a list of entries, a member read by a key that is not known',
+      "declare const key: string; const list: [string, any][] = [['a', { other: {}, nested: { box: original } }]]; Array.from(new Map(list))[0][1].nested.box[key];",
+    ],
+    [
+      'a Set made of a Set made of a list kept under a name',
+      'const list = [{ other: {}, nested: { box: original } }]; Array.from(new Set(new Set(list)))[0].nested.box;',
+    ],
   ])('keeps the import of %s', (_name, code) => {
     expect(retained(code)).toStrictEqual(['original']);
   });
@@ -235,6 +251,22 @@ describe('a member of an element of a Set or a Map made of a list a name stands 
     [
       'a member the element holds no import under',
       'const list = [{ id: 1, nested: { box: original } }]; Array.from(new Set(list))[0].id;',
+    ],
+    [
+      'a member read by a key that is not known, beside an import',
+      'declare const key: string; const list = [{ box: original, nested: { box: {} } }]; Array.from(new Set(list))[0].nested.box[key];',
+    ],
+    [
+      'a member of a Set made of a Set, beside an import',
+      'Array.from(new Set(new Set([{ box: original, nested: { box: {} } }])))[0].nested.box;',
+    ],
+    [
+      'a member of a Map made of a Map, beside an import',
+      "Array.from(new Map(new Map([['a', { box: original, nested: { box: {} } }]])))[0][1].nested.box;",
+    ],
+    [
+      'a Set made of a Set made of a list kept under a name, beside an import',
+      'const list = [{ box: original, nested: { box: {} } }]; Array.from(new Set(new Set(list)))[0].nested.box;',
     ],
   ])('holds nothing of %s', (_name, code) => {
     expect(retained(code)).toStrictEqual([]);
