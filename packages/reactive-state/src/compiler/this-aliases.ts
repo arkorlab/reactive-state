@@ -43,7 +43,7 @@ interface WalkState {
 const ALIASES = new WeakMap<SourceFile, readonly Alias[]>();
 
 /** A write through an alias changes its referent; assigning the local binding changes no receiver. */
-export function receiverWrite(target: Node, operation: Node): boolean {
+export function receiverWrite(target: Node, operation: Node, includeAwaited = false): boolean {
   if (isIdentifier(target) && !isInvocation(operation)) {
     return false;
   }
@@ -52,7 +52,7 @@ export function receiverWrite(target: Node, operation: Node): boolean {
     (isPropertyAccessExpression(target) || isElementAccessExpression(target))
       ? target.expression
       : target;
-  return receiverOf(receiver);
+  return includeAwaited ? receiverPath(receiver) !== undefined : receiverOf(receiver);
 }
 
 /** Whether a value retains this or one of its members; whole excludes member projections. */

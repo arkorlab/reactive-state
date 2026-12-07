@@ -53,7 +53,7 @@ export function receiverMethodCalls(call: CallExpression): readonly ReceiverMeth
 
 /** Whole-this aliases keep the outer receiver; another input selects its own retained value. */
 export function projectReceiver(
-  call: ReceiverMethodCall,
+  call: Pick<ReceiverMethodCall, 'receiver' | 'keys'>,
   prior: ReceiverProjection | undefined,
 ): ReceiverProjection {
   const path = receiverPath(call.receiver);

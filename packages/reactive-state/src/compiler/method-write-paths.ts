@@ -24,12 +24,14 @@ export function methodWritePaths(
   const context = {
     call,
     seen: new Set<string>(),
+    includeAwaited: true as const,
     onWrite: (target: Node, operation: Node, projection?: ReceiverProjection): void => {
+      const prefix = projection?.keys ?? [];
       for (const receiver of changedReferences(operation, target)) {
         paths.push({
-          path: [...(projection?.keys ?? []), ...(receiverPath(receiver) ?? [undefined])],
+          path: [...prefix, ...(receiverPath(receiver) ?? [undefined])],
           receiver: projection?.receiver,
-          awaitedAt: receiverAwaitedAt(receiver),
+          awaitedAt: receiverAwaitedAt(receiver).map((at) => prefix.length + at),
         });
       }
     },
