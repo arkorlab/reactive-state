@@ -41,7 +41,13 @@ async function completedView(
   core: Core,
   session: Session,
   root: Root,
-  deferred: DeferredView,
+  deferred: DeferredView & {
+    /**
+     * Told as the render faults, whether its own code told the application's `onError` of the fault
+     * already (`Call.reported`): the caller tells of it, as of any fault of its own, but once.
+     */
+    readonly faulted?: (told: boolean) => void;
+  },
 ): Promise<{ readonly parts: Readonly<Record<string, Rendered>>; readonly view: View }> {
   const call = new Call(
     `The deferred parts of ${root.component}`,
@@ -86,6 +92,7 @@ async function completedView(
       },
     };
   } catch (error) {
+    deferred.faulted?.(call.reported);
     // A fault is the render's outcome, whatever came after it.
     throw call.fault === undefined ? error : call.fault.error;
   } finally {
@@ -236,26 +243,41 @@ const FAULT: Result<PartsAnswer> = Object.freeze({
   status: HTTP_INTERNAL_ERROR,
 });
 
-/**
- * What a failure of a render's second step is answered as: a refusal as it is; anything else a
- * fault, logged, and answered as one without its message, as the authority answers any — a value
- * that refuses to be read among it, which no question of it answers.
- */
-function failureOf(error: unknown): Result<PartsAnswer> {
-  let refused: Result<PartsAnswer> | undefined;
+/** What a refusal of the authority is answered as: itself, of anything else nothing. */
+function refusalOf(error: unknown): Result<PartsAnswer> | undefined {
   try {
     if (error instanceof AuthorityError) {
-      refused = { code: error.code, message: error.message, ok: false, status: error.status };
+      return { code: error.code, message: error.message, ok: false, status: error.status };
     }
   } catch {
     // What refuses `instanceof` is no refusal of the authority's.
   }
+  return undefined;
+}
+
+/**
+ * What a failure of a render's second step is answered as: a refusal as it is; anything else a
+ * fault, answered without its message as the authority answers any, and told as a render's fault
+ * is (`told`: whether the render's own code told of it already) — to the application's `onError`,
+ * or else logged where the authority logs, in Node on stderr, in workerd in the object's log. A
+ * value that refuses to be read is among the faults, which no question of it answers.
+ */
+function failureOf(
+  core: Core,
+  root: Root,
+  failure: { readonly error: unknown; readonly told: boolean },
+): Result<PartsAnswer> {
+  const { error, told } = failure;
+  const refused = refusalOf(error);
   if (refused !== undefined) {
     return refused;
   }
-  // The authority's own log wherever it runs — stderr in Node, the object's log in workerd.
-  // eslint-disable-next-line no-console
-  console.error(`A render's deferred parts failed: ${describeThrown(error)}`);
+  core.report(
+    error,
+    { component: root.component, kind: 'render' },
+    `A render's deferred parts failed: ${describeThrown(error)}`,
+    told,
+  );
   return FAULT;
 }
 
@@ -276,13 +298,19 @@ export class Deferrer {
     deferred: DeferredView,
   ): Promise<Result<PartsAnswer>> {
     const core = this.#core();
+    let told = false;
     try {
       await this.#hold?.('parts');
-      const { parts, view } = await completedView(core, session, root, deferred);
+      const { parts, view } = await completedView(core, session, root, {
+        ...deferred,
+        faulted: (reported) => {
+          told = reported;
+        },
+      });
       core.metrics.partsAnswered += 1;
       return { ok: true, value: { frame: frameOf(core, session, root, view), parts } };
     } catch (error) {
-      return failureOf(error);
+      return failureOf(core, root, { error, told });
     }
   }
 
