@@ -38,7 +38,7 @@ import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { constructorCallables, definedExpressions } from './held-class-methods.ts';
 import { objectMethods } from './held-object-methods.ts';
 import { answersOf, targetsOf } from './kept-code.ts';
-import { methodBodies } from './method-bodies.ts';
+import { methodBodies, withBodies } from './method-bodies.ts';
 import { deferredBody } from './method-deferred.ts';
 import { calleeOf, isInvocation } from './method-invocations.ts';
 import { combinedUncertainty, uncertainMethods, unknownMethod } from './method-uncertainty.ts';
@@ -122,12 +122,16 @@ function collectIdentifier(name: Identifier, collecting: Collecting): void {
   if (initializer !== undefined) collectMethods(initializer, collecting);
 }
 
-/** One map of the alternatives, wherever the candidates differ: every body a name may hold. */
+/**
+ * One map of the alternatives, wherever the candidates differ: every body a name may hold, each
+ * once, so that alternatives which share a body, as a constructor's prototype alternative shares
+ * those of the table it extends, do not double the list at every constructor of a chain.
+ */
 function unionMethods(candidates: readonly HeldMethods[]): HeldMethods {
   const methods = new Map<string, readonly Node[]>();
   for (const candidate of candidates) {
     for (const [key, method] of candidate) {
-      methods.set(key, [...(methods.get(key) ?? []), ...methodBodies(method)]);
+      methods.set(key, withBodies(methods.get(key), method));
     }
   }
   combinedUncertainty(methods, candidates);
