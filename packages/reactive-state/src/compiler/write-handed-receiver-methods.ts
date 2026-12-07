@@ -193,7 +193,12 @@ function projectedReceiverInputs(
   callees: Callees,
   handed: Handed = UNHANDED,
 ): readonly Expression[] | undefined {
-  return pathInputs(rootAndKeys(receiver), name, { callees, handed, entered: new Set() });
+  return pathInputs(rootAndKeys(receiver), name, {
+    callees,
+    handed,
+    entered: new Set(),
+    done: new Map(),
+  });
 }
 
 /** A name and the keys of the members read off it. */
@@ -203,14 +208,16 @@ interface MemberPath {
 }
 
 /**
- * What a walk of member paths reads by, and where it has been: the names it has entered (a walk
+ * What a walk of member paths reads by, and where it is: the names it is inside (`entered`: a walk
  * that meets one again is on a cycle of formals handed their own members, at whatever name a
- * pattern gave the member).
+ * pattern gave the member; one it has left is not), and what each path it has finished holds
+ * (`done`), so a name reached by more than one way is read once.
  */
 interface Walk {
   readonly callees: Callees;
   readonly handed: Handed;
   readonly entered: Set<Expression>;
+  readonly done: Map<Expression, Map<string, readonly Expression[]>>;
 }
 
 /**
@@ -220,12 +227,32 @@ interface Walk {
  */
 function pathInputs(path: MemberPath, name: string, walk: Walk): readonly Expression[] | undefined {
   const { root, keys } = path;
-  const { entered } = walk;
   if (keys.length === 0) return isIdentifier(root) ? receiverInputs(root, name, walk) : [root];
-  if (isIdentifier(root)) {
-    if (entered.has(root)) return undefined;
-    entered.add(root);
+  if (!isIdentifier(root)) return memberValues(path, name, walk);
+  const { entered, done } = walk;
+  if (entered.has(root)) return undefined;
+  const key = JSON.stringify([...keys, name]);
+  const finished = done.get(root)?.get(key);
+  if (finished !== undefined) return finished;
+  entered.add(root);
+  const found = memberValues(path, name, walk);
+  entered.delete(root);
+  // A path that ends is the same wherever the walk reaches it; one that meets a name it is inside
+  // ends on that cycle, which another way to it need not.
+  if (found !== undefined) {
+    const paths = done.get(root) ?? new Map<string, readonly Expression[]>();
+    done.set(root, paths.set(key, found));
   }
+  return found;
+}
+
+/** What a path off `root` holds, at each value its root may be and the keys left of the path. */
+function memberValues(
+  path: MemberPath,
+  name: string,
+  walk: Walk,
+): readonly Expression[] | undefined {
+  const { keys } = path;
   const inputs = rootInputs(path, name, walk);
   if (inputs === undefined) return undefined;
   const target = [...keys, name];
@@ -239,13 +266,13 @@ function pathInputs(path: MemberPath, name: string, walk: Walk): readonly Expres
       ? pathInputs({ root: at.root, keys: [...at.keys, ...keys.slice(index)] }, name, walk)
       : undefined;
   };
-  const values: Expression[] = [];
+  const values = new Set<Expression>();
   for (const input of inputs) {
     const found = valuesAt(input, 0);
     if (found === undefined) return undefined;
-    values.push(...found);
+    for (const value of found) values.add(value);
   }
-  return values;
+  return [...values];
 }
 
 /**
