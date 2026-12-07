@@ -46,6 +46,7 @@ import { operationModules } from './operation-modules.ts';
 import { containsDirectory, directoryMatcher } from './output-paths.ts';
 import { outputSet } from './outputs.ts';
 import { type Facts, Reach } from './reach.ts';
+import { registeredRoots } from './registered-roots.ts';
 import { scanApp } from './route-scan.ts';
 import { filesRun, NO_ROUTING, scanRouting } from './routes.ts';
 import { childJudgements } from './shareability.ts';
@@ -241,6 +242,9 @@ function compileWith(api: API, options: CompileOptions): Compiled {
     modules,
     attempt,
   );
+  // What the build's outputs import by a name the build was given runs as the application does, of
+  // a build that shares alone: one that shares nothing judges no route and no child.
+  const registered = host.share === false ? [] : registeredRoots({ operations, srcDir });
   const database = namedOf(options.database ?? DEFAULT_DATABASE);
   const exported = database === undefined ? undefined : resolvedDatabase(database, modules, outDir);
   // The pages, the layouts and the route middleware it reads are the build's as much as a
@@ -258,6 +262,7 @@ function compileWith(api: API, options: CompileOptions): Compiled {
     modules,
     outDir,
     reach,
+    registered,
     unshared: host.share === false,
   });
   // Which components every viewer's rendering of is alike for their props: shared children. Of a
@@ -270,7 +275,7 @@ function compileWith(api: API, options: CompileOptions): Compiled {
           judged,
           modules,
           reach,
-          roots: filesRun(layout, { appDir, components, modules }, routing.middleware),
+          roots: filesRun(layout, { appDir, components, modules, registered }, routing.middleware),
         });
   // Nothing of the application's is written over, nor served beside the compile's route.
   for (const { file, reason } of routeCollisions(appDir, outDir)) {

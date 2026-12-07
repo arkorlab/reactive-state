@@ -55,6 +55,12 @@ export interface RoutingContext {
    * state kept.
    */
   readonly database: DatabaseExport | undefined;
+  /**
+   * The modules the build's outputs import by a name the build was given (`registeredRoots`): files
+   * the application runs (`filesRun`), whatever imports them. None of a build that shares nothing,
+   * which judges no route and reads no module for it.
+   */
+  readonly registered: readonly string[];
   /** Runs `run`, recording what it refuses. */
   readonly attempt: <T>(run: () => T) => T | undefined;
   /**
