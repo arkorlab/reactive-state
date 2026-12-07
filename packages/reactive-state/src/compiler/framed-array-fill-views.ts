@@ -2,19 +2,22 @@ import {
   type CallExpression,
   type Expression,
   isElementAccessExpression,
+  isObjectLiteralExpression,
   isPropertyAccessExpression,
+  isPropertyAssignment,
+  isSpreadAssignment,
   isSpreadElement,
   isArrayLiteralExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { globalPathOf } from './code-globals.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
+import { arrayIntegerBound } from './framed-array-index.ts';
 import { borrowedArrayMutation } from './framed-array-mutators.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedArgumentPrefix } from './framed-keys.ts';
-import { constantValue } from './numbers.ts';
+import { framedArgumentPrefix, framedPossibleArguments } from './framed-keys.ts';
+import { memberName } from './write-member-names.ts';
 
 interface Fill {
   readonly receiver: Expression;
@@ -33,11 +36,15 @@ export function fillArrayViews(
   const fill = nativeFill(call);
   if (fill === undefined) return undefined;
   const original: ArrayElementView = { ...reading, value: fill.receiver };
-  const literal = unwrapped(fill.receiver);
-  if (isArrayLiteralExpression(literal) && literal.elements.length === 0) return [original];
-  if (!fillMayWrite(fill.given, reading.index)) return [original];
+  const length = receiverLength(fill.receiver);
+  if (
+    length === 0 ||
+    (length !== undefined && reading.index !== undefined && reading.index >= length)
+  )
+    return [original];
+  if (!fillMayWrite(fill.given, reading.index, length)) return [original];
   // A selected slot that a proven covering range replaces holds none of the receiver's element.
-  const replaced = reading.index !== undefined && fillDefinitelyWritesSlot(call, reading.index);
+  const replaced = reading.index !== undefined && definitelyWrites(fill, reading.index, length);
   const views: ArrayElementView[] = replaced ? [] : [original];
   const input = fill.given[0];
   const captured = reading.capture === undefined ? {} : { capture: reading.capture };
@@ -66,37 +73,67 @@ export function fillArrayViews(
 /** A selected existing slot is definitely replaced only by a proven covering range. */
 export function fillDefinitelyWritesSlot(call: CallExpression, index: number): boolean {
   const fill = nativeFill(call);
-  return fill !== undefined && definitelyWrites(fill, index);
+  return fill !== undefined && definitelyWrites(fill, index, receiverLength(fill.receiver));
 }
 
-/** A native fill with a supplied value may leave the original mapper result in this slot. */
+/**
+ * A native fill with a supplied value may leave the original mapper result in this slot. The
+ * caller knows the length of a receiver the fill itself cannot read, such as a mapped literal.
+ */
 export function retainedFillReceiver(
   call: CallExpression,
   index: number,
   lengthOf: (receiver: Expression) => number | undefined,
 ): Expression | undefined {
   const fill = nativeFill(call);
-  return fill?.knownValue === true && !definitelyWrites(fill, index, lengthOf)
-    ? fill.receiver
-    : undefined;
+  if (fill?.knownValue !== true) return undefined;
+  const length = lengthOf(fill.receiver) ?? receiverLength(fill.receiver);
+  return definitelyWrites(fill, index, length) ? undefined : fill.receiver;
 }
 
-function definitelyWrites(
-  fill: Fill,
-  index: number,
-  lengthOf?: (receiver: Expression) => number | undefined,
-): boolean {
-  if (fill.unknown || (fill.alternatives?.length ?? 0) > 0) return false;
-  const start = fillBound(fill.given[1], 0);
-  const end = fillBound(fill.given[2], Infinity);
-  if (start === undefined || end === undefined) return false;
-  if (start >= 0 && end >= 0) return start <= index && end > index;
-  const length = lengthOf?.(fill.receiver);
-  if (length === undefined || index >= length) return false;
-  return (
-    (start < 0 ? Math.max(0, length + start) : start) <= index &&
-    (end < 0 ? Math.max(0, length + end) : end) > index
-  );
+function definitelyWrites(fill: Fill, index: number, length: number | undefined): boolean {
+  if (
+    length === undefined ||
+    index >= length ||
+    fill.unknown ||
+    (fill.alternatives?.length ?? 0) > 0
+  )
+    return false;
+  const start = fillBound(fill.given[1], 0, length);
+  const end = fillBound(fill.given[2], length, length);
+  return start !== undefined && end !== undefined && start <= index && end > index;
+}
+
+/** A known native length turns either signed bound into a clamped receiver position. */
+function fillBound(
+  value: Expression | undefined,
+  fallback: number | undefined,
+  length: number | undefined,
+): number | undefined {
+  const bound = arrayIntegerBound(value, fallback);
+  if (bound === undefined || length === undefined) return bound;
+  return bound < 0 ? Math.max(0, length + bound) : Math.min(bound, length);
+}
+
+/** A fresh literal has a known native length only where its own data establishes it. */
+function receiverLength(receiver: Expression): number | undefined {
+  const written = unwrapped(receiver);
+  if (isArrayLiteralExpression(written))
+    return written.elements.some((each) => isSpreadElement(each))
+      ? undefined
+      : written.elements.length;
+  if (!isObjectLiteralExpression(written)) return undefined;
+  for (const property of written.properties.toReversed()) {
+    if (isSpreadAssignment(property)) return undefined;
+    const name = memberName(property.name);
+    if (name === undefined) return undefined;
+    if (name !== 'length') continue;
+    const bound = isPropertyAssignment(property)
+      ? arrayIntegerBound(property.initializer, 0)
+      : undefined;
+    return bound === undefined ? undefined : Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, bound));
+  }
+  return undefined;
 }
 
 /** Original receivers and argument prefixes, without treating source-owned methods as native. */
@@ -112,7 +149,7 @@ function nativeFill(call: CallExpression): Fill | undefined {
       unknown: expanded.unknown || borrowed.unknownList !== undefined,
       knownValue: borrowed.unknownList === undefined && expanded.values.length > 0,
       list: borrowed.unknownList ?? (expanded.values.length === 0 ? spread?.expression : undefined),
-      alternatives: expanded.alternatives ?? [],
+      alternatives: framedPossibleArguments(expanded),
     };
   }
   const member = unwrapped(call.expression);
@@ -130,14 +167,18 @@ function nativeFill(call: CallExpression): Fill | undefined {
     unknown: expanded.unknown,
     knownValue: expanded.values.length > 0,
     list: expanded.values.length === 0 ? spread?.expression : undefined,
-    alternatives: expanded.alternatives ?? [],
+    alternatives: framedPossibleArguments(expanded),
   };
 }
 
-/** Definite empty or disjoint nonnegative ranges cannot replace a selected element. */
-function fillMayWrite(given: readonly Expression[], index: number | undefined): boolean {
-  const start = fillBound(given[1], 0);
-  const end = fillBound(given[2], undefined);
+/** Definite empty or disjoint ranges cannot replace a selected element. */
+function fillMayWrite(
+  given: readonly Expression[],
+  index: number | undefined,
+  length: number | undefined,
+): boolean {
+  const start = fillBound(given[1], 0, length);
+  const end = fillBound(given[2], length, length);
   if (
     start !== undefined &&
     end !== undefined &&
@@ -148,17 +189,4 @@ function fillMayWrite(given: readonly Expression[], index: number | undefined): 
   if (index === undefined || index < 0) return true;
   if (start !== undefined && start >= 0 && index < start) return false;
   return end === undefined || end < 0 || index < end;
-}
-
-/** Source-known primitive bounds retain native integer conversion. */
-function fillBound(
-  value: Expression | undefined,
-  fallback: number | undefined,
-): number | undefined {
-  if (value === undefined || globalPathOf(unwrapped(value))?.join('.') === 'undefined')
-    return fallback;
-  const constant = constantValue(unwrapped(value));
-  if (constant === undefined || typeof constant === 'object') return undefined;
-  const number = Number(constant);
-  return Number.isNaN(number) ? 0 : Math.trunc(number);
 }

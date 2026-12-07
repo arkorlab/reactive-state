@@ -33,7 +33,7 @@ import {
   flatMappedSourceIndex,
 } from './framed-array-flatten.ts';
 import { arrayFromMapping, emptyFromMapperInput } from './framed-array-from-mapper.ts';
-import { sourceArrayFunction, sourceCallbackFunction } from './framed-array-functions.ts';
+import { sourceArrayFunction } from './framed-array-functions.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { framedAtMethod } from './framed-at-methods.ts';
@@ -47,11 +47,15 @@ import { concatSource } from './framed-concat-properties.ts';
 import { framedUnreadCallback } from './framed-copied-inputs.ts';
 import { flatReturnAlternatives } from './framed-flat-alternatives.ts';
 import {
+  directMappedInput,
   flatMapOwnedSource,
+  flatMapReturnSource,
   flatMapWrittenArray,
   quietFlatMapReturn,
 } from './framed-flat-map-guards.ts';
+import { flatMapSourceViews } from './framed-flat-map-source-views.ts';
 import { framedGroupByOwnedInput } from './framed-groupby-inputs.ts';
+import type { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedMapKey } from './framed-map-keys.ts';
 import { mapperDefaultViews } from './framed-mapper-defaults.ts';
@@ -74,15 +78,15 @@ export function arrayProjectedViews(
   call: CallExpression,
   index: number | undefined,
   stable: (receiver: Expression) => boolean,
-  fromMapper = false,
+  origins?: { readonly heldValues: typeof framedHeldValues },
 ): readonly ArrayElementView[] | undefined {
   const values = enumeratedArrayViews(call, index);
   if (values !== undefined) return values;
-  const selected = (fromMapper ? arrayFromMapping(call) : undefined) ?? mappedCall(call);
+  const selected = (origins === undefined ? undefined : arrayFromMapping(call)) ?? mappedCall(call);
   if (selected === undefined) return undefined;
   if (!selected.borrowed && sourceArrayFunction(call.expression)) return undefined;
   const memberViews: ArrayElementView[] = [];
-  const mapping = { ...selected, memberViews };
+  const mapping = { ...selected, memberViews, heldValues: origins?.heldValues };
   const at = stable(selected.receiver) ? index : undefined;
   if (selected.method === 'flatMap') {
     // A source of holes alone calls no callback: the result is empty wherever it is read.
@@ -113,6 +117,7 @@ interface Mapping {
   readonly callback: Expression | undefined;
   readonly borrowed: boolean;
   readonly expanded: boolean;
+  readonly heldValues?: typeof framedHeldValues | undefined;
   readonly memberViews?: ArrayElementView[];
   readonly factory?: boolean;
 }
@@ -301,7 +306,7 @@ function unchangedMapper(callback: Expression): boolean {
 function mapperSources(value: Expression): readonly Expression[] | undefined {
   const sources = framedSourceValues(value);
   if (sources !== undefined) return sources;
-  if (!isIdentifier(value)) return sourceCallbackFunction(value) ? [] : undefined;
+  if (!isIdentifier(value)) return sourceArrayFunction(value) ? [] : undefined;
   if (framedAssignedValues(value).length > 0) return undefined;
   const declaration = frameDeclarationOf(value);
   if (declaration !== undefined && isFunctionDeclaration(declaration)) return [];
@@ -448,6 +453,11 @@ function flatReturnViews(
     readonly stable: (value: Expression) => boolean;
   },
 ): readonly ArrayElementView[] {
+  const source = flatMapReturnSource(value, context.owner, context.receiver);
+  if (source !== undefined)
+    return flatMapSourceViews(source, context, (entry, index) =>
+      mappedReturns(entry, { ...context, index }, context.owner),
+    );
   const plain = flattenedReturnValues(value);
   if (plain === undefined && quietFlatMapReturn(value, context.capture, context.receiver)) {
     const added = expandedFlatReturn(value, context);
@@ -536,21 +546,5 @@ function singleMapInput(receiver: Expression): boolean {
     isArrayLiteralExpression(value) &&
     !value.elements.some((each) => isSpreadElement(each)) &&
     value.elements.filter((each) => !isOmittedExpression(each)).length === 1
-  );
-}
-
-/**
- * A direct first-parameter return is native identity flattening rather than array text conversion.
- * The parameter is the callback's own: a value a return reaches through a constant stands where that
- * constant does, so its owner is the callback the return belongs to, not the function it is written in.
- */
-function directMappedInput(returned: Expression, owner: Answering | undefined): boolean {
-  const value = unwrapped(returned);
-  if (!isIdentifier(value)) return false;
-  const binding = frameBindingOf(value);
-  return (
-    binding?.keys.length === 0 &&
-    isParameterDeclaration(binding.binding) &&
-    binding.binding === owner?.parameters[0]
   );
 }

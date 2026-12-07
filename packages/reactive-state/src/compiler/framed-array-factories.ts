@@ -2,6 +2,7 @@ import {
   type ArrayLiteralExpression,
   type CallExpression,
   type Expression,
+  type Identifier,
   type Node,
   type Statement,
   isArrayLiteralExpression,
@@ -167,11 +168,11 @@ function ownIterator(
 
 /**
  * Whole constant aliases, past quiet commas (`framedQuietOperand`), retain a fresh native array
- * identity without guessing arbitrary objects.
+ * identity. A reader requiring an unexposed array may prove individual uses preserve what it reads.
  */
 export function framedWrittenArray(
   node: Expression,
-  unexposed = false,
+  unexposed: boolean | ((use: Identifier) => boolean) = false,
 ): ArrayLiteralExpression | undefined {
   let value = framedQuietOperand(node);
   const seen = new Set<FrameBinding>();
@@ -190,8 +191,13 @@ export function framedWrittenArray(
     seen.add(binding);
     value = framedQuietOperand(binding.initializer);
   }
-  if (unexposed && argumentArrayExposed(node, seen, undefined, true)) return undefined;
-  return isArrayLiteralExpression(value) ? value : undefined;
+  const unchanged = typeof unexposed === 'function' ? unexposed : undefined;
+  if (
+    !isArrayLiteralExpression(value) ||
+    (unexposed !== false && argumentArrayExposed(node, seen, unchanged, true))
+  )
+    return undefined;
+  return value;
 }
 
 /** Property selection may follow the factory, but unrelated application evaluation loses the proof. */

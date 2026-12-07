@@ -69,8 +69,8 @@ export function assignedSourceMembers(
   target: Expression,
   source: Expression,
 ): readonly CopiedMember[] {
-  return [...dataMembers(source, new Set())].flatMap(([key, field]) =>
-    field.values.map((value) => ({ target, key, ...value })),
+  return [...copiedLiteralFields(source)].flatMap(([key, field]) =>
+    key === undefined ? [] : field.values.map((value) => ({ target, key, ...value })),
   );
 }
 
@@ -98,6 +98,8 @@ export function assignSource(value: Expression): Expression {
 interface CopiedValue {
   readonly value: Expression;
   readonly returned?: true;
+  /** An unread spread supplies an object of possible fields, not a single field value. */
+  readonly unread?: true;
 }
 
 interface CopiedField {
@@ -105,23 +107,66 @@ interface CopiedField {
   readonly getter?: readonly CopiedValue[];
 }
 
+type Fields = ReadonlyMap<string | undefined, CopiedField>;
+type ReadSource = (value: Expression) => Expression | undefined;
+
+interface Copies {
+  readonly active: Set<Node>;
+  readonly cached: Map<Node, Fields>;
+  readonly read: ReadSource | undefined;
+}
+
 /** Literal own data and lexical getter answers retain final own-field and shallow-copy order. */
-function dataMembers(expression: Expression, seen: Set<Node>): ReadonlyMap<string, CopiedField> {
-  const value = assignSource(expression);
-  const fields = new Map<string, CopiedField>();
-  if (!isObjectLiteralExpression(value) || seen.has(value)) return fields;
-  const following = new Set([...seen, value]);
-  for (const property of value.properties) {
-    if (isSpreadAssignment(property)) {
-      for (const [key, field] of dataMembers(property.expression, following))
-        fields.set(key, { values: field.values });
-      continue;
-    }
-    if (literalPrototype(property)) continue;
-    const key = memberName(property.name);
-    if (key !== undefined) fields.set(key, copiedField(property, fields.get(key)));
+export function copiedLiteralFields(expression: Expression, read?: ReadSource): Fields {
+  return dataMembers(expression, { read, active: new Set(), cached: new Map() });
+}
+
+function dataMembers(expression: Expression, copies: Copies): Fields {
+  const value = copies.read === undefined ? assignSource(expression) : copies.read(expression);
+  const fields = new Map<string | undefined, CopiedField>();
+  if (value === undefined || !isObjectLiteralExpression(value) || copies.active.has(value)) {
+    if (copies.read !== undefined)
+      fields.set(undefined, { values: [{ value: expression, unread: true }] });
+    return fields;
   }
+  const known = copies.cached.get(value);
+  if (known !== undefined) return known;
+  copies.active.add(value);
+  const unread = new Set<CopiedValue>();
+  for (const property of value.properties) copyMember(property, fields, unread, copies);
+  if (unread.size > 0) fields.set(undefined, { values: [...unread] });
+  copies.active.delete(value);
+  copies.cached.set(value, fields);
   return fields;
+}
+
+function copyMember(
+  property: ObjectLiteralElementLike,
+  fields: Map<string | undefined, CopiedField>,
+  unread: Set<CopiedValue>,
+  copies: Copies,
+): void {
+  if (isSpreadAssignment(property)) {
+    copySpread(dataMembers(property.expression, copies), fields, unread);
+    return;
+  }
+  if (literalPrototype(property)) return;
+  const key = memberName(property.name);
+  if (key !== undefined) fields.set(key, copiedField(property, fields.get(key)));
+  else if (copies.read !== undefined)
+    for (const value of copiedField(property, undefined).values) unread.add(value);
+}
+
+/** Known spread entries replace their exact keys. Unread entries add possible values. */
+function copySpread(
+  from: Fields,
+  fields: Map<string | undefined, CopiedField>,
+  unread: Set<CopiedValue>,
+): void {
+  for (const [key, field] of from) {
+    if (key === undefined) for (const value of field.values) unread.add(value);
+    else fields.set(key, { values: field.values });
+  }
 }
 
 /** An accessor pair keeps its getter; data, methods and spread copies replace that pairing state. */

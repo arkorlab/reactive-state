@@ -33,8 +33,8 @@ import { type FrameDeclaration, frameDeclarationOf } from './framed-bindings.ts'
  */
 
 const HANDLERS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT']);
-const ROUTE = /(?:^|\/)route\.[cm]?[jt]sx?$/u;
-const PAGE = /(?:^|\/)(?:page|layout)\.[cm]?[jt]sx?$/u;
+const ROUTE = /(?:^|[/\\])route\.[cm]?[jt]sx?$/u;
+const PAGE = /(?:^|[/\\])(?:page|layout)\.[cm]?[jt]sx?$/u;
 
 type Callable = ArrowFunction | FunctionDeclaration | FunctionExpression;
 
@@ -82,7 +82,8 @@ export function resolvesToCallable(callee: Expression, declaration: FrameDeclara
  */
 export function entryFunction(fn: Callable): boolean {
   const { body } = fn;
-  if (body !== undefined && isBlock(body) && directed(body.statements)) return true;
+  if (body === undefined) return false;
+  if (isBlock(body) && directed(body.statements)) return true;
   const exported = exportedNames(fn);
   if (exported.length === 0) return false;
   const source = fn.getSourceFile();
@@ -198,11 +199,16 @@ function laterExports(
       const target = nameText(unwrapped(statement.expression));
       return target !== undefined && locals.has(target) ? ['default'] : [];
     }
-    if (!isExportDeclaration(statement) || statement.moduleSpecifier !== undefined) return [];
+    if (
+      !isExportDeclaration(statement) ||
+      statement.isTypeOnly ||
+      statement.moduleSpecifier !== undefined
+    )
+      return [];
     const clause = statement.exportClause;
     if (clause === undefined || !isNamedExports(clause)) return [];
     return clause.elements
-      .filter((each) => locals.has((each.propertyName ?? each.name).text))
+      .filter((each) => !each.isTypeOnly && locals.has((each.propertyName ?? each.name).text))
       .map((each) => each.name.text);
   });
 }

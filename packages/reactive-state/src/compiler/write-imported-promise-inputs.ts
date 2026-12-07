@@ -2,6 +2,7 @@ import {
   type CallExpression,
   type Expression,
   isElementAccessExpression,
+  isOmittedExpression,
   isPropertyAccessExpression,
 } from 'typescript/ast';
 
@@ -78,7 +79,7 @@ function selectedInput(
   value: Expression | undefined,
   names: ReadonlySet<string>,
 ): ImportedInput | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || isOmittedExpression(value)) return undefined;
   const source = nativeCallableSource(target).source;
   if (
     (!isPropertyAccessExpression(source) && !isElementAccessExpression(source)) ||
