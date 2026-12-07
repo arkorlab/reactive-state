@@ -4,15 +4,12 @@ import {
   type Expression,
   type Node,
   isArrayLiteralExpression,
-  isAwaitExpression,
-  isElementAccessExpression,
   isOmittedExpression,
   isSpreadElement,
   isVoidExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { useOf } from './code-globals.ts';
 import { iteratorQuietValues } from './framed-iterator-guards.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
@@ -22,6 +19,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import {
   awaitedContext,
   containedContext,
+  elementContext,
   originQuery,
   returnedContext,
   shiftedContext,
@@ -35,19 +33,25 @@ const FROM_ASYNC = new Set(['Array.fromAsync']);
 const ARRAY = new Set(['Array']);
 const UNDEFINED = new Set(['undefined']);
 
+/**
+ * The elements of an awaited native `Array.fromAsync` over a written literal that a read selects,
+ * where the awaited array is read at once or saved in a binding and read there: the one a numeric
+ * index names, or, where the index is one the compile cannot tell (`list[index]`, a loop's `k`) and
+ * the read is of the elements, each of them.
+ */
 export function heldByAsyncArrayFrom(
   call: CallExpression,
   path: readonly string[],
   scene: Scene,
   held: Hold,
 ): readonly HeldImport[] {
-  if (scene.awaitedAt?.includes(0) !== true || !immediateAwaitedIndex(call)) return [];
+  if (scene.awaitedAt?.includes(0) !== true) return [];
   const key = path[0];
-  if (key === undefined || !/^(?:0|[1-9]\d*)$/u.test(key)) return [];
+  const index = key !== undefined && /^(?:0|[1-9]\d*)$/u.test(key) ? Number(key) : undefined;
+  if (index === undefined && scene.elements !== true) return [];
   const source = sourceArray(call);
   if (source === undefined) return [];
-  const selected = source.elements[Number(key)];
-  if (selected === undefined || isOmittedExpression(selected)) return [];
+  const selected = index === undefined ? source.elements : [source.elements[index]];
   const marker = `array-from-async:${originQuery(path, scene)}`;
   const visited = scene.get(call) ?? new Set<string>();
   if (visited.has(marker)) return [];
@@ -55,7 +59,14 @@ export function heldByAsyncArrayFrom(
   scene.set(call, visited);
   const shifted = shiftedContext(containedContext(scene), 1);
   const fulfilled = awaitedContext(shifted, [0, ...(shifted.awaitedAt ?? [])]);
-  return held(selected, path.slice(1), returnedContext(fulfilled));
+  const context = returnedContext(
+    index === undefined ? elementContext(fulfilled, false) : fulfilled,
+  );
+  return selected.flatMap((element) => {
+    return element === undefined || isOmittedExpression(element)
+      ? []
+      : held(element, path.slice(1), context);
+  });
 }
 
 /** The original native input is a finite literal and every ignored argument remains quiet. */
@@ -73,14 +84,6 @@ function sourceArray(call: CallExpression): ArrayLiteralExpression | undefined {
   return isArrayLiteralExpression(value) && !value.elements.some((each) => isSpreadElement(each))
     ? value
     : undefined;
-}
-
-/** The selected array is consumed at the original await rather than through a saved shell. */
-function immediateAwaitedIndex(call: CallExpression): boolean {
-  const awaiting = useOf(call).parent;
-  if (!isAwaitExpression(awaiting)) return false;
-  const { at, parent } = useOf(awaiting);
-  return isElementAccessExpression(parent) && parent.expression === at;
 }
 
 /** An explicit native undefined or a quiet void expression leaves the mapper absent. */
