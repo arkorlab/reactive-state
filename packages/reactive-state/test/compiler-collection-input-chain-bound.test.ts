@@ -64,11 +64,12 @@ describe('a chain of collections that each copy the one before in both arms of a
   it.each(['Set', 'Map'] as const)(
     'reads a long chain of %ss in time that grows with the chain',
     (kind) => {
-      const { total, unresolved, ms } = read(16, kind, 'original');
+      const { imports, total, unresolved, ms } = read(16, kind, 'original');
 
       expect(ms).toBeLessThan(BUDGET);
       expect(total).toBeLessThan(2 ** 12);
       expect(unresolved).toBe(true);
+      expect(imports).toBeGreaterThan(0);
     },
     120_000,
   );
