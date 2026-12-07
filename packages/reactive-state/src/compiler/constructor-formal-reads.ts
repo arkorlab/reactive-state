@@ -161,23 +161,24 @@ function readsIn(root: Node): readonly Identifier[] {
 
 /**
  * Whether the read `name` is of what a call hands `ctor`: a formal, its `arguments`, or a local
- * name a value of which reads either; `visiting` cuts a cycle of local names short.
+ * name a value of which reads either. `checked` holds the names whose values are being read, or
+ * were read without reaching either: a name reached again is not read again (locals that each read
+ * the one before twice would be read once per path to the first, 2^n of them), and a cycle of
+ * names is cut short. After an answer of `true` it holds names that do read one, and a caller
+ * starts over with a new set.
  */
-function readsFormal(name: Identifier, ctor: ConstructorLike, visiting = new Set<Node>()): boolean {
+function readsFormal(name: Identifier, ctor: ConstructorLike, checked: Set<Node>): boolean {
   const read = formalRead(name, ctor);
   if (read === undefined) return false;
   if (read.kind !== 'alias') return true;
   const { declaration } = read;
-  if (visiting.has(declaration)) return false;
-  visiting.add(declaration);
-  try {
-    const bound = bindingIdentifiers(declaration.name).find((each) => each.text === name.text);
-    return declaredValues(declaration, name.text, bound ?? declaration).some(({ value }) =>
-      readsIn(value).some((each) => readsFormal(each, ctor, visiting)),
-    );
-  } finally {
-    visiting.delete(declaration);
-  }
+  const bound =
+    bindingIdentifiers(declaration.name).find((each) => each.text === name.text) ?? declaration;
+  if (checked.has(bound)) return false;
+  checked.add(bound);
+  return declaredValues(declaration, name.text, bound).some(({ value }) =>
+    readsIn(value).some((each) => readsFormal(each, ctor, checked)),
+  );
 }
 
 /** Whether the target `left` is one the reader follows a value into: a field of `this`, a local name. */
@@ -269,7 +270,16 @@ function loose(name: Identifier, ctor: ConstructorLike): boolean {
 export function unfollowedReads(ctor: ConstructorLike): boolean {
   const known = UNFOLLOWED.get(ctor);
   if (known !== undefined) return known;
-  const found = readsIn(ctor).some((name) => readsFormal(name, ctor) && loose(name, ctor));
+  let checked = new Set<Node>();
+  let found = false;
+  for (const name of readsIn(ctor)) {
+    if (!readsFormal(name, ctor, checked)) continue;
+    if (loose(name, ctor)) {
+      found = true;
+      break;
+    }
+    checked = new Set();
+  }
   UNFOLLOWED.set(ctor, found);
   return found;
 }

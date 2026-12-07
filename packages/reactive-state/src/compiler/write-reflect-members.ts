@@ -20,6 +20,7 @@ import { unwrapped } from './bounded.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeArguments } from './framed-native-arguments.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { memberName } from './write-member-names.ts';
 
@@ -30,8 +31,22 @@ const SLOTS = { receiver: 3, count: 4 } as const;
 
 interface ReflectedMember {
   readonly target: Expression;
+  readonly lookup: Expression;
   readonly key: string | undefined;
   readonly value: Expression;
+}
+
+/** A reflected write on the instance can select its setter on a distinct lookup object. */
+export interface ReflectedSetterSite {
+  readonly operation: CallExpression;
+  readonly key: string | undefined;
+  readonly lookup?: Expression;
+}
+
+interface ReflectedFieldWrite {
+  readonly keys: readonly (string | undefined)[];
+  readonly value: Expression;
+  readonly target?: ReflectedSetterSite;
 }
 
 /** Fixed native wrapper frames keep receiver omission distinct from an explicit undefined. */
@@ -115,8 +130,24 @@ export function reflectedSetMembers(call: CallExpression): readonly ReflectedMem
   const [source, selected, value] = given;
   if (target === undefined || source === undefined || selected === undefined || value === undefined)
     return [];
+  if (framedQuietPrimitive(target)) return [];
   const key = literalKey(selected);
-  return targetBlocksData(source, key) ? [] : [{ target, key, value }];
+  return targetBlocksData(source, key) ? [] : [{ target, lookup: source, key, value }];
+}
+
+/** Reflected writes keep the field path and the lookup object for root setter dispatch. */
+export function reflectedInstanceFieldWrites(
+  call: CallExpression,
+  receiverPath: (receiver: Expression) => readonly (string | undefined)[] | undefined,
+): readonly ReflectedFieldWrite[] {
+  return reflectedSetMembers(call).flatMap(({ target: receiver, lookup, key, value }) => {
+    const path = receiverPath(receiver);
+    if (path === undefined) return [];
+    const receiverLookup = Object.is(receiver, lookup);
+    const target =
+      path.length === 0 ? { operation: call, key, ...(!receiverLookup && { lookup }) } : undefined;
+    return [{ keys: [...path, key], value, ...(target !== undefined && { target }) }];
+  });
 }
 
 /** Literal keys stay precise without following calls or mutable key expressions. */

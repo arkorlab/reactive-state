@@ -4,6 +4,8 @@ import {
   type NewExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
+  isVoidExpression,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { boundCallOf, type BoundCall } from './bound-calls.ts';
@@ -16,6 +18,7 @@ import { framedNativeConstructor } from './framed-sources.ts';
 /** Native prototype installations retain their two consumed positions through fixed wrappers. */
 
 const SETTERS = new Set(['Object.setPrototypeOf', 'Reflect.setPrototypeOf']);
+const UNDEFINED = new Set(['undefined']);
 const SLOTS = { count: 2, reflected: 3 } as const;
 
 /** A native named by its global paths, or a caller's own proof that an expression is that native. */
@@ -78,9 +81,21 @@ function wrapperArguments(
     return undefined;
   const method = frameMemberName(callee);
   if (method === 'call') return argumentPrefix(call, call.arguments, count + 1)?.slice(1);
-  return method === 'apply'
-    ? appliedArguments(call, argumentPrefix(call, call.arguments, 2)?.[1], count)
-    : undefined;
+  if (method !== 'apply') return undefined;
+  const wrapper = argumentPrefix(call, call.arguments, 2);
+  if (wrapper === undefined) return undefined;
+  const list = wrapper[1];
+  return list === undefined || nullishList(list) ? [] : appliedArguments(call, list, count);
+}
+
+/** Function.prototype.apply alone accepts a nullish or omitted argument list. */
+function nullishList(list: Expression): boolean {
+  const value = unwrapped(list);
+  return (
+    value.kind === SyntaxKind.NullKeyword ||
+    isVoidExpression(value) ||
+    framedNativeConstructor(value, UNDEFINED)
+  );
 }
 
 /**

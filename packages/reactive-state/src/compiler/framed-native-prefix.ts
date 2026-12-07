@@ -56,6 +56,7 @@ export interface FramedOwnerPrefixProof {
   readonly construct?: (node: NewExpression) => boolean;
   /** Whether spreading `value` is quiet; `iterated` for an array or argument spread, which runs the iterator. */
   readonly spread?: (value: Expression, iterated: boolean) => boolean;
+  /** The consumer runs inside this initializer, before the pattern's property reads or defaults. */
   readonly deferredBinding?: (declaration: VariableDeclaration) => boolean;
   /**
    * Whether work in what a destructuring pattern around the consumer destructures — which runs

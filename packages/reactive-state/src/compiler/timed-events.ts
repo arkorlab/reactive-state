@@ -10,11 +10,8 @@ import {
   isConditionalExpression,
   isElementAccessExpression,
   isForOfStatement,
-  isFunctionDeclaration,
-  isFunctionExpression,
   isGetAccessorDeclaration,
   isIdentifier,
-  isMethodDeclaration,
   isNewExpression,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
@@ -33,7 +30,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { type Answering, returnedBy } from './answers.ts';
+import { answersLater, returnedBy } from './answers.ts';
 import { isTakenApart, patternKey } from './code-globals.ts';
 import { constantValue } from './numbers.ts';
 import { platformInitializer } from './platform-inputs.ts';
@@ -378,20 +375,11 @@ function expandCallQuery(
     expandMethodCallQuery(call, callee, keys, pending);
   }
   const fn = sourceFunction(call.expression);
-  if (fn !== undefined && !answersWrapped(fn)) {
+  if (fn !== undefined && !answersLater(fn)) {
     for (const answer of returnedBy(fn)) {
       pending.push({ expr: answer, keys });
     }
   }
-}
-
-/** Whether a call of `fn` answers a Promise or an iterator around what it returns, not that value. */
-function answersWrapped(fn: Answering): boolean {
-  return (
-    fn.modifiers?.some((each) => each.kind === SyntaxKind.AsyncKeyword) === true ||
-    ((isFunctionDeclaration(fn) || isFunctionExpression(fn) || isMethodDeclaration(fn)) &&
-      fn.asteriskToken !== undefined)
-  );
 }
 
 /** Expands element-reading and shallow-copying array method calls on `receiver`. */

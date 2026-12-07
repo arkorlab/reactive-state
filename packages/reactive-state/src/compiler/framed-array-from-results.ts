@@ -145,7 +145,7 @@ function arrayFromResult(
   if (identity && point !== undefined && slots.some((value) => isSpreadElement(value))) {
     return spreadSlotError(values, selected, error, point);
   }
-  if (!quietArguments(call.arguments, callback, !original)) return false;
+  if (!quietCall(call, callback, !original)) return false;
   if (original && !originalPrefixQuiet(node, call)) return false;
   const promise = !original && promisedInput(fn, returned, call);
   const read: SlotRead = {
@@ -303,12 +303,23 @@ function originalPrefixQuiet(node: Expression, call: CallExpression): boolean {
   );
 }
 
+/** Each element list's position of its first spread (`-1` for none), read once for all its slots. */
+const FIRST_SPREADS = new WeakMap<readonly Expression[], number>();
+
+function firstSpread(values: readonly Expression[]): number {
+  const known = FIRST_SPREADS.get(values);
+  if (known !== undefined) return known;
+  const spread = values.findIndex((each) => isSpreadElement(each));
+  FIRST_SPREADS.set(values, spread);
+  return spread;
+}
+
 /**
  * The written element at a known position or the candidates from the first spread onward.
  * Original identity mappers can further narrow these candidates by expanding a finite prefix.
  */
 function mappedSlots(values: readonly Expression[], index: number): readonly Expression[] {
-  const spread = values.findIndex((each) => isSpreadElement(each));
+  const spread = firstSpread(values);
   if (spread === -1 || index < spread) {
     const value = values[index];
     return value === undefined ? [] : [value];
@@ -490,6 +501,22 @@ function parametersOf(fn: {
   return first !== undefined && isIdentifier(first.name) && first.name.text === 'this'
     ? rest
     : parameters;
+}
+
+/** Each call's answer of `quietArguments`, read once: every slot of a call asks the same. */
+const QUIET_CALLS = {
+  original: new WeakMap<CallExpression, boolean>(),
+  held: new WeakMap<CallExpression, boolean>(),
+};
+
+/** Whether the arguments of `call` are quiet (`quietArguments`), whichever slot is read. */
+function quietCall(call: CallExpression, callback: Expression, held: boolean): boolean {
+  const answers = held ? QUIET_CALLS.held : QUIET_CALLS.original;
+  const known = answers.get(call);
+  if (known !== undefined) return known;
+  const quiet = quietArguments(call.arguments, callback, held);
+  answers.set(call, quiet);
+  return quiet;
 }
 
 /** Every original argument is evaluated, including ignored tails and finite spread containers. */

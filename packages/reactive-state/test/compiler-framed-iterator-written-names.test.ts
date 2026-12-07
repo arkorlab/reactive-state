@@ -270,6 +270,33 @@ function firstValueRead(program: string): boolean {
   );
 }
 
+describe('writer origins of a native iterator helper', () => {
+  it('keeps the selected array element after a drop', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'iterator-writer-origins.ts',
+      'Iterator.from([11, 22]).drop(1).take(1).next().value.toString();',
+    );
+    const read = find(
+      parsed.sourceFile,
+      (node): node is PropertyAccessExpression =>
+        isPropertyAccessExpression(node) && node.name.text === 'value',
+    );
+    const options = { made: false, keys: [] };
+    const names = new Set<string>();
+
+    expect(framedIteratorResult(read, options, isSecondEntry, names)).toBeUndefined();
+    expect(
+      framedIteratorResult(read, { ...options, writerOrigins: true }, isSecondEntry, names),
+    ).toBe(true);
+  });
+});
+
+function isSecondEntry(value: Expression): boolean {
+  return value.getText() === '22';
+}
+
 function call(root: Node, text: string): CallExpression {
   return find(
     root,

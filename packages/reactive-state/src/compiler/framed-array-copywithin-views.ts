@@ -2,17 +2,19 @@ import {
   type CallExpression,
   type Expression,
   isElementAccessExpression,
+  isOmittedExpression,
   isPropertyAccessExpression,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
+import { arrayIntegerBound } from './framed-array-index.ts';
 import { borrowedArrayMutation } from './framed-array-mutators.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
 import { literalArrayElements } from './framed-array-slots.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
-import { constantValue } from './numbers.ts';
+import { framedQuietValue } from './framed-quiet-values.ts';
 
 const ARGUMENTS = { slots: 3 } as const;
 
@@ -51,7 +53,7 @@ function nativeCopyWithin(call: CallExpression): CopyWithin | undefined {
   const borrowed = borrowedArrayMutation(call);
   if (borrowed !== undefined) {
     if (borrowed.method !== 'copyWithin') return undefined;
-    const prefix = framedArgumentPrefix(call, borrowed.given, ARGUMENTS.slots);
+    const prefix = framedArgumentPrefix(call, borrowed.given, Infinity);
     return {
       receiver: borrowed.receiver,
       arguments: prefix.values,
@@ -68,7 +70,7 @@ function nativeCopyWithin(call: CallExpression): CopyWithin | undefined {
     sourceArrayFunction(call.expression)
   )
     return undefined;
-  const prefix = framedArgumentPrefix(call, call.arguments, ARGUMENTS.slots);
+  const prefix = framedArgumentPrefix(call, call.arguments, Infinity);
   return {
     receiver: member.expression,
     arguments: prefix.values,
@@ -78,22 +80,21 @@ function nativeCopyWithin(call: CallExpression): CopyWithin | undefined {
 
 /** An equal or reversed same-side start/end makes the source range empty at every length. */
 function emptyRange(copy: CopyWithin): boolean {
-  if (copy.unknown) return false;
-  const start = numberBound(copy.arguments[1]);
-  const end = numberBound(copy.arguments[2]);
+  if (
+    copy.unknown ||
+    copy.arguments
+      .slice(ARGUMENTS.slots)
+      .some((argument) => !isOmittedExpression(argument) && !framedQuietValue(argument))
+  )
+    return false;
+  const [target, initial, final] = copy.arguments;
+  if (arrayIntegerBound(target, 0) === undefined) return false;
+  const start = arrayIntegerBound(initial, 0);
+  const end = arrayIntegerBound(final, undefined);
   return (
     start !== undefined &&
     end !== undefined &&
     ((start >= 0 && end >= 0) || (start < 0 && end < 0)) &&
     end <= start
   );
-}
-
-/** A source-known primitive bound follows the native integer conversion. */
-function numberBound(value: Expression | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  const constant = constantValue(unwrapped(value));
-  if (constant === undefined || typeof constant === 'object') return undefined;
-  const number = Number(constant);
-  return Number.isNaN(number) ? 0 : Math.trunc(number);
 }

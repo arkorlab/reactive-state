@@ -6,6 +6,7 @@ import {
   isIdentifier,
   isExpression,
   isParameterDeclaration,
+  isSpreadElement,
   isVariableDeclaration,
   isVariableDeclarationList,
 } from 'typescript/ast';
@@ -15,14 +16,25 @@ import { unwrapped } from './bounded.ts';
 import { frameBindingOf, frameDeclarationOf } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { receiverSources } from './receiver-sources.ts';
+import { isArrayIndexKey } from './statement-call-scopes.ts';
 import { membersOff } from './write-await-selections.ts';
 
 const INPUT_LIMIT = 2048;
 
-/** Possible original arguments of each rest slot at reached source calls. */
-export type RestInputs = Map<ParameterDeclaration, Map<string, Set<Expression>>>;
+interface ContainerInput {
+  readonly value: Expression;
+  readonly keys: readonly (string | undefined)[];
+}
 
-/** Retain the fixed original elements passed to a helper's rest formal. */
+interface RestSources {
+  readonly fixed: Map<string, Set<Expression>>;
+  readonly shifted: Map<Expression, number>;
+}
+
+/** Possible original arguments of each rest slot at reached source calls. */
+export type RestInputs = Map<ParameterDeclaration, RestSources>;
+
+/** Retain the fixed and source-written shifted elements passed to a helper's rest formal. */
 export function addRestInputs(
   inputs: RestInputs,
   call: CallExpression,
@@ -38,17 +50,43 @@ export function addRestInputs(
   const rest = parameters[index];
   if (rest === undefined) return;
   const prefix = framedArgumentPrefix(call, args, Infinity);
-  if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return;
-  const slots = inputs.get(rest) ?? new Map<string, Set<Expression>>();
+  if (prefix.alternatives !== undefined) return;
+  const sources = inputs.get(rest) ?? {
+    fixed: new Map<string, Set<Expression>>(),
+    shifted: new Map<Expression, number>(),
+  };
   for (let each = index; each < prefix.values.length; each += 1) {
     const argument = prefix.values[each];
     if (argument === undefined) continue;
     const key = String(each - index);
-    const values = slots.get(key) ?? new Set<Expression>();
+    const values = sources.fixed.get(key) ?? new Set<Expression>();
     values.add(argument);
-    slots.set(key, values);
+    sources.fixed.set(key, values);
   }
-  inputs.set(rest, slots);
+  addShiftedInputs(sources.shifted, args, prefix, index);
+  inputs.set(rest, sources);
+}
+
+/** Nothing after an unresolved spread can precede a known prefix or another direct argument. */
+function addShiftedInputs(
+  shifted: Map<Expression, number>,
+  args: readonly Expression[],
+  { past, values: fixed }: ReturnType<typeof framedArgumentPrefix>,
+  restIndex: number,
+): void {
+  if (past === undefined) return;
+  const known = new Set(fixed);
+  const directPositions = new Map<Expression, number>();
+  let before = fixed.length;
+  for (const argument of args) {
+    if (isSpreadElement(argument) || known.has(argument)) continue;
+    directPositions.set(argument, directPositions.get(argument) ?? before);
+    before += 1;
+  }
+  for (const argument of past) {
+    const first = Math.max(0, (directPositions.get(argument) ?? fixed.length) - restIndex);
+    shifted.set(argument, Math.min(shifted.get(argument) ?? first, first));
+  }
 }
 
 /** A selected helper container may hold an original known native resolver. */
@@ -58,9 +96,7 @@ export function resolverContainerReference(
   restInputs: RestInputs,
   original: (value: Expression) => boolean,
 ): boolean {
-  const pending: { value: Expression; keys: readonly (string | undefined)[] }[] = [
-    { value: expression, keys: [] },
-  ];
+  const pending: ContainerInput[] = [{ value: expression, keys: [] }];
   const seen = new Map<Expression, Set<string>>();
   let examined = 0;
   for (let item = pending.pop(); item !== undefined; item = pending.pop()) {
@@ -70,7 +106,7 @@ export function resolverContainerReference(
     const selected = membersOff(value, []);
     const root = selected.of;
     const keys = [...selected.keys, ...item.keys];
-    if (keys.length === 0 && original(value)) return true;
+    if (keys.length === 0 && (original(value) || (root !== value && original(root)))) return true;
     if (alreadyVisited(seen, value, keys)) continue;
     pending.push(...selectedCandidates(root, keys, inputs, restInputs));
   }
@@ -83,21 +119,28 @@ function selectedCandidates(
   keys: readonly (string | undefined)[],
   inputs: ReadonlyMap<ParameterDeclaration, Set<Expression>>,
   restInputs: RestInputs,
-): readonly { value: Expression; keys: readonly (string | undefined)[] }[] {
-  if (!isIdentifier(root)) return [];
+): readonly ContainerInput[] {
+  if (!isIdentifier(root)) return keys.length === 0 ? [] : projectedInputs(root, keys);
   const selected = frameBindingOf(root);
   if (selected === undefined) return [];
   const wanted = [...selected.keys, ...keys];
   if (isParameterDeclaration(selected.binding))
     return parameterValues(selected.binding, wanted, inputs, restInputs);
   const initial = constantAlias(root);
-  const written = receiverSources(root, wanted)
-    .filter(isExpression)
-    .filter((value) => value !== root);
   return [
     ...(initial === undefined ? [] : [{ value: initial, keys: wanted }]),
-    ...written.map((value) => ({ value, keys: [] })),
+    ...projectedInputs(root, keys),
   ];
+}
+
+/** A literal or lexical holder can supply a source at an already selected member path. */
+function projectedInputs(
+  root: Expression,
+  keys: readonly (string | undefined)[],
+): readonly ContainerInput[] {
+  return receiverSources(root, keys).flatMap((value) =>
+    value !== root && isExpression(value) ? [{ value, keys: [] }] : [],
+  );
 }
 
 /** Visit each original expression and selected path at most once. */
@@ -120,24 +163,23 @@ function parameterValues(
   keys: readonly (string | undefined)[],
   inputs: ReadonlyMap<ParameterDeclaration, Set<Expression>>,
   restInputs: RestInputs,
-): readonly { value: Expression; keys: readonly (string | undefined)[] }[] {
+): readonly ContainerInput[] {
   if (binding.dotDotDotToken !== undefined) {
     if (keys.length === 0) return [];
     const [slot, ...tail] = keys;
     const all = restInputs.get(binding);
     if (all === undefined) return [];
+    if (slot !== undefined && !isArrayIndexKey(slot)) return [];
     const sources =
       slot === undefined
-        ? [...all.values()].flatMap((values) => [...values])
-        : [...(all.get(slot) ?? [])];
+        ? [...all.fixed.values()].flatMap((values) => [...values])
+        : [...(all.fixed.get(slot) ?? [])];
+    for (const [value, first] of all.shifted) {
+      if (slot === undefined || Number(slot) >= first) sources.push(value);
+    }
     return sources.map((value) => ({ value, keys: tail }));
   }
-  return [...(inputs.get(binding) ?? [])].flatMap((actual) => {
-    if (keys.length === 0 || isIdentifier(membersOff(actual, []).of))
-      return [{ value: actual, keys }];
-    const selected = receiverSources(actual, keys).filter(isExpression);
-    return selected.map((value) => ({ value, keys: [] }));
-  });
+  return [...(inputs.get(binding) ?? [])].map((value) => ({ value, keys }));
 }
 
 /** Follow only a whole constant alias, never a mutable binding. */
