@@ -274,6 +274,30 @@ export function flattenedReturnValues(value: Expression): readonly Expression[] 
   return array.elements.filter((element) => !isOmittedExpression(element));
 }
 
+/**
+ * The written arrays a return is or spreads, in the array and in each one spread into it, each once:
+ * the ones `expandedReturnRun` meets, and those it never reaches because an array before them could
+ * not be expanded.
+ */
+export function returnedArrays(value: Expression): readonly Expression[] {
+  const root = literalArray(value);
+  if (root === undefined) return [];
+  const seen = new Set<ArrayLiteralExpression>([root]);
+  const found: Expression[] = [value];
+  const pending = [root];
+  for (let array = pending.pop(); array !== undefined; array = pending.pop()) {
+    for (const element of array.elements) {
+      if (!isSpreadElement(element)) continue;
+      const held = literalArray(element.expression);
+      if (held === undefined || seen.has(held)) continue;
+      seen.add(held);
+      found.push(element.expression);
+      pending.push(held);
+    }
+  }
+  return found;
+}
+
 /** A written array being expanded in the elements a return spreads, and the runs they gave so far. */
 interface Spread {
   readonly array: ArrayLiteralExpression;
