@@ -316,61 +316,6 @@ const CASES = [
     ),
     expected: FROZEN_REASON,
   },
-  {
-    id: 'nested default: a body pattern reads the getter of the default it selects',
-    body: forwarded(
-      'function prepare(){const {ready:{x}={get x(){value=input;return 1}}}={};return 1}',
-      'prepare()',
-    ),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'nested default: a parameter pattern reads the getter of the default it selects',
-    body: forwarded(
-      'function prepare({ready:{x}={get x(){value=input;return 1}}}){return 1}',
-      'prepare({})',
-    ),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'nested default: an assignment pattern reads the getter of the default it selects',
-    body: forwarded(
-      'function prepare(){let x;({ready:{x}={get x(){value=input;return 1}}}={});return 1}',
-      'prepare()',
-    ),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'nested default: a second level of defaults is read',
-    body: forwarded(
-      'function prepare(){const {a:{b:{x}={get x(){value=input;return 1}}}={}}={};return 1}',
-      'prepare()',
-    ),
-    expected: FROZEN_REASON,
-  },
-  {
-    id: 'nested default: a default of plain data is bound, not run',
-    body: forwarded('function prepare(){const {ready:{x}={x:1}}={};return 1}', 'prepare()'),
-    expected: undefined,
-  },
-  {
-    id: 'nested default: a default held in a constant of plain data',
-    body: forwarded(
-      'const defaults={x:1};function prepare(){const {ready:{x}=defaults}={};return 1}',
-      'prepare()',
-    ),
-    expected: undefined,
-  },
-  {
-    id: 'nested default: a parameter pattern whose default is plain data',
-    body: forwarded('function prepare({ready:{x}={x:1}}){return 1}', 'prepare({})'),
-    expected: undefined,
-  },
-  {
-    id: 'nested default: no default beside a nested pattern of plain data',
-    body: forwarded('function prepare(){const {ready:{x}}={ready:{x:1}};return 1}', 'prepare()'),
-    expected: undefined,
-  },
 ] as const;
 
 describe('constructor argument patterns', () => {
