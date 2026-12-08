@@ -4,7 +4,7 @@ import { readSiteShape } from '../site-paths.ts';
 import { HTTP_BAD_REQUEST } from '../status.ts';
 import { canonicalJson, carried } from './canonical.ts';
 import { refusal } from './errors.ts';
-import { isRootProps } from './requests.ts';
+import { deferOf, isRootProps } from './requests.ts';
 
 /**
  * What the authority reads of a shared render and of a gate's question before either joins its
@@ -98,6 +98,7 @@ export function sharedRequestOf(value: unknown): SharedRenderRequest {
   }
   const props = propsOf(value['props']);
   const site = siteOf(value['site']);
+  const defer = deferOf(value['defer'], 'INVALID_ROUTE');
   return {
     build,
     props,
@@ -105,6 +106,7 @@ export function sharedRequestOf(value: unknown): SharedRenderRequest {
     ...(admission !== undefined && { admission }),
     ...(generation !== undefined && { generation }),
     ...(site !== undefined && { site }),
+    ...(defer !== undefined && { defer }),
   };
 }
 

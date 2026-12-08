@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { PROTOCOL_VERSION } from '../program.ts';
 import {
+  HTTP_BAD_REQUEST,
   HTTP_FORBIDDEN,
   HTTP_INTERNAL_ERROR,
   HTTP_NOT_FOUND,
@@ -11,8 +12,11 @@ import {
 } from '../status.ts';
 import type { AuthorityEngine as Engine } from './engine.ts';
 import { AuthorityError, describeThrown, refusal } from './errors.ts';
+import { HOLD_POINTS, type HoldPoint, type Holds } from './holds.ts';
 import { handleShared } from './http-shared.ts';
+import { reserveNodeStream, VisitorStreams } from './live-stream-capacity.ts';
 import {
+  answerRendered,
   isInternal,
   json,
   presentedSession,
@@ -38,6 +42,8 @@ const SESSION_SECONDS = 86_400;
 const MAX_TEST_DELAY_MS = 1500;
 /** The authority's own rendering of a record's public fields: `/public/<table>/<id>`. */
 const MATERIALIZED = /^\/public\/([^/]+)\/([^/]+)$/u;
+/** Where a test holds, releases and waits on the renders that defer parts, in test mode alone. */
+const HOLDS_PATH = '/internal/test/holds';
 
 function notFound(): Error {
   return refusal(HTTP_NOT_FOUND, 'NOT_FOUND', 'Not found.');
@@ -74,15 +80,32 @@ interface Exchange {
   readonly engine: Engine;
   readonly testMode: boolean;
   readonly streams: Set<ServerResponse>;
+  /** The places of the visitors of none's streams, open and opening. */
+  readonly visitors: VisitorStreams;
+  /** Where a test holds the renders that defer parts: in test mode alone. */
+  readonly holds: Holds | undefined;
 }
 
 export async function createAuthorityServer(
   options: AuthorityServerOptions,
 ): Promise<AuthorityServer> {
+  return serveAuthority(options);
+}
+
+/**
+ * The server, as `startAuthority` serves it: in test mode, with where a test holds the renders
+ * that defer parts (`holds`), which `/internal/test/holds` holds, releases and waits on. Nothing of
+ * the authority's API names them.
+ */
+export async function serveAuthority(
+  options: AuthorityServerOptions,
+  holds?: Holds,
+): Promise<AuthorityServer> {
   const host = options.host ?? '127.0.0.1';
   const streams = new Set<ServerResponse>();
+  const visitors = new VisitorStreams(options.engine);
   const server = createServer((req, res) => {
-    void handle(req, res, { options, streams }).catch((error: unknown) => {
+    void handle(req, res, { holds, options, streams, visitors }).catch((error: unknown) => {
       answerError(res, error);
     });
   });
@@ -164,7 +187,12 @@ function answerError(res: ServerResponse, error: unknown): void {
 async function handle(
   req: IncomingMessage,
   res: ServerResponse,
-  server: { readonly options: AuthorityServerOptions; readonly streams: Set<ServerResponse> },
+  server: {
+    readonly options: AuthorityServerOptions;
+    readonly streams: Set<ServerResponse>;
+    readonly visitors: VisitorStreams;
+    readonly holds: Holds | undefined;
+  },
 ): Promise<void> {
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
   if (!LOOPBACK_HOSTS.has(url.hostname)) {
@@ -173,12 +201,14 @@ async function handle(
   const { engine, internalToken, testMode } = server.options;
   const exchange: Exchange = {
     engine,
+    holds: server.holds,
     method: req.method ?? 'GET',
     req,
     res,
     streams: server.streams,
     testMode: testMode === true,
     url,
+    visitors: server.visitors,
   };
   const { pathname } = url;
   if (pathname.startsWith('/api/') || pathname.startsWith('/internal/')) {
@@ -186,6 +216,10 @@ async function handle(
       throw refusal(HTTP_FORBIDDEN, 'INTERNAL_ONLY', 'Internal credentials are required.');
     }
     if (await handleShared(exchange)) {
+      return;
+    }
+    if (pathname === HOLDS_PATH) {
+      await answerHolds(exchange);
       return;
     }
     await (pathname.startsWith('/api/') ? handleApi(exchange) : handleInternal(exchange));
@@ -248,7 +282,8 @@ async function handleApi(exchange: Exchange): Promise<void> {
     }
     case 'POST /api/render': {
       const { root } = await readJson(req);
-      json(res, HTTP_OK, await engine.render(presentedSession(req), root));
+      const { parts, ...result } = await engine.render(presentedSession(req), root);
+      await answerRendered(res, result, parts);
       return;
     }
     case 'POST /api/view': {
@@ -268,30 +303,7 @@ async function handleApi(exchange: Exchange): Promise<void> {
       return;
     }
     case 'GET /api/events': {
-      const sessionId = presentedSession(req);
-      const subscription = url.searchParams.get('subscription') ?? '';
-      // Admitted before anything renders or listens; the stream gives its place back as it ends,
-      // and a request that fails before it opens one gives it back here.
-      const release = engine.admitStream(sessionId);
-      let opened = false;
-      try {
-        const initial = await engine.watch(sessionId, subscription);
-        const expiresIn = await engine.expiresIn(sessionId);
-        opened = true;
-        openEventStream(req, res, {
-          engine,
-          expiresIn,
-          initial,
-          release,
-          sessionId,
-          streams: exchange.streams,
-          subscription,
-        });
-      } finally {
-        if (!opened) {
-          release();
-        }
-      }
+      await follow(exchange);
       return;
     }
     case 'GET /api/public': {
@@ -309,6 +321,41 @@ async function handleApi(exchange: Exchange): Promise<void> {
     default: {
       throw notFound();
     }
+  }
+}
+
+/**
+ * A root's event stream. Its place is reserved before the authority renders the root — among all
+ * the streams the server holds, a visitor of none's among the visitors' too, and a session's among
+ * the engine's (`AuthorityEngine.admitStream`) — and handed to the stream once it opens; an opening
+ * that opens none, a client's that left meanwhile too, lets its places go once its work settles.
+ */
+async function follow({ engine, req, res, streams, url, visitors }: Exchange): Promise<void> {
+  const sessionId = presentedSession(req);
+  const subscription = url.searchParams.get('subscription') ?? '';
+  const reserved = reserveNodeStream(streams);
+  let release: (() => void) | undefined;
+  try {
+    const leave = visitors.admit(subscription);
+    // A visitor of none holds no session's place: the visitors' is the one it took.
+    release = engine.countsAsVisitor(subscription) ? leave : engine.admitStream(sessionId);
+    const initial = await engine.watch(sessionId, subscription);
+    if (req.destroyed || res.destroyed || res.socket?.destroyed !== false) return;
+    const expiresIn = await engine.expiresIn(sessionId, subscription);
+    reserved();
+    openEventStream(req, res, {
+      engine,
+      expiresIn,
+      initial,
+      release,
+      sessionId,
+      streams,
+      subscription,
+    });
+  } finally {
+    reserved();
+    // A stream that opened gives its place back itself, as it closes.
+    if (!streams.has(res)) release?.();
   }
 }
 
@@ -334,6 +381,36 @@ async function write(
     return;
   }
   json(res, HTTP_OK, receipt);
+}
+
+/** The point `value` names, which a test holds or waits on. */
+function holdPointOf(value: unknown): HoldPoint {
+  if (typeof value !== 'string' || !HOLD_POINTS.has(value)) {
+    throw refusal(HTTP_BAD_REQUEST, 'INVALID_HOLD', 'Name a point a render may be held at.');
+  }
+  return value as HoldPoint;
+}
+
+/**
+ * A test's hold of the renders that defer parts: `POST` with `{ point, hold }` holds `point` or
+ * releases it, and `GET ?point=` answers once a render has reached it while held. Not found but in
+ * test mode.
+ */
+async function answerHolds({ holds, method, req, res, url }: Exchange): Promise<void> {
+  if (holds === undefined) {
+    throw notFound();
+  }
+  if (method === 'GET') {
+    await holds.reached(holdPointOf(url.searchParams.get('point')));
+  } else {
+    const { hold, point } = await readJson(req);
+    if (hold === true) {
+      holds.hold(holdPointOf(point));
+    } else {
+      holds.release(holdPointOf(point));
+    }
+  }
+  json(res, HTTP_OK, { ok: true });
 }
 
 async function handleInternal(exchange: Exchange): Promise<void> {

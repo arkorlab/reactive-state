@@ -312,6 +312,26 @@ export const counterProgram = program(
   },
 );
 
+/**
+ * The test application's workspace — a client part of two sites, its list and its detail — handed
+ * its summary inside a `<Suspense>`, as the project fixture's second version hands it the summary
+ * alone: a part a render defers stands in the workspace's slot, and the whole fills the workspace's
+ * sites around it. Not among `programs`: a suite that renders it adds it.
+ */
+export const suspendedWorkspaceProgram = program('components/suspended-workspace', (props, $) => {
+  const { projectId } = props;
+  const summary = $.h(
+    moduleRef('react', 'Suspense'),
+    { fallback: null },
+    $.h(componentRef('components/project-summary'), { projectId }),
+  );
+  return $.h(
+    componentRef('components/project-workspace'),
+    { choices: [], initialFilter: 'all', initialSelectedId: 't1', projectId },
+    summary,
+  );
+});
+
 /** Every program of the test application, as an authority is given them. */
 export const programs: readonly ComponentProgram[] = [
   projectProgram,

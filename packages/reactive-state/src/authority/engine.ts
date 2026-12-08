@@ -11,7 +11,8 @@ import type { GateAnswer, GuardAnswer, SharedRenderAnswer, SiteShape } from '../
 import { type DatabaseDefinition, definitionOf } from '../server/schema.ts';
 import { watchUntracked } from '../server/untracked.ts';
 import { HTTP_BAD_REQUEST, HTTP_NOT_FOUND, UNKNOWN_COMPONENT } from '../status.ts';
-import { verifySubscription } from './bindings.ts';
+import { signedForSession } from './bindings.ts';
+import { ChildStore } from './child-store.ts';
 import { Committer } from './commits.ts';
 import { Database } from './database.ts';
 import { Diagnostics } from './diagnostics.ts';
@@ -22,21 +23,25 @@ import { afterOperation, externalTailOf } from './external-engine.ts';
 import { type ExternalTail, pollIntervalOf } from './external-tail.ts';
 import { storesOf } from './external.ts';
 import { writeField } from './fields.ts';
-import { frameOf } from './frames.ts';
+import { type Following, followingOf } from './frame-following.ts';
+import { frameOf, resultOf } from './frames.ts';
+import { HOLD, type Holding } from './holds.ts';
 import { Memo } from './memo.ts';
-import { emptyMetrics } from './metrics.ts';
-import type {
-  AuthorityEngineOptions,
-  CommitListener,
-  Core,
-  Metrics,
-  PublicSnapshot,
-  Session,
-  Stats,
-  Watched,
+import {
+  type Asked,
+  type AuthorityEngineOptions,
+  type CommitListener,
+  type Core,
+  type Metrics,
+  metricsAtStart,
+  type PublicSnapshot,
+  type Session,
+  type Stats,
+  type Watched,
 } from './model.ts';
 import { OperationFlights } from './operation-flights.ts';
-import { type Registry, registryOf } from './programs.ts';
+import { answering, Deferrer, HOST, type Hosting, writesOf } from './parts.ts';
+import { operationNames, type Registry, registryOf } from './programs.ts';
 import { PublicViews } from './public.ts';
 import { publishes } from './records.ts';
 import { fieldOperationOf, operationCallOf, rootOf, viewRequestOf } from './requests.ts';
@@ -44,6 +49,7 @@ import { guardedRouteOf, guardRequestOf, routeGuards } from './route-guards.ts';
 import { routeRegistryOf } from './route-registry.ts';
 import { seedDatabase } from './seed.ts';
 import { endedResource, Sessions } from './sessions.ts';
+import { SharedChildren } from './shared-children.ts';
 import type { SiteFetch } from './shared-generate.ts';
 import { gateRequestOf, sharedRequestOf } from './shared-requests.ts';
 import { SharedStore } from './shared-store.ts';
@@ -77,8 +83,6 @@ const BOOT_BYTES = 32;
 // Before the authority’s caller loads its application modules.
 watchUntracked();
 
-const compare = (a: string, b: string): number => a.localeCompare(b);
-
 /** The clock each engine was opened with, which the streams read without the engine offering it. */
 const CLOCKS = new WeakMap<AuthorityEngine, () => number>();
 
@@ -110,11 +114,18 @@ export class AuthorityEngine {
   readonly #listeners = new Set<CommitListener>();
   /** The event streams held open, by session: where a stream is admitted before it renders. */
   readonly #streams = new StreamAdmission();
-  readonly #metrics: Metrics = emptyMetrics();
+  readonly #metrics: Metrics = metricsAtStart();
   readonly #evaluatedBy = new Map<string, number>();
   readonly #diagnostics: Diagnostics;
   readonly #core: Core;
   readonly #shared: SharedViews;
+  readonly #children: SharedChildren;
+  readonly #parts: Deferrer;
+  /**
+   * How a call that answers before its turn is over runs, whether its turn wrote, and what its host
+   * does for the rest of its turn: the host's, under `HOST`, where it does anything.
+   */
+  readonly #turns: Parameters<typeof answering>[0];
   /** What follows the change logs of the stores the external tables are read through. */
   readonly #tail: ExternalTail;
   /** Whether any table is read through a store, whose log an operation may have written to. */
@@ -156,14 +167,24 @@ export class AuthorityEngine {
     this.#memo = new Memo(this.#clock);
     this.#diagnostics = new Diagnostics(this.#clock, options.diagnosticsEveryMs);
     const timeoutMs = timeoutOf(options.timeoutMs);
-    this.#db = new Database(options.sql);
+    // Every write of the engine's counted, for a turn to tell whether it wrote (`answering`).
+    const { sql, writes } = writesOf(options.sql);
+    this.#db = new Database(sql);
     this.#sessions = new Sessions(this.#db, this.#clock, options.sessions);
     seedDatabase(this.#db, this.#definition, this.#clock);
     this.#secret = this.#db.bindingSecret();
     this.#tables = new Tables(this.#db, this.#definition);
     this.#public = new PublicViews(this.#db, this.#tables, this.#definition, this.#metrics);
+    this.#children = new SharedChildren(() => this.#core, new ChildStore(sql, this.#clock));
+    this.#parts = new Deferrer(() => this.#core, (options as Partial<Holding>)[HOLD]);
+    this.#turns = {
+      host: (options as Partial<Hosting>)[HOST],
+      run: async (turn) => this.#run(turn),
+      writes,
+    };
     this.#core = {
       boot: randomBytes(BOOT_BYTES).toString('base64url'),
+      children: this.#children,
       clock: this.#clock,
       commit: (commit) => this.#commits.commit(commit),
       db: this.#db,
@@ -193,15 +214,16 @@ export class AuthorityEngine {
     this.#shared = new SharedViews({
       core: this.#core,
       gateWaitMs: options.gateWaitMs,
-      renderSession: async (route, props, session, admission) =>
-        this.#routeRender({ component: route.root, props }, session, admission),
+      renderSession: async (route, props, session, asked) =>
+        this.#routeRender({ component: route.root, props }, session, asked),
       run: (body) => this.#run(body),
       secret: this.#secret,
       site: () => this.#site,
-      store: new SharedStore(options.sql),
+      store: new SharedStore(sql),
     });
     this.#shared.load();
     this.#commits = new Committer({
+      children: this.#children,
       clock: this.#clock,
       db: this.#db,
       listeners: this.#listeners,
@@ -214,6 +236,7 @@ export class AuthorityEngine {
       tables: this.#tables,
     });
     this.#tail = externalTailOf({
+      children: this.#children,
       clock: this.#clock,
       everyMs: externalPollMs,
       host: options.externalHost,
@@ -276,6 +299,12 @@ export class AuthorityEngine {
     return session;
   }
 
+  /** Who follows a frame's subscription, and its claims (`followingOf`). */
+  #following(sessionId: unknown, subscription: unknown): Following {
+    const session = this.#sessions.resolve(sessionId);
+    return followingOf(this.#secret, this.#registry.buildId, session, subscription);
+  }
+
   /**
    * A route's root of the props its page gave it, rendered for the request's session — or for none,
    * as a route's page renders it for a visitor of none — guards first, of the params the props give
@@ -284,14 +313,9 @@ export class AuthorityEngine {
   async #routeRender(
     root: Root,
     session: Session | undefined,
-    admission?: string,
+    asked: Asked = {},
   ): Promise<RenderResult> {
-    const view = await viewOf(this.#core, session, root, { admission, bindings: true });
-    return {
-      frame: frameOf(this.#core, session, root, view),
-      status: view.status,
-      tree: view.assembly.tree,
-    };
+    return resultOf(this.#core, session, root, await this.#parts.view(session, root, asked));
   }
 
   /** The build the authority runs: every program's, and the one each request must name. */
@@ -309,12 +333,7 @@ export class AuthorityEngine {
 
   /** The functions each server operation module exports, by the module's id, in name order. */
   get operations(): ReadonlyMap<string, readonly string[]> {
-    const operations = new Map<string, readonly string[]>();
-    for (const [module, exports] of this.#registry.operations) {
-      const names = Object.keys(exports).filter((name) => typeof exports[name] === 'function');
-      operations.set(module, names.toSorted(compare));
-    }
-    return operations;
+    return operationNames(this.#registry);
   }
 
   /** Announces each commit to `listener` until the returned function is called. */
@@ -351,12 +370,23 @@ export class AuthorityEngine {
   }
 
   /**
-   * How long the session has before its stream is opened again, by the authority's clock: until it
-   * expires, and an asserted session five minutes at most, before its page asks the application
-   * again; refused once it has.
+   * How long the session a stream follows `subscription` for has before its stream is opened again,
+   * by the authority's clock: until it expires, and an asserted session five minutes at most, before
+   * its page asks the application again. A visitor of none — whose request names no active session
+   * — follows a day; a session that ended since the stream's render is refused (401), as its render
+   * would be now (`#following`).
    */
-  async expiresIn(id: unknown): Promise<number> {
-    return this.#run(() => this.#sessions.expiresIn(this.#session(id)));
+  async expiresIn(id: unknown, subscription: unknown): Promise<number> {
+    return this.#run(() => this.#sessions.expiresIn(this.#following(id, subscription).session));
+  }
+
+  /**
+   * Whether a stream of `subscription` takes a visitor of none's place as it opens: any but a
+   * subscription this authority signed for a session, read of the token alone, before the stream's
+   * render checks whose it is and whether it still lasts (`#following`).
+   */
+  countsAsVisitor(subscription: string): boolean {
+    return !signedForSession(this.#secret, subscription);
   }
 
   async logout(id: unknown): Promise<void> {
@@ -390,7 +420,9 @@ export class AuthorityEngine {
    * rendered for the session at one revision: the tree and the frame it is shown at. A session
    * that may not see the root is answered with the root's status, an empty tree and a frame all
    * the same; a component the authority does not run is not found, and a root of another build is
-   * refused (409).
+   * refused (409). Asked to defer (`defer`), it answers without the parts inside a `<Suspense>`
+   * the memo holds nothing of for the session, and renders them in the same turn, after the answer
+   * (`RenderResult.parts`).
    */
   async render(sessionId: unknown, request: unknown): Promise<RenderResult> {
     const root = rootOf(request);
@@ -400,18 +432,19 @@ export class AuthorityEngine {
     if (root.build !== this.#registry.buildId) {
       throw buildMismatch();
     }
-    const { component, props } = root;
-    return this.#run(async () => {
+    // The root alone, as each binding and subscription names it: its build and its asking aside.
+    const { component, defer, props } = root;
+    const named = { component, props };
+    return answering(this.#turns, async (later) => {
       const session = this.#sessions.resolve(sessionId);
-      const view =
-        session === undefined
-          ? statusView(this.#core, 'unauthenticated')
-          : await viewOf(this.#core, session, { component, props }, { bindings: true });
-      return {
-        frame: frameOf(this.#core, session, { component, props }, view),
-        status: view.status,
-        tree: view.assembly.tree,
-      };
+      if (session === undefined) {
+        return resultOf(this.#core, session, named, {
+          view: statusView(this.#core, 'unauthenticated'),
+        });
+      }
+      const deferring = { defer: defer === true, later };
+      const rendered = await this.#parts.view(session, named, { deferring });
+      return resultOf(this.#core, session, named, rendered);
     });
   }
 
@@ -426,7 +459,13 @@ export class AuthorityEngine {
     if (shared.build !== this.#registry.buildId) {
       throw buildMismatch();
     }
-    return this.#run(() => this.#shared.render(shared, this.#sessions.resolve(sessionId)));
+    return answering(this.#turns, async (later) => {
+      // A session's render may defer parts, where the request asks it to; no shared view's does.
+      return this.#shared.render(shared, this.#sessions.resolve(sessionId), {
+        admission: shared.admission,
+        deferring: { defer: shared.defer === true, later },
+      });
+    });
   }
 
   /** A route's gate's answer to a request for its page (`GateRequest`). */
@@ -484,11 +523,7 @@ export class AuthorityEngine {
   async view(sessionId: unknown, request: unknown): Promise<RenderResult> {
     const { subscription, view: requested } = viewRequestOf(request);
     return this.#run(async () => {
-      const session = this.#session(sessionId);
-      const claims = verifySubscription(this.#secret, subscription, {
-        build: this.#registry.buildId,
-        session: session.id,
-      });
+      const { claims, session } = this.#following(sessionId, subscription);
       const view = await viewOf(this.#core, session, claims.root, {
         bindings: true,
         view: { ...claims.view, ...requested },
@@ -568,11 +603,7 @@ export class AuthorityEngine {
    */
   async watch(sessionId: unknown, subscription: unknown): Promise<Watched> {
     return this.#run(async () => {
-      const session = this.#session(sessionId);
-      const claims = verifySubscription(this.#secret, subscription, {
-        build: this.#registry.buildId,
-        session: session.id,
-      });
+      const { claims, session } = this.#following(sessionId, subscription);
       const view = await viewOf(this.#core, session, claims.root, {
         bindings: false,
         streamed: true,
@@ -581,15 +612,19 @@ export class AuthorityEngine {
       if (view.status === 'unauthenticated') {
         throw signInFirst();
       }
-      const ended = endedResource(session);
+      // A visitor of no session follows what every visitor of none sees, which no sign-out ends.
+      const ended = session === undefined ? undefined : endedResource(session);
       const { dependencies } = view;
       const root = claims.root.component;
+      const ends: Watched['dependsOn'] = (event) =>
+        ended !== undefined && event.changed.includes(ended);
       return {
         dependsOn: (event) =>
-          event.changed.includes(ended) || this.#diagnostics.woken(root, dependencies, event.rows),
+          ends(event) || this.#diagnostics.woken(root, dependencies, event.rows),
         digest: view.digest,
         issued: claims.digest,
         revision: view.revision,
+        status: view.status,
       };
     });
   }

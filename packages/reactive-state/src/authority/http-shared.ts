@@ -12,7 +12,7 @@ import {
 import { HTTP_BAD_REQUEST, HTTP_OK } from '../status.ts';
 import type { AuthorityEngine as Engine } from './engine.ts';
 import { refusal } from './errors.ts';
-import { json, presentedSession, readJson } from './respond.ts';
+import { answerRendered, json, presentedSession, readJson } from './respond.ts';
 import { SHARED_HEARTBEAT, SHARED_OPENING, SharedBacklog } from './shared-events.ts';
 
 /**
@@ -201,7 +201,9 @@ export async function handleShared(exchange: SharedExchange): Promise<boolean> {
   const { engine, method, req, res, url } = exchange;
   switch (`${method} ${url.pathname}`) {
     case 'POST /api/shared/render': {
-      json(res, HTTP_OK, await engine.renderShared(presentedSession(req), await readJson(req)));
+      const answer = await engine.renderShared(presentedSession(req), await readJson(req));
+      const { parts, ...result } = answer.result;
+      await answerRendered(res, { ...answer, result }, parts);
       return true;
     }
     case 'POST /api/gate': {

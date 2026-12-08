@@ -16,6 +16,7 @@ import {
   SET_COMPLETED,
   SET_COUNT,
   SET_TITLE,
+  suspendedWorkspaceProgram,
 } from './support/program.ts';
 
 /** The fixture's project page, with its first item selected, and the counter `main`. */
@@ -170,6 +171,46 @@ describe('httpClient', () => {
     });
     expect(signedOut).toStrictEqual({ ok: true, value: null });
     expect(after.status).toBe('unauthenticated');
+  });
+
+  it('takes the parts a render deferred off the render’s own response, after its answer: one request', async () => {
+    const authority = await startAuthority({
+      ...application,
+      programs: [...application.programs, suspendedWorkspaceProgram],
+    });
+    onTestFinished(async () => {
+      await authority.close();
+    });
+    const client = httpClient({ token: authority.token, url: authority.url });
+    const alice = await signIn(client, 'alice');
+    const fetched = vi.spyOn(globalThis, 'fetch');
+    onTestFinished(() => {
+      fetched.mockRestore();
+    });
+
+    const rendered = valueOf(
+      await client.render(alice, {
+        build: BUILD,
+        component: suspendedWorkspaceProgram.component,
+        defer: true,
+        props: { projectId: 'p1' },
+      }),
+    );
+
+    expect(rendered.frame.deferred).toBe(true);
+
+    const { frame, parts } = valueOf(
+      (await rendered.parts) ?? { code: 'NONE', message: 'No parts.', ok: false, status: 0 },
+    );
+
+    expect(JSON.stringify(parts)).toContain('確定した集計');
+    expect(frame.revision).toBe(rendered.frame.revision);
+    expect(fetched).toHaveBeenCalledTimes(1);
+
+    // A render that deferred nothing is answered as one, with no parts to come.
+    const whole = valueOf(await client.render(alice, PAGE));
+
+    expect(whole.parts).toBeUndefined();
   });
 
   it('sends the preparation of an operation, which the operation reads', async () => {
@@ -498,8 +539,9 @@ describe('httpClient', () => {
     valueOf(await client.logout(bob));
     const revoked = await events.until((event) => event.event !== 'frame');
 
+    // At the revision the session ended at, which a page holds a render of the root against.
     expect(revoked).toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
     await expect(events.next()).rejects.toThrow('The event stream ended.');

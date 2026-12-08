@@ -731,10 +731,14 @@ describe('the event stream', () => {
     valueOf(await stub.logout(alice));
     const ending = await events.next();
 
+    // At the revision the session ended at: a render of the root from before it is the refused one's.
     expect(ending).toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
+    expect((ending.data as { revision: number }).revision).toBeGreaterThanOrEqual(
+      rendered.frame.revision,
+    );
     await expect(events.next()).rejects.toThrow('The event stream ended.');
     await expect(stub.stats()).resolves.toMatchObject({ streams: 0 });
   });
@@ -751,10 +755,14 @@ describe('the event stream', () => {
 
     const ending = await events.next();
 
+    // At the revision the session ended at: a render of the root from before it is the refused one's.
     expect(ending).toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
+    expect((ending.data as { revision: number }).revision).toBeGreaterThanOrEqual(
+      rendered.frame.revision,
+    );
     await expect(events.next()).rejects.toThrow('The event stream ended.');
     await expect(stub.stats()).resolves.toMatchObject({ streams: 0 });
   });

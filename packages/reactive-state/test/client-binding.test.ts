@@ -3,9 +3,16 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   type AuthorityClient,
   type AuthorityNamespace,
+  type AuthorityStub,
   bindingClient,
 } from '../src/client/index.ts';
-import type { OperationCall, RenderResult, Result, RootRequest } from '../src/program.ts';
+import type {
+  OperationCall,
+  PartsAnswer,
+  RenderResult,
+  Result,
+  RootRequest,
+} from '../src/program.ts';
 import type { GateRequest, GuardRequest, SharedRenderRequest } from '../src/routing.ts';
 import { frameOf } from './support/frames.ts';
 
@@ -43,7 +50,7 @@ function notImplemented(): never {
 }
 
 /** A stub that answers what `methods` answer, and throws for anything else. */
-function stubOf(methods: Partial<AuthorityClient>): AuthorityClient {
+function stubOf(methods: Partial<AuthorityStub>): AuthorityStub {
   return {
     endSession: notImplemented,
     events: notImplemented,
@@ -63,7 +70,7 @@ function stubOf(methods: Partial<AuthorityClient>): AuthorityClient {
 }
 
 /** A namespace holding one object, and the names it was asked for. */
-function namespaceOf(stub: AuthorityClient): {
+function namespaceOf(stub: AuthorityStub): {
   readonly namespace: AuthorityNamespace;
   readonly names: string[];
 } {
@@ -90,6 +97,16 @@ function fakeTimers(): void {
   vi.useFakeTimers();
   onTestFinished(() => {
     vi.useRealTimers();
+  });
+}
+
+/** A stream of `text`, as the object's RPC hands one over. */
+function streamOf(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
   });
 }
 
@@ -131,6 +148,34 @@ describe('bindingClient', () => {
     expect(shown).toStrictEqual({ ok: true, value: view });
     expect(publicView).toHaveBeenCalledExactlyOnceWith('counters', 'main');
     expect(names).toStrictEqual(['authority', 'authority', 'authority']);
+  });
+
+  it('reads the parts a render deferred off the stream the object answers them on, after the render, for a page’s render and a route’s', async () => {
+    const parts: Result<PartsAnswer> = {
+      ok: true,
+      value: { frame: frameOf(3, 1), parts: { part1: 'mine' } },
+    };
+    const line = `${JSON.stringify(parts)}\n`;
+    const render = vi
+      .fn<AuthorityStub['render']>()
+      .mockResolvedValue({ ok: true, value: { ...RENDERED, partsStream: streamOf(line) } });
+    const renderShared = vi.fn<AuthorityStub['renderShared']>().mockResolvedValue({
+      ok: true,
+      value: { kind: 'session', result: { ...RENDERED, partsStream: streamOf(line) } },
+    });
+    const client = bindingClient(namespaceOf(stubOf({ render, renderShared })).namespace);
+
+    const page = await client.render('s1', { ...PAGE, defer: true });
+    const route = await client.renderShared('s1', {
+      build: 'b_test',
+      defer: true,
+      props: { id: 'main' },
+      route: '/counters/[id]',
+    });
+
+    expect(page.ok && Object.keys(page.value)).not.toContain('partsStream');
+    await expect(page.ok ? page.value.parts : undefined).resolves.toStrictEqual(parts);
+    await expect(route.ok ? route.value.result.parts : undefined).resolves.toStrictEqual(parts);
   });
 
   it('asks for the object where a hint places it, and for it alone where none does', async () => {
@@ -389,6 +434,54 @@ describe('bindingClient', () => {
 
     expect(early).toBe('pending');
     await expect(answer).resolves.toStrictEqual(TOO_SLOW);
+  });
+
+  it('gives the parts a render deferred what is left of its call’s time, and no time of their own, for a page’s render and a route’s', async () => {
+    fakeTimers();
+    // Answered 10 s on, of the 15 s a call is given, with parts that never come.
+    const later = async <T>(value: T): Promise<T> => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10_000);
+      });
+      return value;
+    };
+    const render = vi.fn<AuthorityStub['render']>(async () =>
+      later({ ok: true, value: { ...RENDERED, partsStream: new ReadableStream<Uint8Array>() } }),
+    );
+    const renderShared = vi.fn<AuthorityStub['renderShared']>(async () => {
+      return later({
+        ok: true,
+        value: { kind: 'session', result: { ...RENDERED, partsStream: new ReadableStream() } },
+      });
+    });
+    const client = bindingClient(namespaceOf(stubOf({ render, renderShared })).namespace);
+
+    const page = client.render('s1', { ...PAGE, defer: true });
+    const route = client.renderShared('s1', {
+      build: 'b_test',
+      defer: true,
+      props: { id: 'main' },
+      route: '/counters/[id]',
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const [paged, routed] = await Promise.all([page, route]);
+    const parts = [
+      paged.ok ? paged.value.parts : undefined,
+      routed.ok ? routed.value.result.parts : undefined,
+    ];
+    // Parts already given up on win the race; parts still awaited lose it to the marker.
+    const settled = async (): Promise<unknown[]> => {
+      const marked = parts.map(async (awaited) =>
+        Promise.race([awaited, Promise.resolve('pending')]),
+      );
+      return Promise.all(marked);
+    };
+    await vi.advanceTimersByTimeAsync(4999);
+    const early = await settled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(early).toStrictEqual(['pending', 'pending']);
+    await expect(settled()).resolves.toStrictEqual([TOO_SLOW, TOO_SLOW]);
   });
 
   it('answers 503 for a call that fails, or that answers something other than a result', async () => {

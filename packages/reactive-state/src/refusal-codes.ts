@@ -21,6 +21,7 @@ export const FRAMEWORK_CODES: ReadonlySet<string> = new Set([
   'INVALID_CONSUMER',
   'INVALID_GATE',
   'INVALID_GUARD',
+  'INVALID_HOLD',
   'INVALID_ID',
   'INVALID_JSON',
   'INVALID_OPERATION',

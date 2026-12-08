@@ -15,6 +15,12 @@ export const SESSION_COOKIE = 'reactive_session';
  */
 export const INTERNAL_HEADER = 'x-reactive-internal';
 
+/**
+ * The type of a render's answer over HTTP where the parts it deferred come after it on the same
+ * response: a line of JSON for the answer, then one for the parts (`RenderResult.parts`).
+ */
+export const LINES_TYPE = 'application/x-ndjson';
+
 /** The version of what a compile writes and of what the authority answers. */
 export const PROTOCOL_VERSION = 6;
 
@@ -328,15 +334,51 @@ export interface RenderedClient {
 }
 
 /**
+ * A component every viewer's render of it is alike of — what it reads, the database alone; what it
+ * renders, nothing a session binds — rendered once for each of its props and for every root that
+ * renders it (a shared child): which rendering it is, of the child (`child`, an entry the authority
+ * keeps of the component and its props) and its generation, and the rendering itself, which the
+ * host renders where no cache of its own holds the generation's already.
+ */
+export interface RenderedShared {
+  readonly kind: 'shared';
+  readonly component: string;
+  readonly key: string | null;
+  readonly child: string;
+  readonly generation: number;
+  /**
+   * A digest of the rendering, which the host keeps it by beside the child: a generation another
+   * database, or the same one restored, gives again names no rendering a host kept before.
+   */
+  readonly digest: string;
+  readonly tree: Rendered;
+}
+
+/**
+ * A part of a session's render that comes later (`part`, its name in the render): a component
+ * directly inside a `<Suspense>` the authority had not rendered for the session yet, which it renders
+ * once it has answered with everything around it — at the same revision, in the same turn — for the
+ * host to take (`PartsAnswer`), under the key the component was rendered with. The page shows the
+ * boundary's fallback meanwhile.
+ */
+export interface RenderedDeferred {
+  readonly kind: 'deferred';
+  readonly part: string;
+  readonly key: string | null;
+}
+
+/**
  * What the authority renders a page's reactive components into: plain data, which the host turns
  * into React elements (`next`). Text and numbers render as they are; `null`, `true` and `false`
  * render nothing.
  */
 export type Rendered =
   | RenderedClient
+  | RenderedDeferred
   | RenderedElement
   | RenderedFragment
   | RenderedModule
+  | RenderedShared
   | boolean
   | number
   | string
@@ -511,6 +553,14 @@ export interface ComponentProgram {
   readonly writable: readonly string[];
   /** Its updaters, by id. */
   readonly updaters: Readonly<Record<string, ProgramUpdater>>;
+  /**
+   * Whether every viewer's rendering of the component is alike for its props, as the compile judged
+   * it of the component and every component it renders: none reads the session's identity, an
+   * input nothing tracks, a library or the request, or keeps what a function writes between calls,
+   * and none holds a state. The authority renders such a component once for every viewer and every
+   * root that renders it (`RenderedShared`), and checks the render besides as it runs it.
+   */
+  readonly shareable?: boolean;
 }
 
 /** A `'use server'` module a component imports, as the authority runs it: its exports, by name. */
@@ -543,6 +593,23 @@ export interface RootRequest {
   readonly component: string;
   readonly props: Readonly<Record<string, Json>>;
   readonly build: string;
+  /**
+   * Whether the render may defer the parts inside a `<Suspense>` it is not ready with
+   * (`RenderedDeferred`): a host that takes them asks so, and one that does not is never handed a
+   * tree with a part to come.
+   */
+  readonly defer?: true;
+}
+
+/**
+ * The parts a render deferred, rendered in the turn it rendered the rest, at the same revision: each
+ * part's tree by its name, and the frame of the whole render, which completes the one the rest was
+ * shown with. They come after the render's answer on the call that asked for it
+ * (`RenderResult.parts`).
+ */
+export interface PartsAnswer {
+  readonly parts: Readonly<Record<string, Rendered>>;
+  readonly frame: Frame;
 }
 
 /**
@@ -612,6 +679,13 @@ export interface Frame {
    * for no session (`unauthenticated`), which there is nothing to follow of.
    */
   readonly subscription: string;
+  /**
+   * Whether parts of the tree are still to come (`RenderedDeferred`): the frame of the rest alone,
+   * which the frame the parts come with completes — of the whole render, at the same revision. A page
+   * follows the root from the first, for a refusal or a denial, and takes a newer revision its stream
+   * tells of only once the parts complete the frame.
+   */
+  readonly deferred?: true;
 }
 
 /** Whether the root rendered, or the session may not see it. */
@@ -622,6 +696,12 @@ export interface RenderResult {
   readonly status: RenderStatus;
   readonly tree: Rendered;
   readonly frame: Frame;
+  /**
+   * Where the render deferred parts (`RenderedDeferred`): the parts, as the authority renders them
+   * after this answer, in the same turn — carried on the call that asked for the render, after its
+   * answer, never by a request of their own. The host's alone: no transport carries it as it is.
+   */
+  readonly parts?: Promise<Result<PartsAnswer>>;
 }
 
 /**

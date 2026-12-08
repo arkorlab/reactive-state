@@ -37,6 +37,7 @@ const SHOWN: Watched = {
   digest: 'shown',
   issued: 'shown',
   revision: 0,
+  status: 'rendered',
 };
 
 /** The session the application's server asserts, which the engine samples 500 ms from its end. */
@@ -61,7 +62,8 @@ interface Row {
 }
 
 const unauthenticated = (): Error => refusal(401, 'UNAUTHENTICATED', SIGNED_OUT);
-const revoked = { code: 'UNAUTHENTICATED', error: SIGNED_OUT };
+// It says the revision it was refused at: the engine of this suite stands at 0.
+const revoked = { code: 'UNAUTHENTICATED', error: SIGNED_OUT, revision: 0 };
 
 const ROWS: readonly Row[] = [
   {
@@ -194,6 +196,8 @@ function authority(row: Row): {
   let render = shown;
   const engine = {
     admitStream: () => release,
+    // No visitor of none's: a session's stream, which holds the place it was admitted with.
+    countsAsVisitor: () => false,
     // Sampled at the clock's zero, as the engine's own is, and answered the later for the drift.
     expiresIn: () => {
       vi.setSystemTime(row.drift);

@@ -12,6 +12,8 @@ export interface MemoEntry {
   readonly dependencies: Dependencies;
   /** How many components it rendered, itself included, toward a render's limit. */
   readonly instances: number;
+  /** Deepest descendant, in component edges from the memoized component. */
+  readonly depth: number;
   /**
    * What it, or a component it renders, read that only the request answers (`Call.requestBound`),
    * where it read one: kept with it, for a render that takes it from the memo to be the request's as

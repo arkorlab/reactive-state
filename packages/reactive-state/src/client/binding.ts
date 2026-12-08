@@ -1,6 +1,14 @@
 import { assertedSessionOf } from '../asserted.ts';
-import type { Result } from '../program.ts';
-import { AUTHORITY_OBJECT_NAME, type AuthorityClient, type SessionId } from './contract.ts';
+import type { RenderResult, Result } from '../program.ts';
+import {
+  AUTHORITY_OBJECT_NAME,
+  type AuthorityClient,
+  type AuthorityRpc,
+  type RenderWire,
+  type SessionId,
+  type SharedRenderWire,
+} from './contract.ts';
+import { partsFrom } from './parts.ts';
 import { timeoutOf, TOO_SLOW, unavailable, UNREACHABLE } from './results.ts';
 
 /**
@@ -12,7 +20,7 @@ import { timeoutOf, TOO_SLOW, unavailable, UNREACHABLE } from './results.ts';
  */
 
 /** The object's stub, as much of one as is called: the contract's methods, over RPC. */
-export type AuthorityStub = AuthorityClient;
+export type AuthorityStub = AuthorityRpc;
 
 /**
  * A Durable Object namespace, as much of one as is read: an object by its name, placed near where a
@@ -123,6 +131,34 @@ async function discard(late: Promise<Result<ReadableStream<Uint8Array>>>): Promi
   }
 }
 
+/** A render that arrives after its caller gave up on it: the stream of its parts is let go. */
+async function discardParts(late: Promise<Result<RenderWire>>): Promise<void> {
+  const result = await late;
+  if (result.ok) {
+    await result.value.partsStream?.cancel();
+  }
+}
+
+/** A route's render that arrives after its caller gave up on it, as `discardParts`. */
+async function discardSharedParts(late: Promise<Result<SharedRenderWire>>): Promise<void> {
+  const result = await late;
+  if (result.ok) {
+    await result.value.result.partsStream?.cancel();
+  }
+}
+
+/**
+ * A render as the host takes it: the parts it deferred read off their stream within what is left of
+ * the time its call was given — past its deadline, by `performance.now()`, the page renders the root
+ * again. One budget for the answer and its parts, as over HTTP: a slow answer leaves its parts the
+ * less, and never a budget of their own.
+ */
+function unwired({ partsStream, ...result }: RenderWire, deadline: number): RenderResult {
+  return partsStream === undefined
+    ? result
+    : { ...result, parts: partsFrom(partsStream, Math.max(deadline - performance.now(), 0)) };
+}
+
 export function bindingClient(
   namespace: AuthorityNamespace,
   options: BindingClientOptions = {},
@@ -177,19 +213,27 @@ export function bindingClient(
       return call((authority) => authority.operate(crossing(session), call$));
     },
     publicView: async (table, id) => call((authority) => authority.publicView(table, id)),
-    render: async (session, { build, component, props }, caller) => {
+    render: async (session, { build, component, defer, props }, caller) => {
       const deployment = caller?.deployment ?? options.deployment;
       const named = deployment === undefined ? {} : { deployment };
-      return call((authority) =>
-        authority.render(crossing(session), { build, component, props }, named),
+      const root = { build, component, props, ...(defer !== undefined && { defer }) };
+      const deadline = performance.now() + timeoutMs;
+      const answered = await call(
+        (authority) => authority.render(crossing(session), root, named),
+        discardParts,
       );
+      return answered.ok ? { ok: true, value: unwired(answered.value, deadline) } : answered;
     },
     view: async (session, { subscription, view }, caller) => {
       const deployment = caller?.deployment ?? options.deployment;
       const named = deployment === undefined ? {} : { deployment };
       return call((authority) => authority.view(crossing(session), { subscription, view }, named));
     },
-    renderShared: async (session, { admission, build, generation, props, route, site }, caller) => {
+    renderShared: async (
+      session,
+      { admission, build, defer, generation, props, route, site },
+      caller,
+    ) => {
       const request = {
         build,
         props,
@@ -197,10 +241,21 @@ export function bindingClient(
         ...(admission !== undefined && { admission }),
         ...(generation !== undefined && { generation }),
         ...(site !== undefined && { site }),
+        ...(defer !== undefined && { defer }),
       };
       const deployment = caller?.deployment ?? options.deployment;
       const named = deployment === undefined ? {} : { deployment };
-      return call((authority) => authority.renderShared(crossing(session), request, named));
+      const deadline = performance.now() + timeoutMs;
+      const answered = await call(
+        (authority) => authority.renderShared(crossing(session), request, named),
+        discardSharedParts,
+      );
+      return answered.ok
+        ? {
+            ok: true,
+            value: { ...answered.value, result: unwired(answered.value.result, deadline) },
+          }
+        : answered;
     },
     sharedEvents: async (view, head) =>
       call((authority) => authority.sharedEvents(view, head), discard),

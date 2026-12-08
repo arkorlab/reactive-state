@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import type { Rendered, RenderedClient, RenderedElement, RenderedProps } from '../src/program.ts';
+import type {
+  Rendered,
+  RenderedClient,
+  RenderedElement,
+  RenderedProps,
+  RenderedShared,
+} from '../src/program.ts';
 import { clientsIn, textOf } from './support/frames.ts';
 
 /** A `<section>` of `props`, holding `children`, as the authority renders one. */
@@ -29,5 +35,21 @@ describe('what the suites read of the props of a tree', () => {
 
     expect(clientsIn(tree)).toStrictEqual([NOTE]);
     expect(textOf(tree)).toBe('shownLoading');
+  });
+
+  it('reads what a shared child a prop holds renders, alone and in a list', () => {
+    const feed: RenderedShared = {
+      child: 'child:feed',
+      component: 'components/feed',
+      digest: 'digest:feed',
+      generation: 1,
+      key: null,
+      kind: 'shared',
+      tree: [NOTE, 'Feed'],
+    };
+    const tree = section({ aside: [feed], header: feed }, ['shown']);
+
+    expect(clientsIn(tree)).toStrictEqual([NOTE, NOTE]);
+    expect(textOf(tree)).toBe('shownFeedFeed');
   });
 });

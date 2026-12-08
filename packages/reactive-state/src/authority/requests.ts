@@ -117,9 +117,20 @@ function normalizedNumber(value: number): number {
   return value + 0;
 }
 
-/** The root a page renders: `{ component, props, build }`, its props copied as JSON carries them. */
+/** Whether a render is asked to defer parts (`RootRequest['defer']`): `true`, or not at all. */
+export function deferOf(value: unknown, code: string): true | undefined {
+  if (value !== undefined && value !== true) {
+    throw invalid(code, 'A render is asked to defer parts with `defer: true`, or not at all.');
+  }
+  return value;
+}
+
+/**
+ * The root a page renders: `{ component, props, build }`, its props copied as JSON carries them,
+ * and whether it may defer parts.
+ */
 export function rootOf(request: unknown): RootRequest {
-  const { build, component, props } = (isObject(request) ? request : {}) as Partial<
+  const { build, component, defer, props } = (isObject(request) ? request : {}) as Partial<
     Record<keyof RootRequest, unknown>
   >;
   if (typeof component !== 'string' || typeof build !== 'string' || !isRootProps(props)) {
@@ -128,7 +139,13 @@ export function rootOf(request: unknown): RootRequest {
   if (!fitsJson({ build, component, props }, MAX_CARRIED_BYTES)) {
     throw refusal(HTTP_PAYLOAD_TOO_LARGE, 'TOO_LARGE', 'The request is too large.');
   }
-  return { build, component, props: carried(props) as RootRequest['props'] };
+  const deferring = deferOf(defer, 'INVALID_ROOT');
+  return {
+    build,
+    component,
+    props: carried(props) as RootRequest['props'],
+    ...(deferring !== undefined && { defer: deferring }),
+  };
 }
 
 /** A view's inputs for one site: a JSON object. */

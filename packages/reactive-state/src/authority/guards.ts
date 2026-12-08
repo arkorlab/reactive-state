@@ -3,7 +3,8 @@ import type { Dependencies } from './dependencies.ts';
 import { isAuthorityError } from './errors.ts';
 import { renderEvaluation } from './evaluation.ts';
 import type { Core } from './model.ts';
-import { isForbidden, type Renderer } from './render.ts';
+import { isForbidden } from './render.ts';
+import type { Renderer } from './renderer.ts';
 
 /**
  * The guards of a route's middleware — what each reads of the database and the session before its

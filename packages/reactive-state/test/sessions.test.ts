@@ -221,11 +221,11 @@ describe('sessions the application asserts', () => {
 
   it('renews a stream long before a long session ends', async () => {
     const { engine } = await open();
-    await render(engine, alice('k1', START + 7 * 24 * HOUR));
+    const rendered = await render(engine, alice('k1', START + 7 * 24 * HOUR));
 
-    await expect(engine.expiresIn(alice('k1', START + 7 * 24 * HOUR))).resolves.toBe(
-      ASSERTED.reassertMs,
-    );
+    await expect(
+      engine.expiresIn(alice('k1', START + 7 * 24 * HOUR), rendered.frame.subscription),
+    ).resolves.toBe(ASSERTED.reassertMs);
   });
 
   it('is none to an authority of the demo’s sessions', async () => {

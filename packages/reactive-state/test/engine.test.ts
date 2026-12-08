@@ -1481,6 +1481,32 @@ describe('the authority’s database', () => {
     expect(second.revision()).toBe(1);
   });
 
+  it('brings a database of schema 5 up to this one, its shared children’s table made empty, and nothing else', async () => {
+    const filename = await databaseFile();
+    const first = new Engine({ ...application, filename });
+    const { sessionId } = await first.login('alice');
+    await first.close();
+    const sqlite = new DatabaseSync(filename);
+    // As schema 5 left a database: no table of shared children, and no generation given.
+    sqlite.exec('DROP TABLE children');
+    sqlite.exec("UPDATE meta SET value = '5' WHERE key = 'schema'");
+    sqlite.close();
+
+    const second = new Engine({ ...application, filename });
+    onTestFinished(async () => {
+      await second.close();
+    });
+    const kept = new DatabaseSync(filename, { readOnly: true });
+    onTestFinished(() => {
+      kept.close();
+    });
+
+    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe('6');
+    expect(kept.prepare('SELECT COUNT(*) AS kept FROM children').get()?.['kept']).toBe(0);
+    // The rest as it was: Alice's session, signed in before.
+    await expect(second.logout(sessionId)).resolves.toBeUndefined();
+  });
+
   it.each([
     { description: 'without an ended-keys table', sql: 'DROP TABLE ended', keys: [] },
     {
