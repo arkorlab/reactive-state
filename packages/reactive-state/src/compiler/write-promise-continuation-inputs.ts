@@ -1,9 +1,7 @@
 import {
   type CallExpression,
   type Expression,
-  isArrowFunction,
   isCallExpression,
-  isFunctionExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
   type Node,
@@ -140,21 +138,18 @@ function rejectionReceiver(current: CallExpression): CallExpression | undefined 
   return receiver !== undefined && isCallExpression(receiver) ? receiver : undefined;
 }
 
-/** The receiver expression a native hop with no callable rejection handler passes a rejection on from. */
+/**
+ * The receiver expression a native hop with no callable rejection handler passes a rejection on
+ * from. Only the rejection slot is read: a fulfillment handler, written inline or named, is never
+ * called for a rejection and so does not stop the forward.
+ */
 function rejectionHop(current: CallExpression): Expression | undefined {
   const method = unwrapped(current.expression);
   if (!isPropertyAccessExpression(method) && !isElementAccessExpression(method)) return undefined;
   const name = frameMemberName(method);
   if (name !== 'then' && name !== 'catch') return undefined;
-  const prefix = framedArgumentPrefix(current, current.arguments, Infinity);
+  const prefix = framedArgumentPrefix(current, current.arguments, name === 'then' ? 2 : 1);
   if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return undefined;
-  if (prefix.values.some((argument) => !quietContinuationArgument(argument))) return undefined;
   const handler = prefix.values[name === 'then' ? 1 : 0];
   return handler === undefined || framedQuietPrimitive(handler) ? method.expression : undefined;
-}
-
-/** Quiet primitive and inline function creation do not execute an intervening handler. */
-function quietContinuationArgument(argument: Expression): boolean {
-  const value = unwrapped(argument);
-  return framedQuietPrimitive(argument) || isArrowFunction(value) || isFunctionExpression(value);
 }
