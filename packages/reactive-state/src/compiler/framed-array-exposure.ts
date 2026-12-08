@@ -73,13 +73,21 @@ function firstWrittenBefore(run: UseRun, pos: number): number {
   return low;
 }
 
+/** How far an exposure check reaches; see `argumentArrayExposed`. */
+export type ExposureReach =
+  | boolean
+  | 'loops'
+  | 'lexical'
+  | { readonly reached?: boolean | 'loops'; readonly through?: number };
+
 /**
  * Only a whole constant alias chain retains an apply array before its entries can be exposed. A use
  * counts where it runs before the read: written before it, but for one in a destructuring pattern
  * whose source holds the read, or in a loop's condition, update or body on the next pass. Where
  * `reached`, one in what a pattern around the read destructures counts too; where false, for a
- * reader whose proof an exposure drops, only a loop body's uses repeat. The lexical reach also
- * counts bindings whose path a projected reader cannot represent.
+ * reader whose proof an exposure drops, only a loop body's uses repeat. A `through` position moves
+ * the read point: a use written at or after it runs after the read. The lexical reach also counts
+ * bindings whose path a projected reader cannot represent.
  *
  * The uses are those `bindingUses` finds, each known to read the alias, taken in runs of one body.
  * Where nothing around the read comes back to it, a use in its own body written after it cannot run
@@ -90,16 +98,19 @@ export function argumentArrayExposed(
   expression: Expression,
   aliases: ReadonlySet<FrameBinding>,
   unchanged?: (name: Identifier) => boolean,
-  reach: boolean | 'loops' | 'lexical' = 'loops',
+  reach: ExposureReach = 'loops',
 ): boolean {
   if (aliases.size === 0) return false;
   const lexical = reach === 'lexical';
-  const reached = lexical ? true : reach;
+  const { reached, through } =
+    typeof reach === 'object'
+      ? { reached: reach.reached ?? 'loops', through: reach.through }
+      : { reached: lexical ? true : reach, through: undefined };
   const root = expression.getSourceFile();
   const reader = executionOwner(expression);
   const ordered = !inDestructuring(expression) && !loopAround(expression, reader);
   for (const alias of aliases) {
-    const asked = { alias, aliases, expression, ordered, reached, reader, unchanged };
+    const asked = { alias, aliases, expression, ordered, reached, reader, through, unchanged };
     for (const run of useRuns(root, alias, lexical)) {
       if (runExposes(run, asked)) return true;
     }
@@ -138,6 +149,8 @@ interface Asked {
   readonly reached: boolean | 'loops';
   /** The body that runs the read. */
   readonly reader: Node;
+  /** Where the read is taken to be, for a use written at or after it, where not at the read itself. */
+  readonly through: number | undefined;
   readonly unchanged: ((name: Identifier) => boolean) | undefined;
 }
 
@@ -150,7 +163,7 @@ function runExposes(run: UseRun, asked: Asked): boolean {
   const { expression, reader, unchanged } = asked;
   const own = run.owner === reader;
   if (!own && unreferencedLocalFunction(run.owner, reader)) return false;
-  const first = own && asked.ordered ? firstWrittenBefore(run, expression.pos) : 0;
+  const first = own && asked.ordered ? firstWrittenBefore(run, asked.through ?? expression.pos) : 0;
   for (let at = first; at < run.uses.length; at += 1) {
     const name = run.uses[at];
     if (name === undefined) continue;
@@ -164,11 +177,11 @@ function runExposes(run: UseRun, asked: Asked): boolean {
  * is of the alias, in the body that runs the read where `own`; one in another body counts.
  */
 function argumentUseExposed(name: Identifier, own: boolean, asked: Asked): boolean {
-  const { alias, aliases, expression, reached, reader } = asked;
+  const { alias, aliases, expression, reached, reader, through } = asked;
   if (name === unwrapped(expression)) return false;
   if (
     own &&
-    (name.pos >= expression.pos || destructuredFirst(expression, name)) &&
+    (name.pos >= (through ?? expression.pos) || destructuredFirst(expression, name)) &&
     !(reached === true && destructuredFirst(name, expression)) &&
     !reachedLoopRead(reached)(name, expression, alias, reader)
   )

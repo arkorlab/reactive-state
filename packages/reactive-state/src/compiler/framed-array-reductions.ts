@@ -1,33 +1,47 @@
 import {
   type CallExpression,
+  type ArrowFunction,
+  type FunctionExpression,
+  type FunctionDeclaration,
   type Expression,
+  type Identifier,
   type ParameterDeclaration,
-  isArrayLiteralExpression,
   isArrowFunction,
+  isDeleteExpression,
   isElementAccessExpression,
   isFunctionExpression,
   isIdentifier,
   isParameterDeclaration,
+  isPostfixUnaryExpression,
+  isPrefixUnaryExpression,
   isPropertyAccessExpression,
-  isOmittedExpression,
   isSpreadElement,
+  isVariableDeclaration,
+  isVariableDeclarationList,
+  SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { useOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
+import { receivesArray } from './framed-array-callbacks.ts';
 import { selectedError } from './framed-array-selections.ts';
+import { literalArrayElements, literalArraySlots } from './framed-array-slots.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
 import { framedAtMethod } from './framed-at-methods.ts';
 import { frameBindingOf, frameDeclarationOf, frameMemberName } from './framed-bindings.ts';
 import { framedDeclaredResult } from './framed-copied-inputs.ts';
 import { framedMemberAdmitted } from './framed-error-admission.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
+import { bindingUses } from './framed-local-uses.ts';
 import { quietMapperFunction } from './framed-mapper-quiet.ts';
 import { mapperReplacementViews } from './framed-mapper-replacements.ts';
+import { framedQuietSource } from './framed-native-evaluation.ts';
 import { framedOriginCoowned } from './framed-origin-ownership.ts';
 import { framedReductionAlias, framedReductionAliasesQuiet } from './framed-reduction-aliases.ts';
 import { reductionDefaults } from './framed-reduction-defaults.ts';
 import { framedSourceValues } from './framed-sources.ts';
+import { isWrittenMember } from './framed-written-members.ts';
 
 /** Native reductions retain initial accumulators, uncalled sole elements and written callback results. */
 
@@ -47,89 +61,231 @@ type ElementProof = Parameters<typeof selectedError>[2];
 export function framedArrayReduction(
   call: CallExpression,
   proof: ElementProof,
+  sources?: (
+    callback: Expression,
+  ) => readonly (ArrowFunction | FunctionExpression | FunctionDeclaration)[],
+  options: { readonly projectMembers?: boolean; readonly awaited?: boolean } = {},
 ): boolean | undefined {
   const selected = arrayReductionCall(call);
   if (selected === undefined) return undefined;
-  const settled = settledReduction(selected, call);
+  const settled = settledReduction(selected, call, proof.writerOrigins === true);
   if (settled !== undefined) return settled.answer;
   const carried = reductionProof(selected, call, proof);
   if (carried === undefined) return undefined;
   const initial = selected.given[1];
-  const positions = literalPositions(selected.receiver);
-  const length = positions?.length;
-  const first =
-    selected.method === 'reduceRight' ? (positions?.at(-1) ?? -1) : (positions?.[0] ?? 0);
+  const callback = selected.given[0];
+  const functions = callback === undefined ? [] : reducerFunctions(callback, sources);
+  const slots = reductionSlots(
+    selected.receiver,
+    call,
+    functions.some((fn) => receivesArray(fn, selected.method)),
+  );
+  const reverse = selected.method === 'reduceRight';
+  const first = reverse ? slots?.at(-1) : slots?.[0];
   const accumulator = () => {
     return initial === undefined
       ? selectedError(selected.receiver, first, carried, call)
       : carried.error(initial);
   };
   const omitted = initial === undefined ? 1 : 0;
-  const count = length === undefined ? undefined : Math.max(0, length - omitted);
+  const count = slots === undefined ? undefined : Math.max(0, slots.length - omitted);
   if (count === 0) return accumulator();
   if (count === undefined && accumulator()) return true;
-  const callback = selected.given[0];
-  if (callback === undefined) return undefined;
-  const fn = unwrapped(callback);
-  if (!isArrowFunction(fn) && !isFunctionExpression(fn)) return undefined;
-  const parameters = runtimeParameters(fn);
-  const aliases = framedReductionAliasesQuiet(fn, call, selected.receiver);
-  return framedAtMethod(fn, (value) => {
-    const outputs = callbackOutputs(value, aliases);
-    const carries =
-      returnsParameter(outputs, parameters[0]) && returnsParameter(outputs, parameters[1]);
-    const defaulted = (candidate: Expression, incoming: readonly Expression[] | undefined) => {
-      if (!isIdentifier(candidate)) return false;
-      const declaration = frameBindingOf(candidate)?.binding;
-      if (declaration === undefined || !isParameterDeclaration(declaration)) return false;
-      const read = { call, receiver: selected.receiver, incoming };
-      const replaced = mapperReplacementViews(
-        candidate,
-        declaration,
-        { receiver: selected.receiver, capture: call },
-        true,
-      );
-      return [...reductionDefaults(candidate, declaration, read), ...replaced].some((each) =>
-        carried.error(each.value, each.keys),
-      );
-    };
-    return callbackError(outputs, {
-      parameter: (candidate) => {
-        const declaration = isIdentifier(candidate) ? frameDeclarationOf(candidate) : undefined;
-        if (declaration === undefined || !isParameterDeclaration(declaration)) return;
-        if (declaration === parameters[0])
-          return (
-            accumulator() ||
-            (carries && selectedError(selected.receiver, undefined, carried, call)) ||
-            defaulted(candidate, incomingAccumulators(selected, first, outputs, fn))
-          );
-        if (declaration !== parameters[1]) return;
-        const last =
-          selected.method === 'reduceRight' ? (positions?.[0] ?? 0) : (positions?.at(-1) ?? -1);
-        return (
-          selectedError(selected.receiver, carries ? undefined : last, carried, call) ||
-          defaulted(
-            candidate,
-            literalElements(selected.receiver)?.filter((each) => each !== undefined),
-          )
-        );
-      },
-      error: carried.error,
-    });
+  if (functions.length === 0) return undefined;
+  return reductionResults(functions, {
+    selected,
+    call,
+    carried,
+    initial,
+    first,
+    last: reverse ? slots?.[0] : slots?.at(-1),
+    projectMembers: options.projectMembers ?? false,
+    awaited: options.awaited ?? false,
   });
+}
+
+/**
+ * The receiver's present slots remain exact only if its aliases survive argument evaluation
+ * unchanged, and a reducer that is `handed` the array cannot truncate or reorder a named one.
+ */
+function reductionSlots(
+  receiver: Expression,
+  call: CallExpression,
+  handed: boolean,
+): readonly number[] | undefined {
+  const written = literalArraySlots(receiver);
+  if (written !== undefined || handed) return written;
+  const source = framedQuietSource(receiver, readsLength, call.end);
+  return source === undefined ? undefined : literalArraySlots(source);
+}
+
+/** An immutable alias used only for native length reads also leaves the present slots unchanged. */
+function readsLength(name: Identifier): boolean {
+  const { parent } = useOf(name);
+  if (
+    isVariableDeclaration(parent) &&
+    parent.initializer !== undefined &&
+    unwrapped(parent.initializer) === name &&
+    isIdentifier(parent.name) &&
+    isVariableDeclarationList(parent.parent) &&
+    /^const\b/u.test(parent.parent.getText(parent.getSourceFile()))
+  ) {
+    return bindingUses(name.getSourceFile(), parent).every((use) => lengthMemberRead(use));
+  }
+  return lengthMemberRead(name);
+}
+
+function lengthMemberRead(name: Identifier): boolean {
+  const { at, parent } = useOf(name);
+  if (
+    (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) ||
+    parent.expression !== at ||
+    frameMemberName(parent) !== 'length' ||
+    isWrittenMember(parent)
+  )
+    return false;
+  const { parent: usage } = useOf(parent);
+  if (isDeleteExpression(usage) || isPostfixUnaryExpression(usage)) return false;
+  return (
+    !isPrefixUnaryExpression(usage) ||
+    (usage.operator !== SyntaxKind.PlusPlusToken && usage.operator !== SyntaxKind.MinusMinusToken)
+  );
+}
+
+type Reducer = ArrowFunction | FunctionExpression | FunctionDeclaration;
+
+function reducerFunctions(
+  callback: Expression,
+  sources: ((callback: Expression) => readonly Reducer[]) | undefined,
+): readonly Reducer[] {
+  if (sources !== undefined) return sources(callback);
+  const direct = unwrapped(callback);
+  return isArrowFunction(direct) || isFunctionExpression(direct) ? [direct] : [];
+}
+interface ReductionContext {
+  readonly selected: Reduction;
+  readonly call: CallExpression;
+  readonly carried: ElementProof;
+  readonly initial: Expression | undefined;
+  readonly first: number | undefined;
+  readonly last: number | undefined;
+  readonly projectMembers: boolean;
+  readonly awaited: boolean;
+}
+
+/** Evaluate original callable nodes without changing existing callers' proof defaults. */
+function reductionResults(
+  functions: readonly Reducer[],
+  context: ReductionContext,
+): boolean | undefined {
+  const { selected, call, carried, initial, first, last, projectMembers, awaited } = context;
+  const results = new Set(
+    functions.map((fn) => {
+      const parameters = runtimeParameters(fn);
+      const aliases = framedReductionAliasesQuiet(fn, call, selected.receiver);
+      return framedAtMethod(
+        fn,
+        (answer) => {
+          const outputs = callbackOutputs(answer, aliases);
+          const carries =
+            returnsParameter(outputs, parameters[0]) && returnsParameter(outputs, parameters[1]);
+          const defaulted = (
+            candidate: Expression,
+            incoming: readonly Expression[] | undefined,
+          ) => {
+            const selection = reductionParameter(candidate, projectMembers);
+            if (selection === undefined) return false;
+            const { name } = selection;
+            const declaration = frameBindingOf(name)?.binding;
+            if (declaration === undefined || !isParameterDeclaration(declaration)) return false;
+            const read = {
+              call,
+              receiver: selected.receiver,
+              incoming: projectMembers && selection.keys.length > 0 ? undefined : incoming,
+            };
+            const replaced = mapperReplacementViews(
+              name,
+              declaration,
+              { receiver: selected.receiver, capture: call },
+              true,
+            );
+            return [...reductionDefaults(name, declaration, read), ...replaced].some((each) =>
+              carried.error(each.value, [...(each.keys ?? []), ...selection.keys]),
+            );
+          };
+          return callbackError(outputs, {
+            parameter: (candidate) => {
+              const selection = reductionParameter(candidate, projectMembers);
+              const declaration = selection?.declaration;
+              const keys = selection?.keys ?? [];
+              const projected: ElementProof = {
+                ...carried,
+                error: (source, more = []) => carried.error(source, [...more, ...keys]),
+              };
+              const projectedAccumulator = () => {
+                return initial === undefined
+                  ? selectedError(selected.receiver, first, projected, call)
+                  : projected.error(initial);
+              };
+              if (declaration === undefined || !isParameterDeclaration(declaration)) return;
+              if (declaration === parameters[0])
+                return (
+                  projectedAccumulator() ||
+                  (carries && selectedError(selected.receiver, undefined, projected, call)) ||
+                  defaulted(candidate, incomingAccumulators(selected, first, outputs, fn))
+                );
+              if (declaration !== parameters[1]) return;
+              return (
+                selectedError(selected.receiver, carries ? undefined : last, projected, call) ||
+                defaulted(
+                  candidate,
+                  literalArrayElements(selected.receiver)?.filter((each) => each !== undefined),
+                )
+              );
+            },
+            error: carried.error,
+          });
+        },
+        awaited,
+      );
+    }),
+  );
+  if (results.has(true)) return true;
+  return results.has(undefined) ? undefined : false;
+}
+
+/** Project a returned formal's source-written member path only when explicitly requested. */
+function reductionParameter(value: Expression, project: boolean) {
+  let current = unwrapped(value);
+  const keys: string[] = [];
+  if (!project)
+    return isIdentifier(current)
+      ? { declaration: frameDeclarationOf(current), name: current, keys }
+      : undefined;
+  while (isPropertyAccessExpression(current) || isElementAccessExpression(current)) {
+    const key = frameMemberName(current);
+    if (key === undefined) return;
+    keys.unshift(key);
+    current = unwrapped(current.expression);
+  }
+  return isIdentifier(current)
+    ? { declaration: frameDeclarationOf(current), name: current, keys }
+    : undefined;
 }
 
 /**
  * What a reduction answers before the native's own reading: anything where the file may give the
  * array a method of that name of its own (`arrayMethodMayBeOverridden`), as it is then no native
- * reduction; or, where an unresolved spread supplies the reducer or the initial value, an Error the
- * declared result type (`framedDeclaredResult`) admits. None where the native reads on.
+ * reduction (a reader of origins goes on reading the native one); or, where an unresolved spread
+ * supplies the reducer or the initial value, an Error the declared result type
+ * (`framedDeclaredResult`) admits. None where the native reads on.
  */
 function settledReduction(
   selected: Reduction,
   call: CallExpression,
+  origins: boolean,
 ): { readonly answer: boolean | undefined } | undefined {
-  if (!selected.borrowed && arrayMethodMayBeOverridden(call, selected.method))
+  if (!origins && !selected.borrowed && arrayMethodMayBeOverridden(call, selected.method))
     return { answer: true };
   if (!selected.unknown) return undefined;
   const declared = framedDeclaredResult(call, selected.borrowed);
@@ -180,12 +336,13 @@ function reductionProof(
  */
 function incomingAccumulators(
   selected: Reduction,
-  first: number,
+  first: number | undefined,
   outputs: readonly Expression[],
   fn: { readonly parameters: readonly ParameterDeclaration[] },
 ): readonly Expression[] | undefined {
   const initial = selected.given[1];
-  const start = initial ?? literalElements(selected.receiver)?.[first];
+  const start =
+    initial ?? (first === undefined ? undefined : literalArrayElements(selected.receiver)?.[first]);
   if (start === undefined) return undefined;
   const returned = outputs.filter((each) => {
     const actual = unwrapped(each);
@@ -193,14 +350,6 @@ function incomingAccumulators(
     return declared === undefined || fn.parameters.every((parameter) => parameter !== declared);
   });
   return [start, ...returned];
-}
-
-/** A written receiver's elements by position, which a reduction reads in turn, skipping holes. */
-function literalElements(receiver: Expression): readonly (Expression | undefined)[] | undefined {
-  const value = unwrapped(receiver);
-  return isArrayLiteralExpression(value) && !value.elements.some((each) => isSpreadElement(each))
-    ? value.elements.map((each) => (isOmittedExpression(each) ? undefined : each))
-    : undefined;
 }
 
 /** Branch-valued callback expressions retain the original parameter bindings at each returned node. */
@@ -245,14 +394,6 @@ function returnsParameter(
     const declared = isIdentifier(actual) ? frameDeclarationOf(actual) : undefined;
     return declared !== undefined && isParameterDeclaration(declared) && declared === parameter;
   });
-}
-
-/** Present literal positions determine uncalled accumulators and direction-aware callback endpoints. */
-function literalPositions(receiver: Expression): readonly number[] | undefined {
-  const value = unwrapped(receiver);
-  if (!isArrayLiteralExpression(value) || value.elements.some((each) => isSpreadElement(each)))
-    return undefined;
-  return value.elements.flatMap((each, index) => (isOmittedExpression(each) ? [] : [index]));
 }
 
 /** Direct and borrowed native reductions retain only callback and initial accumulator positions. */

@@ -22,16 +22,19 @@ import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
 import { arrayCopyMayBeOverridden, arrayCopyViews } from './framed-array-copies.ts';
+import { copyWithinArrayViews } from './framed-array-copywithin-views.ts';
 import { entryArrayViews } from './framed-array-enumerations.ts';
 import { argumentArrayExposed, argumentArrayReached } from './framed-array-exposure.ts';
 import { arrayFactoryViews } from './framed-array-factories.ts';
 import { constantArrayInitializer, selectedArrayIndex } from './framed-array-index.ts';
+import { arrayMutatorMayBeOverridden, mutatorArrayViews } from './framed-array-mutator-views.ts';
 import { arrayProjectedViews, arrayProjectionMayBeOverridden } from './framed-array-projections.ts';
+import { priorReorderedView } from './framed-array-reorders.ts';
 import {
   arrayRestView,
-  type ArrayElementView,
   insideView,
-  keyedArrayView as keyedView,
+  keyedArrayView,
+  type ArrayElementView,
 } from './framed-array-rest.ts';
 import { insertedErrors, spreadReadings } from './framed-array-source-readings.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
@@ -52,13 +55,22 @@ import { framedAssignedSources } from './framed-writes.ts';
 
 /** Native array element selections retain the error identity of their possible results. */
 
-export { argumentArrayExposed, argumentArrayReached } from './framed-array-exposure.ts';
+export {
+  argumentArrayExposed,
+  argumentArrayReached,
+  type ExposureReach,
+} from './framed-array-exposure.ts';
 
 type ElementReading = ArrayElementView;
 
 interface ElementProof {
   readonly error: (value: Expression, keys?: readonly string[]) => boolean;
   readonly typed: (value: Expression, index: number | undefined) => boolean;
+  readonly mutatorResults?: boolean;
+  readonly writerOrigins?: boolean;
+  readonly projected?: (call: CallExpression, view: ArrayElementView) => void;
+  readonly sources?: (reading: ArrayElementView) => readonly Expression[];
+  readonly own?: (reading: ArrayElementView) => boolean | undefined;
   readonly spread?: (
     spread: SpreadElement,
     array: ArrayLiteralExpression,
@@ -73,7 +85,8 @@ export function framedArrayAt(node: Expression, proof: ElementProof): boolean | 
   const selected = nativeSelection(node);
   if (selected === undefined) return undefined;
   const { receiver } = selected;
-  if (!selected.borrowed && arrayMethodMayBeOverridden(node, 'at')) return true;
+  if (!selected.borrowed && proof.writerOrigins !== true && arrayMethodMayBeOverridden(node, 'at'))
+    return true;
   const index = selected.unknown ? undefined : selectedArrayIndex(selected.argument);
   if (index !== undefined && !Number.isFinite(index)) return false;
   return selectedError(receiver, index, proof, node);
@@ -223,7 +236,12 @@ function literalError(
 export function framedArrayFind(call: CallExpression, proof: ElementProof): boolean | undefined {
   const selected = findSelection(call);
   if (selected === undefined) return undefined;
-  if (!selected.borrowed && arrayMethodMayBeOverridden(call, selected.method)) return true;
+  if (
+    !selected.borrowed &&
+    proof.writerOrigins !== true &&
+    arrayMethodMayBeOverridden(call, selected.method)
+  )
+    return true;
   if (!selected.unknown) {
     const found = asyncFoundElements(call, selected.receiver, selected.method, stableSource);
     if (found !== undefined) return found.some((each) => proof.error(each));
@@ -304,7 +322,14 @@ function stableSource(expression: Expression, at: Expression = expression, reach
 }
 
 /** Copied slots retain their creation-time receiver and selected offset. */
-function expandCopiedArray(reading: ElementReading, pending: ElementReading[]): boolean {
+function expandCopiedArray(
+  reading: ElementReading,
+  pending: ElementReading[],
+  proof: ElementProof,
+): boolean {
+  const mutatorResults = proof.mutatorResults === true;
+  const writerOrigins = proof.writerOrigins === true;
+  const projected = writerOrigins ? proof.projected : undefined;
   const rest = arrayRestView(reading.value, reading.index);
   if (rest !== undefined) {
     pending.push({
@@ -328,15 +353,29 @@ function expandCopiedArray(reading: ElementReading, pending: ElementReading[]): 
   }
   const settled = asyncArrayFactoryViews(reading.value, reading.index, stableSource);
   if (settled !== undefined) {
-    pending.push(...settled.map((view) => keyedView(view, reading)));
+    pending.push(...settled.map((view) => keyedArrayView(view, reading)));
     return true;
   }
   if (!isCallExpression(reading.value)) return false;
+  const within = writerOrigins ? copyWithinArrayViews(reading.value, reading) : undefined;
+  if (within !== undefined) {
+    pending.push(...within);
+    return true;
+  }
+  const mutated = mutatorResults ? mutatorArrayViews(reading) : undefined;
+  if (mutated !== undefined) {
+    pending.push(...mutated);
+    return true;
+  }
+  const factory = arrayFactoryViews(reading.value, reading.index, stableSource);
+  const mapped =
+    factory === undefined
+      ? arrayProjectedViews(reading.value, reading.index, stableSource)
+      : undefined;
   const copies =
-    arrayFactoryViews(reading.value, reading.index, stableSource) ??
-    arrayProjectedViews(reading.value, reading.index, stableSource) ??
-    arrayCopyViews(reading.value, reading.index, provenSource, stableSource);
+    factory ?? mapped ?? arrayCopyViews(reading.value, reading.index, provenSource, stableSource);
   if (copies === undefined) return false;
+  notifyProjected(reading.value, reading, mapped, projected);
   pending.push(
     ...copies.map((copy) => {
       return {
@@ -346,6 +385,17 @@ function expandCopiedArray(reading: ElementReading, pending: ElementReading[]): 
     }),
   );
   return true;
+}
+
+/** A writer can retain the original mapper for each selected projection. */
+function notifyProjected(
+  call: CallExpression,
+  reading: ElementReading,
+  views: readonly ArrayElementView[] | undefined,
+  notify: ElementProof['projected'],
+): void {
+  if (views === undefined || notify === undefined) return;
+  for (const view of views) notify(call, keyedArrayView(view, reading));
 }
 
 /** A selected value read on by its keys; a written array read by an index key is followed in. */
@@ -395,6 +445,16 @@ interface ReadingContext {
   readonly read: Node | undefined;
 }
 
+/** Whether a call is a copy, a mapper or a mutator of an array that the file may give a method of its own. */
+function mayBeOverriddenCall(value: Expression, index: number | undefined): boolean {
+  return (
+    isCallExpression(value) &&
+    (arrayCopyMayBeOverridden(value) ||
+      arrayProjectionMayBeOverridden(value) ||
+      arrayMutatorMayBeOverridden(value, index))
+  );
+}
+
 /** An array source read at a position, through its views, written annotation, writes and initializer. */
 function arrayReadingError(reading: ElementReading, context: ReadingContext): boolean {
   const { value } = reading;
@@ -405,21 +465,25 @@ function arrayReadingError(reading: ElementReading, context: ReadingContext): bo
     return literalError(value, reading, proof, pending);
   }
   if (!insideView(reading)) return false;
-  // A copy or a mapper the file may give an array of its own answers what no view of the slots says.
-  if (
-    isCallExpression(value) &&
-    (arrayCopyMayBeOverridden(value) || arrayProjectionMayBeOverridden(value))
-  )
-    return true;
-  if (expandCopiedArray({ ...reading, value }, pending)) return false;
+  const own = proof.own?.(reading);
+  if (own !== undefined) return own;
+  pending.push(
+    ...(proof.sources?.(reading) ?? []).map((source) => ({ ...reading, value: source })),
+  );
+  // A copy, a mapper or a mutator the file may give an array of its own answers what no view of the
+  // slots says: a reader of Error identity refuses, and a reader of origins goes on reading the
+  // native views, which hold at least what a native one would.
+  if (proof.writerOrigins !== true && mayBeOverriddenCall(value, reading.index)) return true;
+  if (expandCopiedArray({ ...reading, value }, pending, proof)) return false;
   if (framedCopiedUnread({ ...reading, value })) return true;
   pending.push(...nestedArrayReadings({ ...reading, value }));
   if (typedError(value, reading, proof)) return true;
   if (insertedErrors({ ...reading, value }, read, proof, pending)) return true;
+  const selected = priorReorderedView(reading, read, proof.mutatorResults === true);
   pending.push(
-    ...assignedArrays(value, reading.index).map((source) => ({ ...reading, ...source })),
+    ...assignedArrays(value, selected.index).map((source) => ({ ...selected, ...source })),
   );
   const initializer = arrayInitializer(value);
-  if (initializer !== undefined) pending.push({ ...reading, value: initializer });
+  if (initializer !== undefined) pending.push({ ...selected, value: initializer });
   return false;
 }

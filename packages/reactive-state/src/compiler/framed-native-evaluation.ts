@@ -1,5 +1,6 @@
 import {
   type Expression,
+  type Identifier,
   type GetAccessorDeclaration,
   isArrayLiteralExpression,
   isComputedPropertyName,
@@ -26,7 +27,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
-import { argumentArrayExposed } from './framed-array-selections.ts';
+import { argumentArrayExposed, type ExposureReach } from './framed-array-exposure.ts';
 import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
 import { framedNativeErrorInput } from './framed-native-error-inputs.ts';
 import { framedQuietOperand } from './framed-quiet-operands.ts';
@@ -38,15 +39,21 @@ const CONVERSION_MEMBERS = new Set(['__proto__', 'toString', 'valueOf']);
 
 /**
  * Whole unchanged constant aliases retain their written initializer without executing a call. A
- * reader whose proof an exposure drops passes `reached` false, to count only a loop body's uses.
+ * reader whose proof an exposure drops passes `reach` false, to count only a loop body's uses; a
+ * function `reach` names the reads that leave the alias unchanged, under main's loop rule. Uses at
+ * or after `through`, where given, run after the read.
  */
 export function framedQuietSource(
   expression: Expression,
-  reached: boolean | 'loops' = 'loops',
+  reach: boolean | 'loops' | ((name: Identifier) => boolean) = 'loops',
+  through?: number,
 ): Expression | undefined {
   const source = quietAliasSource(expression);
-  return source === undefined ||
-    argumentArrayExposed(expression, source.bindings, undefined, reached)
+  if (source === undefined) return undefined;
+  const unchanged = typeof reach === 'function' ? reach : undefined;
+  const reached = typeof reach === 'function' ? 'loops' : reach;
+  const exposure: ExposureReach = through === undefined ? reached : { reached, through };
+  return argumentArrayExposed(expression, source.bindings, unchanged, exposure)
     ? undefined
     : source.value;
 }

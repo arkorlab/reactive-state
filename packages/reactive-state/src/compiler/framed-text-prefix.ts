@@ -42,7 +42,7 @@ export function framedQuietTextPrefix(
 }
 
 /** Literal primitive JSON input and no reviver cannot invoke a supplied conversion or callback. */
-function quietJsonParse(node: CallExpression): boolean {
+export function quietJsonParse(node: CallExpression): boolean {
   return (
     framedNativeConstructor(node.expression, JSON_PARSE) &&
     node.arguments.length <= 1 &&

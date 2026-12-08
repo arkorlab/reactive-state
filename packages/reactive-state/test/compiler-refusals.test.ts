@@ -765,6 +765,19 @@ const REFUSED: readonly Refused[] = [
     reason: 'writes an error it did not make as text',
     to: 'const renderedFilter = effectiveFilter;',
   },
+
+  {
+    what: 'Array.from identity spread retains an Error under a quiet prefix',
+    beside: {
+      'domain/todo-filter.ts':
+        "import type { TodoFilter } from '@/navigation';\nfunction label(error: Error) { return Array.from([...[error]], (item) => item)[0]!.stack; }\nexport function normalizeFilter(value: string): TodoFilter { return label(new Error('sample')) === '' ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }\n",
+    },
+    file: 'components/project-workspace.reactive.tsx',
+    from: 'const renderedFilter = effectiveFilter;',
+    marker: 'renderedFilter} />',
+    reason: 'reads `stack` of an error',
+    to: 'const renderedFilter = effectiveFilter;',
+  },
   {
     what: 'native utility unknown any frames',
     beside: {

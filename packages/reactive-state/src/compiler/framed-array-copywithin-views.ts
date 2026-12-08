@@ -11,6 +11,7 @@ import { sourceArrayFunction } from './framed-array-functions.ts';
 import { arrayIntegerBound } from './framed-array-index.ts';
 import { borrowedArrayMutation } from './framed-array-mutators.ts';
 import type { ArrayElementView } from './framed-array-rest.ts';
+import { literalArrayElements } from './framed-array-slots.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietValue } from './framed-quiet-values.ts';
@@ -30,6 +31,10 @@ export function copyWithinArrayViews(
 ): readonly ArrayElementView[] | undefined {
   const copy = nativeCopyWithin(call);
   if (copy === undefined) return undefined;
+  const length = literalArrayElements(copy.receiver)?.length;
+  const index = reading.index;
+  if (length !== undefined && index !== undefined && (index >= length || index < -length))
+    return [];
   const unchanged = emptyRange(copy);
   return [
     {
