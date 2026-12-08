@@ -14,7 +14,7 @@ import { framedPromiseContinuationInput } from './framed-finally-results.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { nativeCallableSource } from './native-out-writes.ts';
-import { heldByCall, originQuery, returnedContext } from './write-call-returns.ts';
+import { followedWithin, heldByCall, originQuery, returnedContext } from './write-call-returns.ts';
 import type { HeldImport } from './write-import-origins.ts';
 import { importedWrappedPromiseInput } from './write-imported-promise-inputs.ts';
 import { heldByPromiseBatch } from './write-promise-batches.ts';
@@ -67,7 +67,14 @@ function importedResolveInput(
   return value === undefined ? undefined : { value, source: method };
 }
 
-/** Only fulfillment of this value unwraps its possible input; contained Promise fields stay wrapped. */
+/**
+ * Only fulfillment of this value unwraps its possible input; contained Promise fields stay wrapped.
+ * What the awaited call settles with is read for each of its callbacks and inputs in a scene of its
+ * own, and the call's own answer (`heldByCall`) is finished before they are, so a chain of settlements
+ * that each read the one before in both arms of a conditional doubled with every layer. The reads count
+ * as one follow of the call (`followedWithin`): past the bound it settles with what the code does not
+ * show.
+ */
 export function heldByPromiseResolution(
   call: CallExpression,
   path: readonly string[],
@@ -80,6 +87,16 @@ export function heldByPromiseResolution(
     followed?.has(originQuery([], scene)) === true;
   const prior = heldByCall(call, path, scene, held);
   if (stopped || scene.awaitedAt?.includes(0) !== true) return prior;
+  return [...prior, ...followedWithin(call, () => settledOrigins(call, path, scene, held))];
+}
+
+/** What the awaited `call` settles with beyond its own answer: its callbacks' answers and its inputs. */
+function settledOrigins(
+  call: CallExpression,
+  path: readonly string[],
+  scene: Scene,
+  held: Hold,
+): readonly HeldImport[] {
   const by = scene.get(call)?.has(originQuery([], scene)) === true ? [] : path;
   const callbacks = promiseContinuationAnswers(call).flatMap((answer) =>
     held(answer, by, returnedContext(scene)),
@@ -95,7 +112,6 @@ export function heldByPromiseResolution(
   const input = local ?? imported?.value;
   if (input === undefined)
     return [
-      ...prior,
       ...callbacks,
       ...fromTry,
       ...fromResolvers,
@@ -104,7 +120,6 @@ export function heldByPromiseResolution(
     ];
   const origins = held(input, by, returnedContext(scene));
   return [
-    ...prior,
     ...callbacks,
     ...fromTry,
     ...fromResolvers,
