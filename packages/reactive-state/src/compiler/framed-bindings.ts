@@ -69,6 +69,9 @@ const RESOLVING_KEYS = new WeakSet<Node>();
 /** The vars each function body, static block or source file holds, by the node that holds them. */
 const HOISTED = new WeakMap<Node, readonly VariableDeclaration[]>();
 
+/** The declaration each identifier names (`frameDeclarationOf`), `undefined` where none, by node. */
+const DECLARATIONS = new WeakMap<Identifier, FrameDeclaration | undefined>();
+
 /** What each block's statements declare (`declaredBy`), by the node that holds them. */
 const DECLARED = new WeakMap<Node, ReadonlyMap<string, FrameDeclaration | null>>();
 
@@ -109,9 +112,18 @@ export function frameBindingOf(name: Identifier): FrameSelection | undefined {
  * namespaces and import aliases of a scope, kept opaque.
  */
 export function frameDeclarationOf(name: Identifier): FrameDeclaration | undefined {
+  if (DECLARATIONS.has(name)) return DECLARATIONS.get(name);
+  const found = declarationAbove(name);
+  DECLARATIONS.set(name, found);
+  return found;
+}
+
+function declarationAbove(name: Identifier): FrameDeclaration | undefined {
+  // Read once: each read of a native node's text decodes the string again, at every scope up.
+  const { text } = name;
   let within: Node = name;
   for (let at: Node = name.parent; ; within = at, at = at.parent) {
-    const binding = localBinding(at, within, name.text);
+    const binding = localBinding(at, within, text);
     if (binding === null) return undefined;
     if (binding !== undefined) return binding;
     if (isSourceFile(at)) return undefined;
