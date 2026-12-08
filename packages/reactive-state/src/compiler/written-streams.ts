@@ -24,6 +24,7 @@ import { selectedMembers } from './framed-factory-members.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
+import { handedAbove } from './stream-body-handoffs.ts';
 import { memberNameOf } from './written-arguments.ts';
 
 /** The platform's streams. */
@@ -67,7 +68,8 @@ function synchronousBody(
 ): boolean {
   const keys = ['body'];
   const source = bodySource({ value: owner, point }, keys, receiver);
-  if (source === undefined) return false;
+  // Code that may write the body where the walk does not read it leaves the loop a consumption.
+  if (source === undefined || handedAbove(source.value, keys.length)) return false;
   const selected = framedSelectedValues(source.value, keys, source.point);
   return (
     selected.length > 0 &&
