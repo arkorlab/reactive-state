@@ -157,6 +157,8 @@ function invocationOrigin(
       if (branches === undefined) return UNKNOWN;
       if (branches !== null) {
         pending.push(...branches);
+        // The arms of a named initializer carry neither its awaits nor the members written to it.
+        if (namesBinding(value)) origin = alternative(origin, bound(value));
         continue;
       }
       const writes = formalValues(owner, value);
@@ -194,6 +196,13 @@ function valueBranches(value: Expression): readonly Expression[] | undefined | n
   const operand = awaitedOperand(value);
   const branches = getterReturnBranches(operand);
   return branches?.length === 1 && branches[0] === operand ? null : branches;
+}
+
+/** Whether a returned value, once its awaits are taken off, is the name of a binding. */
+function namesBinding(value: Expression): boolean {
+  let at = unwrapped(value);
+  while (isAwaitExpression(at)) at = unwrapped(at.expression);
+  return isIdentifier(at);
 }
 
 function boundOrigin(
