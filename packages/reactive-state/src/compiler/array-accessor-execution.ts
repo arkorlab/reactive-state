@@ -474,3 +474,15 @@ function callsOf(owner: Node): readonly Site<ExecutionAnchor>[] {
   CALLS.set(owner, found);
   return found;
 }
+
+/** Visit a setter's source-written effects, leaving nested function bodies deferred. */
+export function visitSetterChildren(node: Node, visit: (child: Node) => void): void {
+  if (isClassDefinition(node)) {
+    for (const root of accessorClassRoots(node, Infinity)) visit(root.owner);
+    return;
+  }
+  if (isNewExpression(node) || isCallExpression(node)) {
+    for (const root of accessorConstructions(node)) visit(root);
+  }
+  accessorExecutionChildren(node, visit);
+}

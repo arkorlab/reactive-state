@@ -376,33 +376,13 @@ function directLeafMethods(leaf: Expression): MethodTable {
     return methodsOf(leaf);
   }
   if (isObjectLiteralExpression(leaf)) {
-    return inlineObjectMethods(leaf);
+    return methodsOf(leaf);
   }
   if (isNewExpression(leaf)) {
     const cls = resolveLocalClass(leaf.expression);
     return cls === undefined ? new Map() : inlineClassMethods(cls);
   }
   return new Map();
-}
-
-/** Collects own methods and function-valued properties from `object`. */
-function inlineObjectMethods(object: ObjectLiteralExpression): MethodTable {
-  const methods = new Map<string, readonly Node[]>();
-  for (const prop of object.properties) {
-    if (isSpreadAssignment(prop)) {
-      continue;
-    }
-    const key = propertyKeyOf(prop.name);
-    if (key === undefined) {
-      continue;
-    }
-    if (isMethodDeclaration(prop)) {
-      methods.set(key, [prop]);
-    } else if (isPropertyAssignment(prop) && isFunctionExpression(peelPlatform(prop.initializer))) {
-      methods.set(key, [peelPlatform(prop.initializer)]);
-    }
-  }
-  return methods;
 }
 
 /** Collects instance methods and arrow/function fields across `declared`'s lineage. */

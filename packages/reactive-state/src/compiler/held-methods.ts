@@ -37,7 +37,7 @@ import { frameMemberName } from './framed-bindings.ts';
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
 import { constructorCallables, definedExpressions } from './held-class-methods.ts';
 import { objectMethods } from './held-object-methods.ts';
-import { answersOf, targetsOf } from './kept-code.ts';
+import { answersOf } from './kept-code.ts';
 import { methodBodies, withBodies } from './method-bodies.ts';
 import { deferredBody } from './method-deferred.ts';
 import { calleeOf, isInvocation } from './method-invocations.ts';
@@ -45,8 +45,9 @@ import { combinedUncertainty, uncertainMethods, unknownMethod } from './method-u
 import { MethodWalk } from './method-walk.ts';
 import { privateGetterWrites, returnedGetterArrows } from './private-getter-writes.ts';
 import { nestedMethodWrites, type ThisWriting } from './receiver-method-writes.ts';
+import { directReceiver, writesReceiver } from './receiver-write-nodes.ts';
 import { combinedSuperMethods, rememberSuperMethods } from './super-methods.ts';
-import { receiverOf, receiverWrite } from './this-aliases.ts';
+import { receiverOf } from './this-aliases.ts';
 
 /** A source receiver's possible function bodies, including lexical alias alternatives. */
 export type HeldMethods = ReadonlyMap<string, Node | readonly Node[]>;
@@ -405,8 +406,10 @@ export function methodWritesThis(
   const deferred = deferredBody(method, call);
   const walked = context.walked ?? new MethodWalk();
   const observeResult = context.observedGetter === method;
-  const next = { ...context, seen, walked };
   if (!walked.enter(methods, method, observeResult ? method : deferred, context)) return false;
+  const invokedOn = context.invokedOn ?? directReceiver(context);
+  const reading = invokedOn === undefined ? context : { ...context, invokedOn };
+  const next = { ...reading, seen, walked };
   const suspended = observeResult ? returnedGetterArrows(method) : undefined;
   let found = false;
   const visit = (node: Node): void => {
@@ -421,7 +424,7 @@ export function methodWritesThis(
       return;
     }
     const invocation = isInvocation(node) ? node : undefined;
-    const changes = writesReceiver(node, writtenBy, context);
+    const changes = writesReceiver(node, writtenBy, reading);
     const nested =
       invocation !== undefined &&
       nestedMethodWrites(methods, invocation, writtenBy, {
@@ -448,21 +451,6 @@ export function methodWritesThis(
   };
   visit(method);
   return found;
-}
-
-/** Whether `node` writes into the receiver, through any target of a pattern it assigns. */
-function writesReceiver(
-  node: Node,
-  writtenBy: (node: Node) => Node | undefined,
-  context: ThisWriting,
-): boolean {
-  const written = writtenBy(node);
-  const targets =
-    written === undefined
-      ? []
-      : targetsOf(written).filter((each) => receiverWrite(each, node, context.includeAwaited));
-  for (const each of targets) context.onWrite?.(each, node, context.projection);
-  return targets.length > 0;
 }
 
 /** A method body is visited once per receiver walk, even when super and this select different names. */

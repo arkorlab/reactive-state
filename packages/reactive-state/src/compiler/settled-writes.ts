@@ -71,7 +71,7 @@ export function keptCallParameterWrite(node: Node): Identifier | undefined {
     return undefined;
   }
   if (resolved.thisArg !== undefined) {
-    const receiverHit = keptReceiverMutation(resolved.thisArg, resolved.callees);
+    const receiverHit = keptReceiverMutation(resolved.thisArg, resolved.callees, node);
     if (receiverHit !== undefined) {
       return receiverHit;
     }
@@ -89,9 +89,11 @@ export function keptCallParameterWrite(node: Node): Identifier | undefined {
 function keptReceiverMutation(
   thisArg: Expression,
   callees: readonly LocalInvocable[],
+  point: Node,
 ): Identifier | undefined {
   const candidates = keptArgumentCandidates(thisArg);
-  return candidates.length > 0 && callees.some((callee) => calleeMutatesThis(callee))
+  return candidates.length > 0 &&
+    callees.some((callee) => calleeMutatesThis(callee, { value: thisArg, point }))
     ? candidates[0]?.root
     : undefined;
 }
@@ -440,10 +442,11 @@ function callMutatesTracked(node: Node, check: ParameterMutationCheck): boolean 
   if (resolved === undefined) {
     return false;
   }
+  const { thisArg } = resolved;
   if (
-    resolved.thisArg !== undefined &&
-    referencesTracked(resolved.thisArg, check.isTracked) &&
-    resolved.callees.some((callee) => calleeMutatesThis(callee))
+    thisArg !== undefined &&
+    referencesTracked(thisArg, check.isTracked) &&
+    resolved.callees.some((callee) => calleeMutatesThis(callee, { value: thisArg, point: node }))
   ) {
     return true;
   }

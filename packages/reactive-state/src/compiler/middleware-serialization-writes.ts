@@ -37,6 +37,7 @@ import { bindingIdentifiers } from './scope.ts';
 import { calleeMutatesThis } from './settled-calls.ts';
 import { assignedTo, declaringOf } from './write-declarations.ts';
 import { memberName } from './write-member-names.ts';
+import { type StreamReceiver } from './written-streams.ts';
 import { writtenBy } from './written.ts';
 
 /** The existing middleware identity and parameter-write proofs a serialization uses. */
@@ -104,7 +105,7 @@ export function serializationReceiverWrites(
     const name = memberName(property.name);
     if (name === undefined) return true;
     if (name !== 'toJSON') continue;
-    return ownHookWrites(property, primitives);
+    return ownHookWrites(property, { value: receiver, point: receiver }, primitives);
   }
   const prototype = prototypeInitializer(receiver);
   return prototype !== undefined && unwrapped(prototype).kind !== SyntaxKind.NullKeyword;
@@ -113,21 +114,28 @@ export function serializationReceiverWrites(
 /** An own method runs with the receiver. An accessor can supply an unknown callable. */
 function ownHookWrites(
   property: ObjectLiteralElementLike,
+  receiver: StreamReceiver,
   primitives: ReadonlySet<SyntaxKind>,
 ): boolean {
-  if (isMethodDeclaration(property)) return calleeMutatesThis(property);
-  if (isPropertyAssignment(property)) return hookValueWrites(property.initializer, primitives);
+  if (isMethodDeclaration(property)) return calleeMutatesThis(property, receiver);
+  if (isPropertyAssignment(property))
+    return hookValueWrites(property.initializer, primitives, receiver);
   if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
-    return hookValueWrites(property.name, primitives);
+    return hookValueWrites(property.name, primitives, receiver);
   return true;
 }
 
 /** Only an unchanged, known function body or a noncallable value proves a hook harmless. */
-function hookValueWrites(expression: Expression, primitives: ReadonlySet<SyntaxKind>): boolean {
+function hookValueWrites(
+  expression: Expression,
+  primitives: ReadonlySet<SyntaxKind>,
+  receiver: StreamReceiver,
+): boolean {
   const value = framedQuietSource(expression);
   if (value === undefined) return true;
   if (nonCallback(value, primitives)) return false;
-  if (isFunctionExpression(value) || isArrowFunction(value)) return calleeMutatesThis(value);
+  if (isFunctionExpression(value) || isArrowFunction(value))
+    return calleeMutatesThis(value, receiver);
   if (!isIdentifier(value)) return true;
   const own = declaringOf(value)?.own;
   return (
@@ -135,7 +143,7 @@ function hookValueWrites(expression: Expression, primitives: ReadonlySet<SyntaxK
     !isFunctionDeclaration(own) ||
     own.body === undefined ||
     assignedTo(own).length > 0 ||
-    calleeMutatesThis(own)
+    calleeMutatesThis(own, receiver)
   );
 }
 

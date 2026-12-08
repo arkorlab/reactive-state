@@ -38,12 +38,7 @@ import { nativeArgumentAt } from './native-call-arguments.ts';
 import { nativeCallableSource, nativeOutWrites } from './native-out-writes.ts';
 import { nativePipeWrites } from './native-pipe-writes.ts';
 import { nativeStreamLockWrites } from './native-stream-lock-writes.ts';
-import {
-  heldByImport,
-  isStickyPattern,
-  keepsPatternIndex,
-  symbolPatternChanges,
-} from './pattern-writes.ts';
+import { isStickyPattern, keepsPatternIndex, symbolPatternChanges } from './pattern-writes.ts';
 import { transferWrites } from './transfer-writes.ts';
 import {
   argumentAt,
@@ -53,7 +48,7 @@ import {
   memberNameOf,
 } from './written-arguments.ts';
 import { dispatchEventTargets, reflectSetReceivers } from './written-slot-targets.ts';
-import { isStream } from './written-streams.ts';
+import { consumedStream, isStream } from './written-streams.ts';
 import { transferredBy } from './written-transfers.ts';
 
 /**
@@ -312,13 +307,7 @@ export function writtenBy(node: Node): Node | undefined {
  */
 function loopWrite(node: Node): Node | undefined {
   if (!isForOfStatement(node) && !isForInStatement(node)) return undefined;
-  if (
-    isForOfStatement(node) &&
-    node.awaitModifier !== undefined &&
-    isStream(node.expression, new Set())
-  )
-    return bodyOwner(node.expression) ?? node.expression;
-  return isVariableDeclarationList(node.initializer) ? undefined : node.initializer;
+  return isVariableDeclarationList(node.initializer) ? consumedStream(node) : node.initializer;
 }
 
 /** The argument expressions supplied to `call`, including prebound and applied arguments. */
@@ -339,6 +328,10 @@ export function writtenCallValues(call: CallExpression): readonly Expression[] {
  * cancellation flags a dispatch changes, native transfer entries, or alternative native targets.
  */
 export function writtenArgumentBy(node: Node): readonly Node[] {
+  if (isForOfStatement(node) && !isVariableDeclarationList(node.initializer)) {
+    const stream = consumedStream(node);
+    return stream === undefined ? [] : [stream];
+  }
   const ordinary = withBoundNativeArguments(
     node,
     ordinaryArgumentWrites(node),
@@ -385,9 +378,7 @@ function ordinaryArgumentWrites(node: Node): readonly Node[] {
 function slotWrites(call: CallExpression, invoked: LentMethod | undefined): readonly Node[] {
   const globalCall = globalCallOf(call);
   if (globalCall?.path === 'structuredClone') {
-    // What an imported module holds of the options is read there: its `transfer` member, by the
-    // cross-module reading (`cloneTransferSelections`), not the options whole.
-    return transferredBy(globalCall.given).filter((target) => !heldByImport(target));
+    return transferredBy(globalCall.given);
   }
   if (globalCall?.path === REFLECT_SET) {
     return reflectSetReceivers(globalCall.given);
@@ -438,10 +429,7 @@ function calledWrite(call: CallExpression): Node | undefined {
   // `Atomics.add(counts, …)`, `Reflect.set(target, …)`: what a global's function is given, not the
   // global, though its name is a method's that changes what it is called on.
   const globalCall = globalCallOf(call);
-  // A name the code gives a global's function is one only where nothing assigns it anew
-  // (`nativeNameOf`): `let write = Object.assign; write = () => {}` calls none.
-  const named = !isIdentifier(callee) || CHANGING_FUNCTIONS.has(nativeNameOf(callee));
-  if (globalCall !== undefined && named && CHANGING_FUNCTIONS.has(globalCall.path)) {
+  if (globalCall !== undefined && CHANGING_FUNCTIONS.has(globalCall.path)) {
     return argumentAt(globalCall.given, 0);
   }
   if (CHANGING_FUNCTIONS.has(nativeNameOf(callee))) {
