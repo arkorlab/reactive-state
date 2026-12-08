@@ -1,10 +1,9 @@
 import type { Expression } from 'typescript/ast';
 
-import { framedQuietSource } from './framed-native-evaluation.ts';
-import { nativeRegExpInstance, regexpGetterSelection } from './native-regexp-string-getter.ts';
+import { nativeRegExpPropertyKeys, REGEXP_STRING_FIELDS } from './native-regexp-string-getter.ts';
 
 /** Only native RegExp flag accessors return primitive Booleans. */
-const REGEXP_BOOLEAN_FIELDS: ReadonlySet<string> = new Set([
+const FLAG_NAMES = [
   'dotAll',
   'global',
   'hasIndices',
@@ -13,19 +12,20 @@ const REGEXP_BOOLEAN_FIELDS: ReadonlySet<string> = new Set([
   'sticky',
   'unicode',
   'unicodeSets',
-]);
+] as const;
+const REGEXP_BOOLEAN_FIELDS = new Set<string>(FLAG_NAMES);
+const REGEXP_GETTERS = new Set(REGEXP_STRING_FIELDS);
+for (const name of FLAG_NAMES) REGEXP_GETTERS.add(name);
 
 /** Original native flag reads retain Boolean and Object prototype dependencies. */
 export function nativeRegExpBooleanValue(expression: Expression): boolean {
-  const value = framedQuietSource(expression, undefined, expression.end);
-  if (value === undefined) return false;
-  const selected = regexpGetterSelection(value);
-  if (selected?.keys.some((key) => REGEXP_BOOLEAN_FIELDS.has(key)) !== true) return false;
-  if (!nativeRegExpInstance(selected.receiver, selected.point)) return false;
-  if (
-    selected.explicitReceiver !== undefined &&
-    !nativeRegExpInstance(selected.explicitReceiver, selected.point)
-  )
-    return false;
-  return true;
+  return nativeRegExpPropertyKeys(expression, REGEXP_BOOLEAN_FIELDS) !== undefined;
+}
+
+/** A finite key can select both a Boolean flag and a String getter on the same native instance. */
+export function nativeRegExpPropertyHolders(expression: Expression): readonly string[] {
+  const keys = nativeRegExpPropertyKeys(expression, REGEXP_GETTERS);
+  return keys === undefined
+    ? []
+    : [...new Set(keys.map((key) => (REGEXP_STRING_FIELDS.has(key) ? 'String' : 'Boolean')))];
 }

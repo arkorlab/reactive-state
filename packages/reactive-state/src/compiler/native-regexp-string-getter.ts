@@ -16,23 +16,35 @@ import { framedNativeConstructor } from './framed-sources.ts';
 import { reflectedRead } from './render-intl-reflections.ts';
 
 /** Only native RegExp source and flags return primitive strings. */
-const REGEXP_STRING_FIELDS: ReadonlySet<string> = new Set(['flags', 'source']);
+export const REGEXP_STRING_FIELDS: ReadonlySet<string> = new Set(['flags', 'source']);
 const REGEXP = new Set(['RegExp']);
 const REFLECT = new Set(['Reflect']);
 
 /** A selected original native RegExp string getter retains String and Object prototype reads. */
 export function nativeRegExpStringValue(expression: Expression): boolean {
+  return nativeRegExpPropertyKeys(expression, REGEXP_STRING_FIELDS) !== undefined;
+}
+
+/** The original getter and any explicit receiver must both have the native RegExp brand. */
+export function nativeRegExpPropertyKeys(
+  expression: Expression,
+  fields: ReadonlySet<string>,
+): readonly string[] | undefined {
   const value = framedQuietSource(expression, undefined, expression.end);
-  if (value === undefined) return false;
+  if (value === undefined) return undefined;
   const selected = regexpGetterSelection(value);
-  if (selected?.keys.some((key) => REGEXP_STRING_FIELDS.has(key)) !== true) return false;
-  if (!nativeRegExpInstance(selected.receiver, selected.point)) return false;
+  if (
+    selected === undefined ||
+    selected.keys.some((key) => !fields.has(key)) ||
+    !nativeRegExpInstance(selected.receiver, selected.point)
+  )
+    return undefined;
   if (
     selected.explicitReceiver !== undefined &&
     !nativeRegExpInstance(selected.explicitReceiver, selected.point)
   )
-    return false;
-  return true;
+    return undefined;
+  return selected.keys;
 }
 
 /** Original direct and reflected member frames retain their own key and optional receiver. */
@@ -45,7 +57,11 @@ export function regexpGetterSelection(value: Expression):
     }
   | undefined {
   const target = unwrapped(value);
-  if (isPropertyAccessExpression(target) || isElementAccessExpression(target)) {
+  if (isElementAccessExpression(target)) {
+    const keys = framedKeyNames(target.argumentExpression);
+    return keys === undefined ? undefined : { receiver: target.expression, keys, point: target };
+  }
+  if (isPropertyAccessExpression(target)) {
     const name = frameMemberName(target);
     return name === undefined
       ? undefined
