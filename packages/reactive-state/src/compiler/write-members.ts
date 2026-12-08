@@ -44,7 +44,12 @@ import { framedNativeArguments } from './framed-native-arguments.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { ANY_FIELD } from './framed-pattern-members.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
-import { assignedCopyMembers, copiedLiteralFields } from './write-assign-members.ts';
+import {
+  assignArguments,
+  assignedCopyMembers,
+  assignSource,
+  copiedLiteralFields,
+} from './write-assign-members.ts';
 import { declaringOf, type Given, type Keys, memberName } from './write-declarations.ts';
 import { isIterationSite } from './write-generator-iteration.ts';
 import { memberPatternTargets } from './write-member-patterns.ts';
@@ -305,7 +310,7 @@ function recordDefinedMembers(
 
 /** Copied data keeps ordinary Set semantics, including a possible prototype-named assignment. */
 function copiedMembers(call: CallExpression): readonly DefinedMember[] {
-  return assignedCopyMembers(call).flatMap(({ target, key, value, returned }) => {
+  const named = assignedCopyMembers(call).flatMap(({ target, key, value, returned }) => {
     const member = memberOf(target, [key]);
     return member === undefined
       ? []
@@ -318,6 +323,32 @@ function copiedMembers(call: CallExpression): readonly DefinedMember[] {
             ...(returned === true && { returned: true as const }),
           },
         ];
+  });
+  return [...named, ...copiedUnreadMembers(call)];
+}
+
+/**
+ * A source the compile reads no literal of (an import, a formal, another call's answer, a spread of
+ * one in a literal) may hold any own field, and assign copies each of them to the target: the
+ * target's member of any name holds the source's member of that name, as a spread of the source
+ * holds it, so a write through the target's member is a write of the source's. The value of a field
+ * a literal gives a computed key is one value that may sit under any name.
+ */
+function copiedUnreadMembers(call: CallExpression): readonly DefinedMember[] {
+  const [target, ...sources] = assignArguments(call) ?? [];
+  const member = target === undefined ? undefined : memberOf(target, [undefined]);
+  if (member === undefined) return [];
+  return sources.flatMap((source) => {
+    const values = copiedLiteralFields(source, assignSource).get(undefined)?.values ?? [];
+    return values.map(({ value, returned, unread }): DefinedMember => {
+      return {
+        ...member,
+        value,
+        keys: unread === true ? [undefined] : [],
+        copiedAt: call,
+        ...(returned === true && { returned: true as const }),
+      };
+    });
   });
 }
 
