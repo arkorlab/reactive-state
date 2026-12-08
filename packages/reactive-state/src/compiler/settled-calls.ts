@@ -40,6 +40,7 @@ import { methodBodies } from './method-bodies.ts';
 import { constantValue } from './numbers.ts';
 import { platformInitializer } from './platform-inputs.ts';
 import { peelPlatform, platformPathsOf, sourceFunction } from './platform-uses.ts';
+import { receiverUnlessHandedOn } from './receiver-body-handoffs.ts';
 import { isTypeOnly } from './scope.ts';
 import {
   methodsAtExpressionPath,
@@ -115,7 +116,7 @@ export function calleeMutatesThis(callee: LocalInvocable, receiver: StreamReceiv
     if (mutated || isTypeOnly(node) || (node !== callee && bindsOwnThis(node))) {
       return;
     }
-    const stream = consumedStream(node, receiver);
+    const stream = consumedStream(node, receiverUnlessHandedOn(node, receiver));
     const written =
       isForOfStatement(node) && isVariableDeclarationList(node.initializer)
         ? undefined
