@@ -454,16 +454,16 @@ function awaitedThrow(
   read: Read,
   reason: (value: Expression, awaited: boolean) => Origin,
 ): Origin {
-  const branches = receiverBranches(input, MAX_RECEIVERS);
+  const branches = receiverBranches(input, MAX_RECEIVERS, true);
   if (branches === undefined) return UNKNOWN;
   let result: Origin | undefined;
-  for (const { value } of branches) {
+  for (const { value, written } of branches) {
     const state = promiseRoot(value, read, (arg, source) =>
       arg === undefined ? FRESH : reason(arg, source.awaited === true),
     );
     if (state !== undefined)
       result = alternative(result, alternative(state.fulfilled, state.rejected));
-    else if (framedQuietData(value)) result = alternative(result, reason(value, true));
+    else if (framedQuietData(value)) result = alternative(result, reason(written, true));
     else return UNKNOWN;
   }
   return result ?? FRESH;
