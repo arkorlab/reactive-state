@@ -9,7 +9,8 @@ import { iteratedFrameSources } from '../src/compiler/framed-assignment-patterns
  * that iterating a value of `T extends [string, Error]` produces the member of each place the
  * constraint has, as iterating a value of that tuple does. The constraint is read through another
  * parameter's and an alias's; a constraint that is no tuple, and a parameter with none, keep the one
- * place that stands for the elements. Each row is the sources `iteratedFrameSources` gives the
+ * place that stands for the elements, and so does a tuple constraint of no place, which does not
+ * prove the iterable empty. Each row is the sources `iteratedFrameSources` gives the
  * iterated parameter `values`, as written.
  */
 const CASES = [
@@ -58,7 +59,7 @@ const CASES = [
   {
     declarations: '',
     parameters: '<T extends []>',
-    sources: [],
+    sources: ['values.0'],
     what: 'an empty tuple constraint',
   },
   { declarations: '', parameters: '<T extends Error[]>', sources: ['values.0'], what: 'an array' },

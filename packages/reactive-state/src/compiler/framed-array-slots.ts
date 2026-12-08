@@ -29,3 +29,19 @@ export function literalArrayElements(
 ): readonly (Expression | undefined)[] | undefined {
   return slotted(value)?.elements.map((each) => (isOmittedExpression(each) ? undefined : each));
 }
+
+/** Fresh nested literals expand in order; aliased sources keep their unknown positions. */
+export function* inlineArrayElements(array: ArrayLiteralExpression): Iterable<Expression> {
+  const pending = [array.elements[Symbol.iterator]()];
+  for (let at = pending.at(-1); at !== undefined; at = pending.at(-1)) {
+    const next = at.next();
+    if (next.done === true) pending.pop();
+    else {
+      const element = next.value;
+      const spread = isSpreadElement(element) ? unwrapped(element.expression) : undefined;
+      if (spread !== undefined && isArrayLiteralExpression(spread))
+        pending.push(spread.elements[Symbol.iterator]());
+      else yield element;
+    }
+  }
+}

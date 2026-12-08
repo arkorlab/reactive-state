@@ -4,12 +4,13 @@ import {
   isIdentifier,
   isVariableDeclarationList,
   type Node,
+  type SourceFile,
   type VariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { writtenAsWhole } from './framed-array-identity.ts';
-import { frameBindingOf } from './framed-bindings.ts';
+import { frameBindingOf, type FrameBinding } from './framed-bindings.ts';
 import { classify, isArray, type Subject, type Use } from './framed-known-uses.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
 
@@ -94,15 +95,36 @@ function constant(declaration: VariableDeclaration): boolean {
   return isVariableDeclarationList(list) && /^const\b/u.test(list.getText(list.getSourceFile()));
 }
 
+/**
+ * The identifiers that read each binding of a file, apart from the names that declare them, found
+ * once for the file: a walk of it, however many bindings are asked after.
+ */
+const MENTIONS = new WeakMap<SourceFile, ReadonlyMap<FrameBinding, readonly Identifier[]>>();
+
 /** The identifiers that read the binding, apart from the name that declares it. */
-function mentions(declaration: VariableDeclaration): Identifier[] {
-  const found: Identifier[] = [];
-  const pending: Node[] = [declaration.getSourceFile()];
+function mentions(declaration: VariableDeclaration): readonly Identifier[] {
+  const file = declaration.getSourceFile();
+  let found = MENTIONS.get(file);
+  if (found === undefined) {
+    found = mentionsIn(file);
+    MENTIONS.set(file, found);
+  }
+  return found.get(declaration) ?? [];
+}
+
+/** The walk of a file that finds the identifiers that read each of its bindings. */
+function mentionsIn(file: SourceFile): ReadonlyMap<FrameBinding, readonly Identifier[]> {
+  const found = new Map<FrameBinding, Identifier[]>();
+  const pending: Node[] = [file];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (isTypeOnly(node)) continue;
-    if (isIdentifier(node) && node !== declaration.name && readsBinding(node)) {
+    if (isIdentifier(node) && readsBinding(node)) {
       const selected = frameBindingOf(node);
-      if (selected?.binding === declaration && selected.keys.length === 0) found.push(node);
+      if (selected?.keys.length === 0 && selected.binding.name !== node) {
+        const names = found.get(selected.binding) ?? [];
+        names.push(node);
+        found.set(selected.binding, names);
+      }
     }
     node.forEachChild((child) => {
       pending.push(child);

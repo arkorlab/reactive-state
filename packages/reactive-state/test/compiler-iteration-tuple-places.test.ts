@@ -10,6 +10,8 @@ import { iteratedFrameSources } from '../src/compiler/framed-assignment-patterns
  * second place, and over `[string, ...Error[]]` one of the rest's. Each place of the tuple is a
  * source, the places of every alternative of a union, and the places a written tuple rest takes
  * after it; a native array or any other iterable keeps the one place that stands for its elements.
+ * A tuple of no place at all keeps that one place too: its type does not prove the iterable empty,
+ * so that a loop over it may still assign its target, as `iteratedFrameSources` of `values: []` says.
  * Each row is the sources `iteratedFrameSources` gives the iterated parameter `values`, as written.
  */
 const CASES = [
@@ -68,7 +70,7 @@ const CASES = [
     sources: ['values.0', 'values.1'],
     what: 'a required tuple',
   },
-  { type: '[]', sources: [], what: 'an empty tuple' },
+  { type: '[]', sources: ['values.0'], what: 'an empty tuple' },
   { type: '[] | Error[]', sources: ['values.0'], what: 'an empty tuple beside an array' },
   { type: 'Error[]', sources: ['values.0'], what: 'an array' },
   { type: 'Iterable<Error>', sources: ['values.0'], what: 'another iterable' },
