@@ -30,7 +30,7 @@ import { framedCallReturns } from './framed-values.ts';
 import { methodsOf } from './held-methods.ts';
 import { methodBodies } from './method-bodies.ts';
 import type { Given } from './write-declarations.ts';
-import { readsArguments } from './write-handed-formals.ts';
+import { isProperty, readsArguments } from './write-handed-formals.ts';
 import { referencesOf } from './write-handed-references.ts';
 
 interface InputUses {
@@ -121,10 +121,14 @@ function recordFormals(fn: Node, formals: readonly ParameterDeclaration[], uses:
   }
 }
 
-/** Pattern initializers may consume their input even when no bound name is later read. */
+/**
+ * Pattern initializers may consume their input even when no bound name is later read, and a
+ * parameter property keeps its input as a member of the instance with no mention in the body.
+ */
 function formalRead(formal: ParameterDeclaration, fn: Node): boolean {
   return (
     !isIdentifier(formal.name) ||
+    isProperty(formal) ||
     referencesOf({ declaration: formal, name: formal.name, scope: fn }).length > 0
   );
 }
