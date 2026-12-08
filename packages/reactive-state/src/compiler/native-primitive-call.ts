@@ -5,6 +5,8 @@ import {
   isBlock,
   isCallExpression,
   isElementAccessExpression,
+  isClassExpression,
+  isFunctionExpression,
   isIdentifier,
   isPropertyAccessExpression,
   isVariableDeclaration,
@@ -17,7 +19,8 @@ import { globalPathOf } from './code-globals.ts';
 import { frameBindingOf, frameMemberName } from './framed-bindings.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
-import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
+import { WELL_KNOWN_SYMBOLS } from './framed-symbol-keys.ts';
 import { nativeArrayIncludesResult } from './native-array-includes-result.ts';
 import { nativeArrayIndexResult } from './native-array-index-result.ts';
 import { nativeArrayJoinResult } from './native-array-join-result.ts';
@@ -115,6 +118,13 @@ const STATIC_BOOLEAN = new Set([
   'Reflect.set',
   'Reflect.setPrototypeOf',
 ]);
+const JSON_CALLABLE_PROTOTYPES = new Set([
+  'Function',
+  'Function.prototype',
+  'Object',
+  'Object.prototype',
+]);
+const SYMBOL_FACTORIES = new Set(['Symbol', 'Symbol.for']);
 const JSON_STRINGIFY = 'JSON.stringify';
 const JSON_STRINGS = new Set([JSON_STRINGIFY]);
 const JSON_OWNERS = new Set(['JSON', JSON_STRINGIFY]);
@@ -263,7 +273,25 @@ function definitelyUndefinedStringify(call: CallExpression): boolean {
   if (args === undefined) return false;
   const [value, replacer] = args;
   if (replacer !== undefined && undefinedReplacer(replacer)) return true;
-  return definitelyUndefined(value) && definitelyUndefined(replacer);
+  if (!definitelyUndefined(replacer)) return false;
+  if (value === undefined || definitelyUndefined(value)) return true;
+  const source = framedQuietSource(value, undefined, call.end);
+  if (source === undefined) return false;
+  if (
+    isArrowFunction(source) ||
+    isFunctionExpression(source) ||
+    (isClassExpression(source) &&
+      source.heritageClauses === undefined &&
+      source.members.length === 0)
+  )
+    return unchangedNativeBind(source, call, JSON_CALLABLE_PROTOTYPES, { members: true });
+  if (WELL_KNOWN_SYMBOLS.has(globalPathOf(source)?.join('.') ?? ''))
+    return unchangedNativeBind(source, source, SYMBOL_FACTORIES, { members: true });
+  return (
+    isCallExpression(source) &&
+    SYMBOL_FACTORIES.has(globalPathOf(source.expression)?.join('.') ?? '') &&
+    unchangedNativeBind(source.expression, source, SYMBOL_FACTORIES, { members: true })
+  );
 }
 
 function undefinedReplacer(value: Expression): boolean {

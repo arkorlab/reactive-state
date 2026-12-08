@@ -19,7 +19,7 @@ import {
   writtenArrayElements,
 } from './framed-array-elements.ts';
 import { sourceArrayFunction } from './framed-array-functions.ts';
-import { givenValues, writtenAsWhole } from './framed-array-identity.ts';
+import { givenValues, savedArrayRow, writtenAsWhole } from './framed-array-identity.ts';
 import { defaultArrayComparison } from './framed-array-sorting.ts';
 import {
   isNoArray,
@@ -310,7 +310,8 @@ function bindingArrayWords(
   if (reading === 'refused' && rewrittenArray(binding)) return true;
   if (writtenElementErrors(value, call, words, { pending, reading })) return true;
   if (reading === 'followed' && !followedGivens(binding)) return true;
-  if (binding.initializer !== undefined) pending.push(binding.initializer);
+  if (binding.initializer !== undefined)
+    pending.push(savedArrayRow(binding.initializer)?.row ?? binding.initializer);
   return false;
 }
 

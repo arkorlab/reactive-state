@@ -20,7 +20,7 @@ import { framedCondition } from './framed-sources.ts';
 
 /** Known symbol-valued keys cannot select an error's string-named frames or words. */
 
-const SYMBOL_KEYS: ReadonlySet<string> = new Set([
+export const WELL_KNOWN_SYMBOLS: ReadonlySet<string> = new Set([
   'Symbol.asyncDispose',
   'Symbol.asyncIterator',
   'Symbol.dispose',
@@ -73,7 +73,7 @@ function symbolKey(key: Expression): boolean {
 
 /** Only source-unshadowed native symbol makers and well-known keys establish primitive identity. */
 function nativeSymbol(value: Expression): boolean {
-  if (SYMBOL_KEYS.has(globalPathOf(value)?.join('.') ?? '')) return true;
+  if (WELL_KNOWN_SYMBOLS.has(globalPathOf(value)?.join('.') ?? '')) return true;
   if (!isCallExpression(value)) return false;
   const path = globalPathOf(unwrapped(value.expression))?.join('.');
   return path === 'Symbol' || path === 'Symbol.for';

@@ -479,7 +479,7 @@ function arrayReadingError(reading: ElementReading, context: ReadingContext): bo
   pending.push(...nestedArrayReadings({ ...reading, value }));
   if (typedError(value, reading, proof)) return true;
   if (insertedErrors({ ...reading, value }, read, proof, pending)) return true;
-  const selected = priorReorderedView(reading, read, proof.mutatorResults === true);
+  const selected = priorReorderedView(reading, read);
   pending.push(
     ...assignedArrays(value, selected.index).map((source) => ({ ...selected, ...source })),
   );

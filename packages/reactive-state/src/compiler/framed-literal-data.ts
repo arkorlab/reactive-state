@@ -13,14 +13,14 @@ import { unwrapped } from './bounded.ts';
 import { constantValue } from './numbers.ts';
 
 /** A fresh literal object of primitive own data fields cannot acquire native Error identity by assertion. */
-export function framedLiteralObject(node: Expression): boolean {
+export function framedLiteralObject(node: Expression, inheritedMember?: string): boolean {
   const value = unwrapped(node);
   return (
     isObjectLiteralExpression(value) &&
     value.properties.every((property) => {
       if (!isPropertyAssignment(property)) return false;
       const name = literalName(property.name);
-      if (name === undefined || name === '__proto__') return false;
+      if (name === undefined || name === '__proto__' || name === inheritedMember) return false;
       const field = unwrapped(property.initializer);
       return (
         constantValue(field) !== undefined ||

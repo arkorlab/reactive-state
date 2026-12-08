@@ -79,8 +79,16 @@ export function methodMayBeOverridden(
  * that may be it, writes.
  */
 function namedOf(node: Node, method: string): boolean {
-  if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) return node.text === method;
-  if (isTemplateExpression(node)) return constantValue(node) === method;
+  if (
+    isStringLiteral(node) ||
+    isNoSubstitutionTemplateLiteral(node) ||
+    isTemplateExpression(node)
+  ) {
+    // A literal used only to select a property cannot name a mutator's key. Writes are checked separately.
+    if (isElementAccessExpression(node.parent) && node.parent.argumentExpression === node)
+      return false;
+    return isTemplateExpression(node) ? constantValue(node) === method : node.text === method;
+  }
   if (isClassDeclaration(node) || isClassExpression(node))
     return node.members.some((member) => memberMayBe(declaredMemberName(member), method));
   if (!isObjectLiteralExpression(node)) return false;

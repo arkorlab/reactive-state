@@ -25,12 +25,12 @@ export function nestedArrayReadings(reading: ArrayElementView): readonly ArrayEl
   const keys = framedKeyNames(value.argumentExpression);
   if (keys === undefined) return [];
   const inner = [String(reading.index), ...(reading.keys ?? [])];
-  const capture = reading.capture === undefined ? {} : { capture: reading.capture };
+  // The indexed read captures the outer slot. Its inner array stays live at the eventual read.
   const { copied: from } = reading;
   const copied = from === undefined ? {} : { copied: { ...from, depth: from.depth + 1 } };
   return keys.flatMap((key) => {
     return INDEX.test(key)
-      ? [{ value: value.expression, index: Number(key), keys: inner, ...capture, ...copied }]
+      ? [{ value: value.expression, index: Number(key), keys: inner, capture: value, ...copied }]
       : [];
   });
 }

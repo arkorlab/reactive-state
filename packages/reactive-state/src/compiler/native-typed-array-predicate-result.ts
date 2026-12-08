@@ -9,7 +9,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
-import { sourceArrayFunction } from './framed-array-functions.ts';
+import { sourceArrayFunction, sourceArrayMethod } from './framed-array-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
 import { framedAppliedArguments } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
@@ -36,15 +36,32 @@ export function nativeTypedArrayMethodResult(
   call: CallExpression,
   methods: ReadonlySet<string>,
 ): boolean {
+  const frame = typedMethodReceiver(call, methods);
+  if (frame === undefined) return false;
+  const { receiver } = frame;
+  if (methods.has('toString') && !originalTypedJoin(receiver, call)) return false;
+  const reads = originalNativeReads(receiver, call, frame.borrowed);
+  const quietRead = (name: Identifier): boolean => reads.has(name);
+  return (
+    nativeTypedArray(receiver, call, quietRead) &&
+    unchangedTypedMethod(call, frame.borrowed, quietRead)
+  );
+}
+
+/** Direct and borrowed methods name the same native typed-array operation. */
+function typedMethodReceiver(
+  call: CallExpression,
+  methods: ReadonlySet<string>,
+): { readonly receiver: Expression; readonly borrowed: boolean } | undefined {
   const borrowed = borrowedTextCall(call);
   let receiver: Expression;
   if (borrowed === undefined) {
     const callee = unwrapped(call.expression);
-    if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return false;
+    if (!isPropertyAccessExpression(callee) && !isElementAccessExpression(callee)) return undefined;
     const name = frameMemberName(callee);
-    if (name === undefined || !methods.has(name)) return false;
+    if (name === undefined || !methods.has(name)) return undefined;
     receiver = callee.expression;
-    if (sourceArrayFunction(callee)) return false;
+    if (sourceArrayFunction(callee)) return undefined;
   } else {
     const [owner, prototype, name, ...rest] = borrowed.path;
     if (
@@ -55,19 +72,22 @@ export function nativeTypedArrayMethodResult(
       !TYPED_ARRAY_CONSTRUCTORS.has(owner) ||
       !methods.has(name)
     )
-      return false;
+      return undefined;
     if (
       borrowed.applied !== undefined &&
       framedAppliedArguments(call, borrowed.applied) === undefined
     )
-      return false;
+      return undefined;
     receiver = borrowed.receiver;
   }
-  const reads = originalNativeReads(receiver, call, borrowed !== undefined);
-  const quietRead = (name: Identifier): boolean => reads.has(name);
+  return { receiver, borrowed: borrowed !== undefined };
+}
+
+/** TypedArray.toString delegates to the receiver's current join method. */
+function originalTypedJoin(receiver: Expression, call: CallExpression): boolean {
   return (
-    nativeTypedArray(receiver, call, quietRead) &&
-    unchangedTypedMethod(call, borrowed !== undefined, quietRead)
+    !sourceArrayMethod(receiver, ['join']) &&
+    unchangedNativeBind(receiver, call, TYPED_ARRAY_CONSTRUCTORS, { members: true })
   );
 }
 

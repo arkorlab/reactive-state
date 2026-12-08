@@ -1,29 +1,19 @@
-import {
-  type Expression,
-  type Identifier,
-  isCallExpression,
-  isElementAccessExpression,
-  isNewExpression,
-  isPropertyAccessExpression,
-} from 'typescript/ast';
+import { type Expression, type Identifier, isNewExpression } from 'typescript/ast';
 
-import { unwrapped } from './bounded.ts';
-import { frameMemberName } from './framed-bindings.ts';
-import { framedKeyNames } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
 import { quietCollectionLiteralInput } from './native-collection-literal-input.ts';
-import { reflectedRead } from './render-intl-reflections.ts';
+import { nativePropertySelection } from './native-property-selection.ts';
 
 const COLLECTIONS = new Set(['Map', 'Set']);
-const REFLECT = new Set(['Reflect']);
+const SIZE = new Set(['size']);
 
 /** A native Map or Set size getter returns a Number on an unchanged fresh instance. */
 export function nativeCollectionSizeValue(expression: Expression): boolean {
   const value = framedQuietSource(expression, undefined, expression.end);
   if (value === undefined) return false;
-  const selected = collectionSizeSelection(value);
+  const selected = nativePropertySelection(value, SIZE);
   if (selected === undefined) return false;
   const name = nativeCollection(selected.receiver, selected.point);
   if (name === undefined) return false;
@@ -31,32 +21,6 @@ export function nativeCollectionSizeValue(expression: Expression): boolean {
     selected.explicitReceiver === undefined ||
     nativeCollection(selected.explicitReceiver, selected.point) === name
   );
-}
-
-/** Keep the original target, selected key, point and optional reflected receiver. */
-function collectionSizeSelection(value: Expression):
-  | {
-      readonly receiver: Expression;
-      readonly point: Expression;
-      readonly explicitReceiver?: Expression;
-    }
-  | undefined {
-  const target = unwrapped(value);
-  if (isPropertyAccessExpression(target) || isElementAccessExpression(target))
-    return frameMemberName(target) === 'size'
-      ? { receiver: target.expression, point: target }
-      : undefined;
-  if (!isCallExpression(target)) return undefined;
-  const read = reflectedRead(target);
-  if (read?.key === undefined || !unchangedNativeBind(target.expression, target, REFLECT))
-    return undefined;
-  const keys = framedKeyNames(read.key);
-  if (keys?.includes('size') !== true) return undefined;
-  return {
-    receiver: read.target,
-    point: target,
-    ...(read.receiver !== undefined && { explicitReceiver: read.receiver }),
-  };
 }
 
 /** Whole unexposed aliases keep a no-argument native constructor and its accessor identity. */
