@@ -1,4 +1,5 @@
 import {
+  type Block,
   type ClassDeclaration,
   type Expression,
   type FunctionDeclaration,
@@ -10,20 +11,27 @@ import {
   isFunctionDeclaration,
   isIdentifier,
   isObjectBindingPattern,
-  isSetAccessorDeclaration,
-  isSignatureDeclaration,
   isSourceFile,
+  isSetAccessorDeclaration,
   isVariableDeclaration,
   isVariableDeclarationList,
   isVariableStatement,
   type Node,
+  type SourceFile,
   type Statement,
   type VariableDeclaration,
+  isSignatureDeclaration,
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
 import { patternKey } from './code-globals.ts';
 import { bindingIdentifiers, isBlockScoped } from './scope.ts';
+
+/**
+ * What a name is declared of where it is read (`framed.ts`, which gives these on): the variable,
+ * the function or the class the nearest block around it declares, and what a pattern takes it apart
+ * of — none past a function whose parameter it is.
+ */
 
 /** What declares a name in a block or at a module's top level: a variable, a function, a class. */
 export type Declared = ClassDeclaration | FunctionDeclaration | VariableDeclaration;
@@ -40,18 +48,32 @@ export function initializerOf(name: Identifier): Expression | undefined {
     : undefined;
 }
 
+/** What declares each name read, read once: the walks ask again and again, and a tree stands still. */
+const DECLARATIONS = new WeakMap<Identifier, { readonly declared: Declared | undefined }>();
+
 /**
  * What declares `name` where it is read: the variable, the function or the class the nearest block
  * around it declares of the name, or the module's top level — none past a function whose parameter
  * it is, which each call is given anew.
  */
 export function declarationOf(name: Identifier): Declared | undefined {
+  let known = DECLARATIONS.get(name);
+  if (known === undefined) {
+    known = { declared: nearestDeclaration(name) };
+    DECLARATIONS.set(name, known);
+  }
+  return known.declared;
+}
+
+/** What declares `name`, up the scopes around it (`declarationOf`). */
+function nearestDeclaration(name: Identifier): Declared | undefined {
+  // Read once: a node decodes its text anew each time it is asked.
+  const { text } = name;
   for (let at: Node = name.parent; ; at = at.parent) {
-    if (bindsParameter(at, name.text)) {
+    if (bindsParameter(at, text)) {
       return undefined;
     }
-    const declaration =
-      isBlock(at) || isSourceFile(at) ? declarationIn(at.statements, name.text) : undefined;
+    const declaration = isBlock(at) || isSourceFile(at) ? declaredIn(at).get(text) : undefined;
     if (declaration !== undefined || isSourceFile(at)) {
       return declaration;
     }
@@ -107,25 +129,45 @@ function takenIn(
   return undefined;
 }
 
-/** What of `statements` declares `name`, as they are written: a variable, a function, a class. */
-function declarationIn(statements: readonly Statement[], name: string): Declared | undefined {
-  for (const statement of statements) {
-    if (
-      (isFunctionDeclaration(statement) || isClassDeclaration(statement)) &&
-      statement.name?.text === name
-    ) {
-      return statement;
-    }
-    const declaration = isVariableStatement(statement)
-      ? statement.declarationList.declarations.find(
-          (each) => isIdentifier(each.name) && each.name.text === name && !repeatsParameter(each),
-        )
-      : undefined;
-    if (declaration !== undefined) {
-      return declaration;
+/**
+ * What each block or module declares, by name: gathered once, for every name looked up in it. A
+ * module of many declarations is asked of each read of each name, and a search of its statements
+ * for each would cost the square of them.
+ */
+const DECLARED_IN = new WeakMap<Node, ReadonlyMap<string, Declared>>();
+
+/** What `statement` declares, each by its name: a function, a class, the variables of a statement. */
+function declaredBy(statement: Statement): readonly (readonly [string, Declared])[] {
+  if (isFunctionDeclaration(statement) || isClassDeclaration(statement)) {
+    return statement.name === undefined ? [] : [[statement.name.text, statement]];
+  }
+  if (!isVariableStatement(statement)) {
+    return [];
+  }
+  return statement.declarationList.declarations.flatMap((each): [string, Declared][] =>
+    isIdentifier(each.name) && !repeatsParameter(each) ? [[each.name.text, each]] : [],
+  );
+}
+
+/**
+ * What the statements of `scope` declare, as they are written — a variable, a function, a class —
+ * by name, the first of each.
+ */
+function declaredIn(scope: Block | SourceFile): ReadonlyMap<string, Declared> {
+  const known = DECLARED_IN.get(scope);
+  if (known !== undefined) {
+    return known;
+  }
+  const declared = new Map<string, Declared>();
+  for (const statement of scope.statements) {
+    for (const [name, declaration] of declaredBy(statement)) {
+      if (!declared.has(name)) {
+        declared.set(name, declaration);
+      }
     }
   }
-  return undefined;
+  DECLARED_IN.set(scope, declared);
+  return declared;
 }
 
 /** An empty `var` in a parameter's own function leaves that parameter's value intact. */

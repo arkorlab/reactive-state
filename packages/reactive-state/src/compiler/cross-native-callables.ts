@@ -44,7 +44,7 @@ import {
 import { afterMember, membersGiven } from './write-members.ts';
 import { CHANGING_FUNCTIONS } from './written.ts';
 
-interface Reading {
+export interface Reading {
   readonly parse: (file: string) => SourceFile;
   readonly targetOf: (specifier: string, from: string) => string | undefined;
 }
@@ -147,7 +147,7 @@ export function nativeTransferSelections(call: CallExpression, reading: Reading)
 }
 
 /** Positive native argument writes beside ordinary source, receiver and fallback candidates. */
-function importedNativeWrites(node: Node, reading: Reading): readonly Node[] {
+export function importedNativeWrites(node: Node, reading: Reading): readonly Node[] {
   if (!isCallExpression(node)) return [];
   return cloneInvocations(node, reading).flatMap((invoked) => {
     const path = nativeArgumentPath(invoked.source, reading);
