@@ -9,7 +9,7 @@ const MULTIPART_REASON =
 
 const URL_ARGUMENT = "'https://example.com/'";
 
-/** A deleting setter drops the request body only while an earlier setter has not removed it. */
+/** A deleting setter drops the request body only while an earlier setter or evaluated argument has not removed it. */
 const CASES = [
   {
     id: 'inline: setter removes later setter',
@@ -27,8 +27,28 @@ const CASES = [
     expected: MULTIPART_REASON,
   },
   {
+    id: 'argument evaluation deletes setter',
+    body: `const options={method:'POST',set drop(v){delete this.body}};return new Request(${URL_ARGUMENT},Object.assign(options,{body:new FormData(),drop:(delete options.drop,true)}));`,
+    expected: MULTIPART_REASON,
+  },
+  {
+    id: 'argument evaluation via Reflect',
+    body: `const options={method:'POST',set drop(v){delete this.body}};return new Request(${URL_ARGUMENT},Object.assign(options,{body:new FormData(),drop:(Reflect.deleteProperty(options,'drop'),true)}));`,
+    expected: MULTIPART_REASON,
+  },
+  {
+    id: 'a later source deletes the setter',
+    body: `const options={method:'POST',set drop(v){delete this.body}};return new Request(${URL_ARGUMENT},Object.assign(options,{body:new FormData(),drop:true},{note:(delete options.drop,1)}));`,
+    expected: MULTIPART_REASON,
+  },
+  {
     id: 'inline deleting setter drops body',
     body: `return new Request(${URL_ARGUMENT},Object.assign({method:'POST',set drop(v){delete this.body}},{body:new FormData(),drop:true}));`,
+    expected: undefined,
+  },
+  {
+    id: 'named deleting setter drops body',
+    body: `const options={method:'POST',set drop(v){delete this.body}};return new Request(${URL_ARGUMENT},Object.assign(options,{body:new FormData(),drop:true}));`,
     expected: undefined,
   },
   {
@@ -43,7 +63,7 @@ const CASES = [
   },
 ] as const;
 
-describe('a deleting setter that an earlier setter can remove', () => {
+describe('a deleting setter that an earlier setter or argument evaluation can remove', () => {
   let api: API;
 
   beforeAll(() => {

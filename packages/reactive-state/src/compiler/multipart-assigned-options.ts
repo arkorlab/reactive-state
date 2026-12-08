@@ -88,8 +88,7 @@ export function discardingAssignTarget(
 ): ObjectLiteralExpression | undefined {
   const literal = framedQuietSource(target, true);
   if (literal === undefined || !isObjectLiteralExpression(literal)) return undefined;
-  if (unwrapped(target) !== literal && !framedQuietCopyInputs(sources, emptyNativeFormData))
-    return undefined;
+  if (heldTargetMayChange(target, literal, sources)) return undefined;
   if (copiedSetterEffect(literal, sources) !== 'none') return undefined;
   let drops = false;
   for (const member of literal.properties) {
@@ -99,6 +98,15 @@ export function discardingAssignTarget(
       drops = isSetAccessorDeclaration(member) && emptySetter(member);
   }
   return drops ? literal : undefined;
+}
+
+/** A target held by name can lose or gain a setter while code in the copied sources is evaluated. */
+function heldTargetMayChange(
+  target: Expression,
+  literal: ObjectLiteralExpression,
+  sources: readonly Expression[],
+): boolean {
+  return unwrapped(target) !== literal && !framedQuietCopyInputs(sources, emptyNativeFormData);
 }
 
 function emptySetter(member: SetAccessorDeclaration): boolean {
@@ -133,6 +141,17 @@ export function copiedSetterEffect(
   let effect: SetterEffect = 'none';
   for (const key of keys) effect = copiedKeyEffect(effect, key, setters.get(key), ordinaryBody);
   return effect;
+}
+
+/** The setters a native assignment runs on a literal target, as written or held by name. */
+export function assignedSetterEffect(
+  target: Expression,
+  sources: readonly Expression[],
+): SetterEffect {
+  const literal = framedQuietSource(target, true);
+  if (literal === undefined || !isObjectLiteralExpression(literal)) return 'none';
+  const effect = copiedSetterEffect(literal, sources);
+  return effect === 'deleted' && heldTargetMayChange(target, literal, sources) ? 'unknown' : effect;
 }
 
 function copiedKeyEffect(

@@ -20,9 +20,8 @@ import { framedHeldValues } from './framed-held-members.ts';
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { framedLiteralAccessor } from './framed-member-accessors.ts';
 import { framedHeldVariable, framedMemberWrites } from './framed-member-writes.ts';
-import { framedQuietSource } from './framed-native-evaluation.ts';
 import {
-  copiedSetterEffect,
+  assignedSetterEffect,
   discardingAssignTarget,
   originalOptionsAssign,
 } from './multipart-assigned-options.ts';
@@ -94,11 +93,7 @@ function objectAssignArgumentsBodies(
     ? spreadArgumentBodies(call, first.expression, context)
     : context.readOptions(first, context.point, context.state);
   const sources = objectAssignSourcesBodies(call, rest, context);
-  const target = isSpreadElement(first) ? undefined : framedQuietSource(first, true);
-  const effect =
-    target !== undefined && isObjectLiteralExpression(target)
-      ? copiedSetterEffect(target, rest)
-      : 'none';
+  const effect = isSpreadElement(first) ? 'none' : assignedSetterEffect(first, rest);
   if (effect === 'deleted') return PLAIN_EMPTY_BODIES;
   if (effect === 'unknown') {
     const either = mergeSpread(targetReading, { ...sources, overwrites: false });
