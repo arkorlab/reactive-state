@@ -7,6 +7,7 @@ import { knownKeys } from './write-binding-paths.ts';
 import {
   containedContext,
   elementContext,
+  followedWithin,
   heldByCall,
   returnedContext,
   shiftedContext,
@@ -32,7 +33,12 @@ interface UnknownSelection {
   readonly elements: boolean;
 }
 
-/** A native Array result keeps its selected original argument, apart from its fresh shell. */
+/**
+ * A native Array result keeps its selected original argument, apart from its fresh shell. A layer
+ * that wraps the one before in both arms of a conditional reads that layer once for each arm, in a
+ * scene of its own, so the reads of a chain of them count as follows of the construction
+ * (`followedWithin`): past the bound the array holds what the code does not show.
+ */
 export function heldByArrayConstruction(
   input: Construction,
   held: Hold,
@@ -47,14 +53,19 @@ export function heldByArrayConstruction(
   if (args.unknown || (args.alternatives?.length ?? 0) > 0) return undefined;
   const prior = isCallExpression(value) ? heldByCall(value, path, scene, held) : [];
   const unknown = unknownSelection(selection);
-  if (unknown !== undefined)
-    return [...prior, ...heldUnknownArguments(args.values, unknown, scene, held)];
+  if (unknown !== undefined) {
+    const read = followedWithin(value, () =>
+      heldUnknownArguments(args.values, unknown, scene, held),
+    );
+    return [...prior, ...read];
+  }
   const key = path[0];
-  if (key === undefined)
-    return [
-      ...prior,
-      ...heldUnknownArguments(args.values, { keys: [], elements: false }, scene, held),
-    ];
+  if (key === undefined) {
+    const read = followedWithin(value, () =>
+      heldUnknownArguments(args.values, { keys: [], elements: false }, scene, held),
+    );
+    return [...prior, ...read];
+  }
   if (!/^(?:0|[1-9]\d*)$/u.test(key)) return prior;
   const selected = args.values[Number(key)];
   if (
@@ -63,7 +74,7 @@ export function heldByArrayConstruction(
   )
     return prior;
   const context = returnedContext(shiftedContext(containedContext(scene), 1));
-  return [...prior, ...held(selected, path.slice(1), context)];
+  return [...prior, ...followedWithin(value, () => held(selected, path.slice(1), context))];
 }
 
 /** An unknown first slot preserves following keys; an earlier unknown may arrive through an alias. */
