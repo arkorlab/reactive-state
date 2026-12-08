@@ -16,6 +16,7 @@ import {
   isPropertyAccessExpression,
   isVariableDeclaration,
   isSourceFile,
+  type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -36,6 +37,7 @@ import { knownUsesOnly } from './framed-known-mentions.ts';
 import type { Subject } from './framed-known-uses.ts';
 import {
   invokedTargets,
+  type MutatorInvocation,
   mutatorInvocation,
   returnedTargets,
   soleTarget,
@@ -113,22 +115,75 @@ function collectWrittenElements(
   });
 }
 
+/** A node a read may be preceded by, with the execution owner it runs in. */
+interface PriorNode<Kind extends Node = Node> {
+  readonly node: Kind;
+  readonly writer: Node;
+}
+
+function priorOf(node: Node): PriorNode {
+  return { node, writer: executionOwner(node) };
+}
+
+/**
+ * The nodes of a file that any read may be preceded by, in the order a walk of it meets them, found
+ * once for the file: those outside type-only syntax and outside an arm a written condition rules out.
+ * Which of them run before one read is asked of each read; the walk is not repeated for it.
+ */
+const PRIOR_NODES = new WeakMap<SourceFile, readonly PriorNode[]>();
+
+/** The file's prior nodes, from the one walk of it. */
+function priorNodes(file: SourceFile): readonly PriorNode[] {
+  const known = PRIOR_NODES.get(file);
+  if (known !== undefined) return known;
+  const found: PriorNode[] = [];
+  const pending: Node[] = [file];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeOnly(node)) continue;
+    if (!isSourceFile(node) && framedPossibleBranch(node)) found.push(priorOf(node));
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  PRIOR_NODES.set(file, found);
+  return found;
+}
+
+/** The calls among a file's prior nodes, found once for the file. */
+const PRIOR_CALLS = new WeakMap<SourceFile, readonly PriorNode<CallExpression>[]>();
+
+function priorCalls(file: SourceFile): readonly PriorNode<CallExpression>[] {
+  const known = PRIOR_CALLS.get(file);
+  if (known !== undefined) return known;
+  const found = priorNodes(file).filter((prior): prior is PriorNode<CallExpression> =>
+    isCallExpression(prior.node),
+  );
+  PRIOR_CALLS.set(file, found);
+  return found;
+}
+
+/**
+ * The native object mutator a call is, or none (`null`), found once for each call, when some read
+ * first asks: working it out follows the call's spread arguments, a walk of the file for each list,
+ * and a call that no read is preceded by is never asked about.
+ */
+const INVOCATIONS = new WeakMap<CallExpression, MutatorInvocation | null>();
+
+function invocationOf(call: CallExpression): MutatorInvocation | undefined {
+  let known = INVOCATIONS.get(call);
+  if (known === undefined) {
+    known = mutatorInvocation(call) ?? null;
+    INVOCATIONS.set(call, known);
+  }
+  return known ?? undefined;
+}
+
 /** The nodes that may run before the read and may write the array: the program's, as its branches allow. */
 export function arrayCandidatesBefore(root: FrameBinding, read: Node): readonly Node[] {
   const owner = executionOwner(read);
   const candidates: Node[] = [];
-  const pending: Node[] = [read.getSourceFile()];
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    if (isTypeOnly(node)) continue;
-    if (
-      !isSourceFile(node) &&
-      possibleBefore(node, read, owner, root) &&
-      framedPossibleBranch(node)
-    )
-      candidates.push(node);
-    node.forEachChild((child) => {
-      pending.push(child);
-    });
+  for (const prior of priorNodes(read.getSourceFile())) {
+    if (possibleBefore(prior, read, owner, root)) candidates.push(prior.node);
   }
   return candidates;
 }
@@ -154,7 +209,7 @@ function arrayUsesKnown(
   return knownUsesOnly(root, subject, (name) => {
     return (
       (receiver === undefined || unwrapped(receiver) !== name) &&
-      possibleBefore(name, read, owner, root) &&
+      possibleBefore(priorOf(name), read, owner, root) &&
       framedPossibleBranch(name)
     );
   });
@@ -182,8 +237,17 @@ export function arrayWritesUnfollowed(
   // given: what is written to it in the function is not every write to it.
   if (!isVariableDeclaration(root)) return true;
   if (arrayIdentity(value) === undefined) return true;
-  if (arrayCandidatesBefore(root, read).some((node) => mutatesRoot(node, root))) return true;
   const owner = executionOwner(read);
+  // Only a call of a native object mutator can be one that writes the array so; a call known to be
+  // none is passed over, and one that may not run before the read is not worked out.
+  const mutated = priorCalls(read.getSourceFile()).some((prior) => {
+    return (
+      INVOCATIONS.get(prior.node) !== null &&
+      possibleBefore(prior, read, owner, root) &&
+      mutatesRoot(prior.node, root)
+    );
+  });
+  if (mutated) return true;
   const lists =
     scalar !== undefined &&
     holdsLists(value, {
@@ -207,7 +271,7 @@ function writtenOrList(array: Expression, read: Node): readonly WrittenArrayElem
 
 /** Whether a node is a call of a native object mutator whose target may be the array. */
 function mutatesRoot(node: Node, root: FrameBinding): boolean {
-  const invoked = isCallExpression(node) ? mutatorInvocation(node) : undefined;
+  const invoked = isCallExpression(node) ? invocationOf(node) : undefined;
   return invoked !== undefined && invokedTargets(invoked).some((each) => isRootArray(each, root));
 }
 
@@ -235,8 +299,12 @@ export function writtenArrayReordered(
  * Same-owner prefixes constrain writes, including those the read or copy evaluates in its own
  * receiver, key or arguments before it reads; other referenced execution owners remain possible.
  */
-function possibleBefore(node: Node, read: Node, owner: Node, root: FrameBinding): boolean {
-  const writer = executionOwner(node);
+function possibleBefore(
+  { node, writer }: PriorNode,
+  read: Node,
+  owner: Node,
+  root: FrameBinding,
+): boolean {
   return writer === owner
     ? (node.pos < read.pos && !writesAfterOperands(node, read, root, owner)) ||
         evaluatedWithin(node, read) ||
@@ -319,7 +387,7 @@ export function elementSources(
       : [{ value: node.right, keys: [] }];
   }
   if (!isCallExpression(node)) return [];
-  if (mutatorInvocation(node) !== undefined) {
+  if (invocationOf(node) !== undefined) {
     // What a native object mutator installs depends on its descriptors, sources and getters, none of
     // which is read: the array is one the compile does not follow.
     if (mutatesRoot(node, root)) throw new UnfollowableError();
