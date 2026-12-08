@@ -10,9 +10,13 @@ import {
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isFunctionExpression,
+  isGetAccessorDeclaration,
   isIdentifier,
+  isMethodDeclaration,
   isNewExpression,
+  isObjectLiteralExpression,
   isPropertyAccessExpression,
+  isSetAccessorDeclaration,
   isSourceFile,
   isVariableDeclaration,
   type Node,
@@ -146,10 +150,20 @@ function isStatic(member: Node): boolean {
   return modifiers?.some((each) => each.kind === SyntaxKind.StaticKeyword) === true;
 }
 
+/** Whether `node` is a method or an accessor of an object the code writes. */
+function isObjectMember(node: Node): boolean {
+  return (
+    (isMethodDeclaration(node) ||
+      isGetAccessorDeclaration(node) ||
+      isSetAccessorDeclaration(node)) &&
+    isObjectLiteralExpression(node.parent)
+  );
+}
+
 /**
  * The class whose `this` `node` — a `this` or a `super` — reads, and whether of a static member of
  * it or a static block: the nearest class around it, past the arrows that keep the `this` around them; none past a
- * function of its own.
+ * function of its own, nor past a method or an accessor of an object, whose `this` is what it is called on.
  */
 function enclosingClass(
   node: Node,
@@ -159,7 +173,7 @@ function enclosingClass(
     if (isClassDeclaration(at) || isClassExpression(at)) {
       return { declared: at, statics };
     }
-    if (isFunctionDeclaration(at) || isFunctionExpression(at)) {
+    if (isFunctionDeclaration(at) || isFunctionExpression(at) || isObjectMember(at)) {
       return undefined;
     }
     // A static block's `this` is the class, as a static member's is.
