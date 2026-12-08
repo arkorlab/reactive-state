@@ -13,15 +13,19 @@ interface ParameterValues {
   readonly unknown: boolean;
 }
 
-/** Values that can reach the return reference, after any definite reassignment. */
+/**
+ * Values that can reach the return reference, after any definite reassignment. A pattern's names
+ * share one parameter declaration, so only the writes of the name the reference reads count.
+ */
 export function returnedParameterValues(
   fn: Answering,
   parameter: ParameterDeclaration,
   reference: Identifier,
 ): ParameterValues {
   const sites = (change: Node) => methodInvocationSites(change, fn);
-  const reaches = (change: Node) => {
+  const reaches = (change: Node, target: Identifier) => {
     return (
+      target.text === reference.text &&
       framedPossibleBranch(change) &&
       sites(change).some((site) => framedWriteReaches(site, reference, reference))
     );
