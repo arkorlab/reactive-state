@@ -66,6 +66,19 @@ describe('a literal array body that code may replace with a stream where the wal
   });
 
   it.each([
+    [
+      'a member of a factory result copied into a variable',
+      `function make(){return {inner:{body:[]}}}const obj=make();const box=obj.inner;box.body=${STREAM};\nasync function read(){for await(const part of obj.inner.body){}}`,
+    ],
+    [
+      'a member of a factory result written directly',
+      `function make(){return {inner:{body:[]}}}const obj=make();obj.inner.body=${STREAM};\nasync function read(){for await(const part of obj.inner.body){}}`,
+    ],
+  ] as const)('is read as a consumption of a factory body after %s', (_name, source) => {
+    expect(consumes(source)).toBe(true);
+  });
+
+  it.each([
     ['no other use', ''],
     ['a read of the body', 'console.log(bag.body);'],
     ['the body handed to a helper', 'function show(rows:unknown){return rows}show(bag.body);'],
