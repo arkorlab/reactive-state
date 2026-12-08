@@ -9,6 +9,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { targetsOf } from './kept-code.ts';
 import { calleeOf } from './method-invocations.ts';
+import { receiverUnlessHandedOn } from './receiver-body-handoffs.ts';
 import type { ThisWriting } from './receiver-method-writes.ts';
 import { receiverOf, receiverWrite } from './this-aliases.ts';
 import { consumedStream, type StreamReceiver } from './written-streams.ts';
@@ -37,7 +38,9 @@ export function writesReceiver(
   writtenBy: (node: Node) => Node | undefined,
   context: ThisWriting,
 ): boolean {
-  const stream = isForOfStatement(node) ? consumedStream(node, streamReceiver(context)) : undefined;
+  const stream = isForOfStatement(node)
+    ? consumedStream(node, receiverUnlessHandedOn(node, streamReceiver(context)))
+    : undefined;
   const written =
     isForOfStatement(node) && isVariableDeclarationList(node.initializer)
       ? stream
