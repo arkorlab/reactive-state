@@ -5,10 +5,13 @@ import {
   isArrayLiteralExpression,
   isBinaryExpression,
   isBindingElement,
+  isDeleteExpression,
+  isElementAccessExpression,
   isIdentifier,
   isNumericLiteral,
   isObjectLiteralExpression,
   isOmittedExpression,
+  isPropertyAccessExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
   isSpreadAssignment,
@@ -21,7 +24,11 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { globalPathOf } from './code-globals.ts';
+import { globalPathOf, useOf } from './code-globals.ts';
+import { argumentArrayExposed } from './framed-array-exposure.ts';
+import { frameBindingOf, frameMemberName, type FrameBinding } from './framed-bindings.ts';
+import { framedQuietPrimitive } from './framed-native-evaluation.ts';
+import { reassignedTarget } from './framed-written-error-uses.ts';
 import { metadataInitializer } from './input-callees.ts';
 import { constantValue } from './numbers.ts';
 import { includesApplication } from './written-evaluation.ts';
@@ -46,6 +53,42 @@ export interface BindingProjection {
 }
 
 export const UNKNOWN_SELECTION: LiteralSelection = { unknown: true, value: undefined };
+
+/** A nested rest entry keeps its literal members only while its aliases stay closed up to the actual read. */
+export function stableRestMember(value: Expression | undefined, actual: Expression): boolean {
+  if (value === undefined) return true;
+  const original = unwrapped(value);
+  let holder = original;
+  const aliases = new Set<FrameBinding>();
+  while (isIdentifier(holder)) {
+    const binding = frameBindingOf(holder);
+    const initial = metadataInitializer(holder);
+    if (
+      binding === undefined ||
+      initial === undefined ||
+      binding.keys.length > 0 ||
+      aliases.has(binding.binding)
+    )
+      return false;
+    aliases.add(binding.binding);
+    holder = unwrapped(initial);
+  }
+  return !argumentArrayExposed(actual, aliases, (read) => {
+    if (read === original) return true;
+    const { at, parent } = useOf(read);
+    if (
+      (!isPropertyAccessExpression(parent) && !isElementAccessExpression(parent)) ||
+      parent.expression !== at ||
+      reassignedTarget(parent) ||
+      isDeleteExpression(useOf(parent).parent)
+    )
+      return false;
+    const key = frameMemberName(parent);
+    if (key === undefined || key === '__proto__') return false;
+    const member = selected(holder, key).value;
+    return member !== undefined && framedQuietPrimitive(member);
+  });
+}
 
 /** A written literal member, after constant aliases; unknown holders/spreads remain unproven. */
 export function selected(node: Expression | undefined, key: string | undefined): LiteralSelection {

@@ -13,6 +13,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { COERCING_OPERATORS } from './binary-coercions.ts';
 import { unwrapped } from './bounded.ts';
 import { calleeUncertain } from './callee-evaluation.ts';
 import { globalPath } from './global-answers.ts';
@@ -97,38 +98,6 @@ const CONSTRUCTED_COERCIONS: ReadonlyMap<string, number> = new Map([
   ['Date', DATE_PARTS],
   ['Number', 1],
   ['String', 1],
-]);
-
-/** The operators that make a number of each value beside them, or text where one is text: `+`, `<`. */
-const COERCING_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.AmpersandEqualsToken,
-  SyntaxKind.AmpersandToken,
-  SyntaxKind.AsteriskAsteriskEqualsToken,
-  SyntaxKind.AsteriskAsteriskToken,
-  SyntaxKind.AsteriskEqualsToken,
-  SyntaxKind.AsteriskToken,
-  SyntaxKind.BarEqualsToken,
-  SyntaxKind.BarToken,
-  SyntaxKind.CaretEqualsToken,
-  SyntaxKind.CaretToken,
-  SyntaxKind.GreaterThanEqualsToken,
-  SyntaxKind.GreaterThanGreaterThanEqualsToken,
-  SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
-  SyntaxKind.GreaterThanGreaterThanGreaterThanToken,
-  SyntaxKind.GreaterThanGreaterThanToken,
-  SyntaxKind.GreaterThanToken,
-  SyntaxKind.LessThanEqualsToken,
-  SyntaxKind.LessThanLessThanEqualsToken,
-  SyntaxKind.LessThanLessThanToken,
-  SyntaxKind.LessThanToken,
-  SyntaxKind.MinusEqualsToken,
-  SyntaxKind.MinusToken,
-  SyntaxKind.PercentEqualsToken,
-  SyntaxKind.PercentToken,
-  SyntaxKind.PlusEqualsToken,
-  SyntaxKind.PlusToken,
-  SyntaxKind.SlashEqualsToken,
-  SyntaxKind.SlashToken,
 ]);
 
 /** The symbols the language knows well, `Symbol.iterator` and its kin. */

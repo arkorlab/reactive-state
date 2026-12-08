@@ -79,6 +79,8 @@ interface ArgumentPrefix {
   readonly values: readonly Expression[];
   readonly unknown: boolean;
   readonly alternatives?: readonly Expression[];
+  /** The proved prefix length when `values` also retains a tentative target from a spread. */
+  readonly knownLength?: number;
   /**
    * What is written past the place the prefix ends at, where that is a spread the compile cannot
    * read or one of an array other code may have changed (`writtenPast`): its value is known, its
@@ -112,6 +114,21 @@ export function framedArgumentPrefix(
   reached = true,
 ): ArgumentPrefix {
   return argumentPrefix(call, given, limit, { reached, ordered: true });
+}
+
+/**
+ * Fully materialized arguments when the caller has proved evaluating the operands cannot change
+ * them. Expanding keeps what an array was written with, so every use that may reach the call counts,
+ * a write in a loop's condition or update on the next pass included (`reached`).
+ */
+export function unchangedArgumentList(
+  call: NewExpression,
+  given: readonly Expression[],
+): readonly Expression[] | undefined {
+  const prefix = argumentPrefix(call, given, Infinity, { reached: true, ordered: false });
+  return prefix.unknown || prefix.values.some((value) => isOmittedExpression(value))
+    ? undefined
+    : prefix.values;
 }
 
 interface PrefixContext {
@@ -367,11 +384,12 @@ function exposedArgumentPrefix(
   context: ExposedContext,
 ): ArgumentPrefix {
   const { call, pending } = context;
+  const knownLength = values.length;
   const alternatives =
-    values.length === 0 ? tupleTargetWrites(selected.seen, call, context.spread) : [];
+    knownLength === 0 ? tupleTargetWrites(selected.seen, call, context.spread) : [];
   const [first, ...others] = selected.array.elements;
   let unplaced: readonly Expression[] = selected.array.elements;
-  if (first !== undefined && values.length === 0 && !isSpreadElement(first)) {
+  if (first !== undefined && knownLength === 0 && !isSpreadElement(first)) {
     values.push(first);
     unplaced = others;
   }
@@ -380,7 +398,7 @@ function exposedArgumentPrefix(
   const named = new Set(alternatives);
   const later = written.filter((node) => !named.has(node));
   const past = [...later, ...writtenPast(call, pending, context.reached)];
-  return endedPrefix({ values, unknown: true, alternatives }, past);
+  return endedPrefix({ values, unknown: true, alternatives, knownLength }, past);
 }
 
 /**

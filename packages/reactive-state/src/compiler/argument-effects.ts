@@ -3,6 +3,7 @@ import {
   type ClassLikeDeclaration,
   type ConstructorDeclaration,
   type Expression,
+  isArrayLiteralExpression,
   isBindingElement,
   isCallExpression,
   isClassDeclaration,
@@ -10,17 +11,30 @@ import {
   isClassStaticBlockDeclaration,
   isComputedPropertyName,
   isConstructorDeclaration,
+  isDecorator,
   isFunctionDeclaration,
   isFunctionExpression,
-  isGetAccessorDeclaration,
+  isArrayBindingPattern,
+  isBinaryExpression,
+  isObjectBindingPattern,
+  isObjectLiteralExpression,
+  isPropertyAssignment,
+  isShorthandPropertyAssignment,
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
+  isOmittedExpression,
   isPropertyDeclaration,
-  isSetAccessorDeclaration,
   isSpreadElement,
+  isJsxSpreadAttribute,
+  isSpreadAssignment,
+  isPropertyAccessExpression,
+  isElementAccessExpression,
   isTaggedTemplateExpression,
+  isVariableDeclaration,
   type Node,
+  type ObjectLiteralExpression,
+  type ParameterDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
@@ -32,8 +46,14 @@ import {
   type NativeInvocation,
   tagArguments,
 } from './argument-native-calls.ts';
+import { implicitOperandMayInvoke, wellKnownCoercionKey } from './binary-coercions.ts';
+import { unwrapped } from './bounded.ts';
 import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { globalPathOf } from './code-globals.ts';
+import { writtenArrayKey } from './framed-array-functions.ts';
+import { frameMemberName } from './framed-bindings.ts';
+import { framedQuietSource, framedQuietData } from './framed-native-evaluation.ts';
+import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 import { writtenBy } from './written.ts';
 
 interface Execution {
@@ -41,6 +61,7 @@ interface Execution {
   readonly fn: Node | undefined;
   readonly trail: ReadonlySet<Node>;
   readonly calleeOf: CalleeLookup;
+  readonly checksReads: boolean;
 }
 type Callable = Answering | ConstructorDeclaration;
 const DEFINED: ReadonlySet<SyntaxKind> = new Set([
@@ -66,8 +87,14 @@ const DEFINED: ReadonlySet<SyntaxKind> = new Set([
  * body is walked once however many calls reach it: a second visit finds what the first did, and a
  * recursion is still found, by the trail, before a body is taken for walked.
  */
-export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): boolean {
-  const pending: Execution[] = [{ root: argument, fn: undefined, trail: new Set(), calleeOf }];
+export function argumentChanges(
+  argument: Expression,
+  calleeOf: CalleeLookup,
+  checksReads = false,
+): boolean {
+  const pending: Execution[] = [
+    { root: argument, fn: undefined, trail: new Set(), calleeOf, checksReads },
+  ];
   const walked = new Set<Node>();
   for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
     if (current.trail.has(current.root)) {
@@ -84,8 +111,23 @@ export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): b
       if (status.changed) {
         return;
       }
+      if (isDecorator(node)) {
+        status.changed = true;
+        return;
+      }
       if (isClassDeclaration(node) || isClassExpression(node)) {
         definedClass(node, visit);
+        return;
+      }
+      if (isDeferredMember(node)) {
+        forEachHeaderNode(node, visit);
+        return;
+      }
+      if (
+        checksReads &&
+        (opaqueOperandRead(node) || implicitOperandMayInvoke(node) || destructures(node))
+      ) {
+        status.changed = true;
         return;
       }
       status.changed = allWrittenTargets(node).some(
@@ -96,7 +138,7 @@ export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): b
         const local = written !== undefined && localArrayCall(node, written, context.fn);
         status.changed = !local && !queueInvocation(node, { ...context, trail }, pending);
       }
-      if (!status.changed && !isAnswering(node) && !isConstructorDeclaration(node)) {
+      if (!status.changed && !isAnswering(node)) {
         node.forEachChild(visit);
       }
     };
@@ -106,6 +148,60 @@ export function argumentChanges(argument: Expression, calleeOf: CalleeLookup): b
     }
   }
   return false;
+}
+
+/** Reading a known own data slot runs no getter between two constructor arguments. */
+export function opaqueOperandRead(node: Node): boolean {
+  if (isSpreadAssignment(node)) return true;
+  if (isSpreadElement(node)) return !framedQuietSpread(node.expression);
+  if (isJsxSpreadAttribute(node)) return !framedQuietData(node.expression);
+  if (!isPropertyAccessExpression(node) && !isElementAccessExpression(node)) return false;
+  if (wellKnownCoercionKey(node)) return false;
+  const literal = framedQuietSource(node.expression, true);
+  if (literal === undefined || !isObjectLiteralExpression(literal)) return true;
+  return literalMemberRuns(literal, frameMemberName(node));
+}
+
+/** A declaration or an assignment that takes a value apart through a pattern reads from the value. */
+function destructures(node: Node): boolean {
+  if (isVariableDeclaration(node))
+    return (
+      !isIdentifier(node.name) &&
+      node.initializer !== undefined &&
+      patternRuns(node.name, node.initializer)
+    );
+  if (!isBinaryExpression(node) || node.operatorToken.kind !== SyntaxKind.EqualsToken) return false;
+  const target = unwrapped(node.left);
+  return (
+    (isArrayLiteralExpression(target) || isObjectLiteralExpression(target)) &&
+    patternRuns(target, node.right)
+  );
+}
+
+/**
+ * Reading a key of a written object runs code unless its last write of the key is plain data or a
+ * method, which is read as a function and not called.
+ */
+function literalMemberRuns(literal: ObjectLiteralExpression, key: string | undefined): boolean {
+  if (key === undefined) return true;
+  for (const property of literal.properties.toReversed()) {
+    if (isSpreadAssignment(property)) return true;
+    const name = writtenArrayKey(property.name);
+    if (name === undefined) return true;
+    if (name === key)
+      return (
+        !isPropertyAssignment(property) &&
+        !isShorthandPropertyAssignment(property) &&
+        !isMethodDeclaration(property)
+      );
+  }
+  return true;
+}
+
+/** Spreading a written array, or data with no iterator hook, runs no source code. */
+function framedQuietSpread(expression: Expression): boolean {
+  const source = framedQuietSource(expression, true);
+  return (source !== undefined && isArrayLiteralExpression(source)) || framedQuietData(expression);
 }
 
 /** Calls, constructions and tags execute source code; a function merely passed as a value does not. */
@@ -142,7 +238,7 @@ function queueNative(
     return false;
   }
   if (decision.kind === 'callback') {
-    queueDefaults(decision.fn, [], current, pending);
+    if (!queueDefaults(decision.fn, [], current, pending)) return false;
     if (!generator(decision.fn)) {
       pending.push({ ...current, root: decision.body, fn: decision.fn });
     }
@@ -168,7 +264,7 @@ function queueSource(
     return false;
   }
   const given = isTaggedTemplateExpression(node) ? tagArguments(node) : (node.arguments ?? []);
-  queueDefaults(fn, given, current, pending);
+  if (!queueDefaults(fn, given, current, pending)) return false;
   // A generator's call only acquires its iterator, but what consumes it within the argument
   // (`Array.from(gen())`, `[...gen()]`, `new Set(gen())`) runs the body: it is walked as any body.
   if (fn.body !== undefined) {
@@ -186,13 +282,16 @@ function queueFields(callee: ClassLikeDeclaration, current: Execution, pending: 
   }
 }
 
-/** Omitted, undefined, spread-shifted or unproven actual values may execute a parameter default. */
+/**
+ * Omitted, undefined, spread-shifted or unproven actual values may execute a parameter default. A
+ * walk that checks reads cannot follow a pattern that destructures what may hold a getter.
+ */
 function queueDefaults(
   fn: Callable,
   given: readonly Expression[],
   current: Execution,
   pending: Execution[],
-): void {
+): boolean {
   let index = 0;
   let shifted = false;
   for (const parameter of fn.parameters) {
@@ -201,17 +300,83 @@ function queueDefaults(
     }
     const actual = given[index];
     shifted ||= actual !== undefined && isSpreadElement(actual);
-    if (
-      parameter.initializer !== undefined &&
-      (shifted || mayBeUndefined(actual, current.calleeOf))
-    ) {
+    const defaulted = shifted || mayBeUndefined(actual, current.calleeOf);
+    if (defaulted && parameter.initializer !== undefined) {
       pending.push({ ...current, root: parameter.initializer, fn });
     }
     if (!isIdentifier(parameter.name)) {
+      if (current.checksReads && (shifted || destructuresOpaque(parameter, actual, defaulted)))
+        return false;
       queuePattern(parameter.name, fn, current, pending);
     }
     index += 1;
   }
+  return true;
+}
+
+/**
+ * Destructuring reads properties, so an actual value, or the default it may select, whose selected
+ * members are not plain data may run a getter.
+ */
+function destructuresOpaque(
+  parameter: ParameterDeclaration,
+  actual: Expression | undefined,
+  defaulted: boolean,
+): boolean {
+  const values = defaulted ? [actual, parameter.initializer] : [actual];
+  return values.some((value) => value !== undefined && patternRuns(parameter.name, value));
+}
+
+/**
+ * Taking a value apart reads each selected member of an object, which may run a getter, and
+ * iterates an array, which runs no code for a written array unless an element is itself taken apart.
+ */
+function patternRuns(pattern: Node, value: Expression): boolean {
+  if (framedQuietData(value)) return false;
+  const source = framedQuietSource(value, true);
+  if (source === undefined) return true;
+  if (isArrayBindingPattern(pattern) || isArrayLiteralExpression(pattern))
+    return (
+      !isArrayLiteralExpression(source) ||
+      !pattern.elements.every((element) => boundDirectly(element))
+    );
+  if (!isObjectLiteralExpression(source)) return true;
+  if (isObjectBindingPattern(pattern))
+    return pattern.elements.some((element) => boundMemberRuns(source, element));
+  return (
+    !isObjectLiteralExpression(pattern) ||
+    pattern.properties.some((member) => boundMemberRuns(source, member))
+  );
+}
+
+/**
+ * Whether one member of an object pattern reads code from a written object: a rest copy, a nested
+ * pattern and a key that cannot be resolved do, and so does a name that takes a getter, while a name
+ * bound or assigned from a data property or a method does not.
+ */
+function boundMemberRuns(source: ObjectLiteralExpression, member: Node): boolean {
+  if (isBindingElement(member))
+    return (
+      member.dotDotDotToken !== undefined ||
+      member.name === undefined ||
+      !isIdentifier(member.name) ||
+      literalMemberRuns(source, frameMemberName(member))
+    );
+  if (isShorthandPropertyAssignment(member))
+    return literalMemberRuns(source, writtenArrayKey(member.name));
+  if (!isPropertyAssignment(member)) return true;
+  const target = unwrapped(member.initializer);
+  const assigned =
+    isBinaryExpression(target) && target.operatorToken.kind === SyntaxKind.EqualsToken
+      ? unwrapped(target.left)
+      : target;
+  return !isIdentifier(assigned) || literalMemberRuns(source, writtenArrayKey(member.name));
+}
+
+/** An array pattern's hole, or element that binds or assigns a name, whose value it never inspects. */
+function boundDirectly(element: Node): boolean {
+  if (isBindingElement(element)) return element.name === undefined || isIdentifier(element.name);
+  return isIdentifier(element) || isOmittedExpression(element);
 }
 
 /** Binding-element defaults and computed keys inside a destructured parameter pattern. */
@@ -246,7 +411,7 @@ function queuePatternElement(
     return undefined;
   }
   if (element.propertyName !== undefined && isComputedPropertyName(element.propertyName)) {
-    pending.push({ ...current, root: element.propertyName.expression, fn });
+    pending.push({ ...current, root: element.propertyName, fn });
   }
   if (element.initializer !== undefined) {
     pending.push({ ...current, root: element.initializer, fn });
@@ -278,17 +443,18 @@ function generator(node: Node): boolean {
   );
 }
 
-/** Class definition evaluates names and static members while deferring instance bodies. */
+/**
+ * Class definition applies decorators and evaluates names and static members while deferring
+ * instance bodies. A decorator is source code the compile does not follow, so it counts as a change.
+ */
 function definedClass(node: ClassLikeDeclaration, visit: (node: Node) => void): void {
   evaluatedBases(node, visit);
+  forEachDecorator(node.modifiers, visit);
   for (const member of node.members) {
-    const named =
-      isPropertyDeclaration(member) ||
-      isMethodDeclaration(member) ||
-      isGetAccessorDeclaration(member) ||
-      isSetAccessorDeclaration(member);
-    if (named && isComputedPropertyName(member.name)) {
-      visit(member.name.expression);
+    if (isDeferredMember(member)) forEachHeaderNode(member, visit);
+    else if (isPropertyDeclaration(member)) {
+      forEachDecorator(member.modifiers, visit);
+      if (isComputedPropertyName(member.name)) visit(member.name);
     }
     if (isPropertyDeclaration(member) && member.initializer !== undefined && isStatic(member)) {
       visit(member.initializer);

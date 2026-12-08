@@ -34,7 +34,7 @@ export function interveningEvaluation(value: Expression, at: Expression): boolea
 }
 
 /** Whether evaluating a node can execute application code through a call, construction or read. */
-function evaluatesApplication(node: Node): boolean {
+export function evaluatesApplication(node: Node): boolean {
   return (
     isCallExpression(node) ||
     isNewExpression(node) ||

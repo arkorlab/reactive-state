@@ -13,8 +13,10 @@ import {
   isPropertyAssignment,
   isPrefixUnaryExpression,
   isStringLiteral,
+  isTaggedTemplateExpression,
   isVoidExpression,
   SyntaxKind,
+  type TaggedTemplateExpression,
 } from 'typescript/ast';
 
 import type { Answering } from './answers.ts';
@@ -24,27 +26,39 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
 import { metadataArguments, metadataParameters } from './input-bindings.ts';
 import { metadataDefaults } from './input-defaults.ts';
+import { metadataTagBindings } from './input-tags.ts';
 
 /** Source-helper defaults add possible installations, never caller or completion proof. */
 
 /** Direct literal arguments retain projections; unknown values and callers retain possible defaults. */
 export function accessorHelperDefaults(
+  call: CallExpression | TaggedTemplateExpression,
+  source: Answering,
+  wrapped: boolean,
+): readonly Expression[] {
+  const roots = isTaggedTemplateExpression(call)
+    ? metadataDefaults(source, metadataTagBindings(call, source, new Map()), {
+        provesMembers: accessorLiteralArgument,
+      })
+    : callDefaults(call, source, wrapped);
+  return roots.filter((root) => {
+    const value = unwrapped(root);
+    return !isArrowFunction(value) && !isFunctionExpression(value);
+  });
+}
+
+function callDefaults(
   call: CallExpression,
   source: Answering,
   wrapped: boolean,
 ): readonly Expression[] {
   const prefix = wrapped ? undefined : framedArgumentPrefix(call, call.arguments, Infinity);
-  const roots =
-    prefix === undefined ||
+  return prefix === undefined ||
     prefix.unknown ||
     (prefix.alternatives?.length ?? 0) > 0 ||
-    prefix.values.some((value) => !literalArgument(value))
-      ? possibleDefaults(source)
-      : metadataDefaults(source, metadataArguments(source, prefix.values, new Map()));
-  return roots.filter((root) => {
-    const value = unwrapped(root);
-    return !isArrowFunction(value) && !isFunctionExpression(value);
-  });
+    prefix.values.some((value) => !accessorLiteralArgument(value))
+    ? possibleDefaults(source)
+    : metadataDefaults(source, metadataArguments(source, prefix.values, new Map()));
 }
 
 /** A finite binding-name walk reads initializers as roots, never their children or deferred bodies. */
@@ -66,14 +80,22 @@ function possibleDefaults(source: Answering): readonly Expression[] {
   return roots;
 }
 
+/** A proved literal's inner values need no second syntax walk when a pattern selects them. */
+const LITERAL_ARGUMENTS = new WeakSet<Expression>();
+
 /** A source-written literal tree contains no opaque actual value that may instead be undefined. */
-function literalArgument(argument: Expression): boolean {
+export function accessorLiteralArgument(argument: Expression): boolean {
   const pending: Expression[] = [argument];
-  for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
-    const parts = literalParts(unwrapped(value));
+  const literals: Expression[] = [];
+  for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
+    const value = unwrapped(each);
+    if (LITERAL_ARGUMENTS.has(value)) continue;
+    const parts = literalParts(value);
     if (parts === undefined) return false;
+    literals.push(value);
     pending.push(...parts);
   }
+  for (const literal of literals) LITERAL_ARGUMENTS.add(literal);
   return true;
 }
 
