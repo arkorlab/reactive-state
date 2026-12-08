@@ -24,6 +24,7 @@ import {
 import { unwrapped } from './bounded.ts';
 import { useOf } from './code-globals.ts';
 import { borrowedTextCall } from './framed-array-borrowing.ts';
+import { receivesArray } from './framed-array-callbacks.ts';
 import { selectedError } from './framed-array-selections.ts';
 import { literalArrayElements, literalArraySlots } from './framed-array-slots.ts';
 import { arrayMethodMayBeOverridden } from './framed-arrays.ts';
@@ -72,7 +73,13 @@ export function framedArrayReduction(
   const carried = reductionProof(selected, call, proof);
   if (carried === undefined) return undefined;
   const initial = selected.given[1];
-  const slots = reductionSlots(selected.receiver, call);
+  const callback = selected.given[0];
+  const functions = callback === undefined ? [] : reducerFunctions(callback, sources);
+  const slots = reductionSlots(
+    selected.receiver,
+    call,
+    functions.some((fn) => receivesArray(fn, selected.method)),
+  );
   const reverse = selected.method === 'reduceRight';
   const first = reverse ? slots?.at(-1) : slots?.[0];
   const accumulator = () => {
@@ -84,9 +91,6 @@ export function framedArrayReduction(
   const count = slots === undefined ? undefined : Math.max(0, slots.length - omitted);
   if (count === 0) return accumulator();
   if (count === undefined && accumulator()) return true;
-  const callback = selected.given[0];
-  if (callback === undefined) return undefined;
-  const functions = reducerFunctions(callback, sources);
   if (functions.length === 0) return undefined;
   return reductionResults(functions, {
     selected,
@@ -100,8 +104,17 @@ export function framedArrayReduction(
   });
 }
 
-/** The receiver's present slots remain exact only if its aliases survive argument evaluation unchanged. */
-function reductionSlots(receiver: Expression, call: CallExpression): readonly number[] | undefined {
+/**
+ * The receiver's present slots remain exact only if its aliases survive argument evaluation
+ * unchanged, and a reducer that is `handed` the array cannot truncate or reorder a named one.
+ */
+function reductionSlots(
+  receiver: Expression,
+  call: CallExpression,
+  handed: boolean,
+): readonly number[] | undefined {
+  const written = literalArraySlots(receiver);
+  if (written !== undefined || handed) return written;
   const source = framedQuietSource(receiver, readsLength, call.end);
   return source === undefined ? undefined : literalArraySlots(source);
 }
