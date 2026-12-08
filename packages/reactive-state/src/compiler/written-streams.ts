@@ -24,6 +24,7 @@ import { selectedMembers } from './framed-factory-members.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
 import { constantOrigin } from './framed-sources.ts';
 import { framedCallReturns } from './framed-values.ts';
+import { handedAbove } from './stream-body-handoffs.ts';
 import { memberNameOf } from './written-arguments.ts';
 
 /** The platform's streams. */
@@ -55,8 +56,29 @@ export function consumedStream(node: Node, receiver?: StreamReceiver): Expressio
   )
     return undefined;
   const owner = bodyOwner(node.expression);
-  if (owner !== undefined && synchronousBody(owner, node, receiver)) return undefined;
+  if (
+    owner !== undefined &&
+    synchronousBody(owner, node, receiver) &&
+    stillSynchronous(node, owner, receiver)
+  )
+    return undefined;
   return owner ?? node.expression;
+}
+
+/**
+ * A loop over a body the code saved (`const stream = holder.body`) reads what the holder kept where
+ * it was saved, whatever replaces it since: the body is no consumption only if it is none there too.
+ */
+function stillSynchronous(
+  loop: Node,
+  owner: Expression,
+  receiver: StreamReceiver | undefined,
+): boolean {
+  return (
+    !isForOfStatement(loop) ||
+    !isIdentifier(unwrapped(loop.expression)) ||
+    synchronousBody(owner, owner, receiver)
+  );
 }
 
 /** A body written as a synchronous iterable yields through a fresh iterator on each loop. */
@@ -67,7 +89,8 @@ function synchronousBody(
 ): boolean {
   const keys = ['body'];
   const source = bodySource({ value: owner, point }, keys, receiver);
-  if (source === undefined) return false;
+  // Code that may write the body where the walk does not read it leaves the loop a consumption.
+  if (source === undefined || handedAbove(source.value, keys.length)) return false;
   const selected = framedSelectedValues(source.value, keys, source.point);
   return (
     selected.length > 0 &&
