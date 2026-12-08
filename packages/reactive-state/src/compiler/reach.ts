@@ -483,7 +483,7 @@ export class Reach {
    * (`callsTable`): a commit the authority tracks.
    */
   #keptAt(node: Node): string | undefined {
-    const kept = keptWrite(node) ?? keptMethodWrite(node);
+    const kept = keptWrite(node, this.#modules) ?? keptMethodWrite(node);
     if (kept === undefined) {
       return undefined;
     }

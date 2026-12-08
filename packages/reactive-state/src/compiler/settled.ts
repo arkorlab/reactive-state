@@ -25,10 +25,12 @@ import { fixedDateInput, fixedDateText } from './dated.ts';
 import { framedRead } from './framed.ts';
 import { functionRead } from './function-reads.ts';
 import { handedGlobal } from './handed-globals.ts';
+import { emptyImportedCloneOptions } from './imported-clone-options.ts';
 import { inputMetadata } from './input-metadata.ts';
 import { runsPerCall } from './kept-code.ts';
 import { isKept, readsKeptIterator } from './kept.ts';
 import { dateText, LOCAL_METHODS, localRead } from './local-reads.ts';
+import type { Modules } from './modules.ts';
 import { platformOtherwise } from './platform-otherwise.ts';
 import { keptRootOf, keptTargetsOf, nestedKeptMethodWrite } from './settled-receivers.ts';
 import { keptCallParameterWrite } from './settled-writes.ts';
@@ -158,9 +160,10 @@ function unionOf(sets: readonly ReadonlySet<string>[]): ReadonlySet<string> {
  * chance, of the time, of where it runs (`UNSETTLED_GLOBALS`, `UNSETTLED_FUNCTIONS`), a date of
  * now, `new Date()`, `Date()`, the source of a function of its (`functionRead`), or what it keeps
  * between calls, a name of the module's a function writes (`keptWrite`) — said as a refusal says
- * it; none of a module of what it is given alone.
+ * it; none of a module of what it is given alone. Where the application's `modules` are given, an
+ * imported options object a clone leaves unchanged is no such write.
  */
-export function unsettledIn(sourceFile: SourceFile): string | undefined {
+export function unsettledIn(sourceFile: SourceFile, modules?: Modules): string | undefined {
   if (sharedProxyOrigin(sourceFile) !== undefined) {
     return 'exports a Proxy result that cannot be measured without invoking application traps';
   }
@@ -169,7 +172,7 @@ export function unsettledIn(sourceFile: SourceFile): string | undefined {
     if (found !== undefined || isErased(node)) {
       return;
     }
-    found = unsettledAt(node);
+    found = unsettledAt(node, modules);
     if (found === undefined) {
       node.forEachChild(visit);
     }
@@ -179,7 +182,7 @@ export function unsettledIn(sourceFile: SourceFile): string | undefined {
 }
 
 /** What at `node` answers otherwise as it runs (`unsettledIn`); none of what does not. */
-function unsettledAt(node: Node): string | undefined {
+function unsettledAt(node: Node, modules: Modules | undefined): string | undefined {
   const global = globalRead(node);
   if (global !== undefined) {
     return global;
@@ -196,7 +199,7 @@ function unsettledAt(node: Node): string | undefined {
   if (local !== undefined) {
     return local;
   }
-  const kept = keptWrite(node) ?? keptMethodWrite(node);
+  const kept = keptWrite(node, modules) ?? keptMethodWrite(node);
   if (kept !== undefined) {
     return `keeps what a function of its writes between calls, \`${kept.text}\``;
   }
@@ -381,8 +384,10 @@ function isTypeOfExpression(node: Node | undefined): boolean {
  * locks it — of a name the module holds once, as it loads (`isKept`): its own, an import's, a
  * global's, what a call it keeps declared; none of another. None of a source file either, which a
  * walk of every node hands in first: it writes nothing, and has no parent for `runsPerCall` to read.
+ * A clone given an imported options object `modules` shows unchanged, with no transfer list, writes
+ * none of it (`emptyImportedCloneOptions`).
  */
-export function keptWrite(node: Node): Identifier | undefined {
+export function keptWrite(node: Node, modules?: Modules): Identifier | undefined {
   if (isSourceFile(node) || !runsPerCall(node)) {
     return undefined;
   }
@@ -394,12 +399,31 @@ export function keptWrite(node: Node): Identifier | undefined {
     }
     for (const target of keptTargetsOf(changed)) {
       const root = keptRootOf(target);
-      if (root !== undefined && isKept(root, writtenBy)) {
+      if (
+        root !== undefined &&
+        isKept(root, writtenBy) &&
+        !leavesCloneOptions(node, target, root, modules)
+      ) {
         return root;
       }
     }
   }
   return keptCallParameterWrite(node);
+}
+
+/** Whether `node` clones with `root`, an imported options object the application leaves as it is. */
+function leavesCloneOptions(
+  node: Node,
+  target: Node,
+  root: Identifier,
+  modules: Modules | undefined,
+): boolean {
+  return (
+    modules !== undefined &&
+    target === root &&
+    isCallExpression(node) &&
+    emptyImportedCloneOptions(node, root, modules)
+  );
 }
 
 /**

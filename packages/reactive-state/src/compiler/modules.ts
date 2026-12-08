@@ -32,6 +32,7 @@ import {
 } from '../authority/aliases.ts';
 import { isGeneratedFile } from './app-route.ts';
 import { isErased, readsCodeGlobal } from './code-globals.ts';
+import { FRAMEWORK } from './framework-module.ts';
 import { literalSpecifier } from './load-specifiers.ts';
 import { moduleFile, type ModuleResolution } from './module-resolutions.ts';
 import { containsDirectory, directoryMatcher, OPERATION_STUB_PROLOGUE } from './output-paths.ts';
@@ -94,9 +95,6 @@ export const COMPONENT_SUFFIX = '.reactive.tsx';
  * which its id keeps: only its extension is left out, as any module's (`members.operations`).
  */
 export const OPERATIONS_SUFFIX = '.operations.ts';
-
-/** The module the intrinsic is imported from, which no output imports. */
-export const FRAMEWORK = 'framework/react';
 
 /** The packages whose components the host renders by name: React's and Next.js's. */
 const ELEMENT_PACKAGE = /^(?:next|react|react-dom)(?:\/|$)/u;
@@ -424,7 +422,7 @@ export class Modules implements Disposable {
     let reason: string | undefined;
     for (let next = pending.shift(); next !== undefined; next = pending.shift()) {
       const { name, sourceFile } = this.parse(next, false);
-      const own = unsettledIn(sourceFile);
+      const own = unsettledIn(sourceFile, this);
       if (own !== undefined) {
         reason = next === file ? `its code ${own}` : `\`${name}\`, which it imports, ${own}`;
         break;
