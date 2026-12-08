@@ -5,15 +5,13 @@ import { framedArgumentPrefix } from './framed-keys.ts';
 import { convertedOrigin } from './native-object-inputs.ts';
 import type { HeldImport } from './write-origins.ts';
 
-/** An original imported constructor gates possible Object input origins until program lookup. */
-
 type Scene = Map<Node, Set<string>> & {
   readonly copying?: Node;
   readonly returning?: true;
   readonly awaitedAt?: readonly number[];
 };
 
-/** Direct imported calls and constructions retain their original first-input nodes conditionally. */
+/** Imported calls and constructions keep their first input until program lookup establishes native Object identity. */
 export function importedObjectOrigins(
   value: Expression,
   path: readonly string[],

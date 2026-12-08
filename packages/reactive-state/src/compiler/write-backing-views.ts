@@ -17,6 +17,13 @@ import { heldByProxyConstruction } from './write-proxy-targets.ts';
 /** Native backing views add possible storage-owner writes without aliasing primitive elements. */
 type Scene = Map<Node, Set<string>> & Parameters<typeof returnedContext>[0];
 type Hold = (value: Expression, path: readonly string[], scene: Scene) => readonly HeldImport[];
+const PRIMITIVE_BUFFER_MEMBERS = new Set([
+  'byteLength',
+  'detached',
+  'growable',
+  'maxByteLength',
+  'resizable',
+]);
 const VIEWS: ReadonlySet<string> = new Set([
   'BigInt64Array',
   'BigUint64Array',
@@ -58,13 +65,16 @@ export function heldByBackingView(
   const prior = heldByProxyConstruction(call, path, scene, held);
   if (stopped) return prior;
   const by = scene.get(call)?.has(originQuery([], scene)) === true ? [] : path;
-  if (by.length > 0) return prior;
+  const [member, selected] = by;
+  if (member !== undefined && member !== 'buffer') return prior;
+  if (selected !== undefined && PRIMITIVE_BUFFER_MEMBERS.has(selected)) return prior;
   const context = returnedContext(containedContext(scene));
+  const ownerPath = selected === undefined ? [] : by;
   const retained = nativeArgumentAt(call, call.arguments ?? [], 0).flatMap((input) => {
     const receiver = bufferReceiver(input);
     return receiver === undefined
       ? []
-      : held(receiver, [], context).map((each): HeldImport => {
+      : held(receiver, ownerPath, context).map((each): HeldImport => {
           const origin: HeldImport = { ...each, fromCall: true };
           return origin;
         });

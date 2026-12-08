@@ -23,6 +23,7 @@ interface Fill {
   readonly receiver: Expression;
   readonly given: readonly Expression[];
   readonly unknown: boolean;
+  readonly knownValue: boolean;
   readonly list?: Expression | undefined;
   readonly alternatives?: readonly Expression[];
 }
@@ -73,6 +74,21 @@ export function fillArrayViews(
 export function fillDefinitelyWritesSlot(call: CallExpression, index: number): boolean {
   const fill = nativeFill(call);
   return fill !== undefined && definitelyWrites(fill, index, receiverLength(fill.receiver));
+}
+
+/**
+ * A native fill with a supplied value may leave the original mapper result in this slot. The
+ * caller knows the length of a receiver the fill itself cannot read, such as a mapped literal.
+ */
+export function retainedFillReceiver(
+  call: CallExpression,
+  index: number,
+  lengthOf: (receiver: Expression) => number | undefined,
+): Expression | undefined {
+  const fill = nativeFill(call);
+  if (fill?.knownValue !== true) return undefined;
+  const length = lengthOf(fill.receiver) ?? receiverLength(fill.receiver);
+  return definitelyWrites(fill, index, length) ? undefined : fill.receiver;
 }
 
 function definitelyWrites(fill: Fill, index: number, length: number | undefined): boolean {
@@ -131,6 +147,7 @@ function nativeFill(call: CallExpression): Fill | undefined {
       receiver: borrowed.receiver,
       given: expanded.values,
       unknown: expanded.unknown || borrowed.unknownList !== undefined,
+      knownValue: borrowed.unknownList === undefined && expanded.values.length > 0,
       list: borrowed.unknownList ?? (expanded.values.length === 0 ? spread?.expression : undefined),
       alternatives: framedPossibleArguments(expanded),
     };
@@ -148,6 +165,7 @@ function nativeFill(call: CallExpression): Fill | undefined {
     receiver: member.expression,
     given: expanded.values,
     unknown: expanded.unknown,
+    knownValue: expanded.values.length > 0,
     list: expanded.values.length === 0 ? spread?.expression : undefined,
     alternatives: framedPossibleArguments(expanded),
   };

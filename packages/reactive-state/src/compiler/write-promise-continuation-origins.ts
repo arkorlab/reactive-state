@@ -7,18 +7,19 @@ import {
   isCallExpression,
   isElementAccessExpression,
   isPropertyAccessExpression,
-  isSpreadElement,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { functionSources } from './cross-functions.ts';
 import { frameMemberName } from './framed-bindings.ts';
-import { framedQuietSource } from './framed-native-evaluation.ts';
+import { framedQuietPrimitive, framedQuietSource } from './framed-native-evaluation.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { callableAnswers } from './write-call-returns.ts';
 import { nativeContinuationChain } from './write-promise-continuation-chain.ts';
 import { nativePrefixArguments } from './write-prototype-arguments.ts';
 
-const INPUTS: ReadonlySet<string> = new Set(['Promise.reject', 'Promise.resolve']);
+const RESOLVE = new Set(['Promise.resolve']);
+const REJECT = new Set(['Promise.reject']);
 
 /** A native Promise continuation retains original source-written callback return expressions. */
 export function promiseContinuationAnswers(call: CallExpression): readonly Expression[] {
@@ -27,27 +28,27 @@ export function promiseContinuationAnswers(call: CallExpression): readonly Expre
   const name = frameMemberName(method);
   if (name !== 'then' && name !== 'catch') return [];
   const count = name === 'then' ? 2 : 1;
-  if (!continuationReceiver(method.expression, call, count)) return [];
-  return call.arguments.slice(0, count).flatMap((argument) => {
-    if (isSpreadElement(argument)) return [];
-    return functionSources(argument).functions.flatMap((fn) => callableAnswers(fn, true));
-  });
-}
-
-/** Existing direct settlements and finite original native chains can supply callback answers. */
-function continuationReceiver(
-  expression: Expression,
-  call: CallExpression,
-  count: number,
-): boolean {
-  const direct = unwrapped(expression);
-  if (isCallExpression(direct) && nativePrefixArguments(direct, INPUTS, 1) !== undefined)
-    return true;
-  const source = framedQuietSource(expression, undefined, call.end);
-  return (
-    source !== undefined &&
-    isCallExpression(source) &&
-    nativeContinuationChain(source, call, (name) => deferredOuterCallback(name, call, count))
+  const source =
+    framedQuietSource(method.expression, undefined, call.end) ?? unwrapped(method.expression);
+  if (!isCallExpression(source)) return [];
+  const fulfilled = nativePrefixArguments(source, RESOLVE, 1);
+  const rejected = nativePrefixArguments(source, REJECT, 1);
+  if (
+    fulfilled === undefined &&
+    rejected === undefined &&
+    !nativeContinuationChain(source, call, (binding) => deferredOuterCallback(binding, call, count))
+  )
+    return [];
+  const callbacks: Expression[] = [];
+  if (name === 'then' && rejected === undefined)
+    callbacks.push(...nativeArgumentAt(call, call.arguments, 0));
+  if (
+    fulfilled === undefined ||
+    (fulfilled[0] !== undefined && !framedQuietPrimitive(fulfilled[0]))
+  )
+    callbacks.push(...nativeArgumentAt(call, call.arguments, name === 'then' ? 1 : 0));
+  return callbacks.flatMap((argument) =>
+    functionSources(argument).functions.flatMap((fn) => callableAnswers(fn, true)),
   );
 }
 
