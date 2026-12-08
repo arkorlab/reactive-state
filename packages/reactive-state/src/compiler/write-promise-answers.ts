@@ -11,7 +11,6 @@ import {
   isCallExpression,
   isIdentifier,
   isNewExpression,
-  isObjectLiteralExpression,
 } from 'typescript/ast';
 
 import { type Answering, isAnswering } from './answers.ts';
@@ -36,6 +35,11 @@ import { ordinaryMethodSettlement, type Settlement } from './write-promise-metho
 import { type Origin, FRESH, UNKNOWN, alternative, combined } from './write-promise-origins.ts';
 import { receiverBranches, type ReceiverBranch } from './write-promise-receivers.ts';
 import { writtenThenable } from './write-promise-return-evaluation.ts';
+import {
+  ordinaryOrigin,
+  otherReceiver,
+  unreadContinuations,
+} from './write-promise-unread-receivers.ts';
 import type { AnswerContext, Reached } from './write-recursive-answers.ts';
 import { provenPromise } from './write-traced-native-calls.ts';
 
@@ -52,6 +56,8 @@ interface ReceiverSettlement {
   readonly state?: Settlement | undefined;
   /** Omitted when the receiver alternatives exceed the traversal bound. */
   readonly ordinary?: readonly Expression[] | undefined;
+  /** The ordinary receivers when each one is a call no source can be found for. */
+  readonly unread?: readonly CallExpression[] | undefined;
 }
 const UNKNOWN_SETTLEMENT: Settlement = { fulfilled: UNKNOWN, rejected: UNKNOWN };
 const MAX_RECEIVERS = 2048;
@@ -81,19 +87,18 @@ export function promiseContinuationAnswers(
   const chain = promiseChain(start) ?? adoptedFactory(start, awaited, callees);
   if (chain === undefined) return undefined;
   const read = { source, callees, captures: reads.captures };
+  const mode = { awaited, ordinary: reads.ordinary };
   const receiver = promiseReceiver(chain.root, read);
-  if (receiver.state === undefined) return receiver.ordinary === undefined ? UNKNOWN : undefined;
+  if (receiver.state === undefined) {
+    if (receiver.ordinary === undefined) return UNKNOWN;
+    const run = (state: Settlement) =>
+      runContinuations(chain.links, { state, ordinary: [] }, read, { ...mode, awaited: true });
+    return unreadContinuations(start, chain.root, receiver.unread, { ...mode, source, run });
+  }
   if (callees.nativeOpen('Promise')) return UNKNOWN;
   if (!awaited && !source.deep && (receiver.ordinary?.length ?? 0) === 0) return FRESH;
-  return runContinuations(
-    chain.links,
-    { state: receiver.state, ordinary: receiver.ordinary ?? [] },
-    read,
-    {
-      awaited,
-      ordinary: reads.ordinary,
-    },
-  );
+  const state = { state: receiver.state, ordinary: receiver.ordinary ?? [] };
+  return runContinuations(chain.links, state, read, mode);
 }
 
 interface ChainRead {
@@ -181,17 +186,6 @@ function continuationCall(node: Expression): CallExpression | undefined {
   return isCallExpression(value) ? value : undefined;
 }
 
-function ordinaryOrigin(
-  call: CallExpression,
-  source: Source,
-  ordinary: ContinuationReads['ordinary'],
-): Origin {
-  const answer = ordinary(call, source);
-  return answer.reached === 'none'
-    ? { ...FRESH, sources: answer.sources, argument: 'unknown' }
-    : UNKNOWN;
-}
-
 /** A returned native resolve or reject is itself adopted by the enclosing handler. */
 function adoptedFactory(
   root: CallExpression,
@@ -213,14 +207,14 @@ function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
   if (branches === undefined) return {};
   let state: Settlement | undefined;
   const ordinary: Expression[] = [];
-  let opaque = false;
+  const unread: CallExpression[] = [];
   for (const receiver of branches) {
     let native = promiseRoot(receiver.value, read) ?? unknownReceiver(receiver);
     if (native === undefined) {
       ordinary.push(receiver.value);
-      const possible = otherReceiver(receiver, read);
-      if (possible === 'mixed') native = UNKNOWN_SETTLEMENT;
-      else opaque ||= possible === 'opaque';
+      const other = otherReceiver(receiver, read.callees);
+      if (other.mixed === true) native = UNKNOWN_SETTLEMENT;
+      else if (other.unread !== undefined) unread.push(other.unread);
     }
     if (native !== undefined)
       state = {
@@ -228,17 +222,9 @@ function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
         rejected: alternative(state?.rejected, native.rejected),
       };
   }
-  return { ordinary, state: opaque && state !== undefined ? UNKNOWN_SETTLEMENT : state };
-}
-
-/** An unresolved call beside a known Promise can itself return a native Promise. */
-function otherReceiver(receiver: ReceiverBranch, read: Read): 'mixed' | 'opaque' | undefined {
-  if (isObjectLiteralExpression(receiver.value) || framedQuietData(receiver.value))
-    return undefined;
-  if (receiver.type === 'mixed') return 'mixed';
-  if (!isCallExpression(receiver.value)) return undefined;
-  const resolved = read.callees.functionsOf(receiver.value.expression, []);
-  return resolved.unread || resolved.functions.length === 0 ? 'opaque' : undefined;
+  const beside = unread.length > 0 && state !== undefined;
+  const only = unread.length === ordinary.length ? unread : [];
+  return { ordinary, unread: only, state: beside ? UNKNOWN_SETTLEMENT : state };
 }
 
 function unknownReceiver(branch: ReceiverBranch): Settlement | undefined {
