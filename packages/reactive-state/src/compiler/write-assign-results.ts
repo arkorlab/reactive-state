@@ -10,7 +10,12 @@ import {
 
 import { isPrototypeEntry, prototypeInitializer } from './exported-prototypes.ts';
 import { framedQuietPrimitive } from './framed-native-evaluation.ts';
-import { assignArguments, assignedSourceMembers, assignSource } from './write-assign-members.ts';
+import {
+  assignArguments,
+  assignedSourceMembers,
+  assignedUnreadSources,
+  assignSource,
+} from './write-assign-members.ts';
 import { knownKeys } from './write-binding-paths.ts';
 import {
   containedContext,
@@ -85,7 +90,31 @@ function assignedResultValues(
     for (const member of members) result.push(...selectedCopy(member, path, legacy));
     legacy = nextLegacySlot(legacy, source, members);
   }
+  result.push(...unreadCopies(call, path));
   return result;
+}
+
+/**
+ * What a source read as a spread is read gives each field it may hold; a field of a computed key
+ * is one value that may sit under any key, so a copy read at a key reads it as a member.
+ */
+function unreadCopies(
+  call: CallExpression,
+  path: readonly string[],
+): readonly AssignedResultValue[] {
+  const [key, ...rest] = path;
+  return assignedUnreadSources(call, key).map(({ value, returned, unread }) => {
+    if (unread !== true)
+      return {
+        value,
+        ...(returned === true && { returned: true as const }),
+        path: rest,
+        consumed: 1 as const,
+      };
+    return key === undefined
+      ? { value, path: [], consumed: 1 as const }
+      : { value, path, consumed: 0 as const };
+  });
 }
 
 type Copied = ReturnType<typeof assignedSourceMembers>[number];

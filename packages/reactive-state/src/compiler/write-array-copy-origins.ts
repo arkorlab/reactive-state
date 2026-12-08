@@ -33,12 +33,14 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietData, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { heldByAsyncArrayFrom } from './write-array-from-async-origins.ts';
 import { mapperThisOrigins } from './write-array-mapper-this-origins.ts';
 import {
   containedContext,
   elementContext,
+  followedWithin,
   framedActuals,
   heldByCall,
   ofModule,
@@ -57,6 +59,7 @@ const ARRAYS = new Set(['Array']);
 const ARRAY_FROM = new Set(['Array.from']);
 const ARRAY_IS_ARRAY = new Set(['Array.isArray']);
 const OBJECT_ENTRIES = new Set(['Object.entries']);
+const ENUMERATIONS = new Set(['Object.entries', 'Object.values']);
 const PROJECTION_LIMIT = 2048;
 const ACTIVE_PROJECTIONS = new WeakSet<CallExpression>();
 
@@ -199,6 +202,9 @@ const SELECTING_METHODS: ReadonlySet<string> = new Set(['at', 'find', 'findLast'
  * copy's own members (`length`, a key that names no element) and the copy itself hold nothing of
  * it. A mapper's answer may be the element or a member of it, which the compile reads no further
  * than the receiver: a write through a clone the mapper makes is taken for a write of the list.
+ * A layer that copies the one before more than once reads it once for each, in a scene of its own,
+ * so the reads of a chain of them count as follows of the call (`followedWithin`): past the bound
+ * the copy holds what the code does not show.
  */
 export function consumedArrayCopy(
   call: CallExpression,
@@ -212,9 +218,11 @@ export function consumedArrayCopy(
   const index = numericSelector(path);
   if (!selects && index === undefined && scene.elements !== true) return [];
   const keys = index === undefined || selects ? path : path.slice(1);
-  return held(value, keys, elementContext(scene, true)).map((each): HeldImport => {
-    const origin: HeldImport = { ...each, fromCall: true };
-    return origin;
+  return followedWithin(call, () => {
+    return held(value, keys, elementContext(scene, true)).map((each): HeldImport => {
+      const origin: HeldImport = { ...each, fromCall: true };
+      return origin;
+    });
   });
 }
 
@@ -267,7 +275,7 @@ function selectedProjection(
   const views = entries
     ? enumeratedArrayViews(call, index, true)
     : arrayProjectedViews(call, index, () => false, origins);
-  if (views === undefined) return [];
+  if (views === undefined) return objectMembers(call, scene, held);
   const tail = path.slice(entries ? 2 : 1);
   const mapper = mapperInputs(call);
   const overflow =
@@ -303,6 +311,29 @@ function selectedProjection(
       ];
     }),
   ];
+}
+
+/**
+ * What an enumeration of an object the compile reads no literal of (`Object.values`,
+ * `Object.entries`: an imported object, a spread of one) holds: its members, as a spread of the
+ * object holds them. The result of the call is a fresh array of them, so the object is read whole,
+ * once its members are the elements. What the code selects of an element is read of the member, not
+ * of the object: the object is not read as a list, nor at the selectors that follow the element
+ * (`[i].nested`, `[i][1]`), and an await of the member falls where the member is (an entry's value
+ * is one place further on than the element itself). Each read counts as a follow of the call
+ * (`followedWithin`), as records that each enumerate the one before, twice, double the reads with
+ * every layer.
+ */
+function objectMembers(call: CallExpression, scene: Scene, held: Hold): readonly HeldImport[] {
+  if (!framedNativeConstructor(call.expression, ENUMERATIONS)) return [];
+  const entry = framedNativeConstructor(call.expression, OBJECT_ENTRIES) ? 1 : 0;
+  const members = shiftedContext(elementContext(containedContext(scene), false), entry);
+  const context = returnedContext(members);
+  return followedWithin(call, () => {
+    return nativeArgumentAt(call, call.arguments, 0).flatMap((source) =>
+      held(source, [], context).map((each): HeldImport => ({ ...each, fromCall: true })),
+    );
+  });
 }
 
 /** The original value and its selected source keys retain their member path. */
@@ -398,15 +429,17 @@ export function heldByArrayCopy(
   const extraProjected = projectedOrigins(call, path, scene, held);
   if (!copied && !factoryResult(call))
     return [...heldByPromiseResolution(call, path, scene, held), ...consumed, ...extraProjected];
-  return copiedArrayOrigins({
-    call,
-    path,
-    scene,
-    held,
-    within: within !== undefined,
-    copied,
-    consumed,
-    extraProjected,
+  return followedWithin(call, () => {
+    return copiedArrayOrigins({
+      call,
+      path,
+      scene,
+      held,
+      within: within !== undefined,
+      copied,
+      consumed,
+      extraProjected,
+    });
   });
 }
 

@@ -44,6 +44,7 @@ import {
   awaitedContext,
   containedContext,
   elementContext,
+  followedWithin,
   heldByCall,
   originQuery,
   ownReturnImports,
@@ -139,7 +140,13 @@ type Seen = Map<Node, Set<string>> & {
  */
 const FOLLOWED = { paths: 8, unreadTail: 8, wholes: 8 } as const;
 
-/** The imports `value` is, or holds, of the keys `path` reads off it. */
+/**
+ * The imports `value` is, or holds, of the keys `path` reads off it. What an awaited value was made
+ * of is read in a scene of its own for each way it is reached, so a chain of promises that each
+ * wrap the one before in both arms of a conditional doubled its reads with every layer: those reads
+ * count as one follow of the awaited value (`followedWithin`), and past the bound it holds what the
+ * code does not show.
+ */
 export function heldByValue(
   value: Expression,
   path: readonly string[],
@@ -160,9 +167,11 @@ export function heldByValue(
     seen.set(source, visited);
     const awaited = awaitedContext(seen, selection.awaitedAt);
     const shifted = shiftedContext(awaited, selection.keys.length);
-    resolved = inputs.flatMap((input) =>
-      rootedIn(input, heldByValue(input, path, returnedContext(shifted))),
-    );
+    resolved = followedWithin(source, () => {
+      return inputs.flatMap((input) =>
+        rootedIn(input, heldByValue(input, path, returnedContext(shifted))),
+      );
+    });
   }
   const prior = [...resolved, ...heldByValueOrdinary(value, path, seen)];
   return [...prior, ...heldByRetainedNative(value, path, seen, heldByValue)];
@@ -251,7 +260,7 @@ function heldByValueOrdinary(
   }
   const loaded = namespaceOf(at);
   if (loaded !== undefined) {
-    return [selected({ name: '*', specifier: loaded }, asked)];
+    return [selected({ name: '*', specifier: loaded }, listKeys(asked, seen, 1))];
   }
   return isIdentifier(at)
     ? heldByName(at, asked, context)
@@ -528,6 +537,23 @@ function heldByOwn(value: Node, path: readonly string[], seen: Seen): readonly H
 }
 
 /**
+ * The keys an import is read at, where the scene reads it for the elements of a list (a native
+ * copy's element, a spread, an iteration: `scene.elements`) and `path` is the keys below an element.
+ * Those are not the keys of the list, but the compile cannot tell, of an import, that it is a list:
+ * `settings.nested` of `copy[0].settings.nested` would name the member `settings` of the import, and
+ * the module that exports a list reads it as the position `settings` and the key `nested` of each
+ * element, missing an import nested under `settings`. The import is read whole, as for an unknown
+ * position (`kept` leading keys name the export a namespace holds), unless the scene still names the
+ * position as unread, which `path` then includes.
+ */
+function listKeys(path: readonly string[], scene: Seen, kept = 0): readonly string[] {
+  const { unread } = scene;
+  return scene.elements === true && (unread === undefined || unread.offset > path.length)
+    ? path.slice(0, kept)
+    : path;
+}
+
+/**
  * The imports `name`, read where it stands, holds of the keys `path` reads off it: the import it
  * is, or what the declaration around it holds — a variable, or the namespaces of the name.
  */
@@ -546,7 +572,9 @@ function heldByDeclaredName(
     return heldByAlias(declaring.alias, path, seen);
   }
   if (declaring?.imported !== undefined) {
-    return [selected(declaring.imported, path)];
+    return [
+      selected(declaring.imported, listKeys(path, seen, declaring.imported.name === '*' ? 1 : 0)),
+    ];
   }
   if (declaring?.namespaces !== undefined) {
     return heldByNamespaces(declaring.namespaces, path, seen);
