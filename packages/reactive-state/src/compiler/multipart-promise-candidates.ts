@@ -52,8 +52,7 @@ export function promiseTryAnswers(call: CallExpression): readonly Expression[] {
   const callback = nativePrefixArguments(call, TRY, 1)?.[0];
   const callbacks = callback === undefined ? trySpreadCallbacks(call) : [callback];
   const inputs = nativePrefixArguments(call, TRY, Infinity);
-  const frames =
-    inputs === undefined ? trySpreadFrames(call).map((frame) => frame.slice(1)) : [inputs.slice(1)];
+  const frames = tryArgumentFrames(call, inputs);
   const alternatives = inputs === undefined ? trySpreadCallbacks(call) : [];
   return callbacks
     .flatMap((candidate) => functionSources(candidate).functions)
@@ -85,7 +84,7 @@ export function tryProjectionOverflow(call: CallExpression): boolean {
   const callbacks = first === undefined ? trySpreadCallbacks(call) : [first];
   if (callbacks.length === 0) return false;
   const alternatives = inputs === undefined ? trySpreadCallbacks(call).length : 0;
-  const frames = inputs === undefined ? trySpreadFrames(call) : [inputs];
+  const frames = tryArgumentFrames(call, inputs);
   let count = frames.reduce((sum, frame) => sum + frame.length, 0);
   for (const callback of callbacks) {
     for (const fn of functionSources(callback).functions) {
@@ -97,6 +96,16 @@ export function tryProjectionOverflow(call: CallExpression): boolean {
     }
   }
   return count > LIMIT.projections;
+}
+
+/** Native Promise.try supplies the arguments after the callback to its parameter bindings. */
+function tryArgumentFrames(
+  call: CallExpression,
+  inputs: readonly Expression[] | undefined,
+): readonly (readonly Expression[])[] {
+  return inputs === undefined
+    ? trySpreadFrames(call).map((frame) => frame.slice(1))
+    : [inputs.slice(1)];
 }
 
 /** Borrowed native handlers can provide either source-written settlement answer. */

@@ -14,7 +14,9 @@ import { unwrapped } from './bounded.ts';
 import { eventHelperAnswers } from './event-helper-returns.ts';
 import { selectedError } from './framed-array-selections.ts';
 import { frameMemberName } from './framed-bindings.ts';
+import { framedInstalledMethods } from './framed-collection-prototypes.ts';
 import { framedSelectedValues } from './framed-forwarded-selections.ts';
+import { framedHeldFields } from './framed-held-members.ts';
 import { DEFAULT_ITERATOR, iteratorMemberName } from './framed-iterator-guards.ts';
 import { framedArgumentPrefix } from './framed-keys.ts';
 import { framedNativeConstructor, framedSourceValues } from './framed-sources.ts';
@@ -42,13 +44,24 @@ export function regexpIteratorSelections(
     frameMemberName(next) !== 'next'
   )
     return [];
+  const at = selected.value;
+  const sources = originalValues(next.expression);
+  if (sources.some((source) => writtenIteratorMember(source, 'next', at))) return undefined;
   const found: Selection[] = [];
-  for (const source of originalValues(next.expression)) {
+  for (const source of sources) {
     const values = iteratorValues(source, selected.keys.slice(1), selected.value);
     if (values === undefined) return undefined;
     found.push(...values);
   }
   return found;
+}
+
+/** An installed or possibly replaced method cannot prove the original native iterator payload. */
+function writtenIteratorMember(receiver: Expression, key: string, at: CallExpression): boolean {
+  const value = unwrapped(receiver);
+  if (!isIdentifier(value)) return false;
+  const fields = framedHeldFields(value, at);
+  return fields !== undefined && (fields.names.has(key) || fields.unknown.length > 0);
 }
 
 /** Member selections keep the original await and next-call boundaries. */
@@ -97,6 +110,7 @@ function iteratorValues(
   if (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) return [];
   const method = iteratorMemberName(member);
   if (method === undefined || !METHODS.has(method)) return [];
+  if (writtenIteratorMember(member.expression, method, expression)) return undefined;
   const found: Selection[] = [];
   for (const collection of originalValues(member.expression)) {
     const values = collectionValues(collection, method, keys, capture);
@@ -114,6 +128,8 @@ function collectionValues(
   capture: CallExpression,
 ): readonly Selection[] | undefined {
   if (isArrayLiteralExpression(collection)) {
+    if (framedInstalledMethods(capture.getSourceFile(), 'Array', method).length > 0)
+      return undefined;
     if (method === 'keys') return [];
     const tail = method === 'entries' ? entryTail(keys, ['1']) : keys;
     return tail === undefined ? [] : iterableValues(collection, tail, capture);
@@ -131,6 +147,8 @@ function nativeCollectionValues(
   if (!isNewExpression(collection)) return [];
   const set = framedNativeConstructor(collection.expression, SETS);
   if (!set && !framedNativeConstructor(collection.expression, MAPS)) return [];
+  if (framedInstalledMethods(capture.getSourceFile(), set ? 'Set' : 'Map', method).length > 0)
+    return undefined;
   const prefix = framedArgumentPrefix(collection, collection.arguments ?? [], 1);
   if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return undefined;
   const input = prefix.values[0];

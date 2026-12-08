@@ -2,6 +2,7 @@ import {
   type Expression,
   type Identifier,
   type Node,
+  type SourceFile,
   type VariableDeclaration,
   isTypeNode,
   isCallExpression,
@@ -18,7 +19,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { readsCodeGlobal, useOf } from './code-globals.ts';
+import { GLOBAL_OBJECTS, readsCodeGlobal, useOf } from './code-globals.ts';
 import { frameDeclarationOf } from './framed-bindings.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import {
@@ -29,6 +30,7 @@ import {
 import { framedNativeConstructor } from './framed-sources.ts';
 import { readsBinding } from './scope.ts';
 
+const GLOBAL_HOLDER_EXPOSURES = new WeakMap<SourceFile, boolean>();
 const ASSIGN: ReadonlySet<string> = new Set(['Object.assign']);
 const OBJECTS: ReadonlySet<string> = new Set(['Object']);
 const OBJECT_KEYS: ReadonlySet<string> = new Set(['Object.keys']);
@@ -85,15 +87,20 @@ function plainEntries(
 }
 
 /** A global object handed to code can replace either native constructor. */
-function exposedGlobalHolder(node: Node): boolean {
-  const pending: Node[] = [node.getSourceFile()];
+export function exposedGlobalHolder(node: Node): boolean {
+  const file = node.getSourceFile();
+  const cached = GLOBAL_HOLDER_EXPOSURES.get(file);
+  if (cached !== undefined) return cached;
+  const exposed = fileExposesGlobalHolder(file);
+  GLOBAL_HOLDER_EXPOSURES.set(file, exposed);
+  return exposed;
+}
+
+function fileExposesGlobalHolder(file: SourceFile): boolean {
+  const pending: Node[] = [file];
   for (let value = pending.pop(); value !== undefined; value = pending.pop()) {
     if (isTypeNode(value)) continue;
-    if (
-      isIdentifier(value) &&
-      ['global', 'globalThis', 'self', 'window'].includes(value.text) &&
-      readsCodeGlobal(value)
-    )
+    if (isIdentifier(value) && GLOBAL_OBJECTS.has(value.text) && readsCodeGlobal(value))
       return true;
     value.forEachChild((child) => {
       pending.push(child);
