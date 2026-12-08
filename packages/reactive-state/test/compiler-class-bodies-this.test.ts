@@ -41,7 +41,16 @@ describe('the class a this in a class body reads', () => {
     'const holder = { get call() { return this.put(value); } }; holder.call;',
     'const holder = { set call(next) { this.put(next); } }; holder.call = value;',
     'const holder = { call() { return () => this.put(value); } }; holder.call()();',
+    'const holder = { call(next = this.put(value)) {} }; holder.call();',
   ])('is not the class around a method or accessor of an object: %s', (inside) => {
     expect(bodiesOfThisPut(inside)).toBe(0);
+  });
+
+  it.each([
+    'const holder = { [this.put(value)]() {} };',
+    'const holder = { get [this.put(value)]() { return 1; } };',
+    'const holder = { set [this.put(value)](next) {} };',
+  ])('is the class around the computed name of a method or accessor of an object: %s', (inside) => {
+    expect(bodiesOfThisPut(inside)).toBe(1);
   });
 });
