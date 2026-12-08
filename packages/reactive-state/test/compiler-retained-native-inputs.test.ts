@@ -134,6 +134,18 @@ describe('writes that leave an inherited value unknown', () => {
   });
 
   it.each([
+    'const Format = Alias; const Alias = Format; new Format();',
+    'const first = third; const second = first; const third = second; new first();',
+  ])('reads no prototype from the cycle of constants in %s', (source) => {
+    using api = openTypeScript();
+    using parsed = parseModule(api, 'lending.ts', source);
+    const file = parsed.sourceFile;
+
+    expect(rememberPrototypeLending(['lending.ts'], () => file)).toBeUndefined();
+    expect(lentValues(file, undefined, undefined)).toStrictEqual([]);
+  });
+
+  it.each([
     'let label; ({ label = Array.prototype.label } = input);',
     'let label; ({ [Array.prototype.label]: label } = input);',
   ])('leaves a pattern read alone in %s', (source) => {
@@ -145,6 +157,16 @@ describe('writes that leave an inherited value unknown', () => {
 
   it.each([
     `const initial = Array.prototype; const alias = initial; alias.label = 'sample';`,
+    [
+      'const initial = Array.prototype;',
+      'const first = initial; const second = first; const third = second; const fourth = third;',
+      'const fifth = fourth; const sixth = fifth; const seventh = sixth;',
+      "seventh.label = 'sample';",
+    ].join('\n'),
+    [
+      'const Format = Alias; const Alias = Format; new Format();',
+      "const initial = Array.prototype; const alias = initial; alias.label = 'sample';",
+    ].join('\n'),
     `const values = [Array.prototype.label = 'sample'];`,
     `const entry = { x: Array.prototype.label = 'sample' };`,
     `const alias = 'local'; export { alias }; for (const alias = Array.prototype; false;) alias.label = 'sample';`,

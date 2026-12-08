@@ -308,12 +308,12 @@ function scanned(source: SourceFile): Scan {
  * `__proto__`, of what `Object.getPrototypeOf` answers, of a `prototype` read off what is no global
  * nor a class or a function the module declares, or a constant that holds one of these whole.
  */
-function prototypeReached(node: Node, depth = 0): string | undefined {
+function prototypeReached(node: Node, followed: readonly Node[] = []): string | undefined {
   if (isCallExpression(node))
     return READERS.has(globalPath(unwrapped(node.expression))?.join('.') ?? '') ? ANY : undefined;
   // A name a property or a key goes by, `labels.proto`, `{ proto: 1 }`, reads no constant of its name.
   if (isIdentifier(node)) {
-    return readsBinding(node) ? heldPrototype(node, depth + 1) : undefined;
+    return readsBinding(node) ? heldPrototype(node, followed) : undefined;
   }
   const key = frameMemberName(node) ?? patternKey(node);
   if (key === '__proto__') return ANY;
@@ -326,21 +326,23 @@ function prototypeReached(node: Node, depth = 0): string | undefined {
 
 /**
  * The prototype a constant holds whole where `name` reads one, never assigned nor exported,
- * which is judged where it is read (`judged`).
+ * which is judged where it is read (`judged`). `followed` are the constants the read has come
+ * through: one it reaches again belongs to a cycle of aliases, which holds no value to read.
  */
-function heldPrototype(name: Identifier, depth: number): string | undefined {
+function heldPrototype(name: Identifier, followed: readonly Node[]): string | undefined {
   const variable = declaringOf(name)?.variable;
   if (
     variable === undefined ||
     !isVariableDeclaration(variable) ||
     name.parent === variable ||
     variable.initializer === undefined ||
-    !wholeConstant(variable)
+    !wholeConstant(variable) ||
+    followed.includes(variable)
   )
     return undefined;
-  return depth > HELD_DEPTH
+  return followed.length >= HELD_DEPTH
     ? UNREAD_PROTOTYPE
-    : prototypeReached(unwrapped(variable.initializer), depth);
+    : prototypeReached(unwrapped(variable.initializer), [...followed, variable]);
 }
 
 /** Whether `variable` names its value alone, is never assigned and no export hands it on. */
