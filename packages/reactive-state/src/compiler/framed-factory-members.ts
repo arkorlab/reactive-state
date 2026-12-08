@@ -70,7 +70,7 @@ export function framedFactoryMemberResult(
 }
 
 /** Finite literal member paths consume keys before aliases may be revisited. */
-function selectedMembers(
+export function selectedMembers(
   node: Expression,
   keys: readonly string[],
 ): readonly Expression[] | undefined {

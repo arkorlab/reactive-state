@@ -18,6 +18,7 @@ import { framedEncoderSource, framedOwnEncoderMethod } from './framed-encoder-me
 import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { nativeByobRead, ownByobRead } from './native-byob-writes.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';
+import { assignedTo } from './write-declarations.ts';
 import { nativeBoundPrefixArguments } from './write-prototype-arguments.ts';
 
 /** Known native output methods write their destination arguments rather than their receivers. */
@@ -171,7 +172,7 @@ export function nativeCallableSource(expression: Expression): {
   return { source, path };
 }
 
-/** An immutable local declaration's initializer and selected key path. */
+/** An unchanged local binding's initializer and selected key path. */
 function nativeBindingOf(name: Identifier):
   | {
       readonly source: Expression;
@@ -185,7 +186,8 @@ function nativeBindingOf(name: Identifier):
   const statement = binding.parent.parent;
   if (
     !isVariableStatement(statement) ||
-    !/^const\b/u.test(statement.declarationList.getText(statement.getSourceFile()))
+    (!/^const\b/u.test(statement.declarationList.getText(statement.getSourceFile())) &&
+      assignedTo(binding, name).length > 0)
   )
     return undefined;
   return { source: unwrapped(binding.initializer), keys: selected?.keys ?? [] };

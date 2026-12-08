@@ -43,7 +43,7 @@ interface WalkState {
 const ALIASES = new WeakMap<SourceFile, readonly Alias[]>();
 
 /** A write through an alias changes its referent; assigning the local binding changes no receiver. */
-export function receiverWrite(target: Node, operation: Node): boolean {
+export function receiverWrite(target: Node, operation: Node, includeAwaited = false): boolean {
   if (isIdentifier(target) && !isInvocation(operation)) {
     return false;
   }
@@ -52,26 +52,31 @@ export function receiverWrite(target: Node, operation: Node): boolean {
     (isPropertyAccessExpression(target) || isElementAccessExpression(target))
       ? target.expression
       : target;
-  return receiverOf(receiver);
+  return includeAwaited ? receiverPath(receiver) !== undefined : receiverOf(receiver);
 }
 
 /** Whether a value retains this or one of its members; whole excludes member projections. */
 export function receiverOf(node: Node, whole = false): boolean {
+  return receiverRoot(node, whole) !== undefined;
+}
+
+/** The lexical this expression at the origin of a receiver alias. */
+export function receiverRoot(node: Node, whole = false): Node | undefined {
   const seen = new Set<Node>();
   const state: WalkState = { path: [], selected: false, whole };
   let value = node;
   while (!seen.has(value)) {
     seen.add(value);
     if (value.kind === SyntaxKind.ThisKeyword) {
-      return true;
+      return value;
     }
     const next = nextValue(value, state);
     if (next === undefined) {
-      return false;
+      return undefined;
     }
     value = next;
   }
-  return false;
+  return undefined;
 }
 
 /** The receiver path through awaits. `receiverAwaitedAt` marks where fulfillment may change it. */

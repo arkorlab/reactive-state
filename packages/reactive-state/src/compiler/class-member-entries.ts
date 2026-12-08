@@ -57,7 +57,7 @@ interface ClassEntries {
 export function memberEntries(
   declared: ClassLikeDeclaration,
   methods: Map<string, Node | readonly Node[]>,
-  phase: { readonly statics: boolean; readonly fields: boolean },
+  phase: { readonly statics: boolean; readonly fields: boolean; readonly privateOnly?: boolean },
 ): void {
   const prior = methodUncertaintyOf(methods);
   const entries: ClassEntries = {
@@ -70,6 +70,7 @@ export function memberEntries(
   };
   for (const member of declared.members) {
     if (!inPhase(member, phase)) continue;
+    if (phase.privateOnly === true && !isPrivateIdentifier(member.name)) continue;
     const key = keyOf(member.name);
     if (key === undefined) {
       entries.wildcard = true;
@@ -110,6 +111,10 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
       (entries.getters.has(key) || (entries.unreadGetter && !entries.known.has(key))))
   ) {
     entries.getters.add(key);
+    if (isPrivateIdentifier(member.name)) {
+      if (isGetAccessorDeclaration(member)) entries.methods.set(key, member);
+      return;
+    }
     entries.methods.set(key, []);
     entries.known.delete(key);
     entries.unread.add(key);
@@ -136,14 +141,19 @@ function memberEntry(member: ClassMember, key: string, entries: ClassEntries): v
   }
 }
 
-/** Type-only method signatures, accessors and declared fields emit no runtime entry. */
-function typeOnlyMember(member: ClassMember): boolean {
-  if (!isPropertyDeclaration(member)) return member.body === undefined;
+/** A declared or abstract field contributes no runtime instance or static entry. */
+export function typeOnlyField(member: Node): boolean {
   return (
+    isPropertyDeclaration(member) &&
     member.modifiers?.some(
       (each) => each.kind === SyntaxKind.DeclareKeyword || each.kind === SyntaxKind.AbstractKeyword,
     ) === true
   );
+}
+
+/** Type-only method signatures, accessors and declared fields emit no runtime entry. */
+function typeOnlyMember(member: ClassMember): boolean {
+  return isPropertyDeclaration(member) ? typeOnlyField(member) : member.body === undefined;
 }
 
 /** A method or field's available function bodies and any unresolved callable alternatives. */

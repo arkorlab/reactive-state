@@ -7,7 +7,6 @@ import {
   isArrayLiteralExpression,
   isArrowFunction,
   isBinaryExpression,
-  isBlock,
   isClassDeclaration,
   isClassExpression,
   isConditionalExpression,
@@ -20,7 +19,6 @@ import {
   isObjectLiteralExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
-  isReturnStatement,
   isSetAccessorDeclaration,
   isShorthandPropertyAssignment,
   isSourceFile,
@@ -35,23 +33,20 @@ import { unwrapped } from './bounded.ts';
 import { declarationOf, type Declared, initializerOf } from './framed-declarations.ts';
 import { isIterator } from './iterators.ts';
 import { keptAliasOf } from './kept-aliases.ts';
-import { isCodeAt, runsPerCall } from './kept-code.ts';
+import { answersOf, isCalledInPlace, isCodeAt, isFunctionCode, runsPerCall } from './kept-code.ts';
 import {
   declares,
   extendWatchedDeclarations,
   type HolderGraph,
   holderGraphIn,
   isCalledAsLoads,
-  isCalledInPlace,
-  isFunctionCode,
   isWithin,
   type WatchState,
   type WrittenBy,
 } from './kept-scopes.ts';
 import { readsBinding } from './scope.ts';
 
-export { rootOf, targetsOf } from './kept-scopes.ts';
-export { runsPerCall } from './kept-code.ts';
+export { rootOf, runsPerCall, targetsOf } from './kept-code.ts';
 
 /**
  * What a shared module holds once, as it loads, which a function of its may write between calls
@@ -163,25 +158,6 @@ function handedOut(fn: Node, writtenBy: WrittenBy): ReadonlySet<Node> {
     visit(each);
   }
   return handing.handed;
-}
-
-/** What `fn` answers: its arrow's expression, or what its own `return`s give — none of a function's within it. */
-export function answersOf(fn: Node): readonly Expression[] {
-  if (isArrowFunction(fn) && !isBlock(fn.body)) {
-    return [fn.body];
-  }
-  const answers: Expression[] = [];
-  const visit = (node: Node): void => {
-    if (node !== fn && isFunctionCode(node)) {
-      return;
-    }
-    if (isReturnStatement(node) && node.expression !== undefined) {
-      answers.push(node.expression);
-    }
-    node.forEachChild(visit);
-  };
-  visit(fn);
-  return answers;
 }
 
 /** Adds to `handing` the functions within its function that `node`, what it answers, holds. */

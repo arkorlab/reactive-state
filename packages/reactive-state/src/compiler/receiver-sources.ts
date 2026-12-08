@@ -23,11 +23,11 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { arrayIndex } from './array-index.ts';
 import { unwrapped } from './bounded.ts';
+import { initializerOf } from './framed-declarations.ts';
 import { framedOwnObjectSources } from './framed-object-members.ts';
-import { initializerOf } from './framed.ts';
 import { isPrimitiveNonObjectLeaf } from './primitive-assign-sources.ts';
-import { arrayIndex } from './proxy-arrays.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { excludedObjectKeys, takenApart } from './write-binding-paths.ts';
 import {

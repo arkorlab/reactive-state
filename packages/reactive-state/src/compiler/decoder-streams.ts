@@ -37,8 +37,8 @@ import {
 } from './decode-reads.ts';
 import { isPrototypeEntry, prototypeInitializer } from './exported-prototypes.ts';
 import { framedPossibleSubclassChain } from './framed-constructors.ts';
+import { declarationOf } from './framed-declarations.ts';
 import { framedQuietSource } from './framed-native-evaluation.ts';
-import { declarationOf } from './framed.ts';
 import { runsPerCall } from './kept-code.ts';
 import type { Invocation } from './method-invocations.ts';
 import { nativeArgumentAt } from './native-call-arguments.ts';

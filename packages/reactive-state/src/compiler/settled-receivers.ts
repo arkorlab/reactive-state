@@ -38,8 +38,14 @@ import {
 } from 'typescript/ast';
 
 import { declarationOf, type Declared, initializerOf } from './framed.ts';
-import { methodsOf, writesThis } from './held-methods.ts';
-import { answersOf, isKept, runsPerCall } from './kept.ts';
+import {
+  type HeldMethods,
+  methodsOf,
+  returnedInstanceMethods,
+  writesThis,
+} from './held-methods.ts';
+import { answersOf, runsPerCall } from './kept-code.ts';
+import { isKept } from './kept.ts';
 import { constantValue } from './numbers.ts';
 import { platformInitializer } from './platform-inputs.ts';
 import { peelPlatform, platformPathsOf, wrappedBy } from './platform-uses.ts';
@@ -47,7 +53,7 @@ import { readsBinding } from './scope.ts';
 import { methodOf, writtenBy } from './written.ts';
 
 /** The functions that may run when each method name is called: more than one where the code installs several. */
-type MethodTable = ReadonlyMap<string, readonly Node[]>;
+type MethodTable = HeldMethods;
 
 /** Binary operators that evaluate to one of their operand expressions. */
 const VALUE_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
@@ -370,7 +376,7 @@ function directLeafMethods(leaf: Expression): MethodTable {
     return methodsOf(leaf);
   }
   if (isObjectLiteralExpression(leaf)) {
-    return inlineObjectMethods(leaf);
+    return methodsOf(leaf);
   }
   if (isNewExpression(leaf)) {
     const cls = resolveLocalClass(leaf.expression);
@@ -379,30 +385,13 @@ function directLeafMethods(leaf: Expression): MethodTable {
   return new Map();
 }
 
-/** Collects own methods and function-valued properties from `object`. */
-function inlineObjectMethods(object: ObjectLiteralExpression): MethodTable {
-  const methods = new Map<string, readonly Node[]>();
-  for (const prop of object.properties) {
-    if (isSpreadAssignment(prop)) {
-      continue;
-    }
-    const key = propertyKeyOf(prop.name);
-    if (key === undefined) {
-      continue;
-    }
-    if (isMethodDeclaration(prop)) {
-      methods.set(key, [prop]);
-    } else if (isPropertyAssignment(prop) && isFunctionExpression(peelPlatform(prop.initializer))) {
-      methods.set(key, [peelPlatform(prop.initializer)]);
-    }
-  }
-  return methods;
-}
-
 /** Collects instance methods and arrow/function fields across `declared`'s lineage. */
 function inlineClassMethods(declared: ClassLikeDeclaration): MethodTable {
   const methods = new Map<string, readonly Node[]>();
-  for (const cls of declaredLineage(declared)) {
+  const classes = declaredLineage(declared);
+  const returned = returnedInstanceMethods(classes, true);
+  if (returned !== undefined) return returned;
+  for (const cls of classes) {
     for (const member of cls.members) {
       recordClassInstanceMethod(member, methods);
     }

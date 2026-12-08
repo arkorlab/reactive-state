@@ -245,7 +245,7 @@ function authorityImport(
       break;
     }
     case 'shared': {
-      if (isWrittenAt(identifier)) {
+      if (isWrittenAt(identifier, state.modules)) {
         state.fail(
           `\`${identifier.text}\` is \`${module.specifier}\`'s, a shared module of the application's, and the authority runs this code in its own copy of the module, which every session shares: a write here stays for the next render of any. Copy it deeply — \`const mine = structuredClone(${identifier.text})\` — and write the copy, or keep the value in a state.`,
           identifier,

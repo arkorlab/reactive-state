@@ -5,13 +5,11 @@ import {
   type GetAccessorDeclaration,
   type Identifier,
   isArrowFunction,
-  isPropertyAccessExpression,
-  isElementAccessExpression,
-  isBinaryExpression,
   isClassDeclaration,
   isClassExpression,
   isComputedPropertyName,
   isConstructorDeclaration,
+  isDecorator,
   isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isFunctionExpression,
@@ -19,8 +17,6 @@ import {
   isIdentifier,
   isMethodDeclaration,
   isNewExpression,
-  isNoSubstitutionTemplateLiteral,
-  isNumericLiteral,
   isObjectLiteralExpression,
   isPrivateIdentifier,
   isPropertyAssignment,
@@ -30,21 +26,22 @@ import {
   isShorthandPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
-  isStringLiteral,
   type MethodDeclaration,
   type Node,
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type PropertyDeclaration,
-  type PropertyName,
   type SetAccessorDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import { privateSelector } from './class-private-names.ts';
-import { declarationOf, initializerOf } from './framed.ts';
+import { constructorCallables, keyOf } from './constructor-callables.ts';
+import { declarationOf, initializerOf } from './framed-declarations.ts';
+import { forEachDecorator, forEachHeaderNode, isDeferredMember } from './statement-call-scopes.ts';
 import { receiverOf } from './this-aliases.ts';
+
+export { constructorCallables, keyOf } from './constructor-callables.ts';
 
 /**
  * The methods an object literal, a class, or a class's instance holds of its own or from its
@@ -112,73 +109,6 @@ function prototypeMethods(declared: ClassLikeDeclaration): ReadonlyMap<string, r
   return methods;
 }
 
-/**
- * The functions a constructor installs on the instance, `this.bump = () => { … }` or `this['bump'] =
- * function () { … }`, each one more body the name may hold, beside what it held: the constructor may
- * return before the assignment, wrap the method it replaces, or assign on a path that does not run, so
- * an install never takes a body away. A value that is no function written there leaves what the name
- * held, and the functions the constructor defines, which run later, install nothing.
- */
-function constructorCallables(
-  declared: ClassLikeDeclaration,
-  methods: Map<string, readonly Node[]>,
-  publicOnly: boolean,
-): void {
-  const constructor = declared.members.find(
-    (member): member is ConstructorDeclaration =>
-      isConstructorDeclaration(member) && member.body !== undefined,
-  );
-  const visit = (node: Node): void => {
-    if (isArrowFunction(node) || ownsThis(node)) {
-      return;
-    }
-    if (isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken) {
-      const key = installedKey(unwrapped(node.left), publicOnly);
-      const value = unwrapped(node.right);
-      if (key !== undefined && (isArrowFunction(value) || isFunctionExpression(value))) {
-        methods.set(key, [...(methods.get(key) ?? []), value]);
-      }
-    }
-    node.forEachChild(visit);
-  };
-  constructor?.body?.forEachChild(visit);
-}
-
-/** The member `this.name` or `this['name']` names, as text. */
-function installedKey(target: Expression, publicOnly: boolean): string | undefined {
-  if (!isPropertyAccessExpression(target) && !isElementAccessExpression(target)) {
-    return undefined;
-  }
-  if (target.expression.kind !== SyntaxKind.ThisKeyword) {
-    return undefined;
-  }
-  if (isPropertyAccessExpression(target))
-    return publicOnly && isPrivateIdentifier(target.name) ? undefined : keyOf(target.name);
-  return literalKey(unwrapped(target.argumentExpression));
-}
-
-/** A static string, template or numeric property key as its runtime property name. */
-export function literalKey(node: Node): string | undefined {
-  if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) {
-    return node.text;
-  }
-  return isNumericLiteral(node) ? String(Number(node.text)) : undefined;
-}
-
-/** The name of a member the code writes: of a name, a private one, text, or a number. */
-export function keyOf(name: PropertyName | undefined): string | undefined {
-  if (name === undefined) {
-    return undefined;
-  }
-  if (isPrivateIdentifier(name)) {
-    return privateSelector(name)?.key;
-  }
-  if (isComputedPropertyName(name)) {
-    return literalKey(unwrapped(name.expression));
-  }
-  return isIdentifier(name) ? name.text : literalKey(name);
-}
-
 /** Whether `node` is code of a `this` of its own: a function but an arrow, a class. */
 export function ownsThis(node: Node): boolean {
   return (
@@ -202,11 +132,16 @@ export function definedExpressions(node: Node): readonly Expression[] {
   if (isClassDeclaration(node) || isClassExpression(node)) {
     return heritageExpressions(node);
   }
-  const name =
-    isMethodDeclaration(node) || isGetAccessorDeclaration(node) || isSetAccessorDeclaration(node)
-      ? node.name
-      : undefined;
-  return name !== undefined && isComputedPropertyName(name) ? [name.expression] : [];
+  const found: Expression[] = [];
+  const header = (child: Node): void => {
+    if (isDecorator(child) || isComputedPropertyName(child)) found.push(child.expression);
+  };
+  if (isDeferredMember(node)) forEachHeaderNode(node, header);
+  else if (isPropertyDeclaration(node)) {
+    forEachDecorator(node.modifiers, header);
+    header(node.name);
+  }
+  return found;
 }
 
 /** A class's `extends` expression, then the computed names of its members. */
@@ -223,18 +158,10 @@ function heritageExpressions(declared: ClassLikeDeclaration): readonly Expressio
       }
     }
   }
-  return [...found, ...memberNameExpressions(declared)];
-}
-
-/** The expressions of the computed names of a class's methods, fields and accessors. */
-function memberNameExpressions(declared: ClassLikeDeclaration): readonly Expression[] {
-  const found: Expression[] = [];
-  for (const member of declared.members) {
-    const name = isNamedMember(member) ? member.name : undefined;
-    if (name !== undefined && isComputedPropertyName(name)) {
-      found.push(name.expression);
-    }
-  }
+  forEachDecorator(declared.modifiers, (child) => {
+    if (isDecorator(child)) found.push(child.expression);
+  });
+  for (const member of declared.members) found.push(...definedExpressions(member));
   return found;
 }
 
