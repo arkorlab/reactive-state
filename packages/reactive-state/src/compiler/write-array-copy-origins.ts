@@ -202,6 +202,9 @@ const SELECTING_METHODS: ReadonlySet<string> = new Set(['at', 'find', 'findLast'
  * copy's own members (`length`, a key that names no element) and the copy itself hold nothing of
  * it. A mapper's answer may be the element or a member of it, which the compile reads no further
  * than the receiver: a write through a clone the mapper makes is taken for a write of the list.
+ * A layer that copies the one before more than once reads it once for each, in a scene of its own,
+ * so the reads of a chain of them count as follows of the call (`followedWithin`): past the bound
+ * the copy holds what the code does not show.
  */
 export function consumedArrayCopy(
   call: CallExpression,
@@ -215,9 +218,11 @@ export function consumedArrayCopy(
   const index = numericSelector(path);
   if (!selects && index === undefined && scene.elements !== true) return [];
   const keys = index === undefined || selects ? path : path.slice(1);
-  return held(value, keys, elementContext(scene, true)).map((each): HeldImport => {
-    const origin: HeldImport = { ...each, fromCall: true };
-    return origin;
+  return followedWithin(call, () => {
+    return held(value, keys, elementContext(scene, true)).map((each): HeldImport => {
+      const origin: HeldImport = { ...each, fromCall: true };
+      return origin;
+    });
   });
 }
 
@@ -424,15 +429,17 @@ export function heldByArrayCopy(
   const extraProjected = projectedOrigins(call, path, scene, held);
   if (!copied && !factoryResult(call))
     return [...heldByPromiseResolution(call, path, scene, held), ...consumed, ...extraProjected];
-  return copiedArrayOrigins({
-    call,
-    path,
-    scene,
-    held,
-    within: within !== undefined,
-    copied,
-    consumed,
-    extraProjected,
+  return followedWithin(call, () => {
+    return copiedArrayOrigins({
+      call,
+      path,
+      scene,
+      held,
+      within: within !== undefined,
+      copied,
+      consumed,
+      extraProjected,
+    });
   });
 }
 

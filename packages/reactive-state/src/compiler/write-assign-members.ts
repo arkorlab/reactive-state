@@ -61,11 +61,17 @@ function argumentPrefix(
 export function assignedCopyMembers(call: CallExpression): readonly CopiedMember[] {
   const [target, ...sources] = assignArguments(call) ?? [];
   if (target === undefined) return [];
-  return sources.flatMap((source) => {
-    return [...copiedLiteralFields(source)].flatMap(([key, field]) =>
-      key === undefined ? [] : field.values.map((value) => ({ target, key, ...value })),
-    );
-  });
+  return sources.flatMap((source) => assignedSourceMembers(target, source));
+}
+
+/** A single source's own fields are copied before advancing to the next source. */
+export function assignedSourceMembers(
+  target: Expression,
+  source: Expression,
+): readonly CopiedMember[] {
+  return [...copiedLiteralFields(source)].flatMap(([key, field]) =>
+    key === undefined ? [] : field.values.map((value) => ({ target, key, ...value })),
+  );
 }
 
 /**

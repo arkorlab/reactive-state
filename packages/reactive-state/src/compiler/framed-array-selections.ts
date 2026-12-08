@@ -157,7 +157,10 @@ function appliedArgument(expression: Expression): Pick<AtSelection, 'argument' |
 
 /**
  * Literal positions remain exact; unknown positions retain every possible written element. Each
- * source is read past quiet commas (`framedQuietOperand`).
+ * source is read past quiet commas (`framedQuietOperand`). A reading that is the same as one the
+ * walk has read (`sameReading`) is not read again, as a layer that spreads or concatenates the
+ * layer before it twice reaches that layer by two routes, and the routes of a chain of such layers
+ * double with each one: the walk reads each reading once, and it answers what reading it again would.
  */
 export function selectedError(
   receiver: Expression,
@@ -169,16 +172,63 @@ export function selectedError(
     readonly reading: ElementReading;
     readonly ancestors: ReadonlySet<Node>;
   }[] = [{ reading: { value: receiver, index }, ancestors: new Set<Node>() }];
+  const readings = new Map<Node, ElementReading[]>();
   for (let branch = pending.pop(); branch !== undefined; branch = pending.pop()) {
     const { reading } = branch;
     const value = framedQuietOperand(reading.value);
     if (branch.ancestors.has(value)) continue;
+    const same = readings.get(value);
+    if (same?.some((each) => sameReading(each, reading)) === true) continue;
+    if (same === undefined) readings.set(value, [reading]);
+    else same.push(reading);
     const sources: ElementReading[] = [];
     if (readingError({ ...reading, value }, { proof, pending: sources, read })) return true;
     const ancestors = new Set([...branch.ancestors, value]);
     pending.push(...sources.map((source) => ({ reading: source, ancestors })));
   }
   return false;
+}
+
+/** Whether two readings of the same value ask for the same slots, keys and copies. */
+function sameReading(first: ElementReading, second: ElementReading): boolean {
+  return (
+    first.index === second.index &&
+    first.start === second.start &&
+    first.end === second.end &&
+    first.capture === second.capture &&
+    first.element === second.element &&
+    first.typeOnly === second.typeOnly &&
+    first.unread === second.unread &&
+    sameCopied(first.copied, second.copied) &&
+    sameRest(first.packedRest, second.packedRest) &&
+    (first.keys?.length ?? 0) === (second.keys?.length ?? 0) &&
+    (first.keys ?? []).every((key, at) => key === second.keys?.[at])
+  );
+}
+
+/** Whether two views copy their elements from an input under the same declared type. */
+function sameCopied(first: ElementReading['copied'], second: ElementReading['copied']): boolean {
+  if (first === undefined || second === undefined) return first === second;
+  return (
+    first.declared === second.declared &&
+    first.follow === second.follow &&
+    first.depth === second.depth &&
+    first.own === second.own &&
+    first.array === second.array
+  );
+}
+
+/** Whether two native mapper rest arrays wrap the same remaining arguments. */
+function sameRest(
+  first: ElementReading['packedRest'],
+  second: ElementReading['packedRest'],
+): boolean {
+  if (first === undefined || second === undefined) return first === second;
+  return (
+    first.receiver === second.receiver &&
+    first.index === second.index &&
+    first.offset === second.offset
+  );
 }
 
 /** Whole ordinary assignment sources retain their selected position; logical RHS stays opaque. */

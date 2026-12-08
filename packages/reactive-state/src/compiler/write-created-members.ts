@@ -1,5 +1,6 @@
 import {
   type Expression,
+  isArrowFunction,
   isExpression,
   isGetAccessorDeclaration,
   isIdentifier,
@@ -7,6 +8,7 @@ import {
   isObjectLiteralExpression,
   isPropertyAssignment,
   isShorthandPropertyAssignment,
+  isSetAccessorDeclaration,
   isSpreadAssignment,
   isVariableDeclaration,
   isVariableStatement,
@@ -97,7 +99,12 @@ function getterMembers(getter: Node, path: readonly string[]): readonly CreatedM
   for (const source of memberValues(getter))
     for (const fn of functionSources(source).functions)
       for (const value of callableAnswers(fn))
-        members.push({ value, path, returned: true, receiver: true });
+        members.push({
+          value,
+          path,
+          returned: true,
+          ...(!isArrowFunction(fn) && { receiver: true as const }),
+        });
   return members;
 }
 
@@ -209,16 +216,44 @@ function collectOwnMembers(
   pending: PendingMember[],
   members: Node[],
 ): void {
-  for (const property of properties) {
+  let setter = false;
+  for (const property of properties.toReversed()) {
     if (isSpreadAssignment(property)) {
-      pending.push({ value: property.expression, inherited: false });
+      if (spreadClosesSelection(property.expression, key, setter, pending)) break;
       continue;
     }
     if (!selectsOwnDescriptor(property, key)) continue;
-    if (isPropertyAssignment(property)) members.push(property.initializer);
-    else if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
-      members.push(property.name);
-    else if (isMethodDeclaration(property) || isGetAccessorDeclaration(property))
-      members.push(property);
+    const exact = key !== undefined && memberName(property.name) === key;
+    if (exact && isSetAccessorDeclaration(property)) {
+      setter = true;
+      continue;
+    }
+    collectDescriptor(property, setter, members);
+    if (exact) break;
   }
+}
+
+/** A spread installs data; it cannot supply a getter for a later setter. */
+function spreadClosesSelection(
+  value: Expression,
+  key: string | undefined,
+  setter: boolean,
+  pending: PendingMember[],
+): boolean {
+  if (!setter) pending.push({ value, inherited: false });
+  return ownsField(value, key);
+}
+
+/** The installed value or accessor from one selected literal entry. */
+function collectDescriptor(
+  property: ObjectLiteralElementLike,
+  setter: boolean,
+  members: Node[],
+): void {
+  if (setter && !isGetAccessorDeclaration(property)) return;
+  if (isPropertyAssignment(property)) members.push(property.initializer);
+  else if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
+    members.push(property.name);
+  else if (isMethodDeclaration(property) || isGetAccessorDeclaration(property))
+    members.push(property);
 }

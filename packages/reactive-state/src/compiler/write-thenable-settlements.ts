@@ -55,7 +55,7 @@ export function thenableSettlementInputs(receiver: Expression): {
       const reasons = eventThenableInputs(value, 1);
       fulfilled.push(...answers);
       rejected.push(...reasons);
-      thenables.push(...answers, ...reasons);
+      thenables.push(...answers);
     }
     thenables.push(...writtenSources(value));
   }

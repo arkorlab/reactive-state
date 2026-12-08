@@ -107,7 +107,7 @@ export function heldByArraySelection(
     });
   });
   const filledOrigins = filled.flatMap(({ call: fill, index, keys }) => {
-    const context = returnedContext(shiftedContext(scene, 0, keys.length));
+    const context = returnedContext(shiftedContext(scene, 0, keys.length + 1));
     return heldByFilledMapper(fill, [String(index), ...keys, ...by], context, held);
   });
   return [...prior, ...retained, ...filledOrigins, ...consumedArrayCopy(call, path, scene, held)];

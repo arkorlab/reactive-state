@@ -44,6 +44,7 @@ import {
   awaitedContext,
   containedContext,
   elementContext,
+  followedWithin,
   heldByCall,
   originQuery,
   ownReturnImports,
@@ -139,7 +140,13 @@ type Seen = Map<Node, Set<string>> & {
  */
 const FOLLOWED = { paths: 8, unreadTail: 8, wholes: 8 } as const;
 
-/** The imports `value` is, or holds, of the keys `path` reads off it. */
+/**
+ * The imports `value` is, or holds, of the keys `path` reads off it. What an awaited value was made
+ * of is read in a scene of its own for each way it is reached, so a chain of promises that each
+ * wrap the one before in both arms of a conditional doubled its reads with every layer: those reads
+ * count as one follow of the awaited value (`followedWithin`), and past the bound it holds what the
+ * code does not show.
+ */
 export function heldByValue(
   value: Expression,
   path: readonly string[],
@@ -160,9 +167,11 @@ export function heldByValue(
     seen.set(source, visited);
     const awaited = awaitedContext(seen, selection.awaitedAt);
     const shifted = shiftedContext(awaited, selection.keys.length);
-    resolved = inputs.flatMap((input) =>
-      rootedIn(input, heldByValue(input, path, returnedContext(shifted))),
-    );
+    resolved = followedWithin(source, () => {
+      return inputs.flatMap((input) =>
+        rootedIn(input, heldByValue(input, path, returnedContext(shifted))),
+      );
+    });
   }
   const prior = [...resolved, ...heldByValueOrdinary(value, path, seen)];
   return [...prior, ...heldByRetainedNative(value, path, seen, heldByValue)];
