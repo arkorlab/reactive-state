@@ -1,6 +1,7 @@
 import {
   type ClassLikeDeclaration,
   type Expression,
+  type GetAccessorDeclaration,
   isArrowFunction,
   isCallExpression,
   isClassDeclaration,
@@ -19,7 +20,9 @@ import {
   isSetAccessorDeclaration,
   isSourceFile,
   isVariableDeclaration,
+  type MethodDeclaration,
   type Node,
+  type SetAccessorDeclaration,
   type SourceFile,
   SyntaxKind,
 } from 'typescript/ast';
@@ -151,7 +154,9 @@ function isStatic(member: Node): boolean {
 }
 
 /** Whether `node` is a method or an accessor of an object the code writes. */
-function isObjectMember(node: Node): boolean {
+function isObjectMember(
+  node: Node,
+): node is GetAccessorDeclaration | MethodDeclaration | SetAccessorDeclaration {
   return (
     (isMethodDeclaration(node) ||
       isGetAccessorDeclaration(node) ||
@@ -163,17 +168,22 @@ function isObjectMember(node: Node): boolean {
 /**
  * The class whose `this` `node` — a `this` or a `super` — reads, and whether of a static member of
  * it or a static block: the nearest class around it, past the arrows that keep the `this` around them; none past a
- * function of its own, nor past a method or an accessor of an object, whose `this` is what it is called on.
+ * function of its own, nor past a method or an accessor of an object, whose `this` is what it is called on —
+ * but for its computed name, which runs as the object is made, with the `this` around it.
  */
 function enclosingClass(
   node: Node,
 ): { readonly declared: ClassLikeDeclaration; readonly statics: boolean } | undefined {
   let statics = false;
-  for (let at = node.parent; !isSourceFile(at); at = at.parent) {
+  for (let at = node.parent, from = node; !isSourceFile(at); from = at, at = at.parent) {
     if (isClassDeclaration(at) || isClassExpression(at)) {
       return { declared: at, statics };
     }
-    if (isFunctionDeclaration(at) || isFunctionExpression(at) || isObjectMember(at)) {
+    if (
+      isFunctionDeclaration(at) ||
+      isFunctionExpression(at) ||
+      (isObjectMember(at) && from !== at.name)
+    ) {
       return undefined;
     }
     // A static block's `this` is the class, as a static member's is.
