@@ -1,6 +1,14 @@
-import type { Node } from 'typescript/ast';
-import { describe, expect, it } from 'vitest';
+import {
+  isCallExpression,
+  isFunctionDeclaration,
+  isIdentifier,
+  isPropertyAccessExpression,
+  isReturnStatement,
+  type Node,
+} from 'typescript/ast';
+import { assert, describe, expect, it } from 'vitest';
 
+import { framedArrayReduction } from '../src/compiler/framed-array-reductions.ts';
 import { framedRead } from '../src/compiler/framed.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { application } from './fixtures/application.ts';
@@ -8,6 +16,91 @@ import { compilerApplications } from './support/compiler-applications.ts';
 
 /** Source-known native array results and writes preserve selected error identities. */
 const CASES = [
+  ...(
+    [
+      [
+        'length-guard-first',
+        'const rows=[{stack:"fixed"},error]; if(!rows.length)return "";return rows.reduce(acc=>acc).stack;',
+        false,
+      ],
+      [
+        'length-guard-last',
+        'const rows=[error,{stack:"fixed"},,]; if(rows["length"]===0)return "";return rows.reduceRight(acc=>acc).stack;',
+        false,
+      ],
+      [
+        'length-alias-read',
+        'const rows=[,{stack:"fixed"},error]; const alias=rows;const count=alias.length;return count&&rows.reduce(acc=>acc).stack;',
+        false,
+      ],
+      [
+        'length-write-before-reduce',
+        'const rows=[{stack:"fixed"}];rows.length=0;rows[3]=error;return rows.reduce(acc=>acc).stack;',
+        true,
+      ],
+      [
+        'length-guard-captured',
+        'const rows=[,error,{stack:"fixed"}];if(!rows.length)return "";return rows.reduce(acc=>acc).stack;',
+        true,
+      ],
+    ] as const
+  ).map(([id, body, refused]) => {
+    return {
+      group: 'reduce',
+      id,
+      source: `function frames(error:Error){${body}}`,
+      invocation: 'frames(new Error("ours"))',
+      refused,
+    };
+  }),
+  {
+    group: 'reduce',
+    id: 'named-sparse-first-present',
+    source:
+      'function frames(error:Error){const rows=[,error,{stack:"fixed"}];return rows.reduce(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'reduce',
+    id: 'named-sparse-reverse-first-present',
+    source:
+      'function frames(error:Error){const rows=[{stack:"fixed"},error,,];return rows.reduceRight(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'reduce',
+    id: 'named-array-populated-past-zero',
+    source:
+      'function frames(error:Error){const rows=[];rows[3]=error;return rows.reduce(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'reduce',
+    id: 'aliased-sparse-endpoint',
+    source:
+      'function frames(error:Error){const rows=[,error];const entries=rows;return entries.reduce(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: true,
+  },
+  {
+    group: 'reduce',
+    id: 'named-quiet-sparse-first-present',
+    source:
+      'function frames(error:Error){const rows=[,{stack:"fixed"},error];return rows.reduce(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    group: 'reduce',
+    id: 'named-quiet-sparse-reverse-first-present',
+    source:
+      'function frames(error:Error){const rows=[error,{stack:"fixed"},,];return rows.reduceRight(acc=>acc)?.stack;}',
+    invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
   {
     group: 'reduce',
     id: 'reduce-sole-error',
@@ -133,5 +226,72 @@ describe('native array reduce shared', () => {
     const expected = refused ? [shared] : [];
 
     expect(reasons).toStrictEqual(expected);
+  });
+});
+
+function reductionOf(reader: Node | undefined) {
+  assert(reader !== undefined && isFunctionDeclaration(reader));
+  const read = reader.body?.statements.at(-1);
+  assert(read !== undefined && isReturnStatement(read));
+  const { expression } = read;
+  assert(expression !== undefined && isPropertyAccessExpression(expression));
+  assert(
+    isCallExpression(expression.expression),
+    'Expected an immediate read of a reduction result.',
+  );
+  return expression.expression;
+}
+
+describe('source-known native reduction proofs', () => {
+  it('follows an accumulator alias in a source-resolved declaration', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'reducer.ts',
+      `function keep(accumulator: { label: string }) {
+        const alias = accumulator;
+        return alias;
+      }
+      function read(initial: { label: string }) { return [0].reduce(keep, initial).label; }`,
+    );
+    const [fn, reader] = parsed.sourceFile.statements;
+    assert(
+      fn !== undefined && isFunctionDeclaration(fn),
+      'Expected the source declaration of the reducer.',
+    );
+
+    const result = framedArrayReduction(
+      reductionOf(reader),
+      { error: (value) => isIdentifier(value) && value.text === 'initial', typed: () => false },
+      () => [fn],
+    );
+
+    expect(result).toBe(true);
+  });
+
+  it('requires the quiet proof before tracking a projected parameter default', () => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'reducer.ts',
+      `function observe() { return undefined; }
+      function read() {
+        const sample = { label: 'fixed' };
+        const prior = observe();
+        return [0].reduce((accumulator = { item: sample }) => accumulator.item, prior).label;
+      }`,
+    );
+    const result = framedArrayReduction(
+      reductionOf(parsed.sourceFile.statements.at(-1)),
+      {
+        error: (value, keys) =>
+          value.getText(parsed.sourceFile) === '{ item: sample }' && keys?.join('.') === 'item',
+        typed: () => false,
+      },
+      undefined,
+      { projectMembers: true },
+    );
+
+    expect(result).toBe(false);
   });
 });

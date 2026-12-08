@@ -36,7 +36,7 @@ import {
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
-import type { Construction } from './constructions.ts';
+import { type Construction, handedArguments } from './constructions.ts';
 import { formalRead, unfollowedReads } from './constructor-formal-reads.ts';
 import {
   type At,
@@ -54,7 +54,6 @@ import {
   basesOf,
   type Constructible,
   type ConstructorLike,
-  constructiblesOf,
   constructorOf,
   type InstanceField,
   instanceFields,
@@ -62,7 +61,11 @@ import {
 } from './instance-fields.ts';
 import { looseThis } from './instance-this-reads.ts';
 import { answersOf } from './kept-code.ts';
-import { type PrototypePatch, prototypePatches } from './prototype-patches.ts';
+import {
+  alternatePrototypeOwners,
+  type PrototypePatch,
+  prototypePatches,
+} from './prototype-patches.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { knownKeys } from './write-binding-paths.ts';
 import { assignedTo, type Keys, memberName } from './write-declarations.ts';
@@ -189,15 +192,18 @@ function stripped(value: Expression): Expression {
   return node;
 }
 
+/** An argument whose selected member is unread. */
+function wholeActual(actual: Expression, consumed: number): KeptActual {
+  const value = isSpreadElement(actual) ? actual.expression : actual;
+  return { value, keys: [], consumed, whole: true };
+}
+
 /** Every argument of `frame` kept whole, and of each frame its arguments are written in. */
 function handedWhole(frame: Frame, walk: Walk): void {
   if (walk.whole.has(frame.call)) return;
   walk.whole.add(frame.call);
   const given = frame.unread === undefined ? frame.args : [...frame.args, frame.unread];
-  for (const each of given) {
-    const value = isSpreadElement(each) ? each.expression : each;
-    walk.found.push({ value, keys: [], consumed: walk.query.length, whole: true });
-  }
+  for (const each of given) walk.found.push(wholeActual(each, walk.query.length));
   if (frame.outer !== undefined) handedWhole(frame.outer, walk);
 }
 
@@ -502,14 +508,14 @@ function patchArguments(patch: PrototypePatch, frame: Frame, walk: Walk): void {
     return;
   }
   const node = stripped(value);
-  const { functions } = functionSources(node);
+  const { functions, opaque } = functionSources(node);
   for (const fn of functions) {
     if (isArrowFunction(fn)) answered(fn, deepAnswer(walk, 'unknown'), frame, walk);
     else if (isFunctionDeclaration(fn) || isFunctionExpression(fn) || isMember(fn))
       answered(fn, deepAnswer(walk, 'instance'), frame, walk);
     else handedWhole(frame, walk);
   }
-  if (functions.length === 0 && !inert(node)) handedWhole(frame, walk);
+  if (opaque || (functions.length === 0 && !inert(node))) handedWhole(frame, walk);
 }
 
 /** Whether `node` is a value that holds no function: a literal, an object or an array of data. */
@@ -623,8 +629,9 @@ function instanceQuery(
       ...(args === undefined && list !== undefined && { unread: list }),
     };
     instanceArguments(self.declared, root, walk);
-    const prototypes = prototypeOwner === undefined ? [] : constructiblesOf(prototypeOwner);
-    for (const each of prototypes) memberArguments(each, root, walk);
+    const { owners, opaque } = alternatePrototypeOwners(prototypeOwner);
+    if (opaque) handedWhole(root, walk);
+    for (const owner of owners) memberArguments(owner, root, walk);
     self.answers.set(asked, walk.found);
     return walk.found;
   } finally {
@@ -642,6 +649,8 @@ export function keptActuals(
   construction: Construction,
   query: { readonly path: readonly string[]; readonly deep: boolean },
 ): readonly KeptActual[] {
+  if (construction.rebound !== undefined)
+    return handedArguments(construction).map((value) => wholeActual(value, query.path.length));
   const self: Self = { declared, construction, asking: new Set(), answers: new Map() };
   return instanceQuery(self, query.path, query.deep) ?? [];
 }

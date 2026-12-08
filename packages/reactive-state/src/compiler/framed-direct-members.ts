@@ -26,7 +26,7 @@ export function framedDirectMember(
     framedArgumentMember(value, keys, error) ||
     framedObjectThisMember(value, keys, error) ||
     framedJsonReviverResult(value, keys, error) === true ||
-    framedArrayFromResult(value, keys, error) ||
+    framedArrayFromResult(value, keys, error, point) ||
     framedMappedMemberResult(value, keys, error) ||
     framedProxyGetMember(value, keys, error, point) ||
     framedHeldMember(value, keys, error, point)

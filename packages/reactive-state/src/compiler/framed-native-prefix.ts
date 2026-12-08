@@ -54,7 +54,8 @@ export interface FramedOwnerPrefixProof {
   readonly value?: (value: Expression) => boolean;
   readonly call?: ((node: CallExpression) => boolean) | undefined;
   readonly construct?: (node: NewExpression) => boolean;
-  readonly spread?: (value: Expression) => boolean;
+  /** Whether spreading `value` is quiet; `iterated` for an array or argument spread, which runs the iterator. */
+  readonly spread?: (value: Expression, iterated: boolean) => boolean;
   /** The consumer runs inside this initializer, before the pattern's property reads or defaults. */
   readonly deferredBinding?: (declaration: VariableDeclaration) => boolean;
   /**
@@ -96,7 +97,26 @@ export function framedQuietOwnerPrefix(
       pending.push(deferred);
       continue;
     }
-    if (!quietPrefixNode(node, consumer, proof, first)) return false;
+    if (
+      isVariableDeclaration(node) &&
+      !isIdentifier(node.name) &&
+      !patternAfter(node.name, consumer)
+    )
+      return false;
+    if (!quietPrefixNode(node, first || node.end <= consumer.pos, proof)) return false;
+    node.forEachChild((child) => {
+      pending.push(child);
+    });
+  }
+  return true;
+}
+
+/** Evaluate every operand of a complete expression, including elements following a selected slot. */
+export function framedQuietEvaluation(value: Expression, proof: FramedOwnerPrefixProof): boolean {
+  const pending: Node[] = [value];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (isTypeOnly(node) || deferCallable(node, pending)) continue;
+    if (!quietPrefixNode(node, true, proof)) return false;
     node.forEachChild((child) => {
       pending.push(child);
     });
@@ -179,23 +199,16 @@ function callable(node: Node): node is PrefixOwner {
 }
 
 /** Repeated work and implicit application evaluation lose the added origin proof. */
-function quietPrefixNode(
-  node: Node,
-  consumer: Expression,
-  proof: FramedOwnerPrefixProof,
-  first: boolean,
-): boolean {
-  const completed = first || node.end <= consumer.pos;
+function quietPrefixNode(node: Node, completed: boolean, proof: FramedOwnerPrefixProof): boolean {
   if (opaqueBoundary(node, completed)) return false;
-  if (isVariableDeclaration(node) && !isIdentifier(node.name) && !patternAfter(node.name, consumer))
-    return false;
+
   if (!completed) return true;
   if (isCallExpression(node)) return proof.call?.(node) === true;
   if (isNewExpression(node)) return proof.construct?.(node) === true;
   if (isPropertyAccessExpression(node) || isElementAccessExpression(node))
     return quietMember(node, proof);
   if (isSpreadAssignment(node) || isSpreadElement(node))
-    return proof.spread?.(node.expression) === true;
+    return proof.spread?.(node.expression, isSpreadElement(node)) === true;
   if (isComputedPropertyName(node)) return proof.primitive(node.expression);
   return quietConversion(node, proof);
 }
