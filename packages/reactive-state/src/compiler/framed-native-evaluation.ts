@@ -125,6 +125,14 @@ export function framedQuietData(expression: Expression): boolean {
   return quietValues([expression], new Set(), true);
 }
 
+/** A copy can additionally evaluate a native allocation that the caller independently proves quiet. */
+export function framedQuietCopyInputs(
+  args: readonly Expression[],
+  nativeAllocation: (value: Expression) => boolean,
+): boolean {
+  return quietValues(args, new Set(), true, nativeAllocation);
+}
+
 /** Literal array text reaches Error words only without earlier opaque element conversions. */
 export function framedQuietArrayWords(
   expression: Expression,
@@ -173,6 +181,7 @@ function quietValues(
   args: readonly Expression[],
   natives: ReadonlySet<string>,
   data: boolean,
+  extra?: (value: Expression) => boolean,
 ): boolean {
   const pending = [...args];
   const seen = new Set<Expression>();
@@ -181,7 +190,7 @@ function quietValues(
     if (value === undefined) return false;
     if (seen.has(value)) continue;
     seen.add(value);
-    if (!quietValue(value, pending, natives, data)) return false;
+    if (!quietValue(value, pending, natives, data) && extra?.(value) !== true) return false;
   }
   return true;
 }

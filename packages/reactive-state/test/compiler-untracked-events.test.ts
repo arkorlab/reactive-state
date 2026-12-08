@@ -125,6 +125,47 @@ describe('event timestamps in shared route admission', () => {
   });
 
   it.each([
+    [
+      "function show() { class Stable extends Event { get timeStamp() { return 42 } } let key: 'timeStamp' = 'timeStamp'; return new Stable('x')[key]; }",
+      undefined,
+    ],
+    [
+      "function show() { let key: 'timeStamp' = 'timeStamp'; return new Event('x')[key]; }",
+      'Event.timeStamp',
+    ],
+    ['/x/ instanceof RegExp', undefined],
+    ['/x/ instanceof (RegExp)', undefined],
+    ["(RegExp)('x')", undefined],
+    ["new (RegExp)('x')", undefined],
+    ['(RegExp).lastMatch', 'RegExp capture state'],
+    ['const read = RegExp; read.lastMatch', 'RegExp capture state'],
+    [
+      "function show() { class Stable extends Event { get timeStamp() { return 42 } } const event = new Stable('x'); return event.timeStamp }",
+      undefined,
+    ],
+    [
+      "function show() { class Stable extends Event { get timeStamp() { return 42 } } return Reflect.get(new Stable('x'), 'timeStamp') }",
+      undefined,
+    ],
+    [
+      "function show() { class Stable extends Event { get timeStamp() { return 42 } } const event = new Stable('x'); return Reflect.get(event, 'timeStamp') }",
+      undefined,
+    ],
+    [
+      "function show() { class Live extends Event {} const event = new Live('x'); return event.timeStamp }",
+      'Event.timeStamp',
+    ],
+    [
+      "function show() { class Stable extends Event { get timeStamp() { return 42 } } const event = new Stable('x'); return Reflect.get(Event.prototype, 'timeStamp', event) }",
+      'Event.timeStamp',
+    ],
+  ] as const)('reads the tracked input in %s', (code, reason) => {
+    using parsed = parseModule(api, 'tracked-input.ts', code);
+
+    expect(untrackedIn([parsed.sourceFile])).toBe(reason);
+  });
+
+  it.each([
     "new Event('x');",
     "new Event('x').type;",
     'const event = { timeStamp: 0 }; const { timeStamp } = event;',

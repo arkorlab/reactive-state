@@ -4,6 +4,9 @@ import type { ModuleKind } from './modules.ts';
 
 /** What the specifier of a module of no file of the application's says it is: a library, the platform's. */
 
+/** The module exporting the component state intrinsic. */
+export const FRAMEWORK_REACT = 'framework/react';
+
 /** The framework's own modules, whose reads the authority tracks: no library of the application's. */
 const FRAMEWORK = /^(?:@arkorlab\/reactive-state(?:\/|$)|framework\/)/u;
 

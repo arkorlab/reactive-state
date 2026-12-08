@@ -59,6 +59,7 @@ import { framedObservedNames, framedPropertyNames } from './framed-symbol-keys.t
 import { initializerOf } from './framed.ts';
 import { reflectedRead } from './render-intl-reflections.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
+import { staticMemberKey } from './timed-event-bindings.ts';
 import { nativePairArguments, nativePrefixArguments } from './write-prototype-arguments.ts';
 
 /**
@@ -87,7 +88,7 @@ export function eventClockRead(node: Node): boolean {
     read !== undefined &&
     (read.names === undefined || read.names.includes('timeStamp')) &&
     isEvent(unwrapped(read.of), new Set()) &&
-    !quietEventSubclassRead(read.of)
+    !quietEventSubclassRead(read.of, node)
   )
     return true;
   return (
@@ -105,7 +106,8 @@ export function eventClockRead(node: Node): boolean {
 export function quietEventSubclassMember(node: Node): boolean {
   return (
     (isPropertyAccessExpression(node) || isElementAccessExpression(node)) &&
-    quietEventSubclassRead(node.expression)
+    (isElementAccessExpression(node) ? staticMemberKey(node) : node.name.text) === 'timeStamp' &&
+    quietEventSubclassRead(node.expression, node)
   );
 }
 
@@ -129,7 +131,10 @@ function reflectedEventClock(node: Node): boolean {
   )
     return false;
   const names = read.key === undefined ? undefined : framedPropertyNames(read.key);
-  return names === undefined || names.includes('timeStamp');
+  return (
+    (names === undefined || names.includes('timeStamp')) &&
+    !quietEventSubclassRead(read.target, node)
+  );
 }
 
 /** A native prototype getter reads the actual Event, regardless of the receiver's own data. */

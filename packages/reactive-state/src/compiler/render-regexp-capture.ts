@@ -95,12 +95,18 @@ const REGEXP_CAPTURE_INPUTS: ReadonlySet<string> = new Set([
 
 /** An unknown or captured constructor could later select a legacy capture property. */
 export function regexpCaptureInput(node: Identifier): string | undefined {
-  const { parent } = node;
-  if ((isNewExpression(parent) || isCallExpression(parent)) && parent.expression === node)
+  const { at, parent } = useOf(node);
+  if ((isNewExpression(parent) || isCallExpression(parent)) && parent.expression === at)
+    return undefined;
+  if (
+    isBinaryExpression(parent) &&
+    parent.operatorToken.kind === SyntaxKind.InstanceOfKeyword &&
+    parent.right === at
+  )
     return undefined;
   if (
     (isPropertyAccessExpression(parent) || isElementAccessExpression(parent)) &&
-    parent.expression === node
+    parent.expression === at
   ) {
     const name = isPropertyAccessExpression(parent) ? parent.name.text : literalName(parent);
     return name === undefined || REGEXP_CAPTURE_INPUTS.has(name) ? CAPTURE_REASON : undefined;
