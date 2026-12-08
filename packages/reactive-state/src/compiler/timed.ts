@@ -30,15 +30,23 @@ import {
 } from 'typescript/ast';
 
 import { globalPathOf } from './code-globals.ts';
+import { eventClockRead, quietEventSubclassMember } from './event-clock-reads.ts';
 import { constantValue } from './numbers.ts';
 import { platformInitializer } from './platform-inputs.ts';
 import { peelPlatform, platformPathsOf } from './platform-uses.ts';
-import { eventReadsClock } from './timed-events.ts';
-
-export { eventReadsClock } from './timed-events.ts';
+import { eventReadsClock as queriedEventClock } from './timed-events.ts';
 
 /** Argument index of the options bag on `new File(bits, name, options)`. */
 const FILE_OPTIONS_INDEX = 2;
+
+/**
+ * Whether `node` reads the creation time of an event the code makes: by the query walk of
+ * `timed-events.ts` (but for a closed Event subclass that answers `timeStamp` itself) or by the
+ * proofs of `event-clock-reads.ts`, either of which refuses the read.
+ */
+export function eventReadsClock(node: Node): boolean {
+  return (queriedEventClock(node) && !quietEventSubclassMember(node)) || eventClockRead(node);
+}
 
 /**
  * What of `node` reads the time through what the platform makes: `new File(…)` of no

@@ -7,11 +7,11 @@ import {
   isConstructorDeclaration,
   isExpression,
   isElementAccessExpression,
+  isPropertyAccessExpression,
   isExpressionWithTypeArguments,
   isGetAccessorDeclaration,
   isIdentifier,
   isNewExpression,
-  isPropertyAccessExpression,
   isTypeNode,
   isVariableDeclaration,
   isVariableDeclarationList,
@@ -29,7 +29,11 @@ import {
   framedSubclassConstructor,
   type SubclassChain,
 } from './framed-constructors.ts';
-import { framedQuietGetter, framedQuietPrimitive } from './framed-native-evaluation.ts';
+import {
+  framedQuietGetter,
+  framedQuietPrimitive,
+  framedQuietSource,
+} from './framed-native-evaluation.ts';
 import { readsBinding } from './scope.ts';
 
 /** Native Event heritage supplies possible clock receivers, separate from own-member quiet proofs. */
@@ -41,17 +45,19 @@ export function eventSubclassConstructor(target: Expression): boolean {
   return framedSubclassConstructor(target, EVENTS);
 }
 
-/** Only an immediate member read reuses a closed subclass's own data or literal getter. */
-export function quietEventSubclassRead(value: Expression): boolean {
-  const creation = unwrapped(value);
-  if (!isNewExpression(creation)) return false;
-  const member = creation.parent;
-  if (
-    (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
-    member.expression !== creation ||
-    frameMemberName(member) !== 'timeStamp'
-  )
-    return false;
+/** A closed native Event subclass may supply its own constant timestamp. */
+export function quietEventSubclassRead(receiver: Expression, point?: Node): boolean {
+  if (point === undefined) {
+    const member = receiver.parent;
+    if (
+      (!isPropertyAccessExpression(member) && !isElementAccessExpression(member)) ||
+      member.expression !== receiver ||
+      frameMemberName(member) !== 'timeStamp'
+    )
+      return false;
+  }
+  const creation = framedQuietSource(receiver, undefined, (point ?? receiver).end);
+  if (creation === undefined || !isNewExpression(creation)) return false;
   const chain = framedSubclassChain(creation.expression, EVENTS);
   if (chain === undefined || !defaultConstructors(chain) || !closedLocalClasses(creation, chain))
     return false;

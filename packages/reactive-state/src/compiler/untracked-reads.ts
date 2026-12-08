@@ -7,8 +7,10 @@ import {
   isElementAccessExpression,
   isExportDeclaration,
   isExpressionWithTypeArguments,
+  isExternalModuleReference,
   isIdentifier,
   isImportDeclaration,
+  isImportEqualsDeclaration,
   isInterfaceDeclaration,
   isModuleDeclaration,
   isNamespaceImport,
@@ -36,6 +38,7 @@ import { aliasedFrameRead } from './aliased-frame-reads.ts';
 import { literalName, unwrapped } from './bounded.ts';
 import { BUILT_INS, PLATFORM_ALIKE } from './built-ins.ts';
 import { patternKey, useOf } from './code-globals.ts';
+import { possibleEventBatchClock } from './event-member-receivers.ts';
 import { fileReadsClock, fileReferenceReadsClock } from './file-timestamps.ts';
 import { framedInputName } from './framed-bindings.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
@@ -53,6 +56,7 @@ import { storedIntlReceiver } from './render-intl-projections.ts';
 import { reflectedRead } from './render-intl-reflections.ts';
 import { renderLocalInput } from './render-local-inputs.ts';
 import { renderPlatformGlobal } from './render-platform-globals.ts';
+import { regexpCaptureInput, regexpConstructorCapture } from './render-regexp-capture.ts';
 import { freeReads, isTypeOnly } from './scope.ts';
 import { ENGINE_ERRORS, madeDate } from './settled.ts';
 import { eventReadsClock } from './timed.ts';
@@ -196,6 +200,9 @@ function untrackedRead(identifier: Identifier): string | undefined {
     case 'Math': {
       return readsMember(identifier, 'random') ? 'Math.random' : undefined;
     }
+    case 'RegExp': {
+      return regexpCaptureInput(identifier);
+    }
     case 'Temporal': {
       return readsMember(identifier, 'Now') ? 'Temporal.Now' : undefined;
     }
@@ -248,6 +255,9 @@ function isAmbient(node: Node): boolean {
  * `{ type T }`.
  */
 function importedLocals(statement: Statement): readonly string[] {
+  if (isImportEqualsDeclaration(statement)) {
+    return statement.isTypeOnly ? [] : [statement.name.text];
+  }
   const clause = isImportDeclaration(statement) ? statement.importClause : undefined;
   if (clause === undefined || clause.phaseModifier === SyntaxKind.TypeKeyword) {
     return [];
@@ -288,7 +298,12 @@ function globalReads(sourceFile: SourceFile): ReadonlySet<Identifier> {
   let reads = GLOBAL_READS.get(sourceFile);
   if (reads === undefined) {
     const own = moduleNames(sourceFile);
-    reads = new Set(freeReads(sourceFile).filter((read) => !own.has(read.text)));
+    reads = new Set(
+      freeReads(sourceFile).filter(
+        (read) =>
+          !own.has(read.text) && !(isModuleDeclaration(read.parent) && read.parent.name === read),
+      ),
+    );
     GLOBAL_READS.set(sourceFile, reads);
   }
   return reads;
@@ -542,11 +557,13 @@ function multipartConstructor(node: Expression): string | undefined {
 export function untrackedAt(node: Node): string | undefined {
   const platform = renderPlatformGlobal(node, globalPath);
   if (platform !== undefined) return platform;
+  const regexpCapture = regexpConstructorCapture(node, globalPath);
+  if (regexpCapture !== undefined) return regexpCapture;
   if (isIdentifier(node)) {
     if (isModuleDeclaration(node.parent) && node.parent.name === node) return undefined;
     return globalReads(node.getSourceFile()).has(node) ? untrackedRead(node) : undefined;
   }
-  if (isNewExpression(node)) {
+  if (isNewExpression(node) || isCallExpression(node)) {
     const multipart = multipartMaking(node, multipartConstructor(node.expression));
     if (multipart !== undefined) return multipart;
   }
@@ -559,6 +576,7 @@ export function untrackedAt(node: Node): string | undefined {
   if (eventReadsClock(node)) {
     return 'Event.timeStamp';
   }
+  if (possibleEventBatchClock(node)) return 'possible Promise batch event timestamp';
   return (
     framesRead(node) ??
     formatsNow(node) ??
@@ -585,7 +603,10 @@ export function firstIn(
       found !== undefined ||
       isAmbient(node) ||
       isTypePosition(node) ||
+      isAmbient(node) ||
       isImportDeclaration(node) ||
+      (isImportEqualsDeclaration(node) &&
+        (node.isTypeOnly || isExternalModuleReference(node.moduleReference))) ||
       isExportDeclaration(node) ||
       skips(node)
     ) {

@@ -3,27 +3,16 @@ import {
   type Expression,
   type Identifier,
   isArrayLiteralExpression,
-  isArrowFunction,
-  isAsExpression,
   isBinaryExpression,
   isCallExpression,
   isComputedPropertyName,
   isConditionalExpression,
-  isConstructorDeclaration,
-  isElementAccessExpression,
   isFunctionDeclaration,
   isFunctionExpression,
-  isGetAccessorDeclaration,
   isIdentifier,
-  isMethodDeclaration,
-  isNonNullExpression,
   isObjectLiteralExpression,
-  isParenthesizedExpression,
-  isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
-  isSatisfiesExpression,
-  isSetAccessorDeclaration,
   isShorthandPropertyAssignment,
   isSourceFile,
   isSpreadAssignment,
@@ -31,12 +20,19 @@ import {
   isVariableDeclaration,
   type Node,
   type ObjectLiteralElementLike,
-  type PropertyDeclaration,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { declarationOf, type Declared } from './framed-declarations.ts';
+import {
+  isCalledInPlace,
+  isFunctionCode,
+  isInstanceField,
+  isTypeWrapper,
+  rootOf,
+  targetsOf,
+} from './kept-code.ts';
 import { startupField } from './kept-fields.ts';
 import { bindingIdentifiers, freeReads, hoistedIn, readsBinding } from './scope.ts';
 import { writtenArgumentBy, writtenCallValues } from './written.ts';
@@ -82,44 +78,12 @@ const CARRIER_OPERATORS: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.QuestionQuestionToken,
 ]);
 
-/** Whether `node` runs anew for a call or instance: a function or an instance field's initializer. */
-export function isFunctionCode(node: Node): boolean {
-  return (
-    isArrowFunction(node) ||
-    isFunctionExpression(node) ||
-    isFunctionDeclaration(node) ||
-    isMethodDeclaration(node) ||
-    isGetAccessorDeclaration(node) ||
-    isSetAccessorDeclaration(node) ||
-    isConstructorDeclaration(node) ||
-    isInstanceField(node)
-  );
-}
-
 /** Whether this function or field can hold the binding used in `child`. */
 function holdsBindingAt(node: Node, child: Node): boolean {
   return (
     isFunctionCode(node) &&
     (!isPropertyDeclaration(node) || (Object.is(node.initializer, child) && !startupField(node)))
   );
-}
-
-/** Parentheses, type assertions and `!` preserve the runtime expression they wrap. */
-export function isTypeWrapper(node: Node): node is Node & { readonly expression: Expression } {
-  return (
-    isParenthesizedExpression(node) ||
-    isAsExpression(node) ||
-    isSatisfiesExpression(node) ||
-    isNonNullExpression(node)
-  );
-}
-
-/** Whether `fn`, a function, is called where it is written, once: `(() => { … })()`. */
-export function isCalledInPlace(fn: Node): boolean {
-  let at = fn;
-  while (isTypeWrapper(at.parent)) at = at.parent;
-  const call = at.parent;
-  return isCallExpression(call) && call.expression === at;
 }
 
 /** Whether `node` stands within `fn`. */
@@ -186,15 +150,6 @@ export function declares(fn: Node, name: Identifier): boolean {
   return !freeWithin(fn).has(name);
 }
 
-/** An instance field's initializer runs at construction; its computed key runs at class definition. */
-function isInstanceField(node: Node): node is PropertyDeclaration {
-  return (
-    isPropertyDeclaration(node) &&
-    node.initializer !== undefined &&
-    node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.StaticKeyword) !== true
-  );
-}
-
 /** The name `fn` is called by: the one it is declared by, or a variable's it is the value of. */
 function nameOf(fn: Node): Identifier | undefined {
   if (isFunctionDeclaration(fn)) {
@@ -243,48 +198,6 @@ function readsFunctionObject(fn: Node, name: Identifier): boolean {
     hoistedIn([fn.body]).every((declaration) => !bound(declaration)) &&
     freeWithin(fn.body).has(name)
   );
-}
-
-/**
- * What `node`, what an assignment or a loop writes into, writes into each: of a pattern, each of its
- * targets, in turn — `[n] = [n + 1]`, `({ a: kept.x } = value)`, a default's, `[n = 0] = …`, a
- * rest's — of anything else, itself.
- */
-export function targetsOf(node: Node): readonly Node[] {
-  let target = node;
-  while (isTypeWrapper(target)) target = target.expression;
-  if (isArrayLiteralExpression(target)) {
-    return target.elements.flatMap((element) =>
-      targetsOf(isSpreadElement(element) ? element.expression : element),
-    );
-  }
-  if (isObjectLiteralExpression(target)) {
-    return target.properties.flatMap((property): readonly Node[] => {
-      if (isPropertyAssignment(property)) {
-        return targetsOf(property.initializer);
-      }
-      if (isShorthandPropertyAssignment(property)) {
-        return [property.name];
-      }
-      return isSpreadAssignment(property) ? targetsOf(property.expression) : [];
-    });
-  }
-  return isBinaryExpression(target) && target.operatorToken.kind === SyntaxKind.EqualsToken
-    ? targetsOf(target.left)
-    : [target];
-}
-
-/** The name `node` is of, past the members it reads and what wraps it: `cache` of `cache[key].x`. */
-export function rootOf(node: Node): Identifier | undefined {
-  let each = node;
-  while (
-    isPropertyAccessExpression(each) ||
-    isElementAccessExpression(each) ||
-    isTypeWrapper(each)
-  ) {
-    each = each.expression;
-  }
-  return isIdentifier(each) && readsBinding(each) ? each : undefined;
 }
 
 /**
