@@ -41,7 +41,7 @@ export function heldByAssignedResult(
   scene: OriginScene,
   held: (value: Expression, keys: readonly string[], scene: OriginScene) => readonly HeldImport[],
 ): readonly HeldImport[] | undefined {
-  const assigned = assignedResultValues(call, path);
+  const assigned = assignedResultValues(call, path, scene);
   if (assigned === undefined)
     return (
       heldByPrototypeResult(call, path, scene, held) ?? heldByDefinedResult(call, path, scene, held)
@@ -61,6 +61,7 @@ export function heldByAssignedResult(
 function assignedResultValues(
   call: CallExpression,
   path: readonly string[],
+  scene: OriginScene,
 ): readonly AssignedResultValue[] | undefined {
   const locked = nativePrefixArguments(call, LOCKS, 1);
   if (locked !== undefined) {
@@ -82,6 +83,8 @@ function assignedResultValues(
     }),
     // What a source read as a spread is read gives each field it may hold; a field of a computed
     // key is one value that may sit under any key, so a copy read at a key reads it as a member.
+    // A key the read cannot name (`copy[name]`) is read at the source as it is read at a spread of
+    // it, whole, not as the member the selectors below it name.
     ...assignedUnreadSources(call, key).map(({ value, returned, unread }) => {
       if (unread !== true)
         return {
@@ -90,7 +93,7 @@ function assignedResultValues(
           path: rest,
           consumed: 1 as const,
         };
-      return key === undefined
+      return key === undefined && scene.unread?.offset !== 0
         ? { value, path: [], consumed: 1 as const }
         : { value, path, consumed: 0 as const };
     }),
