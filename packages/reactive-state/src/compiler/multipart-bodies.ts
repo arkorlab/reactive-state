@@ -313,7 +313,8 @@ function variableBodies(
       mayDelete ||
       patternScan.ambiguous ||
       filteredDescriptors.activeMetadata.some((each) => each.mayHideBody),
-    hasBodyInitial: bodyHeld.initial !== undefined,
+    hasBodyWrite:
+      bodyHeld.initial === undefined && bodyHeld.held.some((entry) => entry.keys.length === 0),
     point,
     state,
     whole,
@@ -355,7 +356,7 @@ function pureWholeVariableEnumeration(input: {
 function variableOverwritesBody(input: {
   readonly activeMetadata: readonly RecordedDescriptorBodyWrite[];
   readonly blocked: boolean;
-  readonly hasBodyInitial: boolean;
+  readonly hasBodyWrite: boolean;
   readonly point: Node;
   readonly state: AnalysisState;
   readonly whole: { readonly held: readonly Held[]; readonly initial?: Held | undefined };
@@ -364,7 +365,7 @@ function variableOverwritesBody(input: {
     return false;
   }
   const definiteEnumerable =
-    !input.hasBodyInitial ||
+    input.hasBodyWrite ||
     input.activeMetadata.some(
       (each) => each.enumerableBody && definitelyBefore(each.node, input.point),
     );

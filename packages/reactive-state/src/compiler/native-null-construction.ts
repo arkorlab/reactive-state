@@ -45,6 +45,7 @@ function stableConstructor(source: Expression): Node | undefined {
     if (isClassDeclaration(declared) || isFunctionDeclaration(declared)) return declared;
     if (
       !isVariableDeclaration(declared) ||
+      !isIdentifier(declared.name) ||
       !isVariableDeclarationList(declared.parent) ||
       !/^const\b/u.test(declared.parent.getText(declared.getSourceFile())) ||
       declared.initializer === undefined

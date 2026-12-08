@@ -29,7 +29,7 @@ export function regexpConstructionAnswers(
     ? undefined
     : nativePrefixArguments(call, REFLECT_CONSTRUCT, 2);
   const target = originalTarget ?? (isNewExpression(call) ? call.expression : reflected?.[0]);
-  if (target === undefined) return [];
+  if (target === undefined) return unreadConstruction(call);
   const functions = regexpConstructionCallables(target);
   if (functions === undefined || functions.length > LIMIT) return undefined;
   const given = isNewExpression(call) ? [] : reflectedInputs(call, reflected?.[1]);
@@ -54,6 +54,15 @@ export function regexpConstructionAnswers(
     }
   }
   return result;
+}
+
+/** An ordinary call has no constructed answer; an unread reflected frame may have one. */
+function unreadConstruction(call: NewExpression | CallExpression): [] | undefined {
+  return !isNewExpression(call) &&
+    call.arguments.length > 0 &&
+    nativePrefixArguments(call, REFLECT_CONSTRUCT, 0) !== undefined
+    ? undefined
+    : [];
 }
 
 /** A rest or contained argument cannot replace the constructed value itself. */
@@ -97,7 +106,7 @@ export function regexpConstructionSelections(
     ? undefined
     : nativePrefixArguments(call, REFLECT_CONSTRUCT, 2);
   const target = originalTarget ?? (isNewExpression(call) ? call.expression : reflected?.[0]);
-  if (target === undefined) return [];
+  if (target === undefined) return unreadConstruction(call);
   const functions = regexpConstructionCallables(target);
   if (functions === undefined) return undefined;
   if (functions.length === 0) return [];

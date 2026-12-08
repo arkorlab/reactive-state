@@ -144,7 +144,7 @@ function queueHelperValues(
     if (each.keys.length === 0) found.push(each.value);
     else {
       const more = regexpHelperSelections(each.value, each.keys);
-      if (more === undefined) return false;
+      if (more === undefined || more.length === 0) return false;
       pending.push(...more);
     }
     if (found.length + pending.length > LIMIT.sources) return false;

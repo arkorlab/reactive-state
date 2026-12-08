@@ -37,7 +37,7 @@ interface Input {
 export function forwardedRejectionArguments(
   call: CallExpression,
 ): readonly Expression[] | undefined {
-  const values: Expression[] = [];
+  const values = new Set<Expression>();
   const budget = { inputs: 0 };
   for (const fn of functionSources(call.expression).functions) {
     for (const answer of callableAnswers(fn, true)) {
@@ -47,12 +47,10 @@ export function forwardedRejectionArguments(
       const rejected = nativePrefixArguments(value, REJECT, 1)?.[0];
       if (rejected === undefined) continue;
       const projected = rejectedAliases(rejected, fn, call, budget);
-      if (projected === undefined || values.length + projected.length > LIMIT.candidates)
-        return undefined;
-      values.push(...projected);
+      if (projected === undefined || !retainCandidates(values, projected)) return undefined;
     }
   }
-  return values;
+  return [...values];
 }
 
 /** Follow original aliases and assignments without losing their selected member paths. */
@@ -64,7 +62,7 @@ function rejectedAliases(
 ): readonly Expression[] | undefined {
   const pending: Input[] = [{ value: rejected, keys: [] }];
   const seen = new Map<Expression, Set<string>>();
-  const values: Expression[] = [];
+  const values = new Set<Expression>();
   for (let input = pending.pop(); input !== undefined; input = pending.pop()) {
     const value = unwrapped(input.value);
     if (seenInput(seen, value, input)) continue;
@@ -79,7 +77,7 @@ function rejectedAliases(
       ),
     );
   }
-  return values;
+  return [...values];
 }
 
 /** Project caller arguments while retaining the finite selected path. */
@@ -87,7 +85,7 @@ function collectActuals(
   value: Expression,
   keys: Keys,
   context: { readonly fn: Node; readonly call: CallExpression },
-  values: Expression[],
+  values: Set<Expression>,
 ): boolean {
   const actuals = returnedArguments(context.fn, value, { call: context.call, borrowed: false });
   for (const actual of actuals) {
@@ -96,8 +94,16 @@ function collectActuals(
       selected.length === 0
         ? [actual.value]
         : receiverSources(actual.value, selected).filter(isExpression);
-    if (values.length + found.length > LIMIT.candidates) return false;
-    values.push(...found);
+    if (!retainCandidates(values, found)) return false;
+  }
+  return true;
+}
+
+/** Overlapping defaults and forwarded arguments share one candidate and one budget slot. */
+function retainCandidates(values: Set<Expression>, candidates: readonly Expression[]): boolean {
+  for (const value of candidates) {
+    values.add(value);
+    if (values.size > LIMIT.candidates) return false;
   }
   return true;
 }
@@ -116,12 +122,11 @@ function seenInput(seen: Map<Expression, Set<string>>, value: Expression, input:
 function collectFallback(
   value: Expression,
   keys: Keys,
-  values: Expression[],
+  values: Set<Expression>,
   pending: Input[],
 ): boolean {
   const selected = keys.length === 0 ? [value] : receiverSources(value, keys).filter(isExpression);
-  if (values.length + selected.length > LIMIT.candidates) return false;
-  values.push(...selected);
+  if (!retainCandidates(values, selected)) return false;
   pending.push(...fallbackBranches(value, keys));
   return true;
 }

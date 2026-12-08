@@ -3,6 +3,7 @@ import {
   isArrayLiteralExpression,
   isArrowFunction,
   isBigIntLiteral,
+  isClassExpression,
   isIdentifier,
   isFunctionExpression,
   isNoSubstitutionTemplateLiteral,
@@ -23,8 +24,7 @@ import { nativeCollectionSizeValue } from './native-collection-size.ts';
 import { nativeFunctionLengthValue, nativeFunctionNameValue } from './native-function-length.ts';
 import { operatorNativeHolders } from './native-operator-prototype.ts';
 import { nativePrimitiveCallHolders } from './native-primitive-call.ts';
-import { nativeRegExpBooleanValue } from './native-regexp-boolean-getter.ts';
-import { nativeRegExpStringValue } from './native-regexp-string-getter.ts';
+import { nativeRegExpPropertyHolders } from './native-regexp-boolean-getter.ts';
 import { nativeStringLengthValue } from './native-string-length.ts';
 import { nativeSymbolDescriptionValue } from './native-symbol-description.ts';
 import {
@@ -54,7 +54,8 @@ export function literalInheritsObject(target: Expression): boolean {
 function literalNativeHolder(target: Expression): string | undefined {
   const value = unwrapped(target);
   if (isArrayLiteralExpression(value)) return 'Array';
-  if (isArrowFunction(value) || isFunctionExpression(value)) return 'Function';
+  if (isArrowFunction(value) || isFunctionExpression(value) || isClassExpression(value))
+    return 'Function';
   if (
     isStringLiteral(value) ||
     isNoSubstitutionTemplateLiteral(value) ||
@@ -87,8 +88,8 @@ export function literalNativeHolders(target: Expression): readonly string[] {
     if (functionMetadata.length > 0) return functionMetadata;
     if (nativeCollectionSizeValue(value)) return ['Number'];
     if (nativePlatformStringValue(value)) return ['String'];
-    if (nativeRegExpStringValue(value)) return ['String'];
-    if (nativeRegExpBooleanValue(value)) return ['Boolean'];
+    const regexp = nativeRegExpPropertyHolders(value);
+    if (regexp.length > 0) return regexp;
     const called = nativePrimitiveCallHolders(value);
     return called.length > 0 ? called : undefined;
   });

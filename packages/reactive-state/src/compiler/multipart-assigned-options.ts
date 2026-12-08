@@ -1,5 +1,6 @@
 import {
   type Expression,
+  type CallExpression,
   type Identifier,
   type Node,
   type VariableDeclaration,
@@ -36,23 +37,7 @@ const FORM_DATA: ReadonlySet<string> = new Set(['FormData']);
 
 /** Fixed native Object.assign of plain data literals keeps the last written body. */
 export function assignedOptionsBodies(options: Expression): readonly Expression[] {
-  const value = framedQuietSource(options);
-  if (
-    value === undefined ||
-    !isCallExpression(value) ||
-    exposedGlobalHolder(value) ||
-    !framedNativeConstructor(value.expression, ASSIGN) ||
-    !unchangedNativeBind(value.expression, value, OBJECTS, quietObjectKeysRead) ||
-    !unchangedNativeBind(value.expression, value, FORM_DATA) ||
-    !framedQuietInputs(value.arguments, FORM_DATA)
-  )
-    return [];
-  let body: Expression | undefined;
-  for (const argument of value.arguments) {
-    const entries = plainEntries(argument);
-    if (entries === undefined) return [];
-    for (const entry of entries) if (entry.name === 'body') body = entry.value;
-  }
+  const body = literalAssignedBody(options);
   if (body === undefined) return [];
   const source = framedQuietSource(body);
   return source !== undefined &&
@@ -60,6 +45,35 @@ export function assignedOptionsBodies(options: Expression): readonly Expression[
     framedNativeConstructor(source.expression, FORM_DATA)
     ? [body]
     : [];
+}
+
+/** The last own body supplied by a native assignment of plain literal data. */
+export function literalAssignedBody(options: Expression): Expression | undefined {
+  const value = framedQuietSource(options);
+  if (
+    value === undefined ||
+    !isCallExpression(value) ||
+    !originalOptionsAssign(value) ||
+    !unchangedNativeBind(value.expression, value, FORM_DATA) ||
+    !framedQuietInputs(value.arguments, FORM_DATA)
+  )
+    return undefined;
+  let body: Expression | undefined;
+  for (const argument of value.arguments) {
+    const entries = plainEntries(argument);
+    if (entries === undefined) return undefined;
+    for (const entry of entries) if (entry.name === 'body') body = entry.value;
+  }
+  return body;
+}
+
+/** Only a stable native Object.assign can install the body's data. */
+export function originalOptionsAssign(call: CallExpression): boolean {
+  return (
+    !exposedGlobalHolder(call) &&
+    framedNativeConstructor(call.expression, ASSIGN) &&
+    unchangedNativeBind(call.expression, call, OBJECTS, quietObjectKeysRead)
+  );
 }
 
 /** A plain literal exposes no computed keys, accessors, prototype changes or unknown spreads. */

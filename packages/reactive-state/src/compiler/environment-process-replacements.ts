@@ -43,15 +43,15 @@ function keyedFrame(
 ): boolean {
   const prefix = framedArgumentPrefix(call, args, SET_SLOTS);
   const target = prefix.values[0];
-  const receiver =
-    nativeCallableSource(source).path?.join('.') === REFLECT_SET ? prefix.values[3] : undefined;
-  if (
-    (target === undefined || !nativeProcess(target, resolver)) &&
-    (receiver === undefined || !nativeProcess(receiver, resolver))
-  )
-    return false;
+  const uncertain = prefix.unknown || (prefix.alternatives?.length ?? 0) > 0;
+  const receiver = prefix.values[3];
+  const mayTarget = target === undefined ? uncertain : nativeProcess(target, resolver);
+  const mayReceive =
+    nativeCallableSource(source).path?.join('.') === REFLECT_SET &&
+    (receiver === undefined ? uncertain : nativeProcess(receiver, resolver));
+  if (!mayTarget && !mayReceive) return false;
   const key = prefix.values[1];
-  if (key === undefined) return prefix.unknown || (prefix.alternatives?.length ?? 0) > 0;
+  if (key === undefined) return uncertain;
   const names = framedKeyNames(key);
   return names === undefined || names.includes('env');
 }
@@ -62,8 +62,10 @@ function mappedReplacement(call: CallExpression, resolver?: WriteReading): boole
   if (native === undefined || native.constructed || native.args === undefined) return false;
   const prefix = framedArgumentPrefix(call, native.args, Infinity);
   const target = prefix.values[0];
-  if (target === undefined || !nativeProcess(target, resolver)) return false;
-  if (prefix.unknown || (prefix.alternatives?.length ?? 0) > 0) return true;
+  const uncertain = prefix.unknown || (prefix.alternatives?.length ?? 0) > 0;
+  if (target === undefined) return uncertain;
+  if (!nativeProcess(target, resolver)) return false;
+  if (uncertain) return true;
   return prefix.values.slice(1).some((source) => mayContainEnvironment(source));
 }
 
