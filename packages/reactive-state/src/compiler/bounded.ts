@@ -40,6 +40,9 @@ import { declaredWithin } from './scope.ts';
 /** Every name a declaration in each file gives, as `declaredWithin` reads it once. */
 const DECLARED = new WeakMap<SourceFile, ReadonlySet<string>>();
 
+/** The global each identifier names (`globalOf`), `undefined` where none, as it is read once. */
+const GLOBALS = new WeakMap<Node, string | undefined>();
+
 /**
  * The global `node` reads, by its name: none where it is no name, or where a declaration in its
  * file gives that name, or an import of a value does — a prop named `Math` is the prop, and `Number`
@@ -52,6 +55,7 @@ export function globalOf(node: Node): string | undefined {
   if (!isIdentifier(node)) {
     return undefined;
   }
+  if (GLOBALS.has(node)) return GLOBALS.get(node);
   const file = node.getSourceFile();
   let declared = DECLARED.get(file);
   if (declared === undefined) {
@@ -62,7 +66,11 @@ export function globalOf(node: Node): string | undefined {
     declared = names;
     DECLARED.set(file, declared);
   }
-  return declared.has(node.text) ? undefined : node.text;
+  // Read once: each read of a native node's text decodes the string again.
+  const { text } = node;
+  const global = declared.has(text) ? undefined : text;
+  GLOBALS.set(node, global);
+  return global;
 }
 
 /**

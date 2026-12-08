@@ -209,6 +209,10 @@ export function handedHeld(
   reading: WriteReading,
   callees: Callees,
 ): readonly Held[] {
+  // Only a call, a construction or a tagged template runs a function (`invocationsOf`).
+  if (!isCallExpression(node) && !isNewExpression(node) && !isTaggedTemplateExpression(node)) {
+    return [];
+  }
   return handedValues(node, callees).flatMap(({ value, settled }) => {
     if (isPrimitiveConstant(value, reading)) return [];
     const views = settled ? [new Map(), awaitedContext(new Map(), [0])] : [new Map()];

@@ -355,6 +355,9 @@ export function declaredAt(at: Node, name: string): Declaring | undefined {
 /** What each name read is declared by (`declaringOf`), as a walk asks it along every path it reads. */
 const DECLARING = new WeakMap<Identifier, Declaring | undefined>();
 
+/** Whether each name read is a global's (`readsGlobal`), as a walk asks it along every path it reads. */
+const GLOBAL_READS = new WeakMap<Identifier, boolean>();
+
 /**
  * What declares `name` where it is read: the variable a scope around it declares of it — a
  * function's parameter among them, of which the code shows its default and what the function
@@ -370,23 +373,25 @@ export function declaringOf(name: Identifier): Declaring | undefined {
 
 /** `declaringOf`'s walk out through the scopes around a name. */
 function nearestDeclaring(name: Identifier): Declaring | undefined {
+  // Read once: each read of a native node's text decodes the string again, at every scope up.
+  const { text } = name;
   let fromParameter = false;
   for (let at: Node = name.parent; ; at = at.parent) {
-    const parameter = parameterOf(at, name.text);
+    const parameter = parameterOf(at, text);
     if (parameter !== undefined) {
       return { variable: parameter };
     }
-    if (givesEachPass(at, name.text)) {
+    if (givesEachPass(at, text)) {
       return undefined;
     }
-    const declared = fromParameter ? undefined : declaredAt(at, name.text);
+    const declared = fromParameter ? undefined : declaredAt(at, text);
     if (declared !== undefined) {
       return declared;
     }
-    if (namesItself(at, name.text)) {
+    if (namesItself(at, text)) {
       return { own: at };
     }
-    if (isSourceFile(at)) return importDeclaration(at, name.text);
+    if (isSourceFile(at)) return importDeclaration(at, text);
     // The body bindings are unavailable while parameters and their closures are initialized.
     fromParameter = isParameterDeclaration(at);
   }
@@ -423,18 +428,28 @@ function bindsAt(at: Node, name: string): boolean {
  * global's type alone — as CommonJS's `require` is read where no code of the module's declares it.
  */
 export function readsGlobal(name: Identifier): boolean {
+  const known = GLOBAL_READS.get(name);
+  if (known !== undefined) return known;
+  const reads = globalAbove(name);
+  GLOBAL_READS.set(name, reads);
+  return reads;
+}
+
+function globalAbove(name: Identifier): boolean {
+  // Read once: each read of a native node's text decodes the string again, at every scope up.
+  const { text } = name;
   let fromParameter = false;
   for (let at: Node = name.parent; ; at = at.parent) {
     if (
-      parameterOf(at, name.text) !== undefined ||
-      givesEachPass(at, name.text) ||
-      namesItself(at, name.text) ||
-      (!fromParameter && bindsAt(at, name.text))
+      parameterOf(at, text) !== undefined ||
+      givesEachPass(at, text) ||
+      namesItself(at, text) ||
+      (!fromParameter && bindsAt(at, text))
     ) {
       return false;
     }
     if (isSourceFile(at)) {
-      return !importsIn(at).has(name.text);
+      return !importsIn(at).has(text);
     }
     fromParameter = isParameterDeclaration(at);
   }
