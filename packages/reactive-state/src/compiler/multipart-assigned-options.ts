@@ -145,6 +145,8 @@ function copiedKeyEffect(
     if (effect === 'deleted' || effect === 'unknown') return effect;
     return ordinaryBody || effect === 'accepted' ? 'maybeDeleted' : 'unknown';
   }
+  // An earlier setter that runs unknown code may already have removed a later deleting setter.
+  if (setter === 'deleted' && effect === 'unknown') return effect;
   if (setter !== undefined) return setter;
   return key === 'body' && (effect === 'deleted' || effect === 'maybeDeleted')
     ? 'accepted'
