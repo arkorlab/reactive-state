@@ -1,4 +1,5 @@
 import {
+  type ClassExpression,
   type Expression,
   isArrayLiteralExpression,
   isArrowFunction,
@@ -37,7 +38,7 @@ import { nativeUrlStringValue } from './native-url-string-getter.ts';
 /** Native literal member reads can inherit Object.prototype unless the prototype is proven null. */
 export function literalInheritsObject(target: Expression): boolean {
   const value = unwrapped(target);
-  if (literalNativeHolders(value).length > 0) return true;
+  if (isClassExpression(value) || literalNativeHolders(value).length > 0) return true;
   if (!isObjectLiteralExpression(value)) return false;
   return !value.properties.some((property) => {
     if (!isPropertyAssignment(property)) return false;
@@ -54,7 +55,11 @@ export function literalInheritsObject(target: Expression): boolean {
 function literalNativeHolder(target: Expression): string | undefined {
   const value = unwrapped(target);
   if (isArrayLiteralExpression(value)) return 'Array';
-  if (isArrowFunction(value) || isFunctionExpression(value) || isClassExpression(value))
+  if (
+    isArrowFunction(value) ||
+    isFunctionExpression(value) ||
+    (isClassExpression(value) && !extendsBase(value))
+  )
     return 'Function';
   if (
     isStringLiteral(value) ||
@@ -68,6 +73,13 @@ function literalNativeHolder(target: Expression): string | undefined {
   if (value.kind === SyntaxKind.TrueKeyword || value.kind === SyntaxKind.FalseKeyword)
     return 'Boolean';
   return undefined;
+}
+
+/** A derived class's immediate prototype is its base constructor, not Function.prototype. */
+function extendsBase(value: ClassExpression): boolean {
+  return (
+    value.heritageClauses?.some((clause) => clause.token === SyntaxKind.ExtendsKeyword) === true
+  );
 }
 
 /** Written literal, operator and proven native-call results retain their possible boxed kinds. */
