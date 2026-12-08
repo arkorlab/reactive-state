@@ -144,6 +144,33 @@ describe('the actuals of a bound invocation', () => {
     expect(invocation?.actuals.map(({ value }) => value.getText())).toStrictEqual(actuals);
     expect(invocation?.receiver?.getText()).toBe(receiver);
   });
+
+  it.each([
+    { bound: 'null, ...extras, {}', index: 1 },
+    { bound: '...extras, {}, {}', index: 1 },
+    { bound: 'null, {}, {}', index: 2 },
+    { bound: 'null, ...extras', index: 0 },
+    { bound: '...extras, {}', index: 0 },
+  ])('keeps the earliest reflected position after bind($bound)', ({ bound, index }) => {
+    using api = openTypeScript();
+    using parsed = parseModule(
+      api,
+      'bound-reflect.ts',
+      `class Box { constructor() {} } Reflect.construct(Box.bind(${bound}), [original]);`,
+    );
+    const [cls] = parsed.sourceFile.statements;
+    assert(cls !== undefined && isClassDeclaration(cls));
+    const invocation = invocationsOf(lastCall(parsed.sourceFile), {
+      ...CALLEES,
+      classesAlone: () => true,
+      classesOf: () => [cls],
+      nativePathOf: () => 'Reflect.construct',
+    })[0];
+    const reflected = invocation?.actuals.at(-1);
+
+    expect(reflected?.value.getText()).toBe('[original]');
+    expect(reflected).toMatchObject({ index, spread: true });
+  });
 });
 
 describe('arguments read in the enclosing callable', () => {

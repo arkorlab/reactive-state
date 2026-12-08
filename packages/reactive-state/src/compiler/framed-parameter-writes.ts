@@ -1,5 +1,6 @@
 import {
   type Expression,
+  type Identifier,
   isArrayLiteralExpression,
   isBinaryExpression,
   isBlock,
@@ -49,12 +50,14 @@ const CONTAINERS: ReadonlySet<SyntaxKind> = new Set([
 /**
  * Every write of a function's parameter in its own code, nested functions included: the code of its
  * parameters (their initializers, and the defaults and computed keys of their patterns) as well as
- * its body.
+ * its body. `accepts` sees each write with the name it assigns, which a pattern parameter shares
+ * with the names of its siblings.
  */
 export function framedParameterWrites(
   fn: Answering,
   parameter: ParameterDeclaration,
   point: Node,
+  accepts?: (change: Node, target: Identifier) => boolean,
 ): ParameterWrites {
   const values: Expression[] = [];
   const writes: Node[] = [];
@@ -67,7 +70,7 @@ export function framedParameterWrites(
     });
     if (!isIdentifier(node) || frameDeclarationOf(node) !== parameter) continue;
     const written = writeOf(node);
-    if (written === undefined) continue;
+    if (written === undefined || accepts?.(written.node, node) === false) continue;
     writes.push(written.node);
     if (written.value === undefined) unknown = true;
     else values.push(written.value);

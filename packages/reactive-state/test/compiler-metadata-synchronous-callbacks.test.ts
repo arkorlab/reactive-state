@@ -44,6 +44,8 @@ describe('metadata through synchronous native executions', () => {
     "Promise(() => { items[0]='changed'; });",
     "JSON.parse('0', () => items.length);",
     "JSON.parse('0', (_key, value=(items[0]='changed', 0)) => value);",
+    "JSON.parse('0', (_key, _value, context=(items[0]='changed', {})) => context);",
+    "JSON.parse('{}', (_key, _value, context=(items[0]='changed', {})) => context);",
     "JSON.parse('0', null);",
     "JSON.parse('0', 0);",
     "JSON.parse('0', false);",

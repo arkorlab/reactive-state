@@ -107,7 +107,7 @@ export function quietMapperFunction(
   const writable = options.writable ?? (() => false);
   return (
     !answersLater(fn) &&
-    (options.direct === true ? immediateMember(capture) : immediateSelection(capture)) &&
+    (options.direct === true ? immediateMember(capture) : immediateSelection(capture, true)) &&
     framedOriginPrefix(capture) &&
     quietCallee(capture.expression) &&
     quietValues([receiver, ...options.evaluated], writable) &&
