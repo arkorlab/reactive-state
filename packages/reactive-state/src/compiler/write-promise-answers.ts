@@ -253,7 +253,11 @@ function otherPromise(name: string, node: Expression): boolean {
 }
 
 /** Native resolve supplies its first input; reject passes that input to a rejection handler. */
-function promiseRoot(value: Expression, { source, callees }: Read): Settlement | undefined {
+function promiseRoot(
+  value: Expression,
+  { source, callees }: Read,
+  input: typeof supplied = supplied,
+): Settlement | undefined {
   let at = value;
   let fallback: Settlement | undefined;
   const seen = new Set<Expression>();
@@ -263,7 +267,7 @@ function promiseRoot(value: Expression, { source, callees }: Read): Settlement |
     if (name === undefined) return fallback;
     if (otherPromise(name, at)) return { fulfilled: UNKNOWN, rejected: UNKNOWN };
     if (!isCallExpression(at) || (name !== RESOLVE && name !== REJECT)) return fallback;
-    const result = factorySettlement(at, name, source);
+    const result = factorySettlement(at, name, source, input);
     if (result.next === undefined) return result.state;
     fallback = result.state;
     at = result.next;
@@ -276,13 +280,14 @@ function factorySettlement(
   call: CallExpression,
   name: string,
   source: Source,
+  input: typeof supplied,
 ): { readonly state: Settlement; readonly next?: Expression } {
   const args = framedArgumentPrefix(call, call.arguments, 1);
   if (args.unknown || args.alternatives !== undefined) return { state: UNKNOWN_SETTLEMENT };
   const [argument] = args.values;
-  const origin = supplied(argument, { ...source, awaited: true });
+  const origin = input(argument, { ...source, awaited: true });
   if (name === REJECT) {
-    const raw = supplied(argument, { ...source, awaited: false });
+    const raw = input(argument, { ...source, awaited: false });
     return { state: { rejected: { ...raw, adopted: origin } } };
   }
   if (argument !== undefined && writtenThenable(argument)) return { state: UNKNOWN_SETTLEMENT };
@@ -308,9 +313,10 @@ function continued(state: Settlement, { name, call }: Operation, read: Read): Se
   if (name === 'finally') {
     const cleanup = handled(FRESH, first, call, read);
     if (cleanup === undefined) return state;
+    const completes = cleanup.fulfilled !== undefined;
     return {
-      fulfilled: cleanup.fulfilled === undefined ? undefined : state.fulfilled,
-      rejected: alternative(state.rejected, cleanup.rejected),
+      fulfilled: completes ? state.fulfilled : undefined,
+      rejected: alternative(completes ? state.rejected : undefined, cleanup.rejected),
     };
   }
   const onFulfilled = name === 'then' ? first : undefined;
@@ -398,6 +404,8 @@ function callbackValue(
   return { fulfilled, rejected: failure };
 
   function thrown(value: Expression): Origin {
+    const operand = unwrapped(value);
+    if (isAwaitExpression(operand)) return awaitedThrow(operand.expression, read, reason);
     const raw = reason(value, false);
     return framedQuietData(value) ? raw : { ...raw, adopted: reason(value, true) };
   }
@@ -438,6 +446,27 @@ function callbackValue(
       }) ?? callbackOrigin(reached, origin, { fn, argument: result, source })
     );
   }
+}
+
+/** A failed await supplies its rejection; completing the await supplies the subsequently thrown value. */
+function awaitedThrow(
+  input: Expression,
+  read: Read,
+  reason: (value: Expression, awaited: boolean) => Origin,
+): Origin {
+  const branches = receiverBranches(input, MAX_RECEIVERS);
+  if (branches === undefined) return UNKNOWN;
+  let result: Origin | undefined;
+  for (const { value } of branches) {
+    const state = promiseRoot(value, read, (arg, source) =>
+      arg === undefined ? FRESH : reason(arg, source.awaited === true),
+    );
+    if (state !== undefined)
+      result = alternative(result, alternative(state.fulfilled, state.rejected));
+    else if (framedQuietData(value)) result = alternative(result, reason(value, true));
+    else return UNKNOWN;
+  }
+  return result ?? FRESH;
 }
 
 /** A returned rejection or an unconditional throw can only enter the rejection channel. */
