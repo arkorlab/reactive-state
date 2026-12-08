@@ -28,6 +28,9 @@ import { bindingIdentifiers, isBlockScoped } from './scope.ts';
 /** What declares a name in a block or at a module's top level: a variable, a function, a class. */
 export type Declared = ClassDeclaration | FunctionDeclaration | VariableDeclaration;
 
+/** What declares each identifier (`declarationOf`), `undefined` where nothing does, by node. */
+const DECLARATIONS = new WeakMap<Identifier, Declared | undefined>();
+
 /**
  * What `name` is declared of where it is read: the initializer of the variable the nearest block
  * around it declares of the name, or the module's top level (`declarationOf`) — none of a function
@@ -46,12 +49,21 @@ export function initializerOf(name: Identifier): Expression | undefined {
  * it is, which each call is given anew.
  */
 export function declarationOf(name: Identifier): Declared | undefined {
+  if (DECLARATIONS.has(name)) return DECLARATIONS.get(name);
+  const found = declaredAbove(name);
+  DECLARATIONS.set(name, found);
+  return found;
+}
+
+function declaredAbove(name: Identifier): Declared | undefined {
+  // Read once: each read of a native node's text decodes the string again, at every scope up.
+  const { text } = name;
   for (let at: Node = name.parent; ; at = at.parent) {
-    if (bindsParameter(at, name.text)) {
+    if (bindsParameter(at, text)) {
       return undefined;
     }
     const declaration =
-      isBlock(at) || isSourceFile(at) ? declarationIn(at.statements, name.text) : undefined;
+      isBlock(at) || isSourceFile(at) ? declarationIn(at.statements, text) : undefined;
     if (declaration !== undefined || isSourceFile(at)) {
       return declaration;
     }
