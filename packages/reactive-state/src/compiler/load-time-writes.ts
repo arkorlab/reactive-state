@@ -159,8 +159,9 @@ export interface Locals {
   readonly sources: ReadonlyMap<string, Node>;
   /**
    * What its body, a function within it among it, writes into each name it declares, by the name
-   * that one holds at the last, `all` of `inner.client = orm`; and what it writes into a parameter
-   * or assigns it again, `factory` of `factory ??= () => …`.
+   * that one holds at the last, `all` of `inner.client = orm`; and what it writes into a parameter,
+   * through a name that holds it among them, or assigns it again, `factory` of
+   * `factory ??= () => …`.
    */
   readonly writes: ReadonlyMap<string, readonly Expression[]>;
   /**
@@ -211,15 +212,23 @@ function declaredBy(
   }
 }
 
-/** The name `name` holds at the last, down `holders`, of the names `declared`. */
+/**
+ * The name `name` holds at the last, down `holders`, of the names `declared` — a parameter ends the
+ * chain: `p` of `const q = p; q.run = load`, which writes into what `p` holds.
+ */
 function lastHolder(
   name: string,
-  declared: ReadonlySet<string>,
-  holders: ReadonlyMap<string, string | undefined>,
+  { declared, holders, parameters }: Pick<Declared, 'declared' | 'holders' | 'parameters'>,
 ): string {
   const seen = new Set<string>();
   let last = name;
-  for (let held = holders.get(last); held !== undefined && declared.has(held) && !seen.has(held);) {
+  for (let held = holders.get(last); held !== undefined && !seen.has(held);) {
+    if (parameters.has(held)) {
+      return held;
+    }
+    if (!declared.has(held)) {
+      break;
+    }
     seen.add(last);
     last = held;
     held = holders.get(last);
@@ -237,13 +246,13 @@ interface Declared extends Pick<Locals, 'holders' | 'parameters'> {
 
 /**
  * The name a write rooted at `name` is noted under: a parameter's own; of a name the body
- * declares, the name it holds at the last (`lastHolder`).
+ * declares, the name it holds at the last (`lastHolder`), a parameter it holds among them.
  */
-function notedUnder(name: string, { declared, holders, parameters }: Declared): string | undefined {
-  if (parameters.has(name)) {
+function notedUnder(name: string, of: Declared): string | undefined {
+  if (of.parameters.has(name)) {
     return name;
   }
-  return declared.has(name) ? lastHolder(name, declared, holders) : undefined;
+  return of.declared.has(name) ? lastHolder(name, of) : undefined;
 }
 
 /** Adds to `taken` each of `parameters` that `target`, a pattern an assignment assigns, names. */
