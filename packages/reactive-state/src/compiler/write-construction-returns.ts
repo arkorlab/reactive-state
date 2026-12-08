@@ -33,6 +33,7 @@ import { nativeCallableSource } from './native-out-writes.ts';
 import {
   callableAnswers,
   containedContext,
+  followedWithin,
   originQuery,
   returnedContext,
   shiftedContext,
@@ -230,6 +231,16 @@ export function heldByConstruction(
 ): readonly HeldImport[] {
   const by = followedBy(call, path, scene);
   if (by === undefined) return [];
+  return followedWithin(call, () => constructed(call, { by, path }, scene, held));
+}
+
+/** What the construction `call` answers of the keys `by` reads off it, as `path` was asked (`heldByConstruction`). */
+function constructed(
+  call: NewExpression,
+  { by, path }: { readonly by: readonly string[]; readonly path: readonly string[] },
+  scene: Scene,
+  held: Hold,
+): readonly HeldImport[] {
   const construction = constructionOf(call) ?? {
     call,
     target: call.expression,
@@ -374,6 +385,16 @@ export function heldByReflectedConstruction(
   // Keyed by the callee: what reads the call as a call answers it apart.
   const by = followedBy(call.expression, path, scene);
   if (by === undefined) return [];
+  return followedWithin(call, () => followedReflection(construction, by, scene, held));
+}
+
+/** What the native construction `construction` answers of the keys `by` reads off it (`heldByReflectedConstruction`). */
+function followedReflection(
+  construction: Constructed,
+  by: readonly string[],
+  scene: Scene,
+  held: Hold,
+): readonly HeldImport[] {
   if (construction.bound !== undefined || construction.rebound !== undefined)
     return [
       ...(construction.bound === undefined

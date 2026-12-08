@@ -111,18 +111,28 @@ export function framedSelectedMembers(
   keys: readonly string[],
   point: Node,
 ): readonly AssignedFrameSource[] {
+  return framedListedMembers(value, keys, point);
+}
+
+/** A reader that interprets members can keep an opaque container separate from actual entries. */
+export function framedListedMembers(
+  value: Expression,
+  keys: readonly string[],
+  point: Node,
+  unlisted?: AssignedFrameSource[],
+): readonly AssignedFrameSource[] {
   const found: AssignedFrameSource[] = [];
   const seen = new Set<Node>();
   const pending = [...framedSelectedValues(value, keys, point)];
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
     const node = unwrapped(at.value);
     if (at.keys.length > 0 || seen.has(node)) {
-      found.push(at);
+      (unlisted ?? found).push(at);
       continue;
     }
     seen.add(node);
     const listed = writtenMembers(node, point);
-    if (listed === undefined) found.push(at);
+    if (listed === undefined) (unlisted ?? found).push(at);
     else {
       for (const member of listed.members)
         found.push(...framedSelectedValues(member.value, member.keys, point));

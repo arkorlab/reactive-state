@@ -6,19 +6,21 @@ import {
   isClassDeclaration,
   isClassExpression,
   isExpression,
+  isFunctionExpression,
   isGetAccessorDeclaration,
   isMethodDeclaration,
   isObjectLiteralExpression,
   isPropertyAssignment,
-  isSourceFile,
   SyntaxKind,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
+import { thisOwner } from './class-member-entries.ts';
 import { functionSources } from './cross-functions.ts';
 import { constructedThisInputs } from './event-class-thenables.ts';
 import { objectThisInputs } from './event-promise-executors.ts';
 import { receiverSources } from './receiver-sources.ts';
+import { useOf } from './uses.ts';
 import { membersOff } from './write-await-selections.ts';
 import { callableAnswers } from './write-call-returns.ts';
 import type { Keys } from './write-declarations.ts';
@@ -30,36 +32,21 @@ export function thenableThisSources(value: Expression): readonly Expression[] {
   const source = unwrapped(value);
   const selected = membersOff(isCallExpression(source) ? source.expression : source, []);
   if (selected.of.kind !== SyntaxKind.ThisKeyword) return [];
-  const owner = thenableOwner(value);
-  if (owner !== undefined) return thisSources(owner, source);
-  return constructedThisSources(value, source);
-}
-
-/** Class then methods retain possible fields of their own written class and bases. */
-function constructedThisSources(value: Expression, source: Expression): readonly Expression[] {
-  for (let node = value.parent; !isSourceFile(node); node = node.parent) {
-    if (!isMethodDeclaration(node) && !isGetAccessorDeclaration(node)) continue;
-    if (!isClassDeclaration(node.parent) && !isClassExpression(node.parent)) continue;
-    const key = memberName(node.name);
-    if (key === undefined || key === 'then') return constructedThisInputs(node.parent, source);
-  }
-  return [];
-}
-
-/** The nearest written then member supplies the receiver of a source call. */
-function thenableOwner(value: Expression): ObjectLiteralExpression | undefined {
-  for (let node = value.parent; !isSourceFile(node); node = node.parent) {
-    if (
-      !isMethodDeclaration(node) &&
-      !isGetAccessorDeclaration(node) &&
-      !isPropertyAssignment(node)
-    )
-      continue;
-    if (!isObjectLiteralExpression(node.parent)) continue;
-    const key = memberName(node.name);
-    if (key === undefined || key === 'then') return node.parent;
-  }
-  return undefined;
+  const owner = thisOwner(value);
+  if (owner === undefined) return [];
+  const member = isFunctionExpression(owner) ? useOf(owner).parent : owner;
+  if (
+    !isMethodDeclaration(member) &&
+    !isGetAccessorDeclaration(member) &&
+    !isPropertyAssignment(member)
+  )
+    return [];
+  const name = memberName(member.name);
+  if (name !== undefined && name !== 'then') return [];
+  if (isObjectLiteralExpression(member.parent)) return thisSources(member.parent, source);
+  return isClassDeclaration(member.parent) || isClassExpression(member.parent)
+    ? constructedThisInputs(member.parent, source)
+    : [];
 }
 
 /** Follow only finite source-written this method returns and their actual argument origins. */

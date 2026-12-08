@@ -48,14 +48,15 @@ type Hold = (value: Expression, keys: readonly string[], seen: Scene) => readonl
 const LIMIT = { paths: 8, slack: 256, perCall: 16 } as const;
 
 /**
- * How many calls have been followed while the outermost call being read is, which calls they were,
- * and how deep the calls being followed stand. A scene is copied for each function a call is
- * followed into, and a copy keeps none of the calls it follows past its return, so a helper two
+ * How many calls and constructions have been followed while the outermost one being read is, which
+ * they were, and how deep the ones being followed stand. A scene is copied for each function a call
+ * is followed into, and a copy keeps none of the calls it follows past its return, so a helper two
  * branches both call is followed again for each: with each of a chain of helpers calling the next
- * from both arms of a conditional, the reads double at every level. A read follows at most
- * `LIMIT.perCall` calls for each call the code has that it follows, and `LIMIT.slack` more, so a
- * helper many callers share is read for each of them (the callers are calls of their own), and the
- * work stays in proportion to the code however its calls reach each other. Past that, a call is
+ * from both arms of a conditional, the reads double at every level, as they do for a chain of
+ * classes each constructing the next from both arms of a constructor's return. A read follows at
+ * most `LIMIT.perCall` of them for each one the code has that it follows, and `LIMIT.slack` more,
+ * so a helper many callers share is read for each of them (the callers are calls of their own), and
+ * the work stays in proportion to the code however its calls reach each other. Past that, a call is
  * taken to answer what the code does not show (`unresolvedOrigin`) rather than read again, and the
  * origin it answers refuses a write through the result, as one unresolved call already does.
  */
@@ -444,13 +445,25 @@ export function heldByCall(
   const by = followed.size < LIMIT.paths ? path : [];
   followed.add(originQuery(by, scene));
   scene.set(call, followed);
-  FOLLOWING.calls.add(call);
+  return followedWithin(call, () => followedCall(call, { path, by }, scene, held));
+}
+
+/**
+ * What `follow` answers of `node`, a call or a construction the read follows, counted in the
+ * follows of the outermost one being read (`FOLLOWING`); past the bound, what the code does not
+ * show (`unresolvedOrigin`) and `follow` is not run.
+ */
+export function followedWithin(
+  node: Node,
+  follow: () => readonly HeldImport[],
+): readonly HeldImport[] {
+  FOLLOWING.calls.add(node);
   if (FOLLOWING.followed >= LIMIT.slack + LIMIT.perCall * FOLLOWING.calls.size)
-    return [unresolvedOrigin(call)];
+    return [unresolvedOrigin(node)];
   FOLLOWING.followed += 1;
   FOLLOWING.depth += 1;
   try {
-    return followedCall(call, { path, by }, scene, held);
+    return follow();
   } finally {
     FOLLOWING.depth -= 1;
     if (FOLLOWING.depth === 0) {
@@ -460,10 +473,10 @@ export function heldByCall(
   }
 }
 
-/** What a call answers whose callee, or whose many follows, the reader does not follow whole. */
-function unresolvedOrigin(call: CallExpression | TaggedTemplateExpression): HeldImport {
+/** What a call or construction answers whose callee, or whose many follows, the reader does not follow whole. */
+function unresolvedOrigin(node: Node): HeldImport {
   return {
-    imported: { name: '*', specifier: call.getSourceFile().fileName },
+    imported: { name: '*', specifier: node.getSourceFile().fileName },
     path: [],
     unresolved: true,
   };
