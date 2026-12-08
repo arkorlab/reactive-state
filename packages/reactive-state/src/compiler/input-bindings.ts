@@ -4,11 +4,12 @@ import {
   type Identifier,
   isBinaryExpression,
   isBlock,
-  isCallExpression,
   isConditionalExpression,
   isExpressionStatement,
+  isForInStatement,
+  isForOfStatement,
+  isForStatement,
   isIdentifier,
-  isNewExpression,
   isSignatureDeclaration,
   isSourceFile,
   isVoidExpression,
@@ -19,21 +20,23 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { loopBody } from './framed-writes.ts';
 import { declarationOf } from './framed.ts';
 import { metadataInitializer } from './input-callees.ts';
+import { mayReassignParameter } from './input-parameter-changes.ts';
 import {
   assignmentProjection,
   type BindingProjection,
   bindingProjection,
   type LiteralSelection,
   selected,
+  stableRestMember,
   UNKNOWN_SELECTION,
 } from './input-selections.ts';
 import { targetsOf } from './kept.ts';
 import { constantValue } from './numbers.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { includesApplication } from './written-evaluation.ts';
-import { writtenBy } from './written.ts';
 
 export { selected } from './input-selections.ts';
 
@@ -345,7 +348,11 @@ export function boundParameterSources(
   return { sources: projectedSources(projection, source, parameter, { array, selectMember }) };
 }
 
-/** A binding's literal projections and defaults after its actual argument has been selected. */
+/**
+ * A binding's literal projections and defaults after its actual argument has been selected. A member
+ * of a saved holder is read from its initializer only while nothing replaced it before the call, for
+ * an entry of a rest array and for the argument of a parameter that is taken apart alike.
+ */
 function projectedSources(
   projection: BindingProjection,
   source: MetadataSource,
@@ -356,12 +363,14 @@ function projectedSources(
   }: { readonly array: PresentParameterArray | undefined; readonly selectMember: typeof selected },
 ): readonly MetadataSource[] | undefined {
   let value = parameterValue(parameter, source);
+  let actual = argumentOf(array, value);
   for (const [index, step] of projection.steps.entries()) {
-    if (value.unknown) return undefined;
-    value =
-      index === 0 && array !== undefined
-        ? selectedArrayEntry(array, step.key)
-        : selectMember(value.value, step.key);
+    if (value.unknown || (actual !== undefined && !stableRestMember(value.value, actual)))
+      return undefined;
+    if (index === 0 && array !== undefined) {
+      value = selectedArrayEntry(array, step.key);
+      actual = value.value ?? source.value;
+    } else value = selectMember(value.value, step.key);
     if (value.unknown || step.fallback === undefined) continue;
     if (omittedArgument(value.value, source.bindings)) {
       value = { unknown: false, value: step.fallback };
@@ -373,6 +382,14 @@ function projectedSources(
     return undefined;
   }
   return value.value === undefined ? [] : [{ ...source, value: value.value }];
+}
+
+/** The argument whose members a projection selects, unless a rest array supplies entries instead. */
+function argumentOf(
+  array: PresentParameterArray | undefined,
+  { value }: LiteralSelection,
+): Expression | undefined {
+  return array === undefined ? value : undefined;
 }
 
 /** A supplied argument may remain unknown on its own or through its possible default. */
@@ -401,10 +418,16 @@ function selectedArrayEntry(
   return value === 'unknown' ? UNKNOWN_SELECTION : { unknown: false, value };
 }
 
-/** An unconditional preceding assignment, unless later branches or calls can change the binding. */
+/**
+ * An unconditional preceding assignment, unless later branches or calls can change the binding, or
+ * a loop around the read comes round to it again after code that may change it.
+ */
 function reassigned(name: Identifier, parameter: ParameterDeclaration): LiteralSelection {
   let at: Node = name;
   while (at !== parameter.parent && !isSourceFile(at)) {
+    if (repeatsRead(at, name) && mayReassignParameter(at, parameter, name.text, parameterOf)) {
+      return UNKNOWN_SELECTION;
+    }
     if (isBlock(at.parent)) {
       const previous = previousAssignment(at, name.text, parameter);
       if (previous.unknown || previous.value !== undefined || previous.assigned === true) {
@@ -414,6 +437,17 @@ function reassigned(name: Identifier, parameter: ParameterDeclaration): LiteralS
     at = at.parent;
   }
   return { unknown: false, value: undefined };
+}
+
+/** A loop's next pass comes round to a read in its body, condition or update, but not to one in a part that runs once. */
+function repeatsRead(loop: Node, read: Node): boolean {
+  if (loopBody(loop) === undefined) return false;
+  const once = isForStatement(loop) ? loop.initializer : iteratedExpression(loop);
+  return once === undefined || read.pos < once.pos || read.end > once.end;
+}
+
+function iteratedExpression(loop: Node): Expression | undefined {
+  return isForOfStatement(loop) || isForInStatement(loop) ? loop.expression : undefined;
 }
 
 /** The latest unconditional assignment before one statement, with later effects taking precedence. */
@@ -441,38 +475,11 @@ function previousAssignment(
         return assigned;
       }
     }
-    if (mayReassign(statement, parameter, name)) {
+    if (mayReassignParameter(statement, parameter, name, parameterOf)) {
       return UNKNOWN_SELECTION;
     }
   }
   return { unknown: false, value: undefined };
-}
-
-/** Conditional assignments and calls can replace a captured parameter before the read. */
-function mayReassign(node: Node, parameter: ParameterDeclaration, name: string): boolean {
-  let found = false;
-  const visit = (each: Node): void => {
-    if (
-      isCallExpression(each) ||
-      isNewExpression(each) ||
-      changedParameter(each, parameter, name)
-    ) {
-      found = true;
-    }
-    if (!found) {
-      each.forEachChild(visit);
-    }
-  };
-  visit(node);
-  return found;
-}
-
-/** A source-proven write to the parameter binding, including compound and unary assignments. */
-function changedParameter(node: Node, parameter: ParameterDeclaration, name: string): boolean {
-  const written = writtenBy(node);
-  return (written === undefined ? [] : targetsOf(written)).some(
-    (target) => isIdentifier(target) && target.text === name && parameterOf(target) === parameter,
-  );
 }
 
 /** The last selected target of a plain assignment, without evaluating pattern effects. */

@@ -116,6 +116,21 @@ export function framedArgumentPrefix(
   return argumentPrefix(call, given, limit, { reached, ordered: true });
 }
 
+/**
+ * Fully materialized arguments when the caller has proved evaluating the operands cannot change
+ * them. Expanding keeps what an array was written with, so every use that may reach the call counts,
+ * a write in a loop's condition or update on the next pass included (`reached`).
+ */
+export function unchangedArgumentList(
+  call: NewExpression,
+  given: readonly Expression[],
+): readonly Expression[] | undefined {
+  const prefix = argumentPrefix(call, given, Infinity, { reached: true, ordered: false });
+  return prefix.unknown || prefix.values.some((value) => isOmittedExpression(value))
+    ? undefined
+    : prefix.values;
+}
+
 interface PrefixContext {
   readonly reached: boolean;
   readonly ordered: boolean;
