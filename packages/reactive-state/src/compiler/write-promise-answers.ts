@@ -58,6 +58,8 @@ interface ReceiverSettlement {
   readonly ordinary?: readonly Expression[] | undefined;
   /** The ordinary receivers when each one is a call no source can be found for. */
   readonly unread?: readonly CallExpression[] | undefined;
+  /** A receiver is a value that a `let` or `var` variable may hold. */
+  readonly held?: boolean;
 }
 const UNKNOWN_SETTLEMENT: Settlement = { fulfilled: UNKNOWN, rejected: UNKNOWN };
 const MAX_RECEIVERS = 2048;
@@ -98,7 +100,11 @@ export function promiseContinuationAnswers(
   if (callees.nativeOpen('Promise')) return UNKNOWN;
   if (!awaited && !source.deep && (receiver.ordinary?.length ?? 0) === 0) return FRESH;
   const state = { state: receiver.state, ordinary: receiver.ordinary ?? [] };
-  return runContinuations(chain.links, state, read, mode);
+  const answer = runContinuations(chain.links, state, read, mode);
+  // A variable assigned anew was read as an ordinary call before, which only the answer may add to.
+  return receiver.held === true
+    ? alternative(answer, ordinaryOrigin(start, source, mode.ordinary))
+    : answer;
 }
 
 interface ChainRead {
@@ -203,7 +209,7 @@ function nativePath(callee: Expression, callees: Callees): string | undefined {
 
 /** Each possible receiver keeps its own fulfillment or rejection before the next handler runs. */
 function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
-  const branches = receiverBranches(value, MAX_RECEIVERS);
+  const branches = receiverBranches(value, MAX_RECEIVERS, { mutable: true });
   if (branches === undefined) return {};
   let state: Settlement | undefined;
   const ordinary: Expression[] = [];
@@ -224,7 +230,8 @@ function promiseReceiver(value: Expression, read: Read): ReceiverSettlement {
   }
   const beside = unread.length > 0 && state !== undefined;
   const only = unread.length === ordinary.length ? unread : [];
-  return { ordinary, unread: only, state: beside ? UNKNOWN_SETTLEMENT : state };
+  const held = branches.some((each) => each.held);
+  return { ordinary, unread: only, state: beside ? UNKNOWN_SETTLEMENT : state, held };
 }
 
 function unknownReceiver(branch: ReceiverBranch): Settlement | undefined {
@@ -440,7 +447,7 @@ function awaitedThrow(
   read: Read,
   reason: (value: Expression, awaited: boolean) => Origin,
 ): Origin {
-  const branches = receiverBranches(input, MAX_RECEIVERS, true);
+  const branches = receiverBranches(input, MAX_RECEIVERS, { nullish: true });
   if (branches === undefined) return UNKNOWN;
   let result: Origin | undefined;
   for (const { value, written } of branches) {
