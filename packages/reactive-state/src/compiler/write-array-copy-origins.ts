@@ -33,12 +33,14 @@ import { framedAppliedArguments, framedArgumentPrefix } from './framed-keys.ts';
 import { unchangedNativeBind } from './framed-native-bind.ts';
 import { framedQuietData, framedQuietSource } from './framed-native-evaluation.ts';
 import { framedNativeConstructor } from './framed-sources.ts';
+import { nativeArgumentAt } from './native-call-arguments.ts';
 import { receiverSources } from './receiver-sources.ts';
 import { heldByAsyncArrayFrom } from './write-array-from-async-origins.ts';
 import { mapperThisOrigins } from './write-array-mapper-this-origins.ts';
 import {
   containedContext,
   elementContext,
+  followedWithin,
   framedActuals,
   heldByCall,
   ofModule,
@@ -57,6 +59,7 @@ const ARRAYS = new Set(['Array']);
 const ARRAY_FROM = new Set(['Array.from']);
 const ARRAY_IS_ARRAY = new Set(['Array.isArray']);
 const OBJECT_ENTRIES = new Set(['Object.entries']);
+const ENUMERATIONS = new Set(['Object.entries', 'Object.values']);
 const PROJECTION_LIMIT = 2048;
 const ACTIVE_PROJECTIONS = new WeakSet<CallExpression>();
 
@@ -267,7 +270,7 @@ function selectedProjection(
   const views = entries
     ? enumeratedArrayViews(call, index, true)
     : arrayProjectedViews(call, index, () => false, origins);
-  if (views === undefined) return [];
+  if (views === undefined) return objectMembers(call, scene, held);
   const tail = path.slice(entries ? 2 : 1);
   const mapper = mapperInputs(call);
   const overflow =
@@ -303,6 +306,29 @@ function selectedProjection(
       ];
     }),
   ];
+}
+
+/**
+ * What an enumeration of an object the compile reads no literal of (`Object.values`,
+ * `Object.entries`: an imported object, a spread of one) holds: its members, as a spread of the
+ * object holds them. The result of the call is a fresh array of them, so the object is read whole,
+ * once its members are the elements. What the code selects of an element is read of the member, not
+ * of the object: the object is not read as a list, nor at the selectors that follow the element
+ * (`[i].nested`, `[i][1]`), and an await of the member falls where the member is (an entry's value
+ * is one place further on than the element itself). Each read counts as a follow of the call
+ * (`followedWithin`), as records that each enumerate the one before, twice, double the reads with
+ * every layer.
+ */
+function objectMembers(call: CallExpression, scene: Scene, held: Hold): readonly HeldImport[] {
+  if (!framedNativeConstructor(call.expression, ENUMERATIONS)) return [];
+  const entry = framedNativeConstructor(call.expression, OBJECT_ENTRIES) ? 1 : 0;
+  const members = shiftedContext(elementContext(containedContext(scene), false), entry);
+  const context = returnedContext(members);
+  return followedWithin(call, () => {
+    return nativeArgumentAt(call, call.arguments, 0).flatMap((source) =>
+      held(source, [], context).map((each): HeldImport => ({ ...each, fromCall: true })),
+    );
+  });
 }
 
 /** The original value and its selected source keys retain their member path. */
