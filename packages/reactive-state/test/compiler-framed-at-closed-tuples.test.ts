@@ -28,6 +28,13 @@ const CASES: readonly Case[] = [
     source:
       'function frames(error:Error){const values=[error,{stack:"fixed"}];return values["at"](...([1] as const))!.stack;}',
     invocation: 'frames(new Error("ours"))',
+    refused: false,
+  },
+  {
+    id: 'computed-at-closed-tuple-selecting-the-error',
+    source:
+      'function frames(error:Error){const values=[{stack:"fixed"},error];return values["at"](...([1] as const))!.stack;}',
+    invocation: 'frames(new Error("ours"))',
     refused: true,
   },
   {

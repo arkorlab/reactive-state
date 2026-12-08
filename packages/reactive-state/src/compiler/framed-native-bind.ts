@@ -26,10 +26,10 @@ import { isTypeOnly, readsBinding } from './scope.ts';
 
 /**
  * Selected constructor aliases do not excuse earlier own bind replacements or prototype exposures.
- * A reader whose proof an exposure drops passes `reach` false, to count only a loop body's uses; a
- * function `reach` names the reads that leave the bind unchanged, under main's loop rule. A reader
- * checking native members passes `{ members: true }` and also looks through accesses via the global
- * object.
+ * A reader whose proof an exposure drops passes `reach` false to count only a loop body's uses.
+ * A function `reach` names the reads that leave the bind unchanged under the normal loop rule.
+ * A reader checking native members passes `{ members: true }` and also looks through accesses via
+ * the global object.
  */
 export function unchangedNativeBind(
   target: Expression,
@@ -37,8 +37,8 @@ export function unchangedNativeBind(
   names: ReadonlySet<string>,
   reach: boolean | ((name: Identifier) => boolean) | { readonly members: true } = true,
 ): boolean {
-  const quietRead = typeof reach === 'function' ? reach : undefined;
   const includesMembers = typeof reach === 'object';
+  const quietRead = typeof reach === 'function' ? reach : undefined;
   const scope = { reads: constructorReads(target), later: reachedLoopRead(reach !== false) };
   const pending: Node[] = [call.getSourceFile()];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
@@ -46,6 +46,7 @@ export function unchangedNativeBind(
     if (
       ((isIdentifier(node) && quietRead?.(node) !== true) ||
         (includesMembers && namedMember(node, names))) &&
+      !scope.reads.has(node) &&
       bindExposure(node, call, names, scope)
     )
       return false;
@@ -65,9 +66,9 @@ function namedMember(node: Node, names: ReadonlySet<string>): node is Expression
 }
 
 /** Whole constant constructor aliases retain only the exact initializer reads used by this bind. */
-function constructorReads(target: Expression): ReadonlySet<Identifier> {
+function constructorReads(target: Expression): ReadonlySet<Expression> {
   let value = unwrapped(target);
-  const selected = new Set<Identifier>();
+  const selected = new Set<Expression>();
   while (isIdentifier(value) && !selected.has(value)) {
     selected.add(value);
     const reading = frameBindingOf(value);
@@ -82,8 +83,10 @@ function constructorReads(target: Expression): ReadonlySet<Identifier> {
       break;
     value = unwrapped(binding.initializer);
   }
-  while (isPropertyAccessExpression(value) || isElementAccessExpression(value))
+  while (isPropertyAccessExpression(value) || isElementAccessExpression(value)) {
+    selected.add(value);
     value = unwrapped(value.expression);
+  }
   if (isIdentifier(value)) selected.add(value);
   return selected;
 }
@@ -93,13 +96,11 @@ function bindExposure(
   value: Expression,
   call: Expression,
   names: ReadonlySet<string>,
-  scope: { readonly reads: ReadonlySet<Identifier>; readonly later: typeof repeatedFrameRead },
+  scope: { readonly later: typeof repeatedFrameRead },
 ): boolean {
   if (
     isIdentifier(value) &&
-    (!readsBinding(value) ||
-      scope.reads.has(value) ||
-      value === frameBindingOf(value)?.binding.name)
+    (!readsBinding(value) || value === frameBindingOf(value)?.binding.name)
   )
     return false;
   const reader = executionOwner(call);
