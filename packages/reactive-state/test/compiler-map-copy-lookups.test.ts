@@ -7,7 +7,9 @@ import { heldByValue } from '../src/compiler/write-origins.ts';
 /**
  * `new Map(map)` is a shallow copy: the entries of the copy are the entries of `map`, so a value an
  * import supplied to `map` is still the value a `get` of the copy answers, and a write through it
- * writes the import. A lookup reads the Map it copies as it reads a Map written in place.
+ * writes the import. A lookup reads the Map it copies as it reads a Map written in place, and
+ * answers no more than the entries it reads: a copy chain the compile reads to its end is not an
+ * input it cannot read (`compiler-imported-collection-copies.test.ts`).
  */
 
 /** The names of the imports that the last statement of `code`, after an import of `original`, may answer. */

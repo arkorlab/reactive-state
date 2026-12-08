@@ -1,5 +1,6 @@
 import { type CallExpression, type Expression, type Node } from 'typescript/ast';
 
+import { unwrapped } from './bounded.ts';
 import { framedMapMutations } from './framed-map-mutations.ts';
 import { nativeMap } from './framed-map-readings.ts';
 import { mapGetSelection, framedMapResult } from './framed-map-results.ts';
@@ -67,6 +68,8 @@ export function heldByMapGet(
  * an import holds, a mapped or spread list, another Map) answers a lookup with what the input
  * holds, unless a later write of the selected key replaces every entry. The input is read whole,
  * as the elements it iterates, so a copy of a copy reaches the import too (`heldByCollectionInput`).
+ * A chain of Maps copied in place that ends in a written list or in nothing is not such an input:
+ * the lookup reads its entries (`framedMapResult`), key by key, and answers no more than they do.
  * Maps made of each other's lookups (`new Map(flag ? other.get('k') : undefined)` both ways) read
  * each input once along a read, as the other readers follow a call once.
  */
@@ -77,6 +80,8 @@ function heldByUnreadInput(call: CallExpression, scene: Scene, held: Hold): read
   const selected = identity(selection.receiver);
   const input = selected?.construction?.arguments?.[0];
   if (selected === undefined || input === undefined || !framedUnreadInput(input, true)) return [];
+  const source = copiedSource(input, identity);
+  if (source === undefined || !framedUnreadInput(source, true)) return [];
   const context = { key: selection.key, initial: undefined, identity, anyEntry: false };
   if (framedMapMutations(call, selected, context)?.complete === true) return [];
   const entries = elementContext(returnedContext(scene), true);
@@ -84,4 +89,25 @@ function heldByUnreadInput(call: CallExpression, scene: Scene, held: Hold): read
   if (entries.get(input)?.has(marker) === true) return [];
   entries.set(input, new Set([...(entries.get(input) ?? []), marker]));
   return held(input, [], entries).map((each): HeldImport => ({ ...each, fromCall: true }));
+}
+
+/**
+ * What a chain of Maps copied in place from `input` is made of, as `copiedChain` walks it: the
+ * input of the innermost Map, or none where that Map is made of nothing. A Map whose construction
+ * is not written (a declared type), or one the chain reaches again, stands for itself.
+ */
+function copiedSource(
+  input: Expression,
+  identity: (node: Expression) => ReturnType<typeof nativeMap>,
+): Expression | undefined {
+  const seen = new Set<Expression>();
+  let source: Expression | undefined = input;
+  while (source !== undefined) {
+    const current = unwrapped(source);
+    const inner = identity(current);
+    if (inner?.construction === undefined || seen.has(current)) return source;
+    seen.add(current);
+    source = inner.construction.arguments?.[0];
+  }
+  return undefined;
 }
