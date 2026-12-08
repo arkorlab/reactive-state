@@ -58,12 +58,25 @@ function functionMetadataSelection(
     const keys = isElementAccessExpression(value)
       ? framedKeyNames(value.argumentExpression)
       : [frameMemberName(value)];
-    return keys?.includes(name) === true ? { receiver: value.expression, point: value } : undefined;
+    return selectsMetadata(keys, name) ? { receiver: value.expression, point: value } : undefined;
   }
   if (!isCallExpression(value)) return undefined;
   const read = reflectedRead(value);
   if (read?.key === undefined || !unchangedNativeBind(value.expression, value, REFLECT))
     return undefined;
   const keys = framedKeyNames(read.key);
-  return keys?.includes(name) === true ? { receiver: read.target, point: value } : undefined;
+  return selectsMetadata(keys, name) ? { receiver: read.target, point: value } : undefined;
+}
+
+/**
+ * Whether every key a read may select is an own metadata member of the callable, `name` among them:
+ * the holders this answer names (Number for the length, String for the name) are then all that the
+ * read can produce. A key beside them (`bind`, `call`) could produce a function, so it is no answer.
+ */
+function selectsMetadata(keys: readonly (string | undefined)[] | undefined, name: string): boolean {
+  return (
+    keys !== undefined &&
+    keys.includes(name) &&
+    keys.every((key) => key === 'length' || key === 'name')
+  );
 }
