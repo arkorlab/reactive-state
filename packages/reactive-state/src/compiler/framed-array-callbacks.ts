@@ -1,6 +1,9 @@
 import {
+  type ArrowFunction,
   type CallExpression,
   type Expression,
+  type FunctionDeclaration,
+  type FunctionExpression,
   isArrowFunction,
   isCallExpression,
   isFunctionExpression,
@@ -306,10 +309,23 @@ export function handsArray(call: CallExpression, name: string, from = 0): boolea
   const callback = unwrapped(first);
   if (!isArrowFunction(callback) && !isFunctionExpression(callback))
     return call.arguments.length > from + 1 || !NON_RECEIVING.has(nativePath(first) ?? '');
+  return receivesArray(callback, name);
+}
+
+/**
+ * Whether a function of the program can take the array its method calls it back with: a parameter
+ * for it, a rest parameter or `arguments`. It may then change the array the method is reading.
+ */
+export function receivesArray(
+  fn: ArrowFunction | FunctionExpression | FunctionDeclaration,
+  name: string,
+): boolean {
+  const position = ARRAY_PARAMETER.get(name);
   return (
-    callback.parameters.length > position ||
-    callback.parameters.some((each) => each.dotDotDotToken !== undefined) ||
-    mentionsArguments(callback)
+    position !== undefined &&
+    (fn.parameters.length > position ||
+      fn.parameters.some((each) => each.dotDotDotToken !== undefined) ||
+      mentionsArguments(fn))
   );
 }
 
