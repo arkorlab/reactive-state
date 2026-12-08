@@ -16,6 +16,7 @@ import {
 import { literalName, unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
 import { frameBindingOf } from './framed-bindings.ts';
+import { framedHeldValues } from './framed-held-members.ts';
 import { patternSymbolName } from './pattern-writes.ts';
 import { readsBinding } from './scope.ts';
 import { constFollowedValue, unmutatedTuple } from './tuple-spreads.ts';
@@ -298,7 +299,12 @@ export function memberNameOf(node: Expression | undefined): string | undefined {
     : undefined;
 }
 
-/** What a name is declared of, through whole-identifier variable initializers; itself otherwise. */
+/**
+ * What a name is declared of, through whole-identifier variable initializers; itself otherwise. A
+ * name something assigns anew is followed where its initializer may still be what it holds: an
+ * assignment on a branch, or after the read, leaves it, as the walk before the assignments were
+ * counted always took it; only one that has replaced it on every path does not.
+ */
 export function followedValue(node: Expression): Expression {
   let value = unwrapped(node);
   const seen = new Set<Expression>();
@@ -308,7 +314,8 @@ export function followedValue(node: Expression): Expression {
     const declared =
       selected?.keys.length === 0 &&
       isVariableDeclaration(selected.binding) &&
-      assignedTo(selected.binding, value).length === 0
+      (assignedTo(selected.binding, value).length === 0 ||
+        framedHeldValues(value, [], value)?.initial !== undefined)
         ? selected.binding.initializer
         : undefined;
     if (declared === undefined) {
