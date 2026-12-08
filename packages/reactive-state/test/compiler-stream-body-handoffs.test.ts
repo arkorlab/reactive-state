@@ -91,3 +91,47 @@ describe('a literal array body that code may replace with a stream where the wal
     ).toBe(false);
   });
 });
+
+describe('a body saved before code replaces what the holder keeps', () => {
+  it.each([
+    [
+      'a body read into a constant',
+      'const holder={body:new ReadableStream()};const stream=holder.body;holder.body=[];\nasync function read(){for await(const part of stream){}}',
+    ],
+    [
+      'a body taken apart',
+      'const holder={body:new ReadableStream()};const {body}=holder;holder.body=[];\nasync function read(){for await(const part of body){}}',
+    ],
+    [
+      'a body read into a constant of a function',
+      'async function read(){const holder={body:new ReadableStream()};const stream=holder.body;holder.body=[];for await(const part of stream){}}',
+    ],
+    [
+      'a body through a saved member',
+      'const holder={reader:{body:new ReadableStream()}};const reader=holder.reader;holder.reader={body:[]};\nasync function read(){for await(const part of reader.body){}}',
+    ],
+    [
+      'a body of a saved member replaced after it is saved',
+      'const holder={reader:{body:[]}};const reader=holder.reader;reader.body=new ReadableStream();\nasync function read(){for await(const part of reader.body){}}',
+    ],
+  ] as const)('is read as a consumption for %s', (_name, source) => {
+    expect(consumes(source)).toBe(true);
+  });
+
+  it.each([
+    [
+      'an array body read into a constant',
+      'const holder={body:[]};const rows=holder.body;\nasync function read(){for await(const part of rows){}}',
+    ],
+    [
+      'an array body that another array replaces',
+      "const holder={body:[]};const rows=holder.body;holder.body=['fresh'];\nasync function read(){for await(const part of rows){}}",
+    ],
+    [
+      'an array body taken apart',
+      'const holder={body:[]};const {body}=holder;\nasync function read(){for await(const part of body){}}',
+    ],
+  ] as const)('stays no consumption for %s', (_name, source) => {
+    expect(consumes(source)).toBe(false);
+  });
+});

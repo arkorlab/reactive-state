@@ -56,8 +56,29 @@ export function consumedStream(node: Node, receiver?: StreamReceiver): Expressio
   )
     return undefined;
   const owner = bodyOwner(node.expression);
-  if (owner !== undefined && synchronousBody(owner, node, receiver)) return undefined;
+  if (
+    owner !== undefined &&
+    synchronousBody(owner, node, receiver) &&
+    stillSynchronous(node, owner, receiver)
+  )
+    return undefined;
   return owner ?? node.expression;
+}
+
+/**
+ * A loop over a body the code saved (`const stream = holder.body`) reads what the holder kept where
+ * it was saved, whatever replaces it since: the body is no consumption only if it is none there too.
+ */
+function stillSynchronous(
+  loop: Node,
+  owner: Expression,
+  receiver: StreamReceiver | undefined,
+): boolean {
+  return (
+    !isForOfStatement(loop) ||
+    !isIdentifier(unwrapped(loop.expression)) ||
+    synchronousBody(owner, owner, receiver)
+  );
 }
 
 /** A body written as a synchronous iterable yields through a fresh iterator on each loop. */
