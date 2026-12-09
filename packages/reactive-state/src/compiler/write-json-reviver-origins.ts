@@ -12,6 +12,7 @@ import { framedQuietSource } from './framed-native-evaluation.ts';
 import { framedLocalCallable } from './framed-values.ts';
 import {
   callableAnswers,
+  followedWithin,
   heldByCall,
   originQuery,
   returnedContext,
@@ -84,12 +85,16 @@ export function heldByJsonReviver(
   const by = scene.get(call)?.has(originQuery([], scene)) === true ? [] : path;
   // An answer replaces the parsed root or a property of it, at a depth the reviver's key test does
   // not show: the keys read past that depth are read off the answer, and the whole answer is
-  // what a read of a key at or above it takes.
-  const retained = answers.flatMap((answer) => {
-    return Array.from({ length: by.length + 1 }, (_, depth) => depth).flatMap((depth) => {
-      return held(answer, by.slice(depth), returnedContext(shiftedContext(scene, depth))).map(
-        (each): HeldImport => ({ ...each, fromCall: true }),
-      );
+  // what a read of a key at or above it takes. A parse whose reviver answers an earlier parse is
+  // read at each of those depths, and the earlier one the same, so the reads count as follows of
+  // the call (`followedWithin`): past the bound the parse answers what the code does not show.
+  const retained = followedWithin(call, () => {
+    return answers.flatMap((answer) => {
+      return Array.from({ length: by.length + 1 }, (_, depth) => depth).flatMap((depth) => {
+        return held(answer, by.slice(depth), returnedContext(shiftedContext(scene, depth))).map(
+          (each): HeldImport => ({ ...each, fromCall: true }),
+        );
+      });
     });
   });
   return [...prior, ...retained];
