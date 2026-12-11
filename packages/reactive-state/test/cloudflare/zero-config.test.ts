@@ -301,7 +301,12 @@ describe('`./db` in a Worker', () => {
   });
 
   it('reads the D1 it is named, and refuses one the Worker is not bound', async () => {
-    await expect(reactiveDb({ zcTasks }, { binding: 'NO_SUCH_D1' })).rejects.toThrow(
+    // As its first statement runs, never as `reactiveDb` is called: an application calls it as
+    // `@/db` loads, and Cloudflare evaluates a Worker's modules as it is uploaded, of an
+    // environment that holds no D1 yet — a refusal there refuses the upload (10021).
+    const unbound = await reactiveDb({ zcTasks }, { binding: 'NO_SUCH_D1' });
+
+    await expect(unbound.orm.select().from(zcTasks)).rejects.toThrow(
       'NO_SUCH_D1 is no D1 database bound to this Worker',
     );
 
