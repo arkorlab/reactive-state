@@ -305,6 +305,7 @@ describe('`./db` in a Worker', () => {
     // `@/db` loads, and Cloudflare evaluates a Worker's modules as it is uploaded, of an
     // environment that holds no D1 yet — a refusal there refuses the upload (10021).
     const unbound = await reactiveDb({ zcTasks }, { binding: 'NO_SUCH_D1' });
+
     await expect(unbound.orm.select().from(zcTasks)).rejects.toThrow(
       'NO_SUCH_D1 is no D1 database bound to this Worker',
     );
