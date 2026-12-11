@@ -5,6 +5,7 @@ import {
   isArrayLiteralExpression,
   isBinaryExpression,
   isBindingElement,
+  isComputedPropertyName,
   isIdentifier,
   isNumericLiteral,
   isObjectLiteralExpression,
@@ -22,6 +23,7 @@ import {
 
 import { unwrapped } from './bounded.ts';
 import { globalPathOf } from './code-globals.ts';
+import { prototypeInitializer } from './exported-prototypes.ts';
 import { metadataInitializer } from './input-callees.ts';
 import { constantValue } from './numbers.ts';
 import { includesApplication } from './written-evaluation.ts';
@@ -178,35 +180,38 @@ function literalValue(node: Expression): Expression | undefined {
 /** A literal object's last own definition, with unknown computed names or spreads left unproven. */
 function selectedProperty(value: ObjectLiteralExpression, key: string): LiteralSelection {
   let inherited = false;
+  const prototype = prototypeInitializer(value);
   for (const property of value.properties.toReversed()) {
     if (isSpreadAssignment(property)) {
       return UNKNOWN_SELECTION;
     }
-    const named = literalPropertyName(property.name);
+    if (isPropertyAssignment(property) && prototype === property.initializer) {
+      inherited ||= !ignoredPrototype(property.initializer);
+      continue;
+    }
+    const named = selectedPropertyKey(property.name);
     if (named === undefined) {
       return UNKNOWN_SELECTION;
     }
-    inherited ||= inheritedProperty(property);
-    if (named === key) {
-      if (isPropertyAssignment(property)) {
-        return { unknown: false, value: property.initializer };
-      }
-      if (isShorthandPropertyAssignment(property) && isIdentifier(property.name)) {
-        return { unknown: false, value: property.name };
-      }
-      return UNKNOWN_SELECTION;
-    }
+    if (named === key) return ownPropertyValue(property);
   }
   return inherited ? UNKNOWN_SELECTION : { unknown: false, value: undefined };
 }
 
-/** A literal prototype can supply a missing property instead of selecting a binding's default. */
-function inheritedProperty(node: Node): boolean {
-  return (
-    isPropertyAssignment(node) &&
-    literalPropertyName(node.name) === '__proto__' &&
-    !ignoredPrototype(node.initializer)
-  );
+/** The constant key used both when storing a reference and selecting it again. */
+export function selectedPropertyKey(name: Node): string | undefined {
+  const key = isComputedPropertyName(name)
+    ? constantValue(name.expression, metadataInitializer)
+    : literalPropertyName(name);
+  return key === undefined ? undefined : String(key);
+}
+
+/** The stored value of an own data property; a method or accessor remains opaque. */
+function ownPropertyValue(property: Node): LiteralSelection {
+  if (isPropertyAssignment(property)) return { unknown: false, value: property.initializer };
+  if (isShorthandPropertyAssignment(property) && isIdentifier(property.name))
+    return { unknown: false, value: property.name };
+  return UNKNOWN_SELECTION;
 }
 
 /** Null and primitive prototype-setter values leave no custom object to supply missing members. */
