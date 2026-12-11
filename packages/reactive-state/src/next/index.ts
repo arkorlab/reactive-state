@@ -4,6 +4,7 @@ import { AUTHORITY_UNAVAILABLE, type PublicView, type SessionId } from '../clien
 import {
   type FieldOperation,
   type FieldReceipt,
+  type Frame,
   type Json,
   type RenderResult,
   REQUEST_LIMITS,
@@ -19,9 +20,10 @@ import type { ViewAnswer as RootAnswer } from '../runtime/view.ts';
 import { sitePathOf } from '../site-paths.ts';
 import { HTTP_BAD_REQUEST } from '../status.ts';
 import { authority, refused, requestSession, type SessionSource } from './authority.ts';
+import { completedBy } from './deferred-part.ts';
 import { sessionName } from './kept.ts';
 import { refusedRender } from './refusals.ts';
-import { type Elements, renderTree } from './render.ts';
+import { type DeferredParts, type Elements, renderTree } from './render.ts';
 import { renderRouteRoot } from './shared-root.ts';
 import { siteShape } from './site.ts';
 
@@ -54,6 +56,7 @@ export {
 } from './operate.ts';
 export { type OperationRefusal, operationRefusal } from '../runtime/outcome.ts';
 export type { Elements } from './render.ts';
+export { renderSharedChild } from './render.ts';
 
 /** Where a root's event stream is read from: the route a compile writes (`./next/route`). */
 export const EVENTS_PATH = '/api/reactive-state/events';
@@ -87,10 +90,13 @@ export interface RenderRootOptions {
    * rendered as the route's shared view where the authority finds it one.
    */
   readonly route?: string | undefined;
+  /** The generated entry's proof that its registered route is unshared. */
+  readonly sharedRoute?: boolean | undefined;
   /**
    * Whether the entry renders the root inside a private cache (`'use cache: private'`), for a link's
    * prefetch to carry it, or the deployment's (`'use cache: remote'`): its page shows the frame it
-   * holds at once, and follows it from there (`LiveRoot`).
+   * holds at once, and follows it from there (`LiveRoot`). Its render defers nothing, so that the
+   * cached answer is whole.
    */
   readonly prefetchable?: boolean | undefined;
   /**
@@ -150,13 +156,27 @@ const UNCONFIRMED = 'Whether the change was saved cannot be confirmed yet.';
 /** Why a page is not brought up to date yet, as it asks again. */
 const UNREFRESHED = 'The page could not be brought up to date yet.';
 
+/** The parts a render deferred, which come after it on the same call, and the frame they complete. */
+function deferredOf(result: RenderResult): {
+  readonly completed: Promise<Frame | null> | undefined;
+  readonly parts: DeferredParts | undefined;
+} {
+  const { parts } = result;
+  return parts === undefined
+    ? { completed: undefined, parts: undefined }
+    : { completed: completedBy(parts), parts: { answer: parts } };
+}
+
 /**
  * A root, as the session the request names sees it — or the session its entry read and hands it:
  * the authority renders it — and each reactive component it renders — at one revision, and the tree
  * is rendered inside a `LiveRoot` with the frame it was rendered at. A root the session may not see
  * renders nothing inside its `LiveRoot`, which keeps following it, to render it once the session
- * may. An authority that does not answer is thrown for, as is a refusal to render the root at all,
- * for the route's error boundary to show.
+ * may. A registered root proved unshared stays empty when its client answers `503
+ * AUTHORITY_UNAVAILABLE`. Other failures are thrown for, as is a refusal to render the root at all,
+ * for the route's error boundary to show. A session's render may defer the parts inside a
+ * `<Suspense>` it is not ready with: the rest is rendered at once, and the parts — asked for as soon
+ * as it answers — stream in after it.
  */
 export async function renderRoot(options: RenderRootOptions): Promise<ReactNode> {
   const { component, elements, expire, route, update, view } = options;
@@ -164,9 +184,11 @@ export async function renderRoot(options: RenderRootOptions): Promise<ReactNode>
   const props = toJsonRecord(options.props, `The props ${component} is rendered with`);
   const live = async (result: RenderResult, session: SessionId): Promise<ReactNode> => {
     const { frame, status, tree } = result;
+    const { completed, parts } = deferredOf(result);
     return createElement(
       LiveRoot,
       {
+        completed,
         events: eventsUrl(),
         ...(expire !== undefined && { expire }),
         frame,
@@ -176,7 +198,7 @@ export async function renderRoot(options: RenderRootOptions): Promise<ReactNode>
         update,
         view,
       },
-      status === 'rendered' ? renderTree(tree, elements) : null,
+      status === 'rendered' ? renderTree(tree, elements, parts) : null,
     );
   };
   if (route !== undefined) {
@@ -189,6 +211,8 @@ export async function renderRoot(options: RenderRootOptions): Promise<ReactNode>
       props,
       route,
       session: options.session,
+      ...(options.sharedRoute !== undefined && { sharedRoute: options.sharedRoute }),
+      ...(prefetchable && { prefetchable }),
     });
     if (routed !== undefined) {
       return routed;
@@ -202,6 +226,9 @@ export async function renderRoot(options: RenderRootOptions): Promise<ReactNode>
     build: elements.build,
     component,
     props,
+    // A session's render may defer what it is not ready with; one of no session defers nothing,
+    // nor one a private cache keeps, which keeps its answer whole.
+    ...(session !== null && !prefetchable && { defer: true }),
   });
   if (!result.ok) {
     throw refusedRender(

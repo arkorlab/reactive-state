@@ -1,17 +1,21 @@
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
+import { env } from 'cloudflare:workers';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AuthorityEngine } from '../../src/authority/engine.ts';
 import { SCHEMA_VERSION } from '../../src/authority/schema.ts';
+import { type AuthorityNamespace, bindingClient } from '../../src/client/index.ts';
 import { authorityObject } from '../../src/cloudflare/index.ts';
 import { durableObjectSql, StorageFaultError } from '../../src/cloudflare/sql.ts';
 import { EventStreams } from '../../src/cloudflare/stream.ts';
 import {
   type ComponentProgram,
   type Json,
+  type PartsAnswer,
   PROTOCOL_VERSION,
   type RenderResult,
   type RenderScope,
+  type Result,
   type RootRequest,
 } from '../../src/program.ts';
 import { requireUser } from '../../src/server/index.ts';
@@ -27,6 +31,7 @@ import {
   SET_CAN_EDIT,
   SET_COUNT,
   SET_TITLE,
+  suspendedWorkspaceProgram,
 } from '../support/program.ts';
 import { SCHEMA_3_CREATED, SCHEMA_3_DATABASE } from '../support/schema-3.ts';
 import {
@@ -113,7 +118,46 @@ async function loggedChanges(stub: AuthorityStub): Promise<readonly (readonly un
   });
 }
 
+/** The workspace with its summary inside a `<Suspense>`, for p1, asked to defer. */
+const SUSPENDED: RootRequest = {
+  build: BUILD,
+  component: suspendedWorkspaceProgram.component,
+  defer: true,
+  props: { projectId: 'p1' },
+};
+
 describe('the authority as a Durable Object', () => {
+  it('answers a render asked to defer, and the parts it deferred after it on the same call, on a stream of their own', async () => {
+    const stub = authority();
+    const alice = await signIn(stub, 'alice');
+
+    const rendered = valueOf(await stub.render(alice, SUSPENDED));
+
+    expect(rendered.frame.deferred).toBe(true);
+    expect(rendered.partsStream).toBeInstanceOf(ReadableStream);
+
+    const answered = JSON.parse(
+      await new Response(rendered.partsStream).text(),
+    ) as Result<PartsAnswer>;
+    const parts = valueOf(answered);
+
+    expect(JSON.stringify(parts.parts)).toContain('確定した集計');
+    expect(parts.frame.revision).toBe(rendered.frame.revision);
+
+    // The binding client reads them off the stream, as an application's server takes them.
+    const name = `authority-${crypto.randomUUID()}`;
+    const namespace = {
+      getByName: () => env.AUTHORITY.getByName(name),
+    } as unknown as AuthorityNamespace;
+    const client = bindingClient(namespace);
+    const bob = valueOf(await client.login('bob')).sessionId;
+    const taken = valueOf(await client.render(bob, SUSPENDED));
+    const later = valueOf((await taken.parts) ?? answered);
+
+    expect(taken.frame.deferred).toBe(true);
+    expect(JSON.stringify(later.parts)).toContain('確定した集計');
+  });
+
   it('signs a user in, and renders a page’s root and every component its tree renders, with the frame it is shown at', async () => {
     const stub = authority();
     const alice = await signIn(stub, 'alice');

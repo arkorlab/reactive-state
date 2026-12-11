@@ -12,16 +12,19 @@ import {
 } from '../authority/error-hook.ts';
 import { AuthorityError, describeThrown } from '../authority/errors.ts';
 import type { Application, AuthorityEngineOptions, Stats } from '../authority/model.ts';
+import { HOST, type Hosting, nextTurn } from '../authority/parts.ts';
 import { registryOf } from '../authority/programs.ts';
 import { fieldOperationOf, operationCallOf, rootOf, viewRequestOf } from '../authority/requests.ts';
 import { routeRegistryOf } from '../authority/route-registry.ts';
 import { sharedEventStream } from '../authority/shared-events.ts';
 import type { SiteFetch } from '../authority/shared-generate.ts';
 import type {
-  AuthorityClient,
+  AuthorityRpc,
   Caller,
   PublicView,
+  RenderWire,
   SessionId,
+  SharedRenderWire,
   SignedIn,
 } from '../client/contract.ts';
 import type { PublicPage } from '../delivery/site.ts';
@@ -30,6 +33,7 @@ import type {
   FieldReceipt,
   OperationCall,
   OperationReceipt,
+  PartsAnswer,
   RenderResult,
   Result,
   RootRequest,
@@ -222,7 +226,32 @@ function delivered(error: unknown): unknown {
   });
 }
 
-export class AuthorityObject extends DurableObject<AuthorityEnv> implements AuthorityClient {
+/**
+ * The parts a render deferred, on a stream of their own across the RPC, which carries no promise:
+ * one line of JSON, written once the authority has rendered them, in the turn it answered in. The
+ * stream is pulled in the request it is of — the render's — and waits there on the turn's promise,
+ * as a stream of events waits on a commit's.
+ */
+function partsStreamOf(parts: Promise<Result<PartsAnswer>>): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    pull: async (controller) => {
+      controller.enqueue(new TextEncoder().encode(`${JSON.stringify(await parts)}\n`));
+      controller.close();
+    },
+  });
+}
+
+/** A render as it crosses the RPC: the parts it deferred on their stream (`RenderWire`). */
+function wired({ parts, ...result }: RenderResult): RenderWire {
+  return parts === undefined ? result : { ...result, partsStream: partsStreamOf(parts) };
+}
+
+/** A route's render as it crosses the RPC: its render as `RenderWire` (`SharedRenderWire`). */
+function wiredShared(rendered: SharedRenderAnswer): SharedRenderWire {
+  return { ...rendered, result: wired(rendered.result) };
+}
+
+export class AuthorityObject extends DurableObject<AuthorityEnv> implements AuthorityRpc {
   readonly #engine: AuthorityEngine;
   readonly #streams: EventStreams;
   readonly #delivery: SiteDelivery;
@@ -287,9 +316,19 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     // database opens, in one transaction, and the data is the object's from then on. A database of
     // another schema is refused, and the object with it, rather than read as something else.
     const sql = durableObjectSql(ctx.storage);
-    const options: AuthorityEngineOptions = {
+    const options: AuthorityEngineOptions & Hosting = {
       buildId: setup.buildId,
       database: setup.database,
+      [HOST]: {
+        // A render's second step begins once its answer is out: the output gate holds an answer
+        // until what was written before it is confirmed — its first step's own writes among it —
+        // which a step that never yields would hold back in turn.
+        confirmed: async () => ctx.storage.sync(),
+        // And runs on after the answer: the object is not let go of meanwhile.
+        keep: (work) => {
+          ctx.waitUntil(work);
+        },
+      },
       // The external stores' turns: the object's one alarm, shared with delivery, armed once what
       // the answer wrote is confirmed; and a read that runs on after an answer, kept meanwhile.
       externalHost: {
@@ -438,6 +477,28 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     }
   }
 
+  /**
+   * Notes a render's caller for the delivery (`noteCaller`): before the render is answered, where it
+   * deferred nothing; after its parts, where it deferred some, under the object's keep — what the
+   * note writes would hold the answer back until it is confirmed, and the parts wait for the answer
+   * to be out. The check is the delivery's own business either way, asked again by the next render
+   * where an object reset in between never made it.
+   */
+  async #noted(caller: Caller | undefined, parts: Promise<unknown> | undefined): Promise<void> {
+    if (parts === undefined) {
+      await this.#delivery.noteCaller(caller);
+      return;
+    }
+    this.ctx.waitUntil(
+      (async () => {
+        await parts;
+        // The parts' line goes out before anything the note writes would hold it back.
+        await nextTurn();
+        await this.#delivery.noteCaller(caller);
+      })(),
+    );
+  }
+
   async login(user: string): Promise<Result<SignedIn>> {
     return answer(async () => this.#engine.login(user));
   }
@@ -470,20 +531,21 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
 
   /**
    * A page's root and every reactive component its tree renders, for the session, at one
-   * revision: the tree, and the frame it is shown at. A deployment the object has not heard from
-   * has its pages checked. The root is read for its three fields alone (`rootOf`), whatever else
+   * revision: the tree, and the frame it is shown at — and the parts it deferred, where it was asked
+   * to defer, on a stream after it (`RenderWire`). A deployment the object has not heard from has
+   * its pages checked (`#noted`). The root is read for its fields alone (`rootOf`), whatever else
    * the caller's object carried across the RPC.
    */
   async render(
     session: SessionId,
     root: RootRequest,
     caller?: Caller,
-  ): Promise<Result<RenderResult>> {
+  ): Promise<Result<RenderWire>> {
     await this.#opened();
-    const answered = await answer(async () => this.#engine.render(session, rootOf(root)));
+    const rendered = await answer(async () => this.#engine.render(session, rootOf(root)));
     this.#remadeAt();
-    await this.#delivery.noteCaller(caller);
-    return answered;
+    await this.#noted(caller, rendered.ok ? rendered.value.parts : undefined);
+    return rendered.ok ? { ok: true, value: wired(rendered.value) } : rendered;
   }
 
   /**
@@ -553,12 +615,12 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     session: SessionId,
     request: SharedRenderRequest,
     caller?: Caller,
-  ): Promise<Result<SharedRenderAnswer>> {
+  ): Promise<Result<SharedRenderWire>> {
     await this.#opened();
-    const answered = await answer(async () => this.#engine.renderShared(session, request));
+    const rendered = await answer(async () => this.#engine.renderShared(session, request));
     this.#remadeAt();
-    await this.#delivery.noteCaller(caller);
-    return answered;
+    await this.#noted(caller, rendered.ok ? rendered.value.result.parts : undefined);
+    return rendered.ok ? { ok: true, value: wiredShared(rendered.value) } : rendered;
   }
 
   /** A route's gate's answer to a request for its page. */

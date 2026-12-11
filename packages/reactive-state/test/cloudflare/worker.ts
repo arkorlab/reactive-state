@@ -15,7 +15,7 @@ import { type AuthorityEnv, authorityObject } from '../../src/cloudflare/index.t
 import { type ComponentProgram, PROTOCOL_VERSION } from '../../src/program.ts';
 import type { MiddlewareProgram, RouteRegistration } from '../../src/routing.ts';
 import { forbidden } from '../../src/server/index.ts';
-import { BUILD, operations, programs } from '../support/program.ts';
+import { BUILD, operations, programs, suspendedWorkspaceProgram } from '../support/program.ts';
 
 /**
  * The Worker the Durable Object's suites run in: the authority for the test application — its
@@ -87,7 +87,7 @@ const application = {
   database: db,
   middleware: { guarded: guardedMiddleware },
   operations,
-  programs: [...programs, counterBoard, guardedBoard],
+  programs: [...programs, counterBoard, guardedBoard, suspendedWorkspaceProgram],
   routes: [counters, guarded],
 };
 

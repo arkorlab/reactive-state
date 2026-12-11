@@ -187,6 +187,13 @@ async function opened(guard: MiddlewareProgram['guard']) {
   return { authority, origin };
 }
 
+/** The existing test client, with its original unavailable-client refusal. */
+function activeClient(): AuthorityClient {
+  const client = hoisted.client;
+  if (client === undefined) throw new Error('The test authority is not open.');
+  return client;
+}
+
 describe('one guard admission for a delivered HTTP page', () => {
   beforeAll(async () => {
     hoisted.requested = () => context.getStore() ?? new Headers();
@@ -280,21 +287,43 @@ describe('one guard admission for a delivered HTTP page', () => {
     const { origin } = await opened(() => {
       calls += 1;
     });
+    const client = activeClient();
+    const guardCalls = vi.spyOn(client, 'guardRoute');
+    const renderCalls = vi.spyOn(client, 'renderShared');
+    onTestFinished(() => {
+      guardCalls.mockRestore();
+      renderCalls.mockRestore();
+    });
     const first = await fetch(`${origin}/once/main`);
     const second = await fetch(`${origin}/once/main`);
 
     await expect(first.text()).resolves.toBe('<main>root:main</main>');
     await expect(second.text()).resolves.toBe('<main>root:main</main>');
     expect(calls).toBe(2);
+    expect({
+      guardCalls: guardCalls.mock.calls.length,
+      renderCalls: renderCalls.mock.calls.length,
+    }).toStrictEqual({ guardCalls: 2, renderCalls: 2 });
   });
 
   it('refuses before the page and every after part where its guard refuses', async () => {
     const { origin } = await opened(() => forbidden());
+    const client = activeClient();
+    const guardCalls = vi.spyOn(client, 'guardRoute');
+    const renderCalls = vi.spyOn(client, 'renderShared');
+    onTestFinished(() => {
+      guardCalls.mockRestore();
+      renderCalls.mockRestore();
+    });
     const response = await fetch(`${origin}/once/main`);
 
     expect(response.status).toBe(403);
     expect(observed.pages).toHaveLength(0);
     expect(observed.after).toBe(0);
+    expect({
+      guardCalls: guardCalls.mock.calls.length,
+      renderCalls: renderCalls.mock.calls.length,
+    }).toStrictEqual({ guardCalls: 1, renderCalls: 0 });
   });
 
   it('keeps a session-reading guard and the page in the same session', async () => {

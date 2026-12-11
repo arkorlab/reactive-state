@@ -63,7 +63,7 @@ export function useDenied(): readonly [
 
 /**
  * Whether a root shown at `frame` shows its tree: not once its stream said the viewer may see it no
- * more (`denial`), until a newer frame, or a rendered answer requested after the denial at the same revision,
+ * more (`denial`), until a newer frame, or one requested after the denial at the same revision,
  * is shown. Another root shown in its place is that root's own, which the denial says nothing of.
  */
 export function shows(frame: Frame, denials: ReadonlyMap<string, Denial>): boolean {
@@ -71,6 +71,6 @@ export function shows(frame: Frame, denials: ReadonlyMap<string, Denial>): boole
   return (
     denial === undefined ||
     frame.revision > denial.revision ||
-    (frame.revision === denial.revision && denial.checked.get(frame) === 'rendered')
+    (frame.revision === denial.revision && denial.checked.has(frame))
   );
 }
