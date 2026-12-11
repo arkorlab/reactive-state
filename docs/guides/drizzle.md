@@ -85,7 +85,10 @@ What it opens:
 - **SQLite schema on Node**: the D1 the deployment publishes to its Function, or locally a file in
   D1's shape, `.data/d1.sqlite` (or the file `D1_FILE` names).
 - **SQLite schema in a Worker** (the `workerd` export condition): the Worker's D1 binding, its only
-  one or the one `options.binding` names.
+  one or the one `options.binding` names. It is looked up when the first statement runs, not when
+  your `db` module loads: Cloudflare evaluates a Worker's modules while it validates an upload,
+  before any binding is in the environment. A Worker with no D1 binding fails at its first
+  statement.
 
 `options` takes:
 

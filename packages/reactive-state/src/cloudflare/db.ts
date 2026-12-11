@@ -10,8 +10,10 @@ import { ownInternals } from '../sql/follow-internals.ts';
 import { hostedDb } from '../sql/followed.ts';
 import { followDrizzle } from '../sql/index.ts';
 import { boundD1 } from '../sql/sqlite/bound-d1.ts';
+import type { D1Binding } from '../sql/sqlite/client.ts';
 import { d1Hosted } from '../sql/sqlite/d1-host.ts';
 import type { DrizzleD1Follow } from '../sql/sqlite/follow.ts';
+import { lateD1 } from '../sql/sqlite/late-binding.ts';
 import { ownChanges } from '../sql/sqlite/own-changes.ts';
 
 /**
@@ -50,7 +52,14 @@ export async function reactiveDb<S extends Readonly<Record<string, unknown>>>(
     );
   }
   const d1 = follow;
-  const binding = boundD1(env as unknown as Readonly<Record<string, unknown>>, name);
+  // Asked for as a statement first runs, and never as the module loads: a Worker's upload
+  // evaluates its modules of an environment that holds no D1 yet, and a refusal there — of none
+  // bound — would refuse the upload of an application whose D1 is bound.
+  let bound: D1Binding | undefined;
+  const binding = lateD1((): D1Binding => {
+    bound ??= boundD1(env as unknown as Readonly<Record<string, unknown>>, name);
+    return bound;
+  }, followed.store ?? 'sql') as D1Binding;
   const host: DatabaseHost = {
     ...d1Hosted(binding, d1, LOG.keptMs),
     alone: (work) => work(),
