@@ -217,10 +217,12 @@ function compileWith(api: API, options: CompileOptions): Compiled {
   // Skip the physical output directory: each stub of a named operation is a `'use server'` module
   // of the same name.
   const named = namedFiles(srcDir, realOutDir);
-  const components = named.components.flatMap((file) => {
-    const compiled = attempt(() => compileComponent(file, { hooks, modules }));
-    return compiled === undefined ? [] : [compiled];
-  });
+  const components = named.components
+    .filter((file) => attempt(() => modules.parse(file, false)) !== undefined)
+    .flatMap((file) => {
+      const compiled = attempt(() => compileComponent(file, { hooks, modules }));
+      return compiled === undefined ? [] : [compiled];
+    });
   checkNodeArguments(components, attempt);
   // A module nothing imports is imported by its path from the outputs, each by its real path: a
   // link in `outDir` or in `srcDir`, as it was given, leads where Node loads the module from.
