@@ -1,3 +1,4 @@
+import { lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -108,6 +109,23 @@ function argumentsOf(argv: readonly string[]): Parsed {
   };
 }
 
+function canUseAppDirectory(app: string): boolean {
+  const directory = path.resolve(app);
+  try {
+    return statSync(directory).isDirectory();
+  } catch (error) {
+    if (error instanceof Error && 'code' in error) {
+      if (error.code === 'ENOENT') {
+        return lstatSync(directory, { throwIfNoEntry: false }) === undefined;
+      }
+      if (error.code === 'ENOTDIR') {
+        return false;
+      }
+    }
+    throw error;
+  }
+}
+
 function main(argv: readonly string[]): number {
   const parsed = argumentsOf(argv);
   if ('usage' in parsed) {
@@ -115,6 +133,10 @@ function main(argv: readonly string[]): number {
     return EXIT_USAGE;
   }
   const { run } = parsed;
+  if (!canUseAppDirectory(run.app)) {
+    write(`--app: \`${run.app}\` is not a directory.`);
+    return EXIT_FAILED;
+  }
   const compiled = compileApp({
     appDir: run.app,
     outDir: run.out,
