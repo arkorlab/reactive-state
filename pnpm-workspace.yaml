@@ -53,7 +53,7 @@ catalog:
   typescript: 6.0.3
   typescript-eslint: 8.72.1
   # A required peer of Vitest and of the React plugin; named so both resolve the same copy.
-  vite: 8.3.5
+  vite: 8.3.7
   vitest: 5.0.5
 
 catalogs:
@@ -72,6 +72,8 @@ allowBuilds:
 strictPeerDependencies: true
 
 overrides:
+  # GHSA-p4f5-76q4-ffq7: Vite is resolved as a peer, so the catalog alone does not pin it.
+  vite: 'catalog:'
   # GHSA-g3hv-75wg-m249: these lint dependencies use the maintained matcher API. import-x alone needs
   # its removed `makeRe` calls adapted, which the exact-version patch below does.
   'eslint>minimatch': 11.0.10
