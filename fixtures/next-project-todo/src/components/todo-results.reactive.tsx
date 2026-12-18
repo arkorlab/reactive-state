@@ -1,6 +1,8 @@
+import { and, asc, eq } from 'drizzle-orm';
 import { requireUser } from '@/auth';
-import { db } from '@/db';
+import { orm } from '@/db';
 import { requireProjectAccess } from '@/permissions';
+import { todos as todoTable } from '@/schema';
 import type { TodoFilter } from '@/navigation';
 import TodoList from '@/components/todo-list.reactive';
 
@@ -12,13 +14,13 @@ export default async function TodoResults({ projectId, filter }: {
   await requireProjectAccess(user, projectId);
 
   const where = filter === 'all'
-    ? { projectId }
-    : { projectId, completed: filter === 'done' };
-  const todos = await db.todos.findMany({
-    where,
-    select: { id: true },
-    orderBy: [{ title: 'asc' }, { id: 'asc' }],
-  });
+    ? eq(todoTable.projectId, projectId)
+    : and(eq(todoTable.projectId, projectId), eq(todoTable.completed, filter === 'done'));
+  const todos = await orm
+    .select({ id: todoTable.id })
+    .from(todoTable)
+    .where(where)
+    .orderBy(asc(todoTable.title), asc(todoTable.id));
   const label = filter === 'all' ? 'すべて' : filter === 'active' ? '未完了' : '完了';
 
   return (

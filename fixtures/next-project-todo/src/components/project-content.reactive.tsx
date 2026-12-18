@@ -1,6 +1,8 @@
+import { asc, eq } from 'drizzle-orm';
 import { requireUser } from '@/auth';
-import { db } from '@/db';
+import { orm } from '@/db';
 import { requireProjectAccess } from '@/permissions';
+import { memberships as membershipTable, todos } from '@/schema';
 import type { TodoFilter } from '@/navigation';
 import ProjectLayout from '@/components/project-layout.reactive';
 import ProjectWorkspace from '@/components/project-workspace.reactive';
@@ -19,13 +21,17 @@ export default async function ProjectContent({
   const access = await requireProjectAccess(user, projectId);
 
   // All this project's ids are choices, even when the list below is filtered.
-  const choices = await db.todos.findMany({
-    where: { projectId },
-    select: { id: true, title: true },
-    orderBy: [{ title: 'asc' }, { id: 'asc' }],
-  });
+  const choices = await orm
+    .select({ id: todos.id, title: todos.title })
+    .from(todos)
+    .where(eq(todos.projectId, projectId))
+    .orderBy(asc(todos.title), asc(todos.id));
   const memberships = access.canManageMembers
-    ? await db.memberships.findMany({ where: { projectId }, orderBy: [{ id: 'asc' }] })
+    ? await orm
+        .select({ id: membershipTable.id })
+        .from(membershipTable)
+        .where(eq(membershipTable.projectId, projectId))
+        .orderBy(asc(membershipTable.id))
     : [];
 
   return (

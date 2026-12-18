@@ -1,0 +1,32 @@
+{
+  "name": "@arkorlab/fixture-next-reactive-state",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A Next.js app whose tables are a Drizzle schema of SQLite, D1's, which the reactive-state authority follows: compiled `.reactive.tsx` components written against the application's own modules — a counter, its owner's box for Bob's access, and a TodoEditor — the Server Functions and event streams around them, and a public page every visitor shares, which the authority keeps current.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "compile": "node ../../packages/reactive-state/src/compiler/cli.ts reactive --out .reactive --app app",
+    "compile:check": "node ../../packages/reactive-state/src/compiler/cli.ts reactive --out .reactive --app app --check",
+    "db:generate": "drizzle-kit generate",
+    "typecheck": "pnpm typegen && tsc --noEmit",
+    "typegen": "NEXT_TELEMETRY_DISABLED=1 next typegen"
+  },
+  "dependencies": {
+    "@arkorlab/reactive-state": "workspace:*",
+    "drizzle-orm": "catalog:",
+    "next": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "drizzle-kit": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.10"
+  }
+}

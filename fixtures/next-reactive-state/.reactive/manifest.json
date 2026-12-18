@@ -1,0 +1,226 @@
+{
+  "buildId": "b_1575dd505f7546458b84",
+  "components": {
+    "counter": {
+      "client": true,
+      "name": "Counter",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "counter.reactive.tsx",
+      "states": [
+        "count"
+      ],
+      "unshared": "`counter` reads the session's identity (`requireUser`)",
+      "updaters": {
+        "u_05de32014e5e08b894c3": {
+          "keys": [
+            "count"
+          ],
+          "kind": "apply"
+        },
+        "u_9b2f0d66dd885652b556": {
+          "keys": [
+            "count"
+          ],
+          "kind": "apply"
+        },
+        "u_769f037072ca7f7fdc1f": {
+          "keys": [
+            "count"
+          ],
+          "kind": "set"
+        }
+      },
+      "writable": [
+        "count"
+      ]
+    },
+    "counter-access": {
+      "client": true,
+      "name": "CounterAccess",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "counter-access.reactive.tsx",
+      "states": [
+        "bob"
+      ],
+      "unshared": "`counter-access` reads the session's identity (`requireUser`)",
+      "updaters": {
+        "u_159bb26d87f4836892bd": {
+          "keys": [
+            "bob"
+          ],
+          "kind": "set"
+        }
+      },
+      "writable": [
+        "bob"
+      ]
+    },
+    "counter-server-view": {
+      "client": false,
+      "name": "CounterServerView",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "counter-server-view.reactive.tsx",
+      "states": [],
+      "unshared": "`counter-server-view` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "home": {
+      "client": false,
+      "name": "Home",
+      "nodes": [],
+      "renders": [
+        "counter",
+        "counter-access",
+        "counter-server-view"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "home.reactive.tsx",
+      "states": [],
+      "unshared": "`counter` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "public-counter": {
+      "client": false,
+      "name": "PublicCounter",
+      "nodes": [],
+      "renders": [],
+      "shareable": true,
+      "sites": {},
+      "slots": [],
+      "source": "public-counter.reactive.tsx",
+      "states": [],
+      "updaters": {},
+      "writable": []
+    },
+    "public-counter-streamed": {
+      "client": false,
+      "name": "PublicCounterStreamed",
+      "nodes": [],
+      "renders": [],
+      "shareable": true,
+      "sites": {},
+      "slots": [],
+      "source": "public-counter-streamed.reactive.tsx",
+      "states": [],
+      "updaters": {},
+      "writable": []
+    },
+    "todo-editor": {
+      "client": true,
+      "name": "TodoEditor",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "todo-editor.reactive.tsx",
+      "states": [
+        "title",
+        "completed"
+      ],
+      "unshared": "`todo-editor` reads the session's identity (`requireUser`)",
+      "updaters": {
+        "u_c64454f3a893b20e2f40": {
+          "keys": [
+            "title"
+          ],
+          "kind": "set"
+        },
+        "u_a25206cac9504bbe373e": {
+          "keys": [
+            "completed"
+          ],
+          "kind": "set"
+        }
+      },
+      "writable": [
+        "title",
+        "completed"
+      ]
+    }
+  },
+  "database": "@/db#db",
+  "elements": [],
+  "hooks": {},
+  "limitations": [
+    "packages-outside-build-id",
+    "hook-state-parameters-from-the-server",
+    "reactive-children-in-slots-or-sites",
+    "site-inputs-checked-by-json-kind"
+  ],
+  "middleware": [],
+  "modules": {
+    "@/auth": "server",
+    "@/db": "server",
+    "@/permissions": "server",
+    "@/reactive/counter-access.reactive": "component",
+    "@/reactive/counter-server-view.reactive": "component",
+    "@/reactive/counter.reactive": "component",
+    "@/schema": "package",
+    "@/ui": "client",
+    "@arkorlab/reactive-state/server": "server",
+    "drizzle-orm": "package"
+  },
+  "operations": {},
+  "protocol": 7,
+  "routes": [
+    {
+      "blocking": false,
+      "middleware": [],
+      "page": "page.tsx",
+      "params": [],
+      "private": "`home` is given props beside its route's params (`id`)",
+      "props": {},
+      "root": "home",
+      "route": "/",
+      "shared": false
+    },
+    {
+      "blocking": true,
+      "middleware": [],
+      "page": "public/page.tsx",
+      "params": [],
+      "props": {},
+      "root": "public-counter",
+      "route": "/public",
+      "shared": true
+    },
+    {
+      "blocking": false,
+      "middleware": [],
+      "page": "public/streamed/page.tsx",
+      "params": [],
+      "props": {},
+      "root": "public-counter-streamed",
+      "route": "/public/streamed",
+      "shared": true
+    },
+    {
+      "blocking": false,
+      "middleware": [],
+      "page": "todos/page.tsx",
+      "params": [],
+      "private": "`todo-editor` is given props beside its route's params (`id`)",
+      "props": {},
+      "root": "todo-editor",
+      "route": "/todos",
+      "shared": false
+    }
+  ]
+}

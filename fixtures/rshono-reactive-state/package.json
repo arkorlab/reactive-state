@@ -1,0 +1,28 @@
+{
+  "name": "@arkorlab/fixture-rshono-reactive-state",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An rshono application of `.reactive.tsx` components that runs no authority, compiled by the package's Rspack rule: built and served on Node and in workerd.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "rshono build",
+    "dev": "rshono dev",
+    "start": "rshono start",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@arkorlab/reactive-state": "workspace:*",
+    "@rshono/core": "1.0.0-rc.29",
+    "hono": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "typescript": "catalog:",
+    "wrangler": "catalog:"
+  }
+}
