@@ -37,6 +37,11 @@ finds no session, nothing is thrown to your page: the root renders nothing in it
 To show a message in the root's place, say it in the component: read `currentUser()`, which answers
 `null` rather than refusing, and render your sign-in prompt for `null`.
 
+A server part may also refuse with a code of its own, `refuse('PLAN_EXPIRED', 'Renew your plan.')`
+from `@arkorlab/reactive-state/server`. That refuses the root's render as the application itself
+(422): the session stands, the page's notice says the message, and the page holds its writes until
+that root is gone or shows another frame.
+
 ## A render the authority refused
 
 The page's render throws to the route's nearest `error.tsx` when the authority refuses the call
@@ -94,19 +99,21 @@ losing its access over it.
 
 ## A refused write
 
-A setter's write is optimistic. When the authority refuses it (the user lost access, a value breaks
-a field's limit or a unique group, the row changed under a condition), the page:
+A setter's write is optimistic. When the authority refuses it (the user lost access, the row is gone,
+a value breaks a `CHECK` or a unique key, the row changed under a condition), the page:
 
-1. drops the pending value;
+1. drops the pending value, and every other write of that binding when the refusal is of the binding
+   itself (403, 404 or 409 `TARGET_CHANGED`);
 2. renders the root again from the authority;
 3. sets `useReactiveStatus().error` to why, which the page's notice shows.
 
-There is nothing to catch: setters return nothing and never throw for a refusal.
+There is nothing to catch: setters return nothing and never throw for a refusal. The codes of a bound
+row's write are in [Database](drizzle.md#bind-a-row-to-a-state).
 
 ## A server operation's outcome
 
 An operation ends one of three ways: it succeeded, it was **refused** (it did not run), or its outcome
-is **unknown** (it may have run). See [Server operations](../concepts/server-operations.md#outcomes).
+is **unknown** (it may have run). See [Server operations](../concepts/server-operations.md).
 
 Tell them apart with `operationOutcome(error)`, and read your own refusal code with
 `operationRefusal(error)?.code`. Both come from `@arkorlab/reactive-state/react`, or the light
@@ -146,7 +153,7 @@ export default function ErrorPage({
 ```
 
 Or catch it where you call the operation, in a Client Component the reactive component handed it to
-as a prop (`create={createTodo.bind(null, projectId)}`):
+as a prop (`create={addTask.bind(null, projectId)}`):
 
 ```tsx
 try {
@@ -163,6 +170,8 @@ try {
   (`FORBIDDEN`, `UNAUTHENTICATED` for a session that ended). See [Error codes](../reference/error-codes.md).
 - After an **unknown** outcome, show the page again before trying again: the operation may have
   committed. The server already resent it up to three times under the same id.
+- An operation that threw once its own SQL may have written is a failure (`OPERATION_FAILED`), not a
+  refusal: check the permission before the first write. See [Database](drizzle.md#writing).
 
 ## The page's status
 
@@ -189,6 +198,9 @@ export function SavingIndicator() {
   return pending > 0 ? <span>Saving…</span> : <span>Saved</span>;
 }
 ```
+
+While offline, a value given to a setter is still taken and shown, and sent once the connection
+returns; an update (a function given to a setter) is refused.
 
 ## The notice
 
@@ -230,5 +242,5 @@ export const onRequestError: Instrumentation.onRequestError = async (error) => {
 };
 ```
 
-The Durable Object authority reports its own faults to `onError` of `authorityObject`: see
+The authority reports its own faults to the `onError` hook you give it: see
 [Deployment](deployment.md#errors-from-the-authority).

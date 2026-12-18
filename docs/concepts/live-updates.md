@@ -3,20 +3,24 @@
 Every root a page shows stays current by itself. You write nothing for it: no subscription, no
 cache tag, no refresh call.
 
+Where no authority runs, nothing follows your data: see [A build without an
+authority](../guides/no-authority.md).
+
 ## Frames and revisions
 
-The authority keeps one **revision** number, which every commit advances. A **frame** is one
-confirmed view of a root: the rendered tree, the value of every field it binds, the revision they were
-read at, the operations of this session it already reflects, and a digest of what it shows. A page
-adopts a frame whole: it never shows one field from one revision beside another from an older one.
+The authority keeps one **revision** number, which every commit advances: a write of a page, a
+server operation, or a change your database's log tells of. A **frame** is one confirmed view of a
+root: the rendered tree, the value of every column it binds, the revision they were read at, the
+writes of this session it already reflects, and a digest of what it shows. A page adopts a frame
+whole: it never shows one value from one revision beside another from an older one.
 
 ## Following a root
 
 `LiveRoot` opens an event stream for each root (`GET /api/reactive-state/events?subscription=…`) with
 the signed subscription that came with the frame. After a commit:
 
-1. The authority finds the open roots that read a record the commit changed, or ran a query whose
-   answer it may change.
+1. The authority finds the open roots whose last render read what the commit changed: a row a
+   statement's `where` named, or a table it read whole.
 2. For each, it renders the root again for that root's session.
 3. If the new frame's digest differs, it sends a `frame` event; the page fetches and shows it.
 
@@ -31,18 +35,24 @@ for whoever it is now.
 
 ## Dependencies are what the code read
 
-The authority notes, while it renders, every record a component read (`get`, a field it binds) and
-every query it ran (`findMany`, `count`, with their `where`). A change to a record any of those name,
-or would name now, renders the component again. Nothing to declare: read with `db`, and the
-dependency follows.
+The authority notes, while it renders, each statement of your Drizzle that a component ran: its
+table, and the key columns of its `where`. A change to a row those name, or would name now, renders
+the component again. Nothing to declare: read with `orm`, and the dependency follows.
 
-For a [Drizzle schema](../guides/drizzle.md), the unit is the table: the authority notes the tables
-each statement read, and your tables' triggers log each statement that changed them.
+Each table of your schema carries triggers that log every statement that changed it, whoever ran
+it: your own operations, a job, a migration, `psql`. The authority reads that log, so a change made
+outside the application renders the pages that read it as well.
+
+A read by key renders again only what read those rows: a primary, foreign or unique key, an indexed
+column, a boolean or an enum. A query whose rows another condition names (an `OR`, a range, a
+subquery's value) is rendered again for every change of its table. See [What the authority says of
+what it follows](../../packages/reactive-state/README.md#what-the-authority-says-of-what-it-follows)
+for the counts it keeps.
 
 ## Pending writes
 
 Between a write and its confirmation, the page shows the written value on top of the frame. When the
-frame that includes the write arrives (the frame lists the operations it reflects), the pending value
+frame that includes the write arrives (the frame lists the writes it reflects), the pending value
 is dropped in its favour. If the authority refused the write, the page drops it and renders again.
 
 ## Dynamic sites
@@ -80,7 +90,6 @@ unstyled: style `[data-reactive-state='notice']` in your CSS. See
   [Sharing and caching](sharing-and-caching.md).
 - The authority bounds how many streams it keeps open (`TOO_MANY_STREAMS`, `TOO_MANY_LIVE_STREAMS`)
   and how large a view may be. See [Limits](../reference/limits.md).
-- Your own database's change log is read every `externalPollMs` (a second unless set) while a
-  stream follows. On the Durable Object, the change log of public fields is also posted to your app's
-  internal changes route `deliveryDelayMs` after a commit (a second unless set), with the commits
-  within it together.
+- Your database's change log is read every second (`externalPollMs`) while a stream follows. In
+  PostgreSQL the authority also listens for what commits, so a change shows sooner.
+- The transport is server-sent events over HTTP: one stream for each `LiveRoot`, no WebSocket.

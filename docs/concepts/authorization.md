@@ -4,6 +4,9 @@ In reactive-state, access control is code you already know how to write: async f
 the session and the database and throw when the answer is no. The difference is where it runs and how
 often: the authority runs it for every render, and again for every write.
 
+Where no authority runs, there is no replay and no `requireUser()`: check the request in the page or
+in Next.js's proxy. See [A build without an authority](../guides/no-authority.md).
+
 ## The building blocks
 
 All from `@arkorlab/reactive-state/server` (or through your own `@/auth`):
@@ -15,22 +18,28 @@ All from `@arkorlab/reactive-state/server` (or through your own `@/auth`):
 | `forbidden(message?): never`         | Refuses the session what it asked: 403 (`FORBIDDEN`).                                                                                                                |
 | `refuse(code, message?): never`      | Refuses with a code of your own (422), which the page can read. See [Server operations](server-operations.md#refusing-with-your-own-code).                           |
 
-`User` is `{ id: string }`.
+`User` is `{ id: string }`. Until you [connect your own sessions](../guides/authentication.md), the
+user is one of the demo's three.
 
 ## Write the rule once
 
 ```ts title="src/permissions.ts"
 export async function assertCanEditTodo(user: User, projectId: string, id: string): Promise<void> {
   await assertCanEditProject(user, projectId);
-  const todo = await db.todos.get(id);
-  if (todo === null || todo.projectId !== projectId) forbidden();
+  const [todo] = await orm
+    .select({ projectId: todos.projectId })
+    .from(todos)
+    .where(eq(todos.id, id));
+  if (todo === undefined || todo.projectId !== projectId) forbidden();
 }
 ```
 
 Then call it where it applies:
 
 - in the **server part** of every reactive component that shows or edits what it guards;
-- inside `db.transaction` in every **server operation** that changes it;
+- in every **server operation** that changes it, and, where you can, in the statement that writes:
+  one whose `where` holds the permission, so that no row is written the user may not write, whatever
+  changed since the check read (see [Writing](../guides/drizzle.md));
 - in a **route middleware** for a whole route (see [Route middleware](../guides/route-middleware.md)).
 
 ## Reads
@@ -55,17 +64,20 @@ ends, or the subscription is not the session's.
 
 ## Writes: the replay
 
-The authority does not trust a page's claim that it may write. For each write through a setter, it:
+The authority does not trust a page's claim that it may write. The token a page holds for a state
+names its target (the row, the column, the path of components down to it); it never carries a
+permission. For each write through a setter, the authority:
 
 1. renders the page's root again for the writer, with the props the root was rendered with;
 2. walks down to the component whose state is written, finding each one by its place under its parent,
    and each dynamic site on the way with the inputs it had when the page got its binding;
 3. runs that component's server part (and its parents'), as they are **now**;
-4. checks that the component still binds the same field, with a setter.
+4. checks that the component still binds the same column, with a setter.
 
 A refusal anywhere on that path refuses the write (403). If the component is no longer rendered
-there, renders with other props, or binds another field (the record moved, a permission now renders
-another component in its place), the write has nothing to write to and is not made.
+there, renders with other props, or binds another row (the record moved, a permission now renders
+another component in its place), the write has nothing to write to and is not made (409
+`TARGET_CHANGED`).
 
 So the check that guards a write is the server part of the component that has the setter. A component
 whose server part only checks **read** access, and which also has a setter, lets every reader write.
@@ -95,28 +107,25 @@ read them in its event handlers or its own markup, and the compiler refuses one 
 A stateless component renders them on the authority; the HTML and the frame then carry only the
 rendered result.
 
-## Public fields
+What the browser does receive is what its code reads: the props, the evaluated states and the
+bindings. A branch after the last hook cannot hold those back, so decide access before the first
+client hook; see [Branches after the last
+hook](../../packages/reactive-state/README.md#branches-after-the-last-hook).
 
-A table may name fields as `public`:
+## Visitors with no session
 
-```ts
-projects: table({ title: text(), internalNote: text() }, { public: ['title'] }),
-```
-
-They are the fields `publicView(table, id)` (from `@arkorlab/reactive-state/next`) answers for anyone,
-and those whose changes the authority delivers to your app's internal changes route.
-
-> [!WARNING]
-> `public` does not limit what a component shows. A component that reads no session renders, for
-> every visitor, whatever fields it reads: the fixture's public board shows `todos.title`, which no
-> table marks public. Guard what a component shows in its server part.
+A component that reads no session renders alike for every visitor, whatever it reads, and a route
+whose page renders only such a root is one shared document (see [Sharing and
+caching](sharing-and-caching.md)). Nothing marks a table or a column as public. Guard what such a
+component shows in its server part, as the fixture's public board does: it reads
+`requirePublishedProject`, which refuses a project nobody published.
 
 ## What a write trusts the page with
 
 Two things in a write are the page's to say: the value of a `set`, and the values an update captured.
-The authority checks both against the field (its type, length or range, `unique`) and checks that the
-session may write it, but it does not recompute captured values. A bound the server must keep belongs
-on the field or in a server operation. This is the model, described in
+The authority checks both against the column (its type, length, range, your constraints) and checks
+that the session may write it, but it does not recompute captured values. A bound the server must
+keep belongs on the column or in a server operation. This is the model, described in
 [`SECURITY.md`](../../SECURITY.md).
 
 ## Reporting a hole
