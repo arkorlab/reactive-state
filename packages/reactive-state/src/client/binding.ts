@@ -1,6 +1,14 @@
 import { assertedSessionOf } from '../asserted.ts';
-import type { Result } from '../program.ts';
-import { AUTHORITY_OBJECT_NAME, type AuthorityClient, type SessionId } from './contract.ts';
+import type { RenderResult, Result } from '../program.ts';
+import {
+  AUTHORITY_OBJECT_NAME,
+  type AuthorityClient,
+  type AuthorityRpc,
+  type RenderWire,
+  type SessionId,
+  type SharedRenderWire,
+} from './contract.ts';
+import { partsFrom } from './parts.ts';
 import { timeoutOf, TOO_SLOW, unavailable, UNREACHABLE } from './results.ts';
 
 /**
@@ -12,7 +20,7 @@ import { timeoutOf, TOO_SLOW, unavailable, UNREACHABLE } from './results.ts';
  */
 
 /** The object's stub, as much of one as is called: the contract's methods, over RPC. */
-export type AuthorityStub = AuthorityClient;
+export type AuthorityStub = AuthorityRpc;
 
 /**
  * A Durable Object namespace, as much of one as is read: an object by its name, placed near where a
@@ -24,8 +32,8 @@ export interface AuthorityNamespace {
 
 export interface BindingClientOptions {
   /**
-   * The deployment asking (`NEXT_DEPLOYMENT_ID`), which every render names for the authority to
-   * catch that deployment's pages up, and each gate's question as the one its request is of.
+   * The deployment asking (`NEXT_DEPLOYMENT_ID`), which each gate's question names as the one its
+   * request is of.
    */
   readonly deployment?: string | undefined;
   /**
@@ -115,12 +123,65 @@ async function settle<T>(
   }
 }
 
+/**
+ * What workerd throws of a call of a method the object's class does not have — an object of a
+ * build older than the call: `The RPC receiver does not implement "…".` (a `TypeError`, as read of
+ * workerd 1.20261110), or of the words its sources hold beside, `… does not implement the method
+ * "…".`
+ */
+const NO_SUCH_METHOD = /^The RPC receiver does not implement (?:the method )?"[^"]+"\.$/u;
+
+/**
+ * Of an object of an older build, which knows no expiry of the views it keeps — and so keeps none,
+ * as such an object reads no `kept` of a render (`rootOf`) — what the Node authority's routes of
+ * an older build answer of a path they do not know: 404 `NOT_FOUND`.
+ */
+const NO_SUCH_CALL: Result<never> = Object.freeze({
+  code: 'NOT_FOUND',
+  message: 'The authority knows no such call: it is of an older build, which keeps no views.',
+  ok: false,
+  status: 404,
+});
+
+/** Whether `error` is workerd's refusal of a method the object's class does not have. */
+function isNoSuchMethod(error: unknown): boolean {
+  return error instanceof TypeError && NO_SUCH_METHOD.test(error.message);
+}
+
 /** A stream that arrives after its caller gave up on it: nobody will read it, so it is let go. */
 async function discard(late: Promise<Result<ReadableStream<Uint8Array>>>): Promise<void> {
   const result = await late;
   if (result.ok) {
     await result.value.cancel();
   }
+}
+
+/** A render that arrives after its caller gave up on it: the stream of its parts is let go. */
+async function discardParts(late: Promise<Result<RenderWire>>): Promise<void> {
+  const result = await late;
+  if (result.ok) {
+    await result.value.partsStream?.cancel();
+  }
+}
+
+/** A route's render that arrives after its caller gave up on it, as `discardParts`. */
+async function discardSharedParts(late: Promise<Result<SharedRenderWire>>): Promise<void> {
+  const result = await late;
+  if (result.ok) {
+    await result.value.result.partsStream?.cancel();
+  }
+}
+
+/**
+ * A render as the host takes it: the parts it deferred read off their stream within what is left of
+ * the time its call was given — past its deadline, by `performance.now()`, the page renders the root
+ * again. One budget for the answer and its parts, as over HTTP: a slow answer leaves its parts the
+ * less, and never a budget of their own.
+ */
+function unwired({ partsStream, ...result }: RenderWire, deadline: number): RenderResult {
+  return partsStream === undefined
+    ? result
+    : { ...result, parts: partsFrom(partsStream, Math.max(deadline - performance.now(), 0)) };
 }
 
 export function bindingClient(
@@ -146,7 +207,10 @@ export function bindingClient(
     // Only the opening is timed: the stream lasts as long as the application reads it.
     events: async (session, subscription) =>
       call((authority) => authority.events(crossing(session), subscription), discard),
-    gate: async ({ deployment = options.deployment, headers, method, route, site, url }) => {
+    gate: async (
+      { deployment = options.deployment, headers, method, route, site, url },
+      session,
+    ) => {
       const request = {
         headers,
         method,
@@ -155,7 +219,12 @@ export function bindingClient(
         ...(site !== undefined && { site }),
         ...(deployment !== undefined && { deployment }),
       };
-      return call((authority) => authority.gate(request));
+      // The session crosses where the question names one: a shell route's gate decides it.
+      return call((authority) => {
+        return session === undefined
+          ? authority.gate(request)
+          : authority.gate(request, crossing(session));
+      });
     },
     guardRoute: async (session, { admit, route, url }) => {
       return call((authority) =>
@@ -163,8 +232,32 @@ export function bindingClient(
       );
     },
     login: async (user) => call((authority) => authority.login(user)),
+    shellResume: async (session, { build, deployment, props, route, token }) => {
+      const request = {
+        build,
+        props,
+        route,
+        token,
+        ...(deployment !== undefined && { deployment }),
+      };
+      return call((authority) => authority.shellResume(crossing(session), request));
+    },
     logout: async (session) => call((authority) => authority.logout(crossing(session))),
     endSession: async (key) => call((authority) => authority.endSession(key)),
+    // The reader's one field alone, its session as any call's crosses; an object of an older
+    // build, whose class has no such method, is answered as no such call (`NO_SUCH_CALL`).
+    expireKept: async (reader) => {
+      const crossed =
+        'user' in reader ? { user: reader.user } : { session: crossing(reader.session) };
+      return call(async (authority) => {
+        try {
+          return await authority.expireKept(crossed);
+        } catch (error) {
+          if (isNoSuchMethod(error)) return NO_SUCH_CALL;
+          throw error;
+        }
+      });
+    },
     operate: async (session, { args, build, module, name, operationId, prepared }) => {
       const call$ = {
         args,
@@ -176,31 +269,51 @@ export function bindingClient(
       };
       return call((authority) => authority.operate(crossing(session), call$));
     },
-    publicView: async (table, id) => call((authority) => authority.publicView(table, id)),
-    render: async (session, { build, component, props }, caller) => {
-      const deployment = caller?.deployment ?? options.deployment;
-      const named = deployment === undefined ? {} : { deployment };
-      return call((authority) =>
-        authority.render(crossing(session), { build, component, props }, named),
+    render: async (session, { build, component, defer, kept, projection, props }) => {
+      const root = {
+        build,
+        component,
+        props,
+        ...(defer !== undefined && { defer }),
+        ...(kept !== undefined && { kept }),
+        ...(projection !== undefined && { projection }),
+      };
+      const deadline = performance.now() + timeoutMs;
+      const answered = await call(
+        (authority) => authority.render(crossing(session), root),
+        discardParts,
       );
+      return answered.ok ? { ok: true, value: unwired(answered.value, deadline) } : answered;
     },
-    view: async (session, { subscription, view }, caller) => {
-      const deployment = caller?.deployment ?? options.deployment;
-      const named = deployment === undefined ? {} : { deployment };
-      return call((authority) => authority.view(crossing(session), { subscription, view }, named));
+    view: async (session, { projection, subscription, view }) => {
+      const request = { subscription, view, ...(projection !== undefined && { projection }) };
+      return call((authority) => authority.view(crossing(session), request));
     },
-    renderShared: async (session, { admission, build, generation, props, route, site }, caller) => {
+    renderShared: async (
+      session,
+      { admission, build, defer, generation, projection, props, route, site },
+    ) => {
       const request = {
         build,
         props,
         route,
         ...(admission !== undefined && { admission }),
         ...(generation !== undefined && { generation }),
+        ...(projection !== undefined && { projection }),
         ...(site !== undefined && { site }),
+        ...(defer !== undefined && { defer }),
       };
-      const deployment = caller?.deployment ?? options.deployment;
-      const named = deployment === undefined ? {} : { deployment };
-      return call((authority) => authority.renderShared(crossing(session), request, named));
+      const deadline = performance.now() + timeoutMs;
+      const answered = await call(
+        (authority) => authority.renderShared(crossing(session), request),
+        discardSharedParts,
+      );
+      return answered.ok
+        ? {
+            ok: true,
+            value: { ...answered.value, result: unwired(answered.value.result, deadline) },
+          }
+        : answered;
     },
     sharedEvents: async (view, head) =>
       call((authority) => authority.sharedEvents(view, head), discard),

@@ -74,14 +74,15 @@ function absent(failure: Failure): AuthorityClient {
     events: answer,
     gate: answer,
     endSession: answer,
+    expireKept: answer,
     guardRoute: answer,
     login: answer,
     logout: answer,
     operate: answer,
-    publicView: answer,
     render: answer,
     renderShared: answer,
     sharedEvents: answer,
+    shellResume: answer,
     update: answer,
     view: answer,
   };
@@ -91,7 +92,7 @@ function absent(failure: Failure): AuthorityClient {
  * This deployment of the site (`NEXT_DEPLOYMENT_ID`), as Next.js compiles it into the build: `false`
  * where the build has none, which is no deployment's id.
  */
-function deploymentId(): string | undefined {
+export function deploymentId(): string | undefined {
   const id: unknown = process.env['NEXT_DEPLOYMENT_ID'];
   return typeof id === 'string' && id !== '' ? id : undefined;
 }
@@ -109,8 +110,7 @@ function locationHint(): string | undefined {
 export function authority(): AuthorityClient {
   const namespace = boundNamespace();
   if (namespace !== undefined) {
-    // Every render names the deployment, for the authority to catch that deployment's pages up; and
-    // each gate's question, as the one its request is of.
+    // Each gate's question names the deployment, as the one its request is of.
     return bindingClient(namespace, { deployment: deploymentId(), locationHint: locationHint() });
   }
   const url = process.env['REACTIVE_ENGINE_URL'];

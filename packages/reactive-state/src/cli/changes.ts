@@ -1,7 +1,9 @@
-import { existsSync, type FSWatcher, watch } from 'node:fs';
+import { existsSync, type FSWatcher, readdirSync, realpathSync, statSync, watch } from 'node:fs';
 import path from 'node:path';
 
-import { NOT_SOURCES, type ProjectLayout } from '../next/compile-on-build.ts';
+import { pagesDirOf } from '../compiler/pages-routes.ts';
+import type { ProjectLayout } from '../next/compile-on-build.ts';
+import { isWithin as within, NOT_SOURCES } from '../next/input-roots.ts';
 
 /**
  * What `reactive dev` follows of an application: the components, and what the authority reads as it
@@ -55,10 +57,7 @@ export function followChanges(
   say: (line: string) => void,
   watching: Watch = watch,
 ): () => void {
-  // Each watch by itself, not by its directory: the components may be the root's own (`src: '.'`),
-  // which a watch of the root's files besides would else take the place of in the list, and leave
-  // open as the command ends.
-  const watchers: FSWatcher[] = [];
+  const watchers = new Set<FSWatcher>();
   const follow = (
     directory: string,
     recursive: boolean,
@@ -69,12 +68,16 @@ export function followChanges(
       watcher.on('error', (error) => {
         refused(say, directory, error);
       });
-      watchers.push(watcher);
+      watchers.add(watcher);
       return watcher;
     } catch (error) {
       refused(say, directory, error);
       return undefined;
     }
+  };
+  const stop = (watcher: FSWatcher): void => {
+    watcher.close();
+    watchers.delete(watcher);
   };
   // A watch is of a folder as it was made: one replaced (deleted and made again, or moved over)
   // hears nothing of the one that took its place. So a folder that is a child of the root is
@@ -89,8 +92,7 @@ export function followChanges(
     let held: FSWatcher | undefined;
     const again = (): void => {
       if (held !== undefined) {
-        held.close();
-        watchers.splice(watchers.indexOf(held), 1);
+        stop(held);
         held = undefined;
       }
       if (!optional || existsSync(directory)) held = follow(directory, true, listener);
@@ -101,16 +103,54 @@ export function followChanges(
     again();
   };
   const writtenTo = layout.outDir === layout.srcDir ? undefined : layout.outDir;
-  keep(layout.srcDir, 'compile', (_event, name) => {
-    if (name !== null) {
-      const file = path.join(layout.srcDir, name);
-      // What the compile and the application write, not what is written of them.
-      if (WRITTEN.has(name.split(path.sep)[0] ?? '')) return;
-      if (writtenTo !== undefined && within(writtenTo, file)) return;
+  const rootSources = layout.srcDir === layout.projectDir;
+  const routeDirs = [layout.appDir, pagesDirOf(layout.appDir)];
+  const ignored = (name: string): boolean => {
+    const file = path.join(layout.srcDir, name);
+    if (writtenTo !== undefined && within(writtenTo, file)) return true;
+    return (
+      WRITTEN.has(name.split(path.sep)[0] ?? '') && routeDirs.every((dir) => !within(dir, file))
+    );
+  };
+  const source = (name: string | null): void => {
+    if (name === null || !ignored(name)) told(name === SEED ? 'start' : 'compile');
+  };
+  // Watch the root shallowly and attach recursive watches only to its source directories.
+  const sourceDirs = new Map<string, FSWatcher>();
+  const rootChild = (name: string): void => {
+    if (name === MIGRATIONS || ignored(name)) return;
+    const held = sourceDirs.get(name);
+    if (held !== undefined) {
+      stop(held);
+      sourceDirs.delete(name);
     }
-    // No compile reads the seed, which the authority's start alone runs.
-    told(name === SEED ? 'start' : 'compile');
-  });
+    let directory;
+    try {
+      directory = realpathSync(path.join(layout.projectDir, name));
+      if (!statSync(directory).isDirectory() || within(directory, layout.projectDir)) return;
+    } catch {
+      // The source was removed or is a dangling or circular link.
+      return;
+    }
+    const watcher = follow(directory, true, (_event, child) => {
+      source(child === null ? name : path.join(name, child));
+    });
+    if (watcher !== undefined) sourceDirs.set(name, watcher);
+  };
+  const scanRoot = (): void => {
+    // Without a filename the old inode could be any source directory, including one now absent.
+    for (const watcher of sourceDirs.values()) stop(watcher);
+    sourceDirs.clear();
+    const entries = readdirSync(layout.projectDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory() || entry.isSymbolicLink()) rootChild(entry.name);
+    }
+  };
+  if (!rootSources) {
+    keep(layout.srcDir, 'compile', (_event, name) => {
+      source(name);
+    });
+  }
   if (!within(layout.srcDir, layout.appDir)) {
     keep(
       layout.appDir,
@@ -129,28 +169,29 @@ export function followChanges(
     },
     true,
   );
-  follow(layout.projectDir, false, (_event, name) => {
+  follow(layout.projectDir, false, (event, name) => {
+    if (event === 'rename' && name === null) {
+      // Any of the source, migration, and configuration entries may have been replaced.
+      for (const held of replaceable.values()) held.again();
+      if (rootSources) scanRoot();
+      told('start');
+      return;
+    }
     const replaced = name === null ? undefined : replaceable.get(name);
     if (replaced !== undefined) {
       replaced.again();
       told(replaced.change);
     } else if (name !== null && ROOT_FILES.test(name)) {
       told('start');
+    } else if (rootSources) {
+      if (event === 'rename' && name !== null) rootChild(name);
+      source(name);
     }
   });
+  if (rootSources) scanRoot();
   return () => {
     for (const watcher of watchers) watcher.close();
   };
-}
-
-/**
- * Whether `file` is `directory` or under it: not where the way from one to the other goes up a
- * folder (`..` whole, not a name that begins with the two dots), nor where it is absolute, as it is
- * between two drives of Windows.
- */
-function within(directory: string, file: string): boolean {
-  const relative = path.relative(directory, file);
-  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 /**
@@ -187,21 +228,44 @@ export function followFiles(
     const directory = path.dirname(file);
     names.set(directory, (names.get(directory) ?? new Set<string>()).add(path.basename(file)));
   }
-  const watchers: FSWatcher[] = [];
-  for (const [directory, held] of names) {
+  const children = new Map<string, Set<string>>();
+  for (const directory of names.keys()) {
+    const parent = path.dirname(directory);
+    if (parent !== directory) {
+      children.set(
+        parent,
+        (children.get(parent) ?? new Set<string>()).add(path.basename(directory)),
+      );
+    }
+  }
+  const watchers = new Map<string, FSWatcher>();
+  const listen = (directory: string): void => {
+    watchers.get(directory)?.close();
+    watchers.delete(directory);
     try {
-      const watcher = watching(directory, { recursive: false }, (_event, name) => {
-        if (name === null || held.has(name)) told();
+      const watcher = watching(directory, { recursive: false }, (event, name) => {
+        const folders = children.get(directory);
+        if (event === 'rename' && folders !== undefined && (name === null || folders.has(name))) {
+          // An atomic replacement leaves a watch attached to the former inode. Its parent stays put.
+          const replaced = name === null ? folders : [name];
+          for (const child of replaced) listen(path.join(directory, child));
+          told();
+        } else if (name === null || names.get(directory)?.has(name) === true) {
+          told();
+        }
       });
       watcher.on('error', (error) => {
         refused(say, directory, error);
       });
-      watchers.push(watcher);
+      watchers.set(directory, watcher);
     } catch (error) {
       refused(say, directory, error);
     }
-  }
+  };
+  const directories = new Set(names.keys());
+  for (const parent of children.keys()) directories.add(parent);
+  for (const directory of directories) listen(directory);
   return () => {
-    for (const watcher of watchers) watcher.close();
+    for (const watcher of watchers.values()) watcher.close();
   };
 }

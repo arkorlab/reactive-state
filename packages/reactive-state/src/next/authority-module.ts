@@ -6,13 +6,13 @@ import {
   DURABLE_OBJECT_CLASS,
   DURABLE_OBJECT_MODULE,
   relativeSpecifier,
-} from '../compiler/emit-app.ts';
+} from '../compiler/authority-output.ts';
 import { writeWhole } from './write-whole.ts';
 
 /**
  * The module a host imports the authority's Durable Object from, where it registers the object the
  * compile writes (`ReactiveAuthority` of `<out>/durable-object.mjs`) by a module of its own
- * choosing: the deployment host registers `.reactive/durable-object.mjs`, whatever `out` the
+ * choosing: this repository's platform registers `.reactive/durable-object.mjs`, whatever `out` the
  * application gives the compile, and bundles what that names. Such a host says so as it builds, in
  * `REACTIVE_AUTHORITY_MODULE`, by the module's path from the application's root; a compile that
  * writes the object elsewhere then writes a module there of one line, which re-exports the class

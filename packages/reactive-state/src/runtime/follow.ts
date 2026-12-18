@@ -1,6 +1,8 @@
 /**
  * Follows a root's event stream (`EventSource`): each `frame` event says the revision of a newer
- * render of the root that shows something else, and `revoked` that the stream will say no more —
+ * render of the root that shows something else — and its digest, of which one at the page's own
+ * revision says that the page shows otherwise (`showsOtherwise`) — and `revoked` that the stream
+ * will say no more —
  * the session ended (at the authority's revision then, where it says one), the page's build is not
  * the authority's, the application refused the root's render with a code of its own — after which
  * the stream ends, and the follower stops. The stream says no more than that: the page renders the
@@ -18,8 +20,11 @@
 interface FollowerOptions {
   /** Where the stream is read from now: the newest subscription of the root followed. */
   readonly url: () => string;
-  /** A newer render of the root shows something else. */
-  readonly onFrame: (revision: number) => void;
+  /**
+   * A newer render of the root shows something else, or one at the revision the page shows, of the
+   * digest it names, where the authority names one (`showsOtherwise`).
+   */
+  readonly onFrame: (revision: number, digest: string | undefined) => void;
   /**
    * The stream will say no more — the session ended, or what it followed is refused to it, as a
    * page of another build is — and the follower has stopped: why, the authority's code for it, and
@@ -63,6 +68,28 @@ export function revisionIn(event: unknown): number | undefined {
 /** The revision a `frame` event names, of its data as the stream sent it. */
 export function revisionOf(data: unknown): number | undefined {
   return revisionIn(parse(data));
+}
+
+/** The digest an event names — `{ frame: { digest } }` — where the authority writes one. */
+function digestIn(event: unknown): string | undefined {
+  const digest = (event as { readonly frame?: { readonly digest?: unknown } } | null | undefined)
+    ?.frame?.digest;
+  return typeof digest === 'string' && digest !== '' ? digest : undefined;
+}
+
+/**
+ * Whether a `frame` of `revision` and `digest` says that `frame`, the one the page shows, shows
+ * otherwise than the root renders now at its own revision: what nothing notes changed since the
+ * render it was answered, as a view the authority kept for the reader can show. The page asks for
+ * the root again all the same, as no newer revision would have it ask. An authority that names no
+ * digest says nothing of it.
+ */
+export function showsOtherwise(
+  frame: { readonly digest: string; readonly revision: number },
+  revision: number,
+  digest: string | undefined,
+): boolean {
+  return digest !== undefined && revision === frame.revision && digest !== frame.digest;
 }
 
 function messageOf(data: unknown): string | undefined {
@@ -111,9 +138,10 @@ export class Follower {
       }
     });
     source.addEventListener('frame', (event: MessageEvent) => {
-      const revision = own() ? revisionOf(event.data) : undefined;
+      const data = own() ? parse(event.data) : undefined;
+      const revision = revisionIn(data);
       if (revision !== undefined) {
-        this.#options.onFrame(revision);
+        this.#options.onFrame(revision, digestIn(data));
       }
     });
     if (this.#options.on !== undefined) {

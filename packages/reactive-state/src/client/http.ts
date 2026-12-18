@@ -2,13 +2,16 @@ import { ASSERTED_SESSION_HEADER, assertedHeader, assertedSessionOf } from '../a
 import {
   type FieldReceipt,
   INTERNAL_HEADER,
+  LINES_TYPE,
   type OperationReceipt,
+  type PartsAnswer,
   type RenderResult,
   type Result,
   SESSION_COOKIE,
 } from '../program.ts';
-import type { GateAnswer, GuardAnswer, SharedRenderAnswer } from '../routing.ts';
-import type { AuthorityClient, PublicView, SessionId, SignedIn } from './contract.ts';
+import type { GateAnswer, GuardAnswer, SharedRenderAnswer, ShellResumeAnswer } from '../routing.ts';
+import type { AuthorityClient, SessionId, SignedIn } from './contract.ts';
+import { linesOf, partsIn } from './parts.ts';
 import { type Failure, refused, timeoutOf, TOO_SLOW, unavailable, UNREACHABLE } from './results.ts';
 
 /**
@@ -207,9 +210,31 @@ async function valueOf<T>(response: Response): Promise<Result<T>> {
     : { ok: true, value: body as T };
 }
 
-/** What anyone may see of a record, and not what the authority's cache made of it (`cache`). */
-function publicViewOf({ id, resultVersion, revision, table, values }: PublicView): PublicView {
-  return { id, resultVersion, revision, table, values };
+/**
+ * A render's answer, and — where it deferred parts — the parts, which come after it on the same
+ * response (`LINES_TYPE`), joined to it as `join` says: never a request of their own.
+ */
+async function withPartsOf<T>(
+  response: Response,
+  join: (value: T, parts: Promise<Result<PartsAnswer>>) => T,
+): Promise<Result<T>> {
+  const { body, headers, ok } = response;
+  if (!ok || body === null || headers.get('content-type')?.startsWith(LINES_TYPE) !== true) {
+    return valueOf<T>(response);
+  }
+  const read = await linesOf(body);
+  if (!read.ok) {
+    return read;
+  }
+  const value = parsed(read.value.first);
+  if (value === undefined) {
+    return unavailable('The authority answered something other than JSON.');
+  }
+  const parts = (async (): Promise<Result<PartsAnswer>> => {
+    const rest = await read.value.rest;
+    return rest.ok ? partsIn(rest.value) : rest;
+  })();
+  return { ok: true, value: join(value as T, parts) };
 }
 
 /** The session the authority's answer opened, from the cookie it set for it. */
@@ -233,6 +258,15 @@ export function httpClient(options: HttpClientOptions): AuthorityClient {
   const json = async <T>(path: string, call: Call = {}): Promise<Result<T>> => {
     const sent = await exchange(path, call);
     return sent.ok ? valueOf<T>(sent.value) : sent;
+  };
+  // The parts a render deferred are read within the exchange's time too: they come in its turn.
+  const rendered = async <T>(
+    path: string,
+    call: Call,
+    join: (value: T, parts: Promise<Result<PartsAnswer>>) => T,
+  ): Promise<Result<T>> => {
+    const sent = await exchange(path, call);
+    return sent.ok ? withPartsOf(sent.value, join) : sent;
   };
   // Only the opening is timed: the stream lasts as long as the application reads it, and
   // cancelling it ends the request, which closes the authority's side of it.
@@ -263,7 +297,10 @@ export function httpClient(options: HttpClientOptions): AuthorityClient {
   return {
     events: async (session, subscription) =>
       stream(`/api/events?${queryOf({ subscription })}`, session),
-    gate: async ({ deployment = options.deployment, headers, method, route, site, url }) => {
+    gate: async (
+      { deployment = options.deployment, headers, method, route, site, url },
+      session = null,
+    ) => {
       const body = {
         headers,
         method,
@@ -272,7 +309,7 @@ export function httpClient(options: HttpClientOptions): AuthorityClient {
         ...(site !== undefined && { site }),
         ...(deployment !== undefined && { deployment }),
       };
-      return json<GateAnswer>('/api/gate', { body, method: 'POST' });
+      return json<GateAnswer>('/api/gate', { body, method: 'POST', session });
     },
     guardRoute: async (session, { admit, route, url }) => {
       const body = { route, url, ...(admit === true && { admit }) };
@@ -303,6 +340,15 @@ export function httpClient(options: HttpClientOptions): AuthorityClient {
       const answer = await json<unknown>('/api/session/end', { body: { key }, method: 'POST' });
       return answer.ok ? { ok: true, value: null } : answer;
     },
+    // A session crosses as any call's does, beside an empty body; a user in the body.
+    expireKept: async (reader) => {
+      const call: Call =
+        'user' in reader
+          ? { body: { user: reader.user }, method: 'POST' }
+          : { body: {}, method: 'POST', session: reader.session };
+      const answer = await json<unknown>('/api/kept/expire', call);
+      return answer.ok ? { ok: true, value: null } : answer;
+    },
     // Only the operation's own fields, whatever else the object handed in carries.
     operate: async (session, { args, build, module, name, operationId, prepared }) => {
       const body = {
@@ -315,31 +361,52 @@ export function httpClient(options: HttpClientOptions): AuthorityClient {
       };
       return json<OperationReceipt>('/api/operate', { body, method: 'POST', session });
     },
-    publicView: async (table, id) => {
-      const answer = await json<PublicView>(`/api/public?${queryOf({ id, table })}`);
-      return answer.ok ? { ok: true, value: publicViewOf(answer.value) } : answer;
-    },
     // The deployment a render names is the Durable Object's to read; the Node authority serves
     // the one application that started it.
-    render: async (session, { build, component, props }) => {
-      const body = { root: { build, component, props } };
-      return json<RenderResult>('/api/render', { body, method: 'POST', session });
+    render: async (session, { build, component, defer, kept, projection, props }) => {
+      const root = {
+        build,
+        component,
+        props,
+        ...(defer !== undefined && { defer }),
+        ...(kept !== undefined && { kept }),
+        ...(projection !== undefined && { projection }),
+      };
+      const body = { root };
+      return rendered<RenderResult>(
+        '/api/render',
+        { body, method: 'POST', session },
+        (result, parts) => ({ ...result, parts }),
+      );
     },
-    renderShared: async (session, { admission, build, generation, props, route, site }) => {
+    renderShared: async (
+      session,
+      { admission, build, defer, generation, projection, props, route, site },
+    ) => {
       const body = {
         build,
         props,
         route,
         ...(admission !== undefined && { admission }),
         ...(generation !== undefined && { generation }),
+        ...(projection !== undefined && { projection }),
         ...(site !== undefined && { site }),
+        ...(defer !== undefined && { defer }),
       };
-      return json<SharedRenderAnswer>('/api/shared/render', { body, method: 'POST', session });
+      return rendered<SharedRenderAnswer>(
+        '/api/shared/render',
+        { body, method: 'POST', session },
+        (answer, parts) => ({ ...answer, result: { ...answer.result, parts } }),
+      );
     },
     sharedEvents: async (view, head) =>
       stream(`/api/shared/events?${queryOf({ view, ...(head === true && { head: '1' }) })}`, null),
-    view: async (session, { subscription, view }) => {
-      const body = { subscription, view };
+    shellResume: async (session, { build, deployment, props, route, token }) => {
+      const body = { build, props, route, token, ...(deployment !== undefined && { deployment }) };
+      return json<ShellResumeAnswer>('/api/shell/resume', { body, method: 'POST', session });
+    },
+    view: async (session, { projection, subscription, view }) => {
+      const body = { subscription, view, ...(projection !== undefined && { projection }) };
       return json<RenderResult>('/api/view', { body, method: 'POST', session });
     },
     // Only the write's own fields; its value as it is — `false`, `0` and `''` included — and none
