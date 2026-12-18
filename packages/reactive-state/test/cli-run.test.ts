@@ -1,8 +1,10 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import {
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -19,11 +21,13 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { readProject } from '../src/cli/dev.ts';
 import { ENDS_WITHIN_MS } from '../src/cli/supervisor.ts';
+import { DIGEST_FILE } from '../src/next/compile-on-build.ts';
 import { LOADER } from '../src/next/config.ts';
 
 /**
- * `reactive dev` whole, of a small application, its compile and its authority real, and of a `next`
- * that only says how it was run: what the real one does beside them is the fixture's to show.
+ * `reactive dev` whole, of a small application of no database (no `@/db`, so of no tables), its
+ * compile and its authority real, and of a `next` that only says how it was run: what the real one
+ * does beside them is the fixture's to show.
  */
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
@@ -54,15 +58,31 @@ const HELLO = [
   '}',
   '',
 ].join('\n');
-/** Says each start of the authority, as the module the application's database is. */
-const DB = [
+/** The greeting beside a custom hook: a module the compile refuses a server part's read of. */
+const HOOKED_GREETING = [
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
+  '',
+  'export function useCount(initial: number) {',
+  '  return useReactiveState(initial);',
+  '}',
+  '',
+  "export const GREETING = 'Hello';",
+  '',
+].join('\n');
+/** What the command says, and what `next dev` and the authority it runs say, in its root. */
+const OUTPUT = 'dev.log';
+/**
+ * Says each start of the authority, as the module of the application's first records: the
+ * application has no database (`@/db`), so it runs of no tables, and its start runs the seed each
+ * time.
+ */
+const SEED = [
   "import { appendFileSync } from 'node:fs';",
-  "import { database } from '@arkorlab/reactive-state/server';",
   'const { FROM_FILE: file, REACTIVE_ENGINE_TOKEN: token, REACTIVE_ENGINE_URL: url } = process.env;',
   'const start = { file, pid: process.pid, token, url };',
   String.raw`appendFileSync('starts.log', JSON.stringify(start) + '\n');`,
   String.raw`process.on('exit', (code) => appendFileSync('exits.log', code + '\n'));`,
-  'export const db = database({});',
+  'export async function seed() {}',
   '',
 ].join('\n');
 /** What `next dev`'s config reading does that matters here: `.env`, then what a test asks. */
@@ -93,7 +113,9 @@ exports.default = async () => {
     process.env.HOLDER = String(process.pid);
     setInterval(() => {}, 1000);
   }
-  if (!existsSync('next.config.ts')) return {};
+  if (!existsSync('next.config.ts')) {
+    return existsSync('build-types.json') ? { typescript: { tsconfigPath: 'build-types.json' } } : {};
+  }
   const src = readFileSync('next.config.ts', 'utf8');
   return { turbopack: { rules: { [SOURCES]: { loaders: [{ loader: LOADER, options: options(src) }] } } } };
 };
@@ -132,7 +154,7 @@ function application(files: Readonly<Record<string, string>> = {}) {
     'node_modules/next/package.json': JSON.stringify({ name: 'next', version: '0.0.0' }),
     'package.json': JSON.stringify({ name: 'application', private: true, type: 'module' }),
     'src/app/page.tsx': 'export default function Page() {\n  return null;\n}\n',
-    'src/db.ts': DB,
+    'src/seed.ts': SEED,
     [COMPONENT]: HELLO,
     'tsconfig.json': JSON.stringify({
       compilerOptions: {
@@ -172,6 +194,12 @@ function linesOf<T>(root: string, file: string): T[] {
     .split('\n')
     .filter((line) => line !== '')
     .map((line) => JSON.parse(line) as T);
+}
+
+/** What `reactive dev` of `root` said so far. */
+function outputOf(root: string): string {
+  const at = path.join(root, OUTPUT);
+  return existsSync(at) ? readFileSync(at, 'utf8') : '';
 }
 
 /** Whether the process `pid` runs. */
@@ -226,11 +254,13 @@ async function run(
   delete env['DATABASE_URL'];
   delete env['REACTIVE_ENGINE_TOKEN'];
   if (existsSync(path.join(root, PORT_IN_ENV_FILE))) delete env['REACTIVE_ENGINE_PORT'];
+  const output = openSync(path.join(root, OUTPUT), 'a');
   const child = spawn(process.execPath, [REACTIVE, 'dev', ...args], {
     cwd: root,
     env,
-    stdio: 'ignore',
+    stdio: ['ignore', output, 'ignore'],
   });
+  closeSync(output);
   const starts = () => linesOf<Start>(root, 'starts.log');
   onTestFinished(async () => {
     child.kill('SIGKILL');
@@ -281,7 +311,7 @@ describe('`reactive dev`', () => {
     'runs the application in the mode `next dev` does, where %s',
     async (_said, exported, mode) => {
       const root = application({
-        'src/db.ts': `${DB}appendFileSync('modes.log', JSON.stringify(process.env.NODE_ENV) + '\\n');\n`,
+        'src/seed.ts': `${SEED}appendFileSync('modes.log', JSON.stringify(process.env.NODE_ENV) + '\\n');\n`,
       });
 
       await run(root, [], { NODE_ENV: exported });
@@ -307,12 +337,12 @@ describe('`reactive dev`', () => {
   );
 
   it(
-    "starts the authority again of the database's module, which changes nothing the compile writes",
+    "starts the authority again of the first records' module, `src/seed.ts`, which no compile reads",
     async () => {
       const root = application();
       const { starts } = await run(root);
 
-      writeFileSync(path.join(root, 'src/db.ts'), `${DB}// Changed.\n`);
+      writeFileSync(path.join(root, 'src/seed.ts'), `${SEED}// Changed.\n`);
 
       await expect.poll(starts, WAIT).toHaveLength(2);
     },
@@ -456,6 +486,8 @@ describe('`reactive dev`', () => {
       const root = application({
         'lib/app/page.tsx': 'export default function Page() {\n  return null;\n}\n',
         'lib/components/hello.reactive.tsx': HELLO,
+        // The first records' module of the components' directory the config moves them to.
+        'lib/seed.ts': SEED,
         'next.config.ts': 'src',
       });
       const { starts } = await run(root);
@@ -651,6 +683,49 @@ describe('`reactive dev`', () => {
   );
 
   it(
+    'compiles again of a module out of the application that a refused compile came to read, repaired alone',
+    async () => {
+      const root = application({ '../shared/greeting.ts': HOOKED_GREETING });
+      const { starts } = await run(root);
+
+      writeFileSync(
+        path.join(root, COMPONENT),
+        [
+          "import { GREETING } from '@shared/greeting';",
+          '',
+          'export default function Hello({ name }: { readonly name: string }) {',
+          '  return <p>{GREETING}, {name}</p>;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+
+      await expect
+        .poll(() => outputOf(root), WAIT)
+        .toContain('[compile] @arkorlab/reactive-state refused to compile the components under');
+
+      expect(outputOf(root)).toContain("`GREETING` is a custom hook's module's");
+
+      await sleep(SETTLED_MS);
+
+      expect(starts()).toHaveLength(1);
+
+      // Nothing of the application's folders changes: only the module the refused compile read.
+      writeFileSync(path.join(root, '../shared/greeting.ts'), "export const GREETING = 'Hello';\n");
+
+      await expect.poll(starts, WAIT).toHaveLength(2);
+
+      // Of the build that read the module: its record is written before the authority starts.
+      const { reads } = JSON.parse(
+        readFileSync(path.join(root, '.reactive', DIGEST_FILE), 'utf8'),
+      ) as { readonly reads: Readonly<Record<string, string>> };
+
+      expect(Object.keys(reads)).toContain('../shared/greeting.ts');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     'ends what it runs as it is told to stop',
     async () => {
       const root = application();
@@ -726,7 +801,9 @@ describe('`reactive dev`', () => {
 
       child.kill('SIGTERM');
       await sleep(SETTLED_MS);
-      rmSync(lock, { force: true, recursive: true });
+      // Its holder's file alone: the compile that waits takes the directory once it is empty, and may
+      // have written a file of its own there before a removal of both came to the directory.
+      rmSync(path.join(lock, 'held'));
       const ending = await endsWithin(child, ENDS_WITHIN_MS);
 
       expect(ending).toBe('ended');
@@ -737,7 +814,7 @@ describe('`reactive dev`', () => {
   it(
     "restarts past what the application's module holds, which would keep the process",
     async () => {
-      const root = application({ 'src/db.ts': `${DB}setInterval(() => {}, 1000);\n` });
+      const root = application({ 'src/seed.ts': `${SEED}setInterval(() => {}, 1000);\n` });
       const { starts } = await run(root);
 
       writeFileSync(path.join(root, COMPONENT), `${HELLO}// Changed.\n`);
@@ -754,7 +831,7 @@ describe('`reactive dev`', () => {
     'stops an authority whose start never ends',
     async () => {
       const root = application({
-        'src/db.ts': `${DB}setInterval(() => {}, 1000);\nawait new Promise(() => {});\n`,
+        'src/seed.ts': `${SEED}setInterval(() => {}, 1000);\nawait new Promise(() => {});\n`,
       });
       const { child, starts } = await run(root);
 
@@ -782,13 +859,14 @@ describe('what `reactive dev` reads of the config', () => {
   it(
     'answers what `.env` adds, and the application as the config says',
     async () => {
-      const root = application();
+      const root = application({ 'build-types.json': '{}' });
 
-      const { env, project } = await readProject(root, []);
+      const { env, project, tsconfigPath } = await readProject(root, []);
 
       expect(env['FROM_FILE']).toBe('one');
       expect(env['PATH']).toBeUndefined();
       expect(project).toStrictEqual({ projectDir: root });
+      expect(tsconfigPath).toBe('build-types.json');
     },
     TEST_TIMEOUT_MS,
   );

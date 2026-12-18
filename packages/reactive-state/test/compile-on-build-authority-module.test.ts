@@ -19,7 +19,7 @@ import { compileProject } from '../src/next/compile-on-build.ts';
 
 /**
  * A host that registers the authority's object the compile writes by a module of its own choosing
- * — the deployment host registers `.reactive/durable-object.mjs`, and bundles what that
+ * — this repository's platform registers `.reactive/durable-object.mjs`, and bundles what that
  * names — says so in `REACTIVE_AUTHORITY_MODULE` as it builds: a compile of another `out` writes a
  * module there that re-exports the class, and never writes over a file of the application's.
  */
@@ -144,30 +144,35 @@ describe('writeAuthorityModule', () => {
     );
   });
 
-  it.each(['durable-object.mjs', 'pending/durable-object.mjs'])(
-    'imports from a host directory link: %s',
-    (entry) => {
-      const dir = project();
-      const outDir = path.join(dir, 'generated');
-      const hostDir = path.join(dir, 'build/host');
-      const linkedDir = path.join(dir, '.reactive');
-      mkdirSync(hostDir, { recursive: true });
-      symlinkSync(hostDir, linkedDir, 'junction');
-      write(dir, 'generated/durable-object.mjs', 'export const ReactiveAuthority = class {};\n');
+  it.each([
+    ['durable-object.mjs', 'generated'],
+    ['pending/durable-object.mjs', 'generated'],
+    ['durable-object.mjs', 'build/host/.generated'],
+  ])('imports from a host directory link: %s with output under %s', (entry, generated) => {
+    const dir = project();
+    const outDir = path.join(dir, generated);
+    const hostDir = path.join(dir, 'build/host');
+    const linkedDir = path.join(dir, '.reactive');
+    mkdirSync(hostDir, { recursive: true });
+    symlinkSync(hostDir, linkedDir, 'junction');
+    write(
+      dir,
+      path.join(generated, 'durable-object.mjs'),
+      'export const ReactiveAuthority = class {};\n',
+    );
 
-      const changed = writeAuthorityModule(
-        { projectDir: dir, outDir },
-        { [VARIABLE]: path.join('.reactive', entry) },
-      );
-      // Use Node's loader so the import is resolved from the physical path of the entry.
-      const load = createRequire(import.meta.url);
-      const compiled = load(path.join(outDir, 'durable-object.mjs')) as Record<string, unknown>;
-      const reexported = load(path.join(linkedDir, entry)) as Record<string, unknown>;
+    const changed = writeAuthorityModule(
+      { projectDir: dir, outDir },
+      { [VARIABLE]: path.join('.reactive', entry) },
+    );
+    // Use Node's loader so the import is resolved from the physical path of the entry.
+    const load = createRequire(import.meta.url);
+    const compiled = load(path.join(outDir, 'durable-object.mjs')) as Record<string, unknown>;
+    const reexported = load(path.join(linkedDir, entry)) as Record<string, unknown>;
 
-      expect(changed).toBe(true);
-      expect(reexported['ReactiveAuthority']).toBe(compiled['ReactiveAuthority']);
-    },
-  );
+    expect(changed).toBe(true);
+    expect(reexported['ReactiveAuthority']).toBe(compiled['ReactiveAuthority']);
+  });
 
   it('imports through an output directory link whose target contains a hash', () => {
     const dir = project();

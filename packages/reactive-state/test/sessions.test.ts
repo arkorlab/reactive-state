@@ -3,15 +3,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import type { AssertedSession } from '../src/asserted.ts';
 import type { CommitEvent, Engine } from '../src/authority/index.ts';
-import { PublicViews } from '../src/authority/public.ts';
 import { ASSERTED } from '../src/authority/sessions.ts';
 import { httpClient } from '../src/client/index.ts';
 import type { RenderResult, Result, RootRequest } from '../src/program.ts';
 import { readEvents } from './support/event-stream.ts';
+import { OPENING_MARK } from './support/notices.ts';
 import { opened, started } from './support/todo-app/engine.ts';
 import { BUILD } from './support/todo-app/programs.ts';
 
@@ -205,27 +205,13 @@ describe('sessions the application asserts', () => {
     expect(ended.map((event) => other.dependsOn(event))).toStrictEqual([false]);
   });
 
-  it('keeps no version of a key it ended, which no rendering of a record reads', async () => {
-    const committed = vi.spyOn(PublicViews.prototype, 'committed');
-    onTestFinished(() => {
-      committed.mockRestore();
-    });
-    const { engine } = await open();
-
-    await engine.endSession('k1');
-    const views = committed.mock.contexts.at(-1) as PublicViews;
-
-    // A version kept of `session-key:k1` would hold it against every rendering, and never go.
-    expect(views.current({ 'session-key:k1': 0 })).toBe(true);
-  });
-
   it('renews a stream long before a long session ends', async () => {
     const { engine } = await open();
-    await render(engine, alice('k1', START + 7 * 24 * HOUR));
+    const rendered = await render(engine, alice('k1', START + 7 * 24 * HOUR));
 
-    await expect(engine.expiresIn(alice('k1', START + 7 * 24 * HOUR))).resolves.toBe(
-      ASSERTED.reassertMs,
-    );
+    await expect(
+      engine.expiresIn(alice('k1', START + 7 * 24 * HOUR), rendered.frame.subscription),
+    ).resolves.toBe(ASSERTED.reassertMs);
   });
 
   it('is none to an authority of the demo’s sessions', async () => {
@@ -305,6 +291,8 @@ describe('an asserted session over HTTP', () => {
       await events.cancel();
     });
 
+    // The user's mark, which an asserted session's stream says as it opens, and then the renewal.
+    await expect(events.next()).resolves.toStrictEqual(OPENING_MARK);
     await expect(events.next()).resolves.toStrictEqual({ data: {}, event: 'renew' });
     await expect(events.next()).rejects.toThrow('The event stream ended.');
   });

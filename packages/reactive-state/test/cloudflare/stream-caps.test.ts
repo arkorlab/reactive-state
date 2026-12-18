@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import { MAX_STREAMS_PER_SESSION } from '../../src/authority/stream-admission.ts';
 import { type PipedReader, pipedReader } from '../support/piped-reader.ts';
-import { authority, PROJECT, signedIn, valueOf } from './helpers.ts';
+import { opened, PROJECT, signedIn, valueOf } from './helpers.ts';
 
 /** The caps on a session's event streams, through the Durable Object. */
 describe('the caps on event streams through the object', () => {
   it('refuses a session’s stream past the cap with 429, frees a place as one ends, and leaves another session alone', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice, bob } = await signedIn(stub);
     const { frame } = valueOf(await stub.render(alice, PROJECT));
     const { frame: bobs } = valueOf(await stub.render(bob, PROJECT));
@@ -33,7 +33,7 @@ describe('the caps on event streams through the object', () => {
   // A reader that left unseen, as a browser leaves a Function that never sees it go: its pipe's
   // next write fails, which cancels the stream on the receiving side of the RPC alone.
   it('admits a session’s stream at its cap once a stream whose reader left unseen fails the heartbeat written to it', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice } = await signedIn(stub);
     const { frame } = valueOf(await stub.render(alice, PROJECT));
     const held: ReadableStream<Uint8Array>[] = [];
@@ -60,7 +60,7 @@ describe('the caps on event streams through the object', () => {
 
   // The receiver can cancel an idle RPC stream before the next open or as its probe writes to it.
   it('admits the next stream after a reader’s pipe is aborted while idle', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice } = await signedIn(stub);
     const { frame } = valueOf(await stub.render(alice, PROJECT));
     const held: ReadableStream<Uint8Array>[] = [];
@@ -91,7 +91,7 @@ describe('the caps on event streams through the object', () => {
   // reader that left finds its write failed a while after the heartbeat comes, as a Function finds
   // its browser gone, and each of the three is admitted as the places come back.
   it('admits each of a page’s streams asked for at once while its session’s streams are written to', async () => {
-    const stub = authority();
+    const stub = await opened();
     const { alice } = await signedIn(stub);
     const { frame } = valueOf(await stub.render(alice, PROJECT));
     const leaving: PipedReader[] = [];

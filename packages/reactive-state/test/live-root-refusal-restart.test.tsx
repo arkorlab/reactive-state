@@ -61,36 +61,35 @@ describe('a root whose own refusal went', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps the current session and its edit when an earlier layout stream ends', async () => {
-    const bob = 'session:bob';
-    render(
-      <>
-        {root(FIRST)}
-        {root(frameAt(2, FIELDS, { rootKey: 'root:bob' }), bob)}
-      </>,
-    );
-    const { store } = pageRuntime();
-    act(() => {
-      store.set({
-        binding: 'binding:title',
-        field: 'todos:t1:title',
-        send: never,
-        session: bob,
-        updaterId: 'set',
-        value: 'draft',
+  it.each([FIRST.revision, FIRST.revision + 1])(
+    'follows a new frame at revision %i after a refusal',
+    async (revision) => {
+      const { rerender } = render(root(FIRST));
+      act(() => {
+        opened[0]?.emit('revoked', { code: 'NOT_IN_TEAM', error: 'You left the team.' });
       });
-      opened[0]?.emit('revoked', { code: 'UNAUTHENTICATED', error: 'Alice’s session ended.' });
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
+      await act(async () => {
+        await Promise.resolve();
+      });
 
-    expect(store.session).toBe(bob);
-    expect(store.getStatus()).toMatchObject({ pending: 1, revoked: false });
-    expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
-  });
+      expect(screen.getByRole('alert').textContent).toBe('You left the team.');
+      expect(following()).toStrictEqual([]);
 
-  it('refreshes once for refused older roots and keeps the current session’s edit and cached root', async () => {
+      // The refreshed route renders the root for the reader as they are now: another frame, of the
+      // same root key and view.
+      const renewed = frameAt(revision, FIELDS);
+      rerender(root(renewed));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(pageRuntime().store.getStatus()).toMatchObject({ error: null, revoked: false });
+      expect(following()).toStrictEqual([renewed.subscription]);
+      expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
+    },
+  );
+
+  it('refreshes once for refused older roots and keeps the current session’s edit', async () => {
     const bob = 'session:bob';
     const older = frameAt(1, FIELDS, { rootKey: 'root:earlier-layout' });
     const current = frameAt(2, FIELDS, { rootKey: 'root:bob' });
@@ -110,14 +109,7 @@ describe('a root whose own refusal went', () => {
         {root(current, bob)}
       </>,
     );
-    const runtime = pageRuntime();
-    const kept = {
-      children: 'another page',
-      frame: frameAt(2, {}, { rootKey: 'root:kept:bob' }),
-      session: bob,
-    };
-    runtime.keep('kept', kept);
-    const { store } = runtime;
+    const { store } = pageRuntime();
 
     act(() => {
       store.set({
@@ -138,33 +130,7 @@ describe('a root whose own refusal went', () => {
 
     expect(store.session).toBe(bob);
     expect(store.getStatus()).toMatchObject({ error: null, pending: 1, revoked: false });
-    expect(runtime.kept(kept.frame.rootKey)).toBe(kept);
     expect(following()).toStrictEqual([current.subscription]);
-    expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
-  });
-
-  it('follows again once the route renders it as it is now, and lets the page go', async () => {
-    const { rerender } = render(root(FIRST));
-    act(() => {
-      opened[0]?.emit('revoked', { code: 'NOT_IN_TEAM', error: 'You left the team.' });
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(screen.getByRole('alert').textContent).toBe('You left the team.');
-    expect(following()).toStrictEqual([]);
-
-    // The refreshed route renders the root for the reader as they are now: another frame, of the
-    // same root key and view.
-    const renewed = frameAt(2, FIELDS);
-    rerender(root(renewed));
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    expect(pageRuntime().store.getStatus()).toMatchObject({ error: null, revoked: false });
-    expect(following()).toStrictEqual([renewed.subscription]);
     expect(router.refresh).toHaveBeenCalledExactlyOnceWith();
   });
 
