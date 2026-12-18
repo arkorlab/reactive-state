@@ -1,5 +1,12 @@
 import {
+  type CallExpression,
   type Expression,
+  type Identifier,
+  isArrayBindingPattern,
+  isBindingElement,
+  isCallExpression,
+  isElementAccessExpression,
+  isFunctionTypeNode,
   isIdentifier,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
@@ -21,6 +28,10 @@ import {
 } from 'typescript/ast';
 
 import type { TopLevel } from './analyze.ts';
+import { unwrapExpression } from './bounded.ts';
+import { inferredCaptureType } from './inferred-capture-type.ts';
+import { nativeStateCall } from './native-state.ts';
+import { bindingIdentifiers } from './scope.ts';
 import { literal, textOf } from './splice.ts';
 import type { StateDeclaration } from './statements.ts';
 
@@ -130,7 +141,7 @@ export function propType(
     if (member === undefined) {
       return undefined;
     }
-    const type = rewrittenType(member.type, scope);
+    const type = member.type === undefined ? undefined : rewrittenType(member.type, scope);
     const optional = member.postfixToken?.kind === SyntaxKind.QuestionToken;
     return type === undefined || !optional ? type : `${type} | undefined`;
   }
@@ -153,13 +164,149 @@ function propMember(
   return member !== undefined && isPropertySignatureDeclaration(member) ? member : undefined;
 }
 
-/** The type of a constant: its annotation's, or the literal it is initialized with's. */
-export function constantType(
-  declaration: VariableDeclaration,
+/** The type of the value a React state call returns at index zero. */
+export function nativeValueType(
+  call: CallExpression,
+  scope: TypeScope,
+  binding: Identifier | CallExpression = call,
+): string | undefined {
+  const [argument] = call.typeArguments ?? [];
+  const [initial] = call.arguments;
+  if (argument === undefined) {
+    return (
+      (initial === undefined ? undefined : literalType(initial)) ?? inferredCaptureType(binding)
+    );
+  }
+  if (isFunctionTypeNode(argument)) {
+    return undefined;
+  }
+  // A zero-argument useState<T>() can send its value after the handler narrows it to T.
+  // The generated client checks that every capture can cross as JSON.
+  return rewrittenType(argument, scope) ?? inferredCaptureType(binding);
+}
+
+/** The React call a top-level constant holds, including another name for its tuple. */
+function tupleCall(
+  initializer: Expression | undefined,
+  scope: TypeScope,
+): CallExpression | undefined {
+  let expression = initializer;
+  const seen = new Set<string>();
+  while (expression !== undefined) {
+    const source = unwrapExpression(expression);
+    if (!isIdentifier(source) || seen.has(source.text)) break;
+    seen.add(source.text);
+    const entry = scope.names.get(source.text);
+    if (entry?.kind !== 'constant' || !isIdentifier(entry.declaration.name)) return undefined;
+    expression = entry.declaration.initializer;
+  }
+  if (expression === undefined || !isCallExpression(unwrapExpression(expression))) return undefined;
+  return nativeStateCall(expression, 'members');
+}
+
+/** The type of a name bound to the first item of a native state tuple, by pattern or index. */
+export function nativeCaptureType(
+  source: VariableDeclaration,
+  binding: string,
   scope: TypeScope,
 ): string | undefined {
-  if (declaration.type !== undefined) {
+  // A hook can return its draft under another name, including one it got from a nested hook.
+  let declaration = source;
+  let name = binding;
+  const seen = new Set<string>();
+  while (
+    isIdentifier(declaration.name) &&
+    declaration.type === undefined &&
+    declaration.initializer !== undefined &&
+    isIdentifier(declaration.initializer)
+  ) {
+    name = declaration.initializer.text;
+    if (seen.has(name)) return undefined;
+    seen.add(name);
+    const entry = scope.names.get(name);
+    if (entry?.kind === 'hooked') return entry.call.hook.items.get(entry.item)?.nativeType;
+    if (entry?.kind !== 'constant') return undefined;
+    declaration = entry.declaration;
+  }
+  return nativeBindingType(declaration, name, scope);
+}
+
+function selectsStateValue(initializer: Expression | undefined, scope: TypeScope): boolean {
+  if (initializer === undefined) return false;
+  const selected = unwrapExpression(initializer);
+  return (
+    isElementAccessExpression(selected) &&
+    isNumericLiteral(selected.argumentExpression) &&
+    selected.argumentExpression.text === '0' &&
+    tupleCall(selected.expression, scope) !== undefined
+  );
+}
+
+/** A whole binding's explicit annotation is the type the author gave its capture. */
+function selectedCaptureType(
+  declaration: VariableDeclaration,
+  binding: Identifier,
+  scope: TypeScope,
+): string | undefined {
+  if (isIdentifier(declaration.name) && declaration.type !== undefined) {
     return rewrittenType(declaration.type, scope);
+  }
+  return inferredCaptureType(binding);
+}
+
+function nativeBindingType(
+  declaration: VariableDeclaration,
+  name: string,
+  scope: TypeScope,
+): string | undefined {
+  const wrapped = nativeStateCall(declaration.initializer, 'members');
+  if (wrapped !== undefined && nativeStateCall(wrapped) === undefined) {
+    const binding = bindingIdentifiers(declaration.name).find((item) => item.text === name);
+    return binding === undefined ? undefined : selectedCaptureType(declaration, binding, scope);
+  }
+  if (isIdentifier(declaration.name)) {
+    return selectsStateValue(declaration.initializer, scope)
+      ? selectedCaptureType(declaration, declaration.name, scope)
+      : undefined;
+  }
+  const [value] = isArrayBindingPattern(declaration.name) ? declaration.name.elements : [];
+  if (
+    value === undefined ||
+    !isBindingElement(value) ||
+    value.name === undefined ||
+    !isIdentifier(value.name) ||
+    value.name.text !== name ||
+    value.initializer !== undefined ||
+    value.dotDotDotToken !== undefined
+  ) {
+    return undefined;
+  }
+  const call = tupleCall(declaration.initializer, scope);
+  if (call === undefined) return undefined;
+  if (declaration.type === undefined) {
+    const direct = nativeStateCall(declaration.initializer);
+    return direct === undefined
+      ? inferredCaptureType(value.name)
+      : nativeValueType(direct, scope, value.name);
+  }
+  const tuple = rewrittenType(declaration.type, scope);
+  return tuple === undefined ? undefined : `(${tuple})[0]`;
+}
+
+/** The type of a captured constant as its annotation, literal or React state declaration gives it. */
+export function constantType(
+  declaration: VariableDeclaration,
+  name: string,
+  scope: TypeScope,
+): string | undefined {
+  const native = nativeCaptureType(declaration, name, scope);
+  if (native !== undefined || nativeStateCall(declaration.initializer) !== undefined) {
+    return native;
+  }
+  if (declaration.type !== undefined) {
+    // The annotation on a binding pattern describes the aggregate. The capture is one binding.
+    const binding = bindingIdentifiers(declaration.name).find((each) => each.text === name);
+    return binding && selectedCaptureType(declaration, binding, scope);
   }
   return declaration.initializer === undefined ? undefined : literalType(declaration.initializer);
 }

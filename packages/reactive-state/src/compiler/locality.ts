@@ -48,7 +48,7 @@ export function holdsPageValue(input: Node, context: Locality, seen = new Set<st
       } else if (entry.kind === 'server') {
         page = serverValueIsPage(identifier.text, context, seen);
       } else {
-        page = entry.kind === 'prop';
+        page = entry.kind === 'prop' || (entry.kind === 'file' && entry.form === 'constant');
       }
     },
   });

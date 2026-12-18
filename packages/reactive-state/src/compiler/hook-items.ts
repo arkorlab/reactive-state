@@ -1,11 +1,13 @@
 import {
   type ArrowFunction,
+  type CallExpression,
   type Expression,
   type FunctionExpression,
   type Identifier,
   isArrayLiteralExpression,
   isArrowFunction,
   isAsExpression,
+  isExpression,
   isFunctionExpression,
   isIdentifier,
   isObjectLiteralExpression,
@@ -25,7 +27,9 @@ import {
 import type { HookCall, OwnedState, TopLevel } from './analyze.ts';
 import type { Fail } from './errors.ts';
 import type { Fed, Item } from './hooks.ts';
+import { nativeStateCall } from './native-state.ts';
 import { functionOf } from './statements.ts';
+import { nativeCaptureType, nativeValueType, type TypeScope } from './types.ts';
 import type { Setter, UpdaterSite, Uses, Writes } from './updaters.ts';
 
 /**
@@ -149,6 +153,12 @@ export function itemsOf(returned: ReturnStatement, fail: Fail): ReadonlyMap<stri
   if (expression === undefined) {
     return new Map();
   }
+  if (nativeStateCall(expression) !== undefined) {
+    return new Map([
+      ['0', expression],
+      ['1', expression],
+    ]);
+  }
   if (isArrayLiteralExpression(expression)) {
     return new Map(
       expression.elements.map((element, index) => {
@@ -196,15 +206,30 @@ function unparenthesized(expression: Expression): Expression {
 
 /** What a hook's body holds, which its items are made of. */
 export interface ItemContext {
+  readonly scope: TypeScope;
   readonly fed: ReadonlyMap<string, Fed>;
   readonly names: ReadonlyMap<string, TopLevel>;
   readonly held: Held;
   readonly writes: Writes;
 }
 
+/** Slot zero when the hook returns the React tuple itself. */
+function returnedState(key: string, node: Node): CallExpression | undefined {
+  return key === '0' && isExpression(node) ? nativeStateCall(node) : undefined;
+}
+
 /** What an item a hook returns is to its callers. */
-export function itemOf(node: Node, context: ItemContext): Item {
+export function itemOf(key: string, node: Node, context: ItemContext): Item {
   const plain: Item = { node, setter: undefined, uses: new Map(), value: undefined };
+  const native = returnedState(key, node);
+  if (native !== undefined) {
+    return {
+      ...plain,
+      get nativeType() {
+        return nativeValueType(native, context.scope);
+      },
+    };
+  }
   if (isFunctionItem(node)) {
     return { ...plain, uses: context.writes.usesOf(node) };
   }
@@ -221,22 +246,32 @@ export function itemOf(node: Node, context: ItemContext): Item {
     return { ...plain, setter: context.held.setters.get(node.text) };
   }
   if (entry.kind === 'hooked') {
-    const value = entry.call.hook.items.get(entry.item)?.value;
+    const item = entry.call.hook.items.get(entry.item);
+    const value = item?.value;
     return {
+      get nativeType() {
+        return item?.nativeType;
+      },
       node,
       setter: context.held.setters.get(node.text),
       uses: context.held.writing.get(node.text) ?? new Map(),
       value: value === undefined ? undefined : `${entry.call.prefix}${value}`,
     };
   }
-  const fn = entry.kind === 'constant' ? functionOf(entry.declaration) : undefined;
+  if (entry.kind !== 'constant') return plain;
+  const fn = functionOf(entry.declaration);
   if (fn !== undefined) {
     return { ...plain, uses: context.writes.usesOf(fn) };
   }
   // A constant that is another name of a setter, or of a function that writes: `const reset = setCount`.
-  const alias =
-    entry.kind === 'constant' ? aliasedName(entry.declaration, context.names) : undefined;
-  return alias === undefined ? plain : { ...plain, ...keptUnder(alias, context) };
+  const alias = aliasedName(entry.declaration, context.names);
+  return {
+    ...plain,
+    ...(alias !== undefined && keptUnder(alias, context)),
+    get nativeType() {
+      return nativeCaptureType(entry.declaration, node.text, context.scope);
+    },
+  };
 }
 
 /**

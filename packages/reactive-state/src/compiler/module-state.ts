@@ -2,9 +2,6 @@ import path from 'node:path';
 
 import {
   type BinaryExpression,
-  type BindingName,
-  isArrayLiteralExpression,
-  isObjectLiteralExpression,
   type ClassElement,
   type Expression,
   isBinaryExpression,
@@ -17,6 +14,7 @@ import {
   isInterfaceDeclaration,
   isModuleBlock,
   isModuleDeclaration,
+  isObjectBindingPattern,
   isPropertyAccessExpression,
   isTaggedTemplateExpression,
   isTypeAliasDeclaration,
@@ -31,7 +29,7 @@ import {
 
 import { globalOf, unwrapped } from './bounded.ts';
 import { isMember } from './database-handle.ts';
-import { bindingProjection, selected } from './input-selections.ts';
+import { chainBase } from './drizzle-chains.ts';
 import { bindingIdentifiers, hoistedIn } from './scope.ts';
 import { isConstant } from './statements.ts';
 
@@ -40,12 +38,12 @@ import { isConstant } from './statements.ts';
  * its state, which any code of the isolate it is handed to may write between two renders, for a
  * viewer of its own. A binding another value may be assigned — a `let`, a `var`, wherever the
  * module's scope holds it — or one whose value is an object, which any code may change in place —
- * an object, an array, a regular expression, an instance, what a call answers, another name's —
- * and a class of static state, a namespace, and what the module exports by default of any of
- * those. Not a function, nor a class of no static state, nor a constant of what no code changes —
- * text, a number, a `bigint`, a boolean, `null`, `undefined` — nor an enum, nor an import, which is
- * the state of the module it imports, if any. A JSON document's module holds the object it parses
- * to, which it exports by default.
+ * an object, an array, a regular expression, an instance, what a call answers but a maker's
+ * (`StateReading.makes`), another name's — and a class of static state, a namespace, and what the
+ * module exports by default of any of those. Not a function, nor a class of no static state, nor a
+ * constant of what no code changes — text, a number, a `bigint`, a boolean, `null`, `undefined` —
+ * nor an enum, nor an import, which is the state of the module it imports, if any. A JSON
+ * document's module holds the object it parses to, which it exports by default.
  */
 
 /** The extension of a JSON document's module, which a bundler loads as the object it parses to. */
@@ -56,33 +54,68 @@ export interface StateReading {
   /** The names the module holds the application's database by (`databaseNames`). */
   readonly handles: ReadonlySet<string>;
   /**
-   * Of the database's own module, the names that hold its schema and its seed (`schemaOf`), which
-   * the database alone reads as the module loads: none of another module.
-   */
-  readonly schema?: ReadonlySet<string> | undefined;
-  /**
    * Whether `name`, of the module's top level, is a constant of what a builder of Drizzle's made
-   * (`isBuilt`): a table, a column, an enum, a fragment of SQL. No state as it stands, where the
-   * constant is of one call or one tag of the builder's (`isOneCall`): what code writes of it is
-   * read where the code writes (`writtenAcross`, `Reach.keptIn`), a method of its own that changes
-   * it among it (`drizzle-receivers.ts`).
+   * (`isBuilt`): a table, a column, an enum, a view, a fragment of SQL. No state as it stands, where
+   * the constant is of one call or one tag of the builder's, of a chain of its own methods on one,
+   * or of a name (`isBuiltShape`), or a name a pattern takes of a member of the whole of a module
+   * (`takesBuilt`): what code writes of it is read where the code writes (`writtenAcross`,
+   * `Reach.keptIn`), a method of its own that changes it among it (`drizzle-receivers.ts`).
    */
   readonly built?: ((name: string) => boolean) | undefined;
-}
-
-/** Whether `name` holds the database, or, of its own module, its schema or its seed. */
-function exempts(reading: StateReading, name: string): boolean {
-  return reading.handles.has(name) || reading.schema?.has(name) === true;
+  /**
+   * Whether `name`, of the module's top level — `default`, of what it exports by default — is a
+   * constant of what a maker answers (`closed-makers.ts`): a component of React's `memo` or
+   * `forwardRef`, a function of its `cache`, a font, a variant of `cva`. No state as it stands, as
+   * a function is none: what code writes of it is read where the code writes.
+   */
+  readonly makes?: ((name: string) => boolean) | undefined;
 }
 
 /**
- * Whether `value` is one call or one tag, of a name or of a member of names: `sqliteTable(…)`,
- * `` sql`count(*)` ``, `core.sqliteTable(…)`. None of a chain that calls or reads on of what a call
- * answers — `` sql`…`.queryChunks.slice() ``, `pgEnum(…).enumValues.map(…)` — which may answer a
- * list or an object of the language's, the module's own to write.
+ * What of a module's top level may hold state, read of its syntax alone (`stateHoldersOf`): the
+ * names it binds, of which the first that is no handle of the database (`exempts`) holds state — but
+ * none where its value reads the database by a handle (`database`), or is a constant of a builder's
+ * shape that `built` holds of (`built`), or, of a constant's pattern of keys (`taken`), each name
+ * `built` holds of; nor is a name `makes` holds of. What a reading asks of it, it asks in that
+ * order (`heldBy`).
  */
-function isOneCall(value: Expression): boolean {
-  const made = unwrapped(value);
+export interface StateHolder {
+  /**
+   * The names it binds, in their order: one of a constant of one name, a class, a namespace, or
+   * `default` of what the module exports by default; each a pattern binds, or the `var`s a block
+   * declares.
+   */
+  readonly names: readonly string[];
+  /** The name its value reads the database by, itself or a table of it (`readsDatabase`). */
+  readonly database?: string | undefined;
+  /** Of a constant of one name whose value has a builder's shape (`isBuiltShape`), the name. */
+  readonly built?: string | undefined;
+  /** Whether its names are a constant's pattern of keys, each no state where `built` holds of it. */
+  readonly taken?: boolean | undefined;
+}
+
+/** Whether `name` holds the database. */
+function exempts(reading: StateReading, name: string): boolean {
+  return reading.handles.has(name);
+}
+
+/**
+ * Whether `value`, past a chain of a builder's own methods (`chainBase`), is one call or one tag,
+ * of a name or of a member of names — `sqliteTable(…)`, `` sql`count(*)` ``, `core.sqliteTable(…)`,
+ * `sqliteView('open_todos').as(…)`, `integer('created_at').notNull()` — or a name, `todos` of
+ * `const listed = todos`. None of a chain that reads on of what a call answers, or calls another
+ * method of it — `` sql`…`.queryChunks.slice() ``, `pgEnum(…).enumValues.map(…)`,
+ * `` sql`…`.toQuery(…) `` — which may answer a list or an object of the language's, the module's
+ * own to write.
+ */
+function isBuiltShape(value: Expression): boolean {
+  const made = chainBase(value);
+  if (made === undefined) {
+    return false;
+  }
+  if (isIdentifier(made)) {
+    return true;
+  }
   let callee: Expression | undefined;
   if (isCallExpression(made)) {
     callee = unwrapped(made.expression);
@@ -96,11 +129,22 @@ function isOneCall(value: Expression): boolean {
 }
 
 /**
- * Whether the constant `name` of the value `made` is what a builder of Drizzle's made, itself
- * (`StateReading.built`, of one call or one tag): no state as it stands.
+ * Whether the constant of `holder`, of a value of a builder's shape (`isBuiltShape`), is what a
+ * builder of Drizzle's made, itself (`StateReading.built`): no state as it stands.
  */
-function isBuilt(name: string, made: Expression, reading: StateReading): boolean {
-  return isOneCall(made) && reading.built?.(name) === true;
+function isBuilt(holder: StateHolder, reading: StateReading): boolean {
+  return holder.built !== undefined && reading.built?.(holder.built) === true;
+}
+
+/**
+ * Whether `each`, a name the constant's pattern of `holder` binds, is what a builder of Drizzle's
+ * made (`StateReading.built`): one a pattern of keys takes of a member of the whole of a module,
+ * `todos` of `const { projects, todos } = schema` of `import * as schema from '@/schema'`, which
+ * `isBuilt` reads by its key. None of the rest it takes, `...others`, an object made anew, nor of a
+ * pattern of a list.
+ */
+function takesBuilt(holder: StateHolder, each: string, reading: StateReading): boolean {
+  return holder.taken === true && reading.built?.(each) === true;
 }
 
 /** The values no code changes: of no object, or a function's, which holds no state. */
@@ -161,7 +205,7 @@ function holdsStatics(members: readonly ClassElement[]): boolean {
 }
 
 /** Whether what `node` answers is a value no code changes (`SETTLED_KINDS`). */
-function isSettled(node: Expression): boolean {
+export function isSettled(node: Expression): boolean {
   const value = unwrapped(node);
   if (SETTLED_KINDS.has(value.kind)) {
     return true;
@@ -179,18 +223,23 @@ function isSettled(node: Expression): boolean {
 }
 
 /**
- * Whether `node` reads the database — a name the module holds it by (`handles`), or a table of it
- * by its name, `db.todos`, `db['todos']` — whose writes are commits the authority tracks: none of a
- * key the code computes, which may be anything the handle holds, nor a member of a table.
+ * The name `node` reads the database by, where the module holds it by that name — itself, or a
+ * table of it by its name, `db.todos`, `db['todos']` — which the authority tracks: none of a key the
+ * code computes, which may be anything the handle holds, nor a member of a table.
  */
-function readsDatabase(node: Expression, handles: ReadonlySet<string>): boolean {
+function databaseRead(node: Expression): string | undefined {
   const value = unwrapped(node);
   const held = isMember(value) ? unwrapped(value.expression) : value;
-  return isIdentifier(held) && handles.has(held.text);
+  return isIdentifier(held) ? held.text : undefined;
+}
+
+/** Whether the value of `holder` reads the database, by a name the module holds it by (`handles`). */
+function readsDatabase(holder: StateHolder, reading: StateReading): boolean {
+  return holder.database !== undefined && reading.handles.has(holder.database);
 }
 
 /** Whether a namespace holds types alone — interfaces, aliases, namespaces of them — and no value. */
-export function holdsTypes(declaration: ModuleDeclaration): boolean {
+function holdsTypes(declaration: ModuleDeclaration): boolean {
   // `namespace A.B {}`: the innermost body is what the declaration holds.
   let { body } = declaration;
   while (body !== undefined && isModuleDeclaration(body)) {
@@ -221,108 +270,105 @@ function isSettledBinary(node: BinaryExpression): boolean {
   return !RIGHT_OPERAND.has(operator) || isSettled(node.right);
 }
 
-/** Whether a binding takes a known primitive or function from fresh literal containers. */
-function settledSelection(binding: BindingName, name: string, initial: Expression): boolean {
-  const projection = bindingProjection(binding, name, []);
-  if (projection === undefined || projection.fresh) return false;
-  let value = initial;
-  for (const step of projection.steps) {
-    const container = unwrapped(value);
-    if (!isObjectLiteralExpression(container) && !isArrayLiteralExpression(container)) return false;
-    // A default may supply mutable state, and a missing field may be inherited.
-    const member = selected(container, step.key);
-    if (member.unknown || member.value === undefined || step.key === '__proto__') return false;
-    if (step.fallback !== undefined && !isSettled(step.fallback)) return false;
-    value = member.value;
-  }
-  return isSettled(value);
-}
-
 /**
- * The first name of `statement`'s that holds state, but the database's and, of its own module, its
- * schema's and its seed's (`exempts`).
+ * What each of `statement`'s declarations may hold state by, in their order: none of a constant of
+ * one name whose value is settled (`isSettled`), whatever a reading says.
  */
-function variableState(
+function variableHolders(
   statement: VariableStatement,
   sourceFile: SourceFile,
-  reading: StateReading,
-): string | undefined {
+): readonly StateHolder[] {
   const constant = isConstant(statement, sourceFile);
-  for (const { initializer, name } of statement.declarationList.declarations) {
-    const settled =
-      constant &&
-      isIdentifier(name) &&
-      initializer !== undefined &&
-      (isSettled(initializer) ||
-        readsDatabase(initializer, reading.handles) ||
-        isBuilt(name.text, initializer, reading));
-    if (settled) continue;
-    for (const each of bindingIdentifiers(name)) {
-      if (exempts(reading, each.text)) continue;
-      if (
-        constant &&
-        initializer !== undefined &&
-        !isIdentifier(name) &&
-        settledSelection(name, each.text, initializer)
-      )
-        continue;
-      return each.text;
-    }
-  }
-  return undefined;
+  return statement.declarationList.declarations.flatMap(
+    ({ initializer, name }): readonly StateHolder[] => {
+      if (constant && initializer !== undefined && isIdentifier(name)) {
+        if (isSettled(initializer)) {
+          return [];
+        }
+        const built = isBuiltShape(initializer) ? name.text : undefined;
+        return [{ built, database: databaseRead(initializer), names: [name.text] }];
+      }
+      const names = bindingIdentifiers(name).map((each) => each.text);
+      return names.length === 0 ? [] : [{ names, taken: constant && isObjectBindingPattern(name) }];
+    },
+  );
 }
 
-/** The first name `statement`, of a module's top level, holds state by (see above). */
-function stateOf(
-  statement: Statement,
-  sourceFile: SourceFile,
-  reading: StateReading,
-): string | undefined {
+/** What `statement`, of a module's top level, may hold state by (see above). */
+function holdersOf(statement: Statement, sourceFile: SourceFile): readonly StateHolder[] {
   if (hasModifier(statement, SyntaxKind.DeclareKeyword)) {
-    return undefined;
+    return [];
   }
   if (isVariableStatement(statement)) {
-    return variableState(statement, sourceFile, reading);
+    return variableHolders(statement, sourceFile);
   }
   if (isClassDeclaration(statement)) {
-    const name = statement.name?.text ?? 'default';
-    return holdsStatics(statement.members) && !exempts(reading, name) ? name : undefined;
+    return holdsStatics(statement.members) ? [{ names: [statement.name?.text ?? 'default'] }] : [];
   }
   if (isModuleDeclaration(statement)) {
-    const name = statement.name.text;
-    return holdsTypes(statement) || exempts(reading, name) ? undefined : name;
+    return holdsTypes(statement) ? [] : [{ names: [statement.name.text] }];
   }
   if (isExportAssignment(statement)) {
     // A name the module exports by default holds state where its declaration does.
     const value = unwrapped(statement.expression);
-    return isIdentifier(value) ||
-      isSettled(value) ||
-      readsDatabase(value, reading.handles) ||
-      exempts(reading, 'default')
-      ? undefined
-      : 'default';
+    return isIdentifier(value) || isSettled(value)
+      ? []
+      : [{ database: databaseRead(value), names: ['default'] }];
   }
   // A block, a loop or a branch: the `var`s it declares are the module's.
-  const held = hoistedIn([statement])
-    .flatMap((declaration) => bindingIdentifiers(declaration.name))
-    .find((each) => !exempts(reading, each.text));
-  return held?.text;
+  const names = hoistedIn([statement]).flatMap((declaration) =>
+    bindingIdentifiers(declaration.name).map((each) => each.text),
+  );
+  return names.length === 0 ? [] : [{ names }];
 }
 
 /**
- * The first name `sourceFile`, a module of the application's, holds state by at its top level (see
- * above) — `box` of `export const box = { viewer: '' }` — but the database, by a name it holds it by
- * (`handles`) or a table of it, and, of the database's own module, its schema and its seed
- * (`schema`): none where it holds none.
+ * The first name of `holder`'s that holds state as `reading` reads it, but the database's
+ * (`exempts`): asked of the reading in this order, and only as far as it must be.
  */
-export function stateIn(sourceFile: SourceFile, reading: StateReading): string | undefined {
-  for (const statement of sourceFile.statements) {
-    const held = stateOf(statement, sourceFile, reading);
+function heldBy(holder: StateHolder, reading: StateReading): string | undefined {
+  if (readsDatabase(holder, reading) || isBuilt(holder, reading)) {
+    return undefined;
+  }
+  return holder.names.find((each) => {
+    const isNone = exempts(reading, each) || takesBuilt(holder, each, reading);
+    return !isNone && reading.makes?.(each) !== true;
+  });
+}
+
+/**
+ * What of `sourceFile`'s top level may hold state, in statement order (`StateHolder`), read of its
+ * syntax alone: what `stateAmong` asks a reading of.
+ */
+export function stateHoldersOf(sourceFile: SourceFile): readonly StateHolder[] {
+  return sourceFile.statements.flatMap((statement) => holdersOf(statement, sourceFile));
+}
+
+/**
+ * The first name a module holds state by at its top level, of what it may hold state by
+ * (`stateHoldersOf`), as `reading` reads it: asked of each holder in their order, and of none past
+ * the first that holds state.
+ */
+export function stateAmong(
+  holders: readonly StateHolder[],
+  reading: StateReading,
+): string | undefined {
+  for (const holder of holders) {
+    const held = heldBy(holder, reading);
     if (held !== undefined) {
       return held;
     }
   }
   return undefined;
+}
+
+/**
+ * The first name `sourceFile`, a module of the application's, holds state by at its top level (see
+ * above) — `box` of `export const box = { viewer: '' }` — but the database, by a name it holds it by
+ * (`handles`) or a table of it: none where it holds none.
+ */
+export function stateIn(sourceFile: SourceFile, reading: StateReading): string | undefined {
+  return stateAmong(stateHoldersOf(sourceFile), reading);
 }
 
 /**

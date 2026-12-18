@@ -1,31 +1,34 @@
 import path from 'node:path';
 
-import { isTypeLiteralNode } from 'typescript/ast';
-
 import { PROTOCOL_VERSION } from '../program.ts';
 import type { Component } from './analyze.ts';
+import { DURABLE_OBJECT_CLASS, relativeSpecifier } from './authority-output.ts';
+import type { ClientRegion } from './client-regions.ts';
+import type { ClientExtraction, PrivateClient } from './client-subtree.ts';
+import type { DirectClientInput } from './direct-state-inputs.ts';
 import { header } from './emit-authority.ts';
-import {
-  type HostOptions,
-  type PrefetchLife,
-  prefetchParts,
-  REQUEST_SESSION,
-} from './emit-host.ts';
-import { EXPIRE_FUNCTION, KEPT_IMPORTS, keptBody } from './emit-kept.ts';
+import { type HostOptions, REQUEST_SESSION } from './emit-host.ts';
 import { operationCallableType } from './emit-operation-types.ts';
 import { registryExports, registryImports, routingManifest } from './emit-routes.ts';
 import type { SiteInput } from './frames.ts';
 import type { HookModule } from './hooks.ts';
-import { importDeclarations } from './imports.ts';
-import type { ComponentManifest, Manifest } from './manifest.ts';
+import type { ChildJudgement, ComponentManifest, Manifest } from './manifest.ts';
+import { NO_ROUTING } from './no-routing.ts';
+import { keyOf, objectLiteral } from './object-literals.ts';
+import { OPERATION_STUB_PROLOGUE } from './operation-output-paths.ts';
 import type { OperationModule } from './operations.ts';
-import { OPERATION_STUB_PROLOGUE } from './output-paths.ts';
-import { NO_ROUTING, type Routing } from './routes.ts';
+import {
+  moduleRefs,
+  type PropertyConsumers,
+  writtenPropertyImports,
+} from './property-consumers.ts';
+import type { Routing } from './routes.ts';
 import type { Ref, Sides } from './sides.ts';
 import type { Site } from './sites.ts';
-import { byCodeUnits, literal, specifierLiteral, unusedName } from './splice.ts';
-import { typeNames } from './type-names.ts';
+import { byCodeUnits, declarable, literal, specifierLiteral, unusedName } from './splice.ts';
 import type { Writes } from './updaters.ts';
+
+export { DURABLE_OBJECT_MODULE, relativeSpecifier } from './authority-output.ts';
 
 /**
  * What a compile writes for the application as a whole, beside each component's programs: each
@@ -38,7 +41,14 @@ import type { Writes } from './updaters.ts';
 /** A component as the compile made it. */
 export interface CompiledComponent {
   readonly component: Component;
+  /** Preserve resolution of the original default client when a new public view replaces it. */
+  readonly resolveClient?: boolean;
+  /** The fields the host can give a directly registered client. */
+  readonly directInput: DirectClientInput | undefined;
   readonly sides: Sides;
+  /** The selected server view or a private child inside the original client. */
+  readonly subtree: ClientExtraction | PrivateClient | undefined;
+  readonly regions?: readonly ClientRegion[] | undefined;
   readonly writes: Writes;
   /** The updaters its program lists, by id, with the keys each writes. */
   readonly updaters: Writes['updaters'];
@@ -47,10 +57,16 @@ export interface CompiledComponent {
 
 export interface AppInput {
   readonly components: readonly CompiledComponent[];
+  readonly propertyConsumers?: PropertyConsumers | undefined;
+  /** Each component's judgement as a shared child (`judgeChild`), by id. */
+  readonly children: ReadonlyMap<string, ChildJudgement>;
   readonly hooks: readonly HookModule[];
   readonly operations: readonly OperationModule[];
-  /** The application's database: the module and the export the authority is given it by. */
-  readonly database: { readonly specifier: string; readonly name: string };
+  /**
+   * The application's database: the module and the export the authority is given it by — none of
+   * an application of no database module, which runs of no tables.
+   */
+  readonly database?: { readonly specifier: string; readonly name: string } | undefined;
   readonly buildId: string;
   /** What each module the components and the hooks import is to the compile, by specifier. */
   readonly classes: ReadonlyMap<string, string>;
@@ -60,21 +76,10 @@ export interface AppInput {
   readonly host?: HostOptions | undefined;
 }
 
-const NEXT = '@arkorlab/reactive-state/next';
+export const NEXT = '@arkorlab/reactive-state/next';
+export const GENERATED_ELEMENTS = `${NEXT}/generated-elements`;
 
 const APPLICATION = "the application's components";
-
-/**
- * The specifier one output imports another by: a relative path, without its extension, as an import
- * writes it — in single quotes, or escaped where a name in the path asks for it. It begins by `./`
- * or `../` whole: a folder named with a dot (`.reactive`) is beside the importer, and a path that
- * began by it would be a package's.
- */
-export function relativeSpecifier(from: string, to: string): string {
-  const relative = path.relative(path.dirname(from), to).split(path.sep).join('/');
-  const named = relative.startsWith('../') ? relative : `./${relative}`;
-  return specifierLiteral(named);
-}
 
 /** The specifier of an output of the file `id`, beside the module that imports it. */
 function siblingSpecifier(id: string, suffix: string): string {
@@ -99,117 +104,6 @@ function exportName(name: string): string {
   return /^[$A-Z_a-z][\w$]*$/u.test(name) ? name : literal(name);
 }
 
-/**
- * The type of the props a page renders a component's root with, of a component of a parameter: the
- * type literal its parameter writes without the props it types as nodes, or the type its parameter
- * names without those TypeScript types as nodes, nor those the compile read as nodes (`RootProps`).
- */
-function rootPropsType(component: Component, named: boolean): string {
-  const annotation =
-    component.propsType?.getText(component.sourceFile) ?? 'Readonly<Record<string, unknown>>';
-  const nodes = component.props.filter((prop) => prop.node).map((prop) => literal(prop.name));
-  if (named) {
-    const read = nodes.length === 0 ? '' : `, ${nodes.join(' | ')}`;
-    return `RootProps<${annotation}${read}>`;
-  }
-  return nodes.length === 0 ? annotation : `Omit<${annotation}, ${nodes.join(' | ')}>`;
-}
-
-/** What a root's entry imports of this package's `./next`. */
-function rootImports(named: boolean, kept: boolean): string {
-  const imported = [
-    ...(kept ? ['keptRootTag', 'keptSessionOf', 'keptUserTag'] : []),
-    'renderRoot',
-    ...(kept ? ['requestSession'] : []),
-    ...(named ? ['type RootProps'] : []),
-  ];
-  return `import { ${imported.join(', ')} } from '${NEXT}';`;
-}
-
-/** What a root's entry is told of the caches it is kept in. */
-interface RootCaches {
-  /** The route the root is registered by, whose guards are run wherever it renders. */
-  readonly route?: string | undefined;
-  /** The private cache the root renders inside, for a link's prefetch to carry it, where it does. */
-  readonly prefetch?: PrefetchLife | undefined;
-  /**
-   * Of a build whose roots the deployment's cache keeps (`--prefetch-cache remote`), whether it
-   * keeps this one (`rootRemote`): either way, the root hands its page the build's `expire`.
-   */
-  readonly remote?: { readonly kept: boolean } | undefined;
-}
-
-/**
- * A component's root entry (`<id>.root.tsx`): what a page renders it as, through the authority. A
- * page renders a root with its JSON props alone: the props that hold nodes are none of its own —
- * those its parameter's type literal types as nodes, or, where its parameter names the type of its
- * props, which the compile does not read, those TypeScript types as nodes (`RootProps`). A root
- * the deployment's cache keeps renders inside a function of its entry's own (`emit-kept.ts`).
- */
-export function emitRoot(
-  compiled: CompiledComponent,
-  file: string,
-  outDir: string,
-  { prefetch, remote, route }: RootCaches = {},
-): string {
-  const { component } = compiled;
-  const types = typeNames(component.propsType);
-  const lines = component.modules.flatMap((module) => {
-    const typed = module.bindings.filter((binding) => types.has(binding.name.text));
-    return typed.map((binding) => ({ binding, from: module.written, typeOnly: true }));
-  });
-  const named = component.propsType !== undefined && !isTypeLiteralNode(component.propsType);
-  const typed = component.parameter === undefined ? undefined : rootPropsType(component, named);
-  const life = remote?.kept === true ? prefetch : undefined;
-  const elements = relativeSpecifier(file, path.join(outDir, 'elements'));
-  const serverFunctions = relativeSpecifier(file, path.join(outDir, 'server-functions'));
-  const expiring = remote === undefined ? '' : 'expire, ';
-  const cached = prefetchParts(life === undefined ? prefetch : undefined);
-  const head = [
-    header(`${component.id}.reactive.tsx`),
-    ...(life === undefined ? cached.imports : KEPT_IMPORTS),
-    rootImports(named, life !== undefined),
-    ...importDeclarations(lines),
-    `import { elements } from ${elements};`,
-    `import { ${expiring}update, view } from ${serverFunctions};`,
-    '',
-  ];
-  if (life !== undefined) {
-    const taken = (name: string): boolean => name === component.name || types.has(name);
-    const kept = unusedName('kept', taken);
-    const asks = unusedName('keptSession', (name) => taken(name) || name === kept);
-    const root = {
-      asks,
-      id: literal(component.id),
-      kept,
-      life,
-      name: component.name,
-      props: typed,
-    };
-    return [...head, ...keptBody(root)].join('\n');
-  }
-  const parameter = typed === undefined ? '' : `props: ${typed}`;
-  const props = typed === undefined ? 'props: {}' : 'props';
-  // The route a root is registered by, whose guards are run wherever it renders.
-  const routed = route === undefined ? '' : `route: ${literal(route)}, `;
-  return [
-    ...head,
-    `export default async function ${component.name}(${parameter}) {`,
-    ...cached.body,
-    `  return renderRoot({ component: ${literal(component.id)}, elements, ${props}, ${routed}${cached.field}${expiring}update, view });`,
-    '}',
-    '',
-  ].join('\n');
-}
-
-/**
- * A key of a map the compile writes, as an object literal writes it: computed for `__proto__` — a
- * component's or a module's id may be one — which, written as it is, sets the object's prototype.
- */
-function keyOf(key: string): string {
-  return key === '__proto__' ? `[${literal(key)}]` : literal(key);
-}
-
 /** An object literal of `keys`, each the value its local name holds, one to a line. */
 function entriesOf(keys: readonly string[], names: ReadonlyMap<string, string>): string {
   if (keys.length === 0) {
@@ -217,17 +111,6 @@ function entriesOf(keys: readonly string[], names: ReadonlyMap<string, string>):
   }
   const lines = keys.map((key) => `    ${keyOf(key)}: ${names.get(key) ?? ''},`);
   return ['{', ...lines, '  }'].join('\n');
-}
-
-/** The components the host renders by reference, by `<specifier>#<export>`. */
-function moduleRefs(input: AppInput): ReadonlyMap<string, Ref> {
-  const modules = new Map<string, Ref>();
-  for (const { sides } of input.components) {
-    for (const ref of sides.refs.modules.values()) {
-      modules.set(`${ref.module}#${ref.name}`, ref);
-    }
-  }
-  return modules;
 }
 
 /** The import of the component a module ref names, under `local`. */
@@ -248,16 +131,42 @@ function stubImport(operation: OperationModule, names: ReadonlyMap<string, strin
     : `import { ${named.join(', ')} } from ${siblingSpecifier(operation.id, '')};`;
 }
 
+/** The generated client registrations after checking which optional outputs are available. */
+export interface ClientRegistrations {
+  readonly views: ReadonlySet<string>;
+  readonly directInputs: ReadonlyMap<string, DirectClientInput>;
+}
+
 /** The import map the host renders the authority's tree with (`elements.ts`). */
-export function emitElements(input: AppInput): string {
+export function emitElements(input: AppInput, registered?: ClientRegistrations): string {
   const modules = moduleRefs(input);
   const moduleKeys = [...modules.keys()].toSorted(byCodeUnits);
   const moduleNames = localNames(moduleKeys, 'module');
-  const clients = input.components
-    .filter(({ component }) => component.returned !== undefined)
-    .map(({ component }) => component.id)
-    .toSorted(byCodeUnits);
+  const owners = input.components
+    .filter(({ component }) => component.render !== undefined)
+    .toSorted((left, right) => byCodeUnits(left.component.id, right.component.id));
+  const clients = owners.map(({ component }) => component.id);
+  const direct = (owner: CompiledComponent) =>
+    registered === undefined ? owner.directInput : registered.directInputs.get(owner.component.id);
+  const stateClients = owners
+    .filter((owner) => direct(owner) === 'states')
+    .map(({ component }) => component.id);
+  const propsStateClients = owners
+    .filter((owner) => direct(owner) === 'props-and-states')
+    .map(({ component }) => component.id);
   const clientNames = localNames(clients, 'client');
+  const directClients = [...stateClients, ...propsStateClients];
+  const projected = Object.keys(input.propertyConsumers?.reads.clients ?? {}).toSorted(byCodeUnits);
+  const checkedClients = projected.filter((id) => registered?.views.has(id) !== true);
+  const exact = new Set(directClients);
+  for (const id of checkedClients) exact.add(id);
+  const explicit = [...exact];
+  const stateNames = localNames(explicit, 'state');
+  const expected = new Map(clientNames);
+  for (const id of checkedClients) {
+    // The same-build extensionless lookup can resolve to an application-supplied sibling.
+    expected.set(id, stateNames.get(id) ?? '');
+  }
   const actions = input.operations.flatMap((operation) =>
     operation.exports.map((name) => `${operation.id}#${name}`),
   );
@@ -267,8 +176,16 @@ export function emitElements(input: AppInput): string {
       const ref = modules.get(key);
       return ref === undefined ? [] : [moduleImport(ref, moduleNames.get(key) ?? '')];
     }),
-    ...clients.map(
-      (id) => `import ${clientNames.get(id) ?? ''} from ${siblingSpecifier(id, '.client')};`,
+    ...clients.map((id) => {
+      const from = siblingSpecifier(
+        id,
+        registered?.views.has(id) === true ? '.view.tsx' : '.client',
+      );
+      return `import ${clientNames.get(id) ?? ''} from ${from};`;
+    }),
+    // The ordinary import may resolve to a user-supplied sibling of the generated client.
+    ...explicit.map(
+      (id) => `import ${stateNames.get(id) ?? ''} from ${siblingSpecifier(id, '.client.tsx')};`,
     ),
     ...input.operations.map((operation) => stubImport(operation, actionNames)),
     ...(input.host?.session === undefined
@@ -278,45 +195,29 @@ export function emitElements(input: AppInput): string {
   return [
     header(APPLICATION, 'components'),
     `import type { Elements } from '${NEXT}';`,
+    ...(input.propertyConsumers === undefined
+      ? []
+      : [`import { registerProjectedElements } from '${GENERATED_ELEMENTS}';`]),
     ...imports,
     '',
     'export const elements: Elements = {',
     `  build: ${literal(input.buildId)},`,
     `  modules: ${entriesOf(moduleKeys, moduleNames)},`,
     `  clients: ${entriesOf(clients, clientNames)},`,
+    ...(stateClients.length > 0 ? [`  stateClients: ${entriesOf(stateClients, stateNames)},`] : []),
+    ...(propsStateClients.length > 0
+      ? [`  propsStateClients: ${entriesOf(propsStateClients, stateNames)},`]
+      : []),
     `  actions: ${entriesOf(actions, actionNames)},`,
     ...(input.host?.session === undefined ? [] : ['  session: session$,']),
     '};',
+    ...(input.propertyConsumers === undefined
+      ? []
+      : [
+          '',
+          `registerProjectedElements(elements, { clients: ${entriesOf(projected, expected)}, modules: ${entriesOf(Object.keys(input.propertyConsumers.reads.modules ?? {}).toSorted(byCodeUnits), moduleNames)} });`,
+        ]),
     '',
-  ].join('\n');
-}
-
-/**
- * The Server Functions a page writes a field with, and has a root rendered again with for the
- * dynamic sites it shows (`server-functions.ts`) — and, of a build whose roots the deployment's cache
- * keeps (`kept`), the one it expires its session's kept roots by (`expire`).
- */
-export function emitServerFunctions(sessions = false, kept = false): string {
-  return [
-    header(APPLICATION, 'components'),
-    "'use server';",
-    '',
-    ...(kept ? ["import { refresh } from 'next/cache';", ''] : []),
-    `import { ${kept ? 'expireKeptRoots, ' : ''}updateField, viewRoot, type ViewAnswer } from '${NEXT}';`,
-    "import type { FieldReceipt, Result } from '@arkorlab/reactive-state/program';",
-    "import { elements } from './elements';",
-    '',
-    '/** A write to a field a page holds: the authority checks the binding it names, and runs it. */',
-    'export async function update(input: unknown): Promise<Result<FieldReceipt>> {',
-    sessions ? '  return updateField(input, elements.session);' : '  return updateField(input);',
-    '}',
-    '',
-    '/** A root rendered again for what a page shows of it: the inputs of each dynamic site it shows. */',
-    'export async function view(input: unknown): Promise<Result<ViewAnswer>> {',
-    '  return viewRoot(input, elements);',
-    '}',
-    '',
-    ...(kept ? EXPIRE_FUNCTION : []),
   ].join('\n');
 }
 
@@ -382,6 +283,23 @@ export function emitStub(
   const needsOriginal = operation.exports.some(
     (name) => operation.callables?.get(name)?.written === undefined,
   );
+  // An export no declaration can take the name of — a text, a reserved word — is declared under a name
+  // of the stub's own, which no export and no other name the stub writes takes, and exported by a list.
+  const locals = new Set<string>();
+  const declaredAs = (name: string): string => {
+    if (name === 'default' || declarable(name)) {
+      return name;
+    }
+    const local = unusedName('operation$', (each) => {
+      return (
+        [change, 'operate', prepare, session, source].includes(each) ||
+        operation.exports.includes(each) ||
+        locals.has(each)
+      );
+    });
+    locals.add(local);
+    return local;
+  };
   const functions = operation.exports.flatMap((name) => {
     const original = /^[$A-Z_a-z][\w$]*$/u.test(name)
       ? `typeof ${source}.${name}`
@@ -398,12 +316,20 @@ export function emitStub(
     }
     const answer = `Promise<Awaited<ReturnType<${original}>>>`;
     const signature = `(...args: Parameters<${original}>): ${answer}`;
+    const declared = declaredAs(name);
+    const keywords = declared === name ? 'export async function' : 'async function';
     const head =
       name === 'default'
         ? `export default async function operation${signature} {`
-        : `export async function ${name}${signature} {`;
+        : `${keywords} ${declared}${signature} {`;
     const call = `operate(${literal(operation.id)}, ${literal(name)}, args, ${by})`;
-    return ['', head, `  return ${call} as ${answer};`, '}'];
+    return [
+      '',
+      head,
+      `  return ${call} as ${answer};`,
+      '}',
+      ...(declared === name ? [] : [`export { ${declared} as ${exportName(name)} };`]),
+    ];
   });
   return [
     header(operation.fileName, 'module'),
@@ -423,8 +349,44 @@ export function emitStub(
 }
 
 /**
+ * The registry's import of the application's database and its export of it: none of an
+ * application of no database module.
+ */
+function databaseLines(database: AppInput['database']): {
+  readonly imported: readonly string[];
+  readonly exported: readonly string[];
+} {
+  if (database === undefined) {
+    return { exported: [], imported: [] };
+  }
+  const from = specifierLiteral(database.specifier);
+  return {
+    exported: ['export const database = database$;'],
+    imported: [
+      database.name === 'default'
+        ? `import database$ from ${from};`
+        : `import { ${database.name} as database$ } from ${from};`,
+    ],
+  };
+}
+
+function propertyLiteral(reads: PropertyConsumers['reads']): string {
+  const groups: string[] = [];
+  for (const name of ['clients', 'modules'] as const) {
+    const consumers = reads[name];
+    if (consumers !== undefined) {
+      const fields = objectLiteral(consumers, (props) =>
+        objectLiteral(props, (paths) => JSON.stringify(paths)),
+      );
+      groups.push(`${name}: ${fields}`);
+    }
+  }
+  return `{ ${groups.join(', ')} }`;
+}
+
+/**
  * The authority's registry (`authority.mts`, at `file`): every program, every operation module, the
- * database.
+ * database, where the application has one.
  */
 export function emitRegistry(input: AppInput, file: string): string {
   const programs = input.components.map(({ component }) => component.id).toSorted(byCodeUnits);
@@ -433,14 +395,16 @@ export function emitRegistry(input: AppInput, file: string): string {
     input.operations.map((operation) => operation.id),
     'operations',
   );
-  const { database } = input;
-  const databaseImport =
-    database.name === 'default'
-      ? `import database$ from ${specifierLiteral(database.specifier)};`
-      : `import { ${database.name} as database$ } from ${specifierLiteral(database.specifier)};`;
+  const database = databaseLines(input.database);
   const operations = input.operations.map(
     (operation) => `${keyOf(operation.id)}: ${operationNames.get(operation.id) ?? ''}`,
   );
+  const registered = programs.map((id) => programNames.get(id) ?? '');
+  const plan = input.propertyConsumers;
+  if (plan !== undefined) {
+    // Hosts commonly pass only the existing programs array to the authority constructor.
+    registered[0] = `{ ...${registered[0]}, propertyReads: ${propertyLiteral(plan.reads)} as const }`;
+  }
   return [
     header(APPLICATION, 'components'),
     ...programs.map(
@@ -451,24 +415,20 @@ export function emitRegistry(input: AppInput, file: string): string {
       const namespace = operationNames.get(operation.id) ?? '';
       return `import * as ${namespace} from ${operation.specifierFrom(file)};`;
     }),
-    databaseImport,
+    ...database.imported,
     ...registryImports(input.routing ?? NO_ROUTING),
     '',
     `export const buildId = ${literal(input.buildId)};`,
-    `export const programs = [${programs.map((id) => programNames.get(id) ?? '').join(', ')}];`,
+    `export const programs = [${registered.join(', ')}];`,
     operations.length === 0
       ? 'export const operations = {};'
       : `export const operations = { ${operations.join(', ')} };`,
-    'export const database = database$;',
+    ...database.exported,
     ...(input.host?.session === undefined ? [] : ["export const sessions = 'asserted';"]),
     ...registryExports(input.routing ?? NO_ROUTING),
     '',
   ].join('\n');
 }
-
-/** The module of the authority's Durable Object in the compile's output, and its one export. */
-export const DURABLE_OBJECT_MODULE = 'durable-object.mjs';
-export const DURABLE_OBJECT_CLASS = 'ReactiveAuthority';
 
 /**
  * The authority's Durable Object of the application (`durable-object.mjs`), for a host that
@@ -543,17 +503,22 @@ function siteEntry(site: Site): readonly [string, ComponentManifest['sites'][str
   ];
 }
 
-function componentManifest(compiled: CompiledComponent): ComponentManifest {
+function componentManifest(
+  compiled: CompiledComponent,
+  judged: ChildJudgement | undefined,
+): ComponentManifest {
   const { component, sides, updaters, writable } = compiled;
   return {
-    client: component.returned !== undefined,
+    client: component.render !== undefined,
     name: component.name,
     nodes: component.props.filter((prop) => prop.node).map((prop) => prop.name),
     renders: [...new Set(sides.refs.components.values())].toSorted(byCodeUnits),
+    shareable: judged?.shareable === true,
     sites: Object.fromEntries(sides.sites.map((site) => siteEntry(site))),
     slots: sides.slots.map((slot) => slot.name),
     source: `${component.id}.reactive.tsx`,
     states: sides.evaluated.map((state) => state.key),
+    ...(judged?.shareable === false && { unshared: judged.reason }),
     updaters: Object.fromEntries(
       [...updaters].map(([id, { keys, site }]) => [id, { keys: [...keys], kind: site.kind }]),
     ),
@@ -571,9 +536,16 @@ function operationEntry(
   return [operation.id, { exports: operation.exports, source: operation.fileName }];
 }
 
-export function manifestOf(input: AppInput): Manifest {
+export function manifestOf(
+  input: AppInput,
+  outDir: string,
+  outputs: ReadonlyMap<string, string>,
+): Manifest {
   const components = input.components
-    .map((compiled) => [compiled.component.id, componentManifest(compiled)] as const)
+    .map((compiled) => {
+      const { id } = compiled.component;
+      return [id, componentManifest(compiled, input.children.get(id))] as const;
+    })
     .toSorted(([a], [b]) => byCodeUnits(a, b));
   const elements = input.components.flatMap(({ sides }) =>
     [...sides.refs.modules.values()].map((ref) => `${ref.module}#${ref.name}`),
@@ -581,7 +553,9 @@ export function manifestOf(input: AppInput): Manifest {
   return {
     buildId: input.buildId,
     components: Object.fromEntries(components),
-    database: `${input.database.specifier}#${input.database.name}`,
+    ...(input.database !== undefined && {
+      database: `${input.database.specifier}#${input.database.name}`,
+    }),
     elements: [...new Set(elements)].toSorted(byCodeUnits),
     hooks: Object.fromEntries(input.hooks.map((module) => hookEntry(module))),
     limitations: LIMITATIONS,
@@ -589,6 +563,9 @@ export function manifestOf(input: AppInput): Manifest {
     modules: Object.fromEntries([...input.classes].toSorted(([a], [b]) => byCodeUnits(a, b))),
     operations: Object.fromEntries(input.operations.map((operation) => operationEntry(operation))),
     protocol: PROTOCOL_VERSION,
+    ...(input.propertyConsumers !== undefined && {
+      propertyImports: writtenPropertyImports(input.propertyConsumers, outDir, outputs),
+    }),
     routes: routingManifest(input.routing ?? NO_ROUTING).routes,
   };
 }

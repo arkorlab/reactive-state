@@ -108,12 +108,22 @@ type Json = Readonly<Record<string, unknown>>;
 
 /** A package's specifier: neither a path, nor a `#` import, nor a URL. */
 const PACKAGE = /^(?![./#]|[a-z][\w+.-]*:)/iu;
+const MANIFEST = 'package.json';
+
+/** The object of JSON `text` is, past a byte-order mark; none where it is no object of JSON. */
+function jsonOf(text: string): Json | undefined {
+  try {
+    // A byte-order mark, as some editors write one, is no JSON; Node skips it in a manifest.
+    const value: unknown = JSON.parse(text.replace(/^\u{FEFF}/u, ''));
+    return typeof value === 'object' && value !== null ? (value as Json) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function readJson(file: string): Json | undefined {
   try {
-    // A byte-order mark, as some editors write one, is no JSON; Node skips it in a manifest.
-    const value: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\u{FEFF}/u, ''));
-    return typeof value === 'object' && value !== null ? (value as Json) : undefined;
+    return jsonOf(readFileSync(file, 'utf8'));
   } catch {
     return undefined;
   }
@@ -359,6 +369,32 @@ export function browserMapped(file: string, manifests: Manifests = ANEW): readon
   return [typescriptFor(target), fileFor(target)].filter((mapped) => mapped !== undefined);
 }
 
+/** The importing package's browser replacement for a bare specifier, including `false`. */
+function replacementIn(manifest: Json, specifier: string): unknown {
+  const map = manifest['browser'];
+  return typeof map === 'object' && map !== null && Object.hasOwn(map, specifier)
+    ? (map as Json)[specifier]
+    : undefined;
+}
+
+/** The manifest that can replace this import, even when the replacement names no file. */
+export function browserMappingManifest(
+  specifier: string,
+  directory: string,
+  manifests: ManifestStore,
+): string | undefined {
+  const scope = scopeOf(directory, manifests);
+  if (scope === undefined || replacementIn(scope.manifest, specifier) === undefined)
+    return undefined;
+  return path.join(scope.directory, MANIFEST);
+}
+
+/** A package whose browser map could redirect a projected file or one of its imports. */
+export function hasBrowserMap(directory: string, manifests: ManifestStore): boolean {
+  const map = scopeOf(directory, manifests)?.manifest['browser'];
+  return typeof map === 'object' && map !== null && Object.keys(map).length > 0;
+}
+
 /**
  * What a bundler takes for the module named `specifier` where the `browser` field of the package
  * that imports it — the package `directory` is in — replaces that name (`"server-lib":
@@ -372,17 +408,8 @@ function replacedName(
   manifests: Manifests,
 ): readonly string[] {
   const scope = scopeOf(directory, manifests);
-  const map = scope?.manifest['browser'];
-  if (
-    scope === undefined ||
-    typeof map !== 'object' ||
-    map === null ||
-    !Object.hasOwn(map, specifier)
-  ) {
-    return [];
-  }
-  const to = (map as Json)[specifier];
-  if (typeof to !== 'string') {
+  const to = scope === undefined ? undefined : replacementIn(scope.manifest, specifier);
+  if (scope === undefined || typeof to !== 'string') {
     return [];
   }
   if (!to.startsWith('.')) {
@@ -400,7 +427,7 @@ function scopeOf(
 ): { readonly directory: string; readonly manifest: Json } | undefined {
   let from = directory;
   for (;;) {
-    const manifest = manifests.read(path.join(from, 'package.json'));
+    const manifest = manifests.read(path.join(from, MANIFEST));
     if (manifest !== undefined) {
       return { directory: from, manifest };
     }
@@ -453,6 +480,107 @@ function importedFile(
   return targetFile(own.directory, own.imports[found.key], resolving) ?? undefined;
 }
 
+/** The package a name selects, including self-references before installed dependencies. */
+function packageAt(name: string, directory: string, manifests: Manifests) {
+  const own = scopeOf(directory, manifests);
+  if (own?.manifest['name'] === name && own.manifest['exports'] !== undefined) return own;
+  const installed = packageDirectory(name, directory);
+  // A package with no manifest still has a possible index entry.
+  return installed === undefined
+    ? undefined
+    : { directory: installed, manifest: manifests.read(path.join(installed, MANIFEST)) ?? {} };
+}
+
+/**
+ * The `package.json` of the package `name` installed where a file in `directory` resolves it, as
+ * Node looks it up — its directory in the nearest `node_modules` up the tree that holds one — by
+ * that path, through any link, so that what it reads there is the version installed now; none
+ * where none is installed, or it has no `package.json`.
+ */
+export function installedManifest(name: string, directory: string): string | undefined {
+  const installed = packageDirectory(name, directory);
+  const manifest = installed === undefined ? undefined : path.join(installed, MANIFEST);
+  return manifest !== undefined && isFile(manifest) ? manifest : undefined;
+}
+
+/**
+ * The `package.json` of the package `name` that the code of the package of `manifest`, as it was
+ * found (`installedManifest`), loads: looked up from that package's real directory, as Node and a
+ * bundler resolve what a package they found through a link imports — a package manager's store
+ * holds each package's own beside it, `.pnpm/cva@0.7.1/node_modules/clsx`.
+ */
+export function dependencyManifest(name: string, manifest: string): string | undefined {
+  return installedManifest(name, path.dirname(realFile(manifest) ?? manifest));
+}
+
+/** A package installed where a file resolves it, as its `package.json` says it. */
+export interface InstalledPackage {
+  /** Its `package.json`, by the path it was found by (`installedManifest`). */
+  readonly manifest: string;
+  /** The name and the version its `package.json` gives; neither where that cannot be read. */
+  readonly name: string | undefined;
+  readonly version: string | undefined;
+  /**
+   * Its real directory, where a link leads to one that no `node_modules` holds — a workspace's
+   * package, `npm link` — whose code may be any, whatever version it says; none of one installed,
+   * of a package manager's store too (`.pnpm/clsx@2.1.1/node_modules/clsx`).
+   */
+  readonly linked: string | undefined;
+}
+
+/** Whether `directory` is a package's place in a `node_modules`: by its name, or by its scope's. */
+function inNodeModules(directory: string): boolean {
+  const parent = path.dirname(directory);
+  const holder = path.basename(parent).startsWith('@') ? path.dirname(parent) : parent;
+  return path.basename(holder) === 'node_modules';
+}
+
+/** The real directory of the package of `manifest`, where a link leads to it (`linked`). */
+export function linkedDirectory(manifest: string): string | undefined {
+  const place = path.dirname(realFile(manifest) ?? manifest);
+  return inNodeModules(place) ? undefined : place;
+}
+
+/**
+ * The package whose `package.json`, found by the path `manifest`, reads `text`; none of it known
+ * where its text could not be read.
+ */
+export function installedPackage(manifest: string, text: string | undefined): InstalledPackage {
+  const json = text === undefined ? undefined : jsonOf(text);
+  const { name, version } = json ?? {};
+  return {
+    linked: linkedDirectory(manifest),
+    manifest,
+    name: typeof name === 'string' ? name : undefined,
+    version: typeof version === 'string' ? version : undefined,
+  };
+}
+
+/** The physical package owning a generated hook's runtime under ordinary import resolution. */
+export function runtimePackageRoot(
+  name: string,
+  directory: string,
+  manifests: ManifestStore,
+): string | undefined {
+  const selected = packageAt(name, directory, manifests);
+  if (selected === undefined || hasBrowserMap(directory, manifests)) return undefined;
+  if (name === '@arkorlab/reactive-state') {
+    const { exports } = selected.manifest;
+    if (
+      typeof exports !== 'object' ||
+      exports === null ||
+      (exports as Json)['./react'] !== './src/react/index.tsx' ||
+      hasBrowserMap(selected.directory, manifests)
+    )
+      return undefined;
+  }
+  try {
+    return realpathSync(selected.directory);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The file a package's specifier names from `directory` to `consumer`. */
 function packageFile(
   specifier: string,
@@ -463,22 +591,10 @@ function packageFile(
   const [first = '', second = ''] = specifier.split('/', 2);
   const packageName = first.startsWith('@') ? `${first}/${second}` : first;
   const subpath = `.${specifier.slice(packageName.length)}`;
-  // The package the component is in, named by its own name, as Node lets a package with `exports`
-  // import itself, before any of `node_modules`.
-  const own = scopeOf(directory, manifests);
-  if (own?.manifest['name'] === packageName && own.manifest['exports'] !== undefined) {
-    return exportedFile(own.directory, own.manifest, subpath, consumer);
-  }
-  const packageDir = packageDirectory(packageName, directory);
-  // A package of no `package.json` is one of no fields at all, its entry its `index`.
-  return packageDir === undefined
+  const selected = packageAt(packageName, directory, manifests);
+  return selected === undefined
     ? undefined
-    : exportedFile(
-        packageDir,
-        manifests.read(path.join(packageDir, 'package.json')) ?? {},
-        subpath,
-        consumer,
-      );
+    : exportedFile(selected.directory, selected.manifest, subpath, consumer);
 }
 
 /**

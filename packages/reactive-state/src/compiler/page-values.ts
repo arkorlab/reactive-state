@@ -9,9 +9,11 @@ import {
   isConditionalExpression,
   isElementAccessExpression,
   isEnumDeclaration,
+  isExpressionWithTypeArguments,
   isFunctionDeclaration,
   isIdentifier,
   isImportDeclaration,
+  isInterfaceDeclaration,
   isJsxAttribute,
   isJsxElement,
   isJsxExpression,
@@ -28,7 +30,9 @@ import {
   isSatisfiesExpression,
   isShorthandPropertyAssignment,
   isStringLiteral,
+  isTypeAliasDeclaration,
   isTypeAssertion,
+  isTypeParameterDeclaration,
   isVariableStatement,
   type JsxAttributeLike,
   type JsxElement,
@@ -40,9 +44,10 @@ import {
 } from 'typescript/ast';
 
 import { isLiteral, unwrapped } from './page-shape.ts';
-import { bindingIdentifiers, isTypeOnly, readsBinding } from './scope.ts';
+import { bindingIdentifiers, readsBinding } from './scope.ts';
 import { byCodeUnits } from './splice.ts';
 import { isConstant } from './statements.ts';
+import { isTypeNode } from './type-nodes.ts';
 import { useOf } from './uses.ts';
 
 /**
@@ -182,12 +187,22 @@ export function moduleNamesOf(sourceFile: SourceFile): ReadonlyMap<string, 'cons
   return names;
 }
 
+/** Whether `node` names a type, which reads nothing. */
+function isTypePosition(node: Node): boolean {
+  return (
+    (isTypeNode(node) && !isExpressionWithTypeArguments(node)) ||
+    isTypeAliasDeclaration(node) ||
+    isInterfaceDeclaration(node) ||
+    isTypeParameterDeclaration(node)
+  );
+}
+
 /** Each name `node` reads at run time, outside its types. */
 export function namesRead(node: Node): readonly Identifier[] {
   const read: Identifier[] = [];
   const pending = [node];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
-    if (isTypeOnly(each)) {
+    if (isTypePosition(each)) {
       continue;
     }
     if (isIdentifier(each) && readsBinding(each)) {
@@ -259,7 +274,7 @@ export interface ElementProps {
 }
 
 /** The objects a conditional spread of props is one of: `cond ? { a } : {}`, `cond && { a }`. */
-export function spreadObjects(expression: Expression): readonly Expression[] {
+function spreadObjects(expression: Expression): readonly Expression[] {
   const objects: Expression[] = [];
   const pending = [expression];
   for (let each = pending.pop(); each !== undefined; each = pending.pop()) {

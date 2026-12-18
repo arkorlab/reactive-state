@@ -96,7 +96,7 @@ function objectMember(member: TypeElement, at: TypeSite): ObjectMember {
   // A property typed of nothing is of no type the compile reads.
   const value =
     isPropertySignatureDeclaration(member) || isIndexSignatureDeclaration(member)
-      ? (member.type as TypeNode | undefined)
+      ? member.type
       : undefined;
   return { at, member, shape: shapeOf(member), value };
 }
