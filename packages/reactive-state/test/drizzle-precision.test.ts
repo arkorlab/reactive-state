@@ -16,13 +16,15 @@ import {
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { CommitEvent } from '../src/authority/model.ts';
 import type { Json, RenderScope } from '../src/program.ts';
+import type { Relation } from '../src/sql/capture.ts';
+import type { Queryable } from '../src/sql/digest.ts';
 import { followDrizzle } from '../src/sql/index.ts';
 import { keyDigest } from '../src/sql/reads.ts';
-import { engineOf, openedWith } from './support/drizzle.ts';
+import { engineOf, openedFromTemplate } from './support/drizzle.ts';
 import { followInternals, ownStore, storeThrough } from './support/follow-store.ts';
 
 /**
@@ -127,9 +129,35 @@ const PAST_LOGGED_ROWS = 101;
  */
 const PAST_A_TURN = 21;
 
+const digestClock = vi.hoisted(() => ({ offsetMs: 0 }));
+
+vi.mock(import('../src/sql/digest.ts'), async (importOriginal) => {
+  const actual = await importOriginal();
+  /** Only the digest's cache clock advances independently of PGlite and the authority. */
+  class TestSchemaDigest extends actual.SchemaDigest {
+    constructor(
+      client: Queryable,
+      tables: readonly Relation[],
+      clock = () => Date.now() + digestClock.offsetMs,
+    ) {
+      super(client, tables, clock);
+    }
+  }
+  return { ...actual, SchemaDigest: TestSchemaDigest };
+});
+
+async function passDigestTime(ms = PAST_DIGEST_MS): Promise<void> {
+  if (ms === 0) {
+    // Give the event-trigger case its next turn with no time added to the digest's clock.
+    await sleep(0);
+  } else {
+    digestClock.offsetMs += ms;
+  }
+}
+
 /** The database of `schema`, of its rows; of what `prelude` runs first, the log's made after. */
 async function opened(prelude = '') {
-  return openedWith(
+  return openedFromTemplate(
     schema,
     `
     ${prelude}
@@ -246,9 +274,9 @@ async function withoutEventTriggers({
 }: Pick<Awaited<ReturnType<typeof watching>>, 'pg' | 'renders'>) {
   await pg.query('DROP EVENT TRIGGER reactive_state_ddl');
   await pg.query('DROP EVENT TRIGGER reactive_state_drop');
-  await renders(() => sleep(PAST_DIGEST_MS));
+  await renders(() => passDigestTime());
 
-  await expect(renders(() => sleep(PAST_DIGEST_MS))).resolves.toBe(false);
+  await expect(renders(() => passDigestTime())).resolves.toBe(false);
 }
 
 /**
@@ -343,6 +371,10 @@ describe(
   "reads of Drizzle tables followed by the rows their plans' conditions name",
   { timeout: TEST_TIMEOUT_MS },
   () => {
+    beforeEach(() => {
+      digestClock.offsetMs = 0;
+    });
+
     it('follows a constant of a schema-qualified enum by that enum alone', async () => {
       const { orm, renders } = await watching(
         (db) => db.execute(sql`SELECT title FROM tasks WHERE status = 'open'::app.status`),
@@ -652,7 +684,7 @@ describe(
           await pg.query(
             "CREATE OR REPLACE VIEW chosen_tasks AS SELECT * FROM tasks WHERE project_id = 'p2'",
           );
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
       await expect(
@@ -702,7 +734,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query("ALTER TYPE status RENAME VALUE 'open' TO 'active'");
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
       await expect(
@@ -723,7 +755,7 @@ describe(
           await pg.query(
             "CREATE OR REPLACE FUNCTION chosen() RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT 'p2' $$",
           );
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
       await expect(
@@ -761,7 +793,7 @@ describe(
         renders(async () => {
           await pg.query('TRUNCATE untracked');
           await pg.query('ANALYZE tasks');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(false);
     });
@@ -898,7 +930,7 @@ describe(
             CREATE INDEX tasks_title ON tasks (title);
             REINDEX INDEX tasks_title;
           `);
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(false);
     });
@@ -912,7 +944,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('ALTER TABLE tasks ALTER COLUMN visible SET EXPRESSION AS (done)');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
       await expect(
@@ -952,7 +984,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('ALTER TABLE flags ALTER COLUMN lit TYPE boolean USING NOT lit');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
       await expect(
@@ -979,7 +1011,7 @@ describe(
         await expect(
           renders(async () => {
             await pg.query('DROP INDEX parents_id');
-            await sleep(waitMs);
+            await passDigestTime(waitMs);
           }),
         ).resolves.toBe(true);
         await expect(
@@ -1028,7 +1060,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query(made);
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).rejects.toThrow(/does not follow/u);
     });
@@ -1066,7 +1098,7 @@ describe(
         await expect(
           renders(async () => {
             await pg.query(changed);
-            await sleep(PAST_DIGEST_MS);
+            await passDigestTime();
           }),
         ).resolves.toBe(true);
       },
@@ -1110,7 +1142,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.exec('RESET ROLE; GRANT admins TO app; SET ROLE app;');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1360,7 +1392,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('ALTER TABLE pg_temp.duo RENAME COLUMN x TO z');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1375,7 +1407,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('ALTER TYPE pg_temp.pair RENAME ATTRIBUTE x TO z');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1391,7 +1423,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('ALTER TEXT SEARCH CONFIGURATION pg_temp.words DROP MAPPING FOR numword');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1403,7 +1435,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query(TEMPORARY_FOLDED);
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1423,7 +1455,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query(`SET ${name} = ${value}`);
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1440,7 +1472,7 @@ describe(
             ALTER TABLE flags ALTER COLUMN lit TYPE boolean USING NOT lit;
             RESET event_triggers;
           `);
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1459,7 +1491,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.exec('RESET ROLE; GRANT admins TO app WITH INHERIT TRUE; SET ROLE app;');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1480,7 +1512,7 @@ describe(
         await expect(
           renders(async () => {
             await pg.exec(`RESET ROLE; ${changed}; SET ROLE app;`);
-            await sleep(PAST_DIGEST_MS);
+            await passDigestTime();
           }),
         ).resolves.toBe(true);
         await expect(render()).resolves.toContain('"rows":[{"id":"l1"},{"id":"l2"}]');
@@ -1496,7 +1528,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.exec('RESET ROLE; REVOKE SELECT ON labels FROM reporter; SET ROLE app;');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).rejects.toThrow(/permission denied for table labels/u);
     });
@@ -1510,7 +1542,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.exec('RESET ROLE; REVOKE SELECT (lit) ON flags FROM app; SET ROLE app;');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).rejects.toThrow(/permission denied/u);
     });
@@ -1524,7 +1556,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('SET row_security = off');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).rejects.toThrow(/row-level security/u);
     });
@@ -1622,7 +1654,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('DISCARD TEMP');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1637,7 +1669,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('ALTER VIEW recent RENAME COLUMN title TO heading');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -1664,7 +1696,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query('ALTER DOMAIN short_text ADD CONSTRAINT short CHECK (length(VALUE) < 3)');
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).rejects.toMatchObject({
         cause: { message: expect.stringContaining('violates check constraint "short"') },
@@ -1785,7 +1817,7 @@ describe(
       await expect(
         renders(async () => {
           await pg.query(logViewOf('p2'));
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -2148,7 +2180,7 @@ describe(
         },
       );
       await countRefused(pg, 'lock_not_available');
-      await renders(() => sleep(PAST_DIGEST_MS));
+      await renders(() => passDigestTime());
 
       await expect(
         renders(async () => {
@@ -2156,7 +2188,7 @@ describe(
             pg.query('ALTER TABLE parted DETACH PARTITION high CONCURRENTLY'),
           ).rejects.toMatchObject({ code: '55P03' });
 
-          await sleep(PAST_DIGEST_MS);
+          await passDigestTime();
         }),
       ).resolves.toBe(true);
     });
@@ -2205,7 +2237,12 @@ describe(
       // and the count go on as they were.
       await expect(counted('changes')).resolves.toBe('0');
       await expect(counted('ddl')).resolves.toBe('1');
-      expect(after).toStrictEqual({ ...before, changes: [], floor: before.head + 1 });
+      expect(after).toMatchObject({
+        changes: [],
+        epoch: before.epoch,
+        floor: before.head + 1,
+        head: before.head,
+      });
     });
 
     it("keeps no key's value in the log, but its digest", async () => {
@@ -2372,7 +2409,9 @@ describe(
 
       const read = await store.changes(head, 10);
 
-      expect(read.changes).toStrictEqual([{ id: '', seq: head + 1, table: 'tasks' }]);
+      expect(read.changes).toStrictEqual([
+        { at: expect.any(Number), id: '', seq: head + 1, table: 'tasks' },
+      ]);
     });
 
     it('asks its plans again once a store of another `followDrizzle` of the schema read that it changed', async () => {
@@ -2388,7 +2427,7 @@ describe(
       await setup.pg.query(
         "CREATE OR REPLACE VIEW chosen_tasks AS SELECT * FROM tasks WHERE project_id = 'p2'",
       );
-      await sleep(PAST_DIGEST_MS);
+      await passDigestTime();
       await engine.poke();
       await render();
 

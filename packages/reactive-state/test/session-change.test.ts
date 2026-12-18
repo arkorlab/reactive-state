@@ -4,11 +4,11 @@ import path from 'node:path';
 
 import { describe, expect, it, onTestFinished } from 'vitest';
 
-import { Engine } from '../src/authority/node-engine.ts';
 import type { OperationArgument, OperationReceipt } from '../src/program.ts';
 import { changeSession } from '../src/server/index.ts';
-import { late } from './support/app/actions/session.ts';
-import { application, BUILD } from './support/program.ts';
+import { late } from './support/todo-app/actions/session.ts';
+import { opened as openedEngine, reopened } from './support/todo-app/engine.ts';
+import { application, BUILD } from './support/todo-app/programs.ts';
 
 /**
  * `changeSession(change)`: a server operation asks for a change of the application's own session,
@@ -29,13 +29,8 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
 }
 
 /** An authority of the test application, at `filename` where given, and a session of Alice's. */
-async function opened(filename?: string, closedByTest = false) {
-  const engine = new Engine({ ...application, ...(filename !== undefined && { filename }) });
-  if (!closedByTest) {
-    onTestFinished(async () => {
-      await engine.close();
-    });
-  }
+async function opened(filename?: string) {
+  const engine = await openedEngine({ ...(filename !== undefined && { filename }) });
   const { sessionId } = await engine.login('alice');
   const operate = async (
     name: string,
@@ -102,8 +97,7 @@ describe('the server function', () => {
     ['a date', () => new Date(0)],
     ['a cycle', cycle],
   ])('refuses a change that is no JSON: %s', async (_name, make) => {
-    const engine = new Engine({
-      ...application,
+    const engine = await openedEngine({
       operations: {
         ...application.operations,
         bad: {
@@ -112,9 +106,6 @@ describe('the server function', () => {
           },
         },
       },
-    });
-    onTestFinished(async () => {
-      await engine.close();
     });
     const { sessionId } = await engine.login('alice');
 
@@ -187,14 +178,11 @@ describe('the engine', () => {
       await rm(dir, { force: true, recursive: true });
     });
     const filename = path.join(dir, 'authority.sqlite');
-    const first = await opened(filename, true);
+    const first = await opened(filename);
     const sent = await first.operate('switchTeam', [{ json: 'team-4' }], 'op-restart');
     await first.engine.close();
 
-    const second = new Engine({ ...application, filename });
-    onTestFinished(async () => {
-      await second.close();
-    });
+    const second = await reopened({ filename });
     const again = await second.operate(first.sessionId, {
       args: [{ json: 'team-4' }],
       build: BUILD,
@@ -204,40 +192,6 @@ describe('the engine', () => {
     });
 
     expect(again).toStrictEqual({ ...sent, deduplicated: true });
-  });
-});
-
-describe('the change asked inside a transaction', () => {
-  it('is the run’s once the transaction commits', async () => {
-    const { operate } = await opened();
-
-    const receipt = await operate('switchInTransaction');
-
-    expect(receipt.sessionChange).toStrictEqual({ activeTeam: 'inside' });
-  });
-
-  it('is let go of where the transaction rolls back, though the operation returns', async () => {
-    const { operate } = await opened();
-
-    const receipt = await operate('switchInRolledBack');
-
-    expect(receipt).not.toHaveProperty('sessionChange');
-  });
-
-  it('frees the slot for a call after the rolled-back one', async () => {
-    const { operate } = await opened();
-
-    const receipt = await operate('switchAfterRolledBack');
-
-    expect(receipt.sessionChange).toStrictEqual({ activeTeam: 'after' });
-  });
-
-  it('counts as asked once committed: a call after it is a second one', async () => {
-    const { operate } = await opened();
-
-    const error = await rejection(operate('switchInAndOut'));
-
-    expect((error as Error).message).toContain('changes the session once');
   });
 });
 
@@ -266,11 +220,9 @@ describe('a call from code the operation left running', () => {
 
 describe('a change of shared references', () => {
   it.each([17, 30])('is refused while it is copied, %i levels deep, quickly', async (levels) => {
-    const started = performance.now();
     let shared: unknown[] = [];
     for (let level = 0; level < levels; level += 1) shared = [shared, shared];
-    const engine = new Engine({
-      ...application,
+    const engine = await openedEngine({
       operations: {
         ...application.operations,
         graph: {
@@ -280,9 +232,8 @@ describe('a change of shared references', () => {
         },
       },
     });
-    onTestFinished(async () => {
-      await engine.close();
-    });
+    // Timed once the authority is open: the bound is of the copy, which stops at its cap of values.
+    const started = performance.now();
     const { sessionId } = await engine.login('alice');
 
     const error = await rejection(
@@ -301,39 +252,9 @@ describe('a change of shared references', () => {
   });
 });
 
-/** The largest number of ticks a sweep goes to. */
-const SWEEP = 12;
-/** The grid of the voided transaction's awaits and the run's ticks. */
-const GRID = 10;
-
 describe('the run’s own state', () => {
-  it('answers the change exactly when the voided transaction’s commit landed', async () => {
-    const { operate } = await opened();
-    const broken: string[] = [];
-    const seen = new Set<boolean>();
-
-    for (let awaits = 0; awaits <= GRID; awaits += 1) {
-      for (let ticks = 0; ticks <= GRID; ticks += 1) {
-        const receipt = await operate('switchVoidedTransaction', [
-          { json: awaits },
-          { json: ticks },
-        ]);
-        await late.left;
-        const kept = receipt.sessionChange !== undefined;
-        seen.add(kept);
-        if ((late.error === undefined) !== kept) broken.push(`${String(awaits)}/${String(ticks)}`);
-      }
-    }
-
-    expect(broken).toStrictEqual([]);
-    expect([...seen].toSorted((a, b) => Number(a) - Number(b))).toStrictEqual([false, true]);
-  });
-
   it('refuses a call after the run timed out', async () => {
-    const engine = new Engine({ ...application, timeoutMs: 20 });
-    onTestFinished(async () => {
-      await engine.close();
-    });
+    const engine = await openedEngine({ timeoutMs: 20 });
     const { sessionId } = await engine.login('alice');
 
     const error = await rejection(
@@ -350,60 +271,5 @@ describe('the run’s own state', () => {
     expect(error).toBeInstanceOf(Error);
     expect(late.error).toBeInstanceOf(TypeError);
     expect((late.error as Error).message).toContain('settled or timed out');
-  });
-
-  it('refuses a call from a transaction the run left running, after its receipt', async () => {
-    const { operate } = await opened();
-
-    const receipt = await operate('switchFromLeftTransaction');
-    await settleTimers();
-
-    expect(receipt).not.toHaveProperty('sessionChange');
-    expect(late.error).toBeInstanceOf(TypeError);
-    expect((late.error as Error).message).toContain('settled or timed out');
-  });
-
-  it('takes a call of a chain a transaction started, once it committed and while the run goes on', async () => {
-    const { operate } = await opened();
-    const outcomes: { ticks: number; error: unknown; change: unknown }[] = [];
-
-    for (let ticks = 0; ticks <= SWEEP; ticks += 1) {
-      const receipt = await operate('switchFromChain', [{ json: ticks }]);
-      outcomes.push({ change: receipt.sessionChange, error: late.error, ticks });
-    }
-
-    expect(
-      outcomes.filter((each) => each.error !== undefined || each.change === undefined),
-    ).toStrictEqual([]);
-  });
-});
-
-describe('the owner of a change', () => {
-  it('is the operation’s own code when it asks outside the transaction’s body, though one runs', async () => {
-    const { operate } = await opened();
-
-    const receipt = await operate('switchOutsideBody');
-
-    expect(receipt.sessionChange).toStrictEqual({ activeTeam: 'outside' });
-  });
-});
-
-describe('a late call from the code of a transaction that rolled back', () => {
-  it('is refused: what it asked for went with the transaction', async () => {
-    const { operate } = await opened();
-
-    const receipt = await operate('switchFromRolledBackChain');
-
-    expect(late.error).toBeInstanceOf(TypeError);
-    expect((late.error as Error).message).toContain('rolled back');
-    expect(receipt).not.toHaveProperty('sessionChange');
-  });
-
-  it('pin: leaves the operation’s own call after the rollback taken', async () => {
-    const { operate } = await opened();
-
-    const receipt = await operate('switchOwnAfterRollback');
-
-    expect(receipt.sessionChange).toStrictEqual({ activeTeam: 'own' });
   });
 });

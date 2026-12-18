@@ -4,7 +4,7 @@
     "lib": ["ES2024"],
     "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types", "node"],
     "allowImportingTsExtensions": true,
-    "paths": { "@/*": ["../support/app/*"] }
+    "paths": { "@/*": ["../support/todo-app/*"] }
   },
   "include": ["./**/*.ts"]
 }

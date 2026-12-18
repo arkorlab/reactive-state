@@ -3,17 +3,18 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { desc, eq } from 'drizzle-orm';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { digest } from '../src/authority/canonical.ts';
 import { type CommitEvent, Engine, type EngineOptions } from '../src/authority/index.ts';
 import { fieldOperationOf, rootOf } from '../src/authority/requests.ts';
-import { SCHEMA_VERSION } from '../src/authority/schema.ts';
 import {
   actionRef,
   type ComponentProgram,
   componentRef,
   type FieldReceipt,
+  fieldKey,
   type Json,
   moduleRef,
   type OperationArgument,
@@ -24,26 +25,22 @@ import {
   type RenderScope,
   type Value,
 } from '../src/program.ts';
-import { database, forbidden, requireUser, table, text } from '../src/server/index.ts';
-import { db } from './support/app/db.ts';
+import { forbidden, requireUser } from '../src/server/index.ts';
 import { clientOf, clientsIn, deferred, textOf } from './support/frames.ts';
+import { SCHEMA_3_DATABASE, SCHEMA_3_OPENED, SCHEMA_3_SESSION } from './support/schema-3.ts';
+import { orm } from './support/todo-app/db.ts';
+import { opened, reopened } from './support/todo-app/engine.ts';
 import {
   ADD_ESTIMATE,
   application,
   BUILD,
   INCREMENT,
-  programs,
   SET_CAN_EDIT,
   SET_COMPLETED,
-  SET_COUNT,
   SET_TITLE,
-} from './support/program.ts';
-import {
-  SCHEMA_3_CREATED,
-  SCHEMA_3_DATABASE,
-  SCHEMA_3_OPENED,
-  SCHEMA_3_SESSION,
-} from './support/schema-3.ts';
+} from './support/todo-app/programs.ts';
+import { counterRow, membershipRow, todoRow } from './support/todo-app/rows.ts';
+import { counters, memberships, todos } from './support/todo-app/schema.ts';
 
 interface Opened {
   readonly engine: Engine;
@@ -55,12 +52,12 @@ interface Opened {
   readonly commits: CommitEvent[];
 }
 
-/** An authority on an in-memory database, closed when the test finishes, with both users signed in. */
+/**
+ * An authority of the test application over a database of its own made anew, closed when the test
+ * finishes, with both users signed in.
+ */
 async function open(options: Partial<EngineOptions> = {}): Promise<Opened> {
-  const engine = new Engine({ ...application, ...options });
-  onTestFinished(async () => {
-    await engine.close();
-  });
+  const engine = await opened(options);
   const commits: CommitEvent[] = [];
   engine.onCommit((event) => {
     commits.push(event);
@@ -89,6 +86,15 @@ function program(
 }
 
 const PAGE = { filter: 'all', projectId: 'p1', selectedId: 't1' } as const;
+
+/** The key a frame holds a field of the project's to-do `id` under: of the row it binds. */
+function todoField(
+  id: string,
+  field: 'completed' | 'estimate' | 'title',
+  projectId = 'p1',
+): string {
+  return fieldKey(todoRow(projectId, id)[field]);
+}
 
 /** A project's page, as the fixture's route renders it: every item of it, and the one selected. */
 async function project(
@@ -177,15 +183,16 @@ describe('a render', () => {
       id: 'p1-bob',
     });
     expect(rendered.frame.fields).toStrictEqual({
-      'memberships:p1-bob:canEdit': true,
-      'todos:t1:completed': false,
-      'todos:t1:estimate': 2,
-      'todos:t1:title': '一覧を作る',
-      'todos:t2:completed': false,
-      'todos:t2:estimate': 3,
-      'todos:t2:title': '同期を確認する',
+      [fieldKey(membershipRow('p1', 'p1-bob').canEdit)]: true,
+      [todoField('t1', 'completed')]: false,
+      [todoField('t1', 'estimate')]: 2,
+      [todoField('t1', 'title')]: '一覧を作る',
+      [todoField('t2', 'completed')]: false,
+      [todoField('t2', 'estimate')]: 3,
+      [todoField('t2', 'title')]: '同期を確認する',
     });
-    expect(rendered.frame).toMatchObject({ buildId: BUILD, operations: [], revision: 0 });
+    // The first read of the log is a commit: the first render is of revision 1.
+    expect(rendered.frame).toMatchObject({ buildId: BUILD, operations: [], revision: 1 });
   });
 
   it('renders a component the server renders as a fragment under its key, and one with states as its client part', async () => {
@@ -197,10 +204,10 @@ describe('a render', () => {
     expect(rendered.tree).toMatchObject({ key: null, kind: 'fragment' });
     expect(editor.key).toBe('t1');
     expect(editor.part.states).toMatchObject({
-      completed: { field: 'todos:t1:completed', set: SET_COMPLETED },
+      completed: { field: todoField('t1', 'completed'), set: SET_COMPLETED },
       draft: { value: '' },
-      title: { field: 'todos:t1:title', set: SET_TITLE },
-      'useEstimate#0.estimate': { field: 'todos:t1:estimate' },
+      title: { field: todoField('t1', 'title'), set: SET_TITLE },
+      'useEstimate#0.estimate': { field: todoField('t1', 'estimate') },
     });
     // The setter's binding, and no registered `set` where the state has none.
     expect(editor.part.states['useEstimate#0.estimate']).not.toHaveProperty('set');
@@ -216,9 +223,9 @@ describe('a render', () => {
     const [row] = clientsIn(rendered.tree, 'components/todo-row');
 
     expect(row?.part.states).toStrictEqual({
-      completed: { field: 'todos:t1:completed' },
-      estimate: { field: 'todos:t1:estimate' },
-      title: { field: 'todos:t1:title' },
+      completed: { field: todoField('t1', 'completed') },
+      estimate: { field: todoField('t1', 'estimate') },
+      title: { field: todoField('t1', 'title') },
     });
   });
 
@@ -232,7 +239,7 @@ describe('a render', () => {
         $.h(componentRef('components/counter'), { id: 'main' }),
       );
     });
-    const { alice, engine } = await open({ programs: [...programs, refusing, parent] });
+    const { alice, engine } = await open({ programs: [...application.programs, refusing, parent] });
 
     const rendered = await engine.render(alice, {
       build: BUILD,
@@ -298,7 +305,9 @@ describe('a render', () => {
     const unsent = program('test/unsent', (_, $) =>
       $.client({ props: {}, slots: {}, states: { when: new Date() } }),
     );
-    const { alice, engine } = await open({ programs: [...programs, failing, handler, unsent] });
+    const { alice, engine } = await open({
+      programs: [...application.programs, failing, handler, unsent],
+    });
     const render = async (component: string): Promise<unknown> =>
       rejection(engine.render(alice, { build: BUILD, component, props: {} }));
 
@@ -313,7 +322,7 @@ describe('a render', () => {
       (props, $) => $.client({ props: {}, slots: {}, states: { title: props['initial'] } }),
       { updaters: { [SET_TITLE]: { keys: ['title'], kind: 'set' } }, writable: ['title'] },
     );
-    const { alice, engine } = await open({ programs: [...programs, shaped] });
+    const { alice, engine } = await open({ programs: [...application.programs, shaped] });
     const initial = { field: 'title', id: 't1', kind: 'field', table: 'todos' };
 
     const rendered = await engine.render(alice, {
@@ -331,9 +340,9 @@ describe('a render', () => {
   it('answers as a fault a field reference handed to a component as a prop, which is no JSON', async () => {
     const child = program('test/child', (_, $) => $.h('p', null, 'child'));
     const parent = program('test/parent', (_, $) =>
-      $.h(componentRef('test/child'), { title: db.todos.ref('t1').title }),
+      $.h(componentRef('test/child'), { title: todoRow('p1', 't1').title }),
     );
-    const { alice, engine } = await open({ programs: [...programs, child, parent] });
+    const { alice, engine } = await open({ programs: [...application.programs, child, parent] });
 
     const fault = await rejection(
       engine.render(alice, { build: BUILD, component: 'test/parent', props: {} }),
@@ -348,7 +357,7 @@ describe('a render', () => {
     const parent = program('test/parent', (_, $) =>
       $.h(componentRef('test/child'), { payload: { [Symbol('marker')]: 'x', title: 'y' } }),
     );
-    const { alice, engine } = await open({ programs: [...programs, child, parent] });
+    const { alice, engine } = await open({ programs: [...application.programs, child, parent] });
 
     const fault = await rejection(
       engine.render(alice, { build: BUILD, component: 'test/parent', props: {} }),
@@ -382,7 +391,7 @@ describe('a render', () => {
     async (_what, payload) => {
       const child = program('test/child', (_, $) => $.h('p', null, 'child'));
       const parent = program('test/parent', (_, $) => $.h(componentRef('test/child'), { payload }));
-      const { alice, engine } = await open({ programs: [...programs, child, parent] });
+      const { alice, engine } = await open({ programs: [...application.programs, child, parent] });
 
       const fault = await rejection(
         engine.render(alice, { build: BUILD, component: 'test/parent', props: {} }),
@@ -401,7 +410,7 @@ describe('a render', () => {
         states: { items: Object.assign([] as string[], { 1: 'x' }) },
       });
     });
-    const { alice, engine } = await open({ programs: [...programs, holed] });
+    const { alice, engine } = await open({ programs: [...application.programs, holed] });
 
     const fault = await rejection(
       engine.render(alice, { build: BUILD, component: 'test/holed', props: {} }),
@@ -409,6 +418,90 @@ describe('a render', () => {
 
     expect(fault).toBeInstanceOf(TypeError);
     expect((fault as Error).message).toContain('starts from a value that is not JSON');
+  });
+
+  it.each([
+    [
+      'a Proxy whose `get` answers a name it does not own',
+      () => {
+        return new Proxy(
+          { done: true, title: 'milk' },
+          {
+            get: (target, name): unknown => {
+              return typeof name === 'string' && !Object.hasOwn(target, name)
+                ? `no ${name}`
+                : Reflect.get(target, name);
+            },
+          },
+        );
+      },
+      'starts from a `Proxy`, or a value that holds one, which a page would be sent a plain copy of, not what its traps answer: start it from the plain value.',
+    ],
+    [
+      'an array of a class that extends `Array`',
+      () => {
+        class Top extends Array<string> {
+          get top(): string | undefined {
+            return this[0];
+          }
+        }
+        const top = new Top();
+        top.push('a', 'b');
+        return top;
+      },
+      'starts from an array of another prototype than `Array.prototype`, or a value that holds one — of a class that extends `Array`, or given another prototype — which a page would be sent as a plain array, without its getters and methods: start it from a plain array.',
+    ],
+    [
+      'a list that holds an element',
+      ($: RenderScope) => [$.h('li', null, 'milk')],
+      'starts from an element, or a value that holds one, which a page would be sent as data rather than render: start it from the data the element shows, and render the element of the state.',
+    ],
+  ])(
+    'answers as a fault a state a component starts of %s, rather than send the page a copy',
+    async (_what, start: ($: RenderScope) => unknown, words) => {
+      const started = program('test/started', (_, $) =>
+        $.client({ props: {}, slots: {}, states: { value: start($) } }),
+      );
+      const { alice, engine } = await open({ programs: [...application.programs, started] });
+
+      const fault = await rejection(
+        engine.render(alice, { build: BUILD, component: 'test/started', props: {} }),
+      );
+
+      expect(fault).toBeInstanceOf(TypeError);
+      expect((fault as Error).message).toBe(`The state \`value\` of test/started ${words}`);
+    },
+  );
+
+  it('answers as a fault a site’s element handed an array of another prototype, rather than hand its component a plain one', async () => {
+    class Rows extends Array<string> {
+      get first(): string | undefined {
+        return this[0];
+      }
+    }
+    const rows = new Rows();
+    rows.push('a');
+    const leaf = program('test/leaf', (props, $) => $.h('p', null, JSON.stringify(props['rows'])));
+    const sited = program('test/sited', (_, $) => {
+      return $.client({
+        props: {},
+        sites: {
+          d0: { inputs: ['value'], render: () => $.h(componentRef('test/leaf'), { rows }) },
+        },
+        slots: {},
+        states: { value: 'x' },
+      });
+    });
+    const { alice, engine } = await open({ programs: [...application.programs, leaf, sited] });
+
+    const fault = await rejection(
+      engine.render(alice, { build: BUILD, component: 'test/sited', props: {} }),
+    );
+
+    expect(fault).toBeInstanceOf(TypeError);
+    expect((fault as Error).message).toBe(
+      'The prop `rows` of test/leaf is an array of another prototype than `Array.prototype`, or holds one — of a class that extends `Array`, or given another prototype — which the component would be handed as a plain array, without its getters and methods: hand it a plain array.',
+    );
   });
 
   it('normalizes accepted root props to the same JSON snapshot from RPC and HTTP', async () => {
@@ -454,7 +547,7 @@ describe('a render', () => {
       const { items, zero } = props as { readonly items: readonly Json[]; readonly zero: number };
       return $.h('p', null, `${String(1 in items)}:${String(Object.is(zero, -0))}`);
     });
-    const { alice, engine } = await open({ programs: [...programs, echoed] });
+    const { alice, engine } = await open({ programs: [...application.programs, echoed] });
     const request = {
       build: BUILD,
       component: 'test/root-props',
@@ -500,7 +593,7 @@ describe('a render', () => {
         href: '/',
       });
     });
-    const { alice, engine } = await open({ programs: [...programs, shaped] });
+    const { alice, engine } = await open({ programs: [...application.programs, shaped] });
 
     const rendered = await engine.render(alice, {
       build: BUILD,
@@ -522,10 +615,10 @@ describe('a render', () => {
     const slow = program('test/slow', async (_, $) => {
       entered.resolve(undefined);
       await gate.promise;
-      const first = await db.todos.get('t1');
+      const [first] = await orm.select().from(todos).where(eq(todos.id, 't1'));
       return $.h('p', null, first?.title ?? '');
     });
-    const { alice, engine } = await open({ programs: [...programs, slow] });
+    const { alice, engine } = await open({ programs: [...application.programs, slow] });
     const binding = editorBinding(await project(engine, alice));
 
     const rendering = engine.render(alice, { build: BUILD, component: 'test/slow', props: {} });
@@ -534,10 +627,11 @@ describe('a render', () => {
     gate.resolve(undefined);
     const [rendered, receipt] = await Promise.all([rendering, writing]);
 
-    // The write waits for the render, which reads what was there when it began, at its revision.
-    expect(rendered.frame.revision).toBe(0);
+    // The write waits for the render, which reads what was there when it began, at its revision:
+    // the first read of the log's, 1, and the write's own commit is the next.
+    expect(rendered.frame.revision).toBe(1);
     expect(textOf(rendered.tree)).toBe('一覧を作る');
-    expect(receipt.committedRevision).toBe(1);
+    expect(receipt.committedRevision).toBe(2);
   });
 
   it('answers as a fault a page of more components than a render renders, or rendered too deep', async () => {
@@ -553,7 +647,7 @@ describe('a render', () => {
     const deep = program('test/deep', (props, $) =>
       $.h(componentRef('test/deep'), { depth: Number(props['depth'] ?? 0) + 1 }),
     );
-    const { alice, engine } = await open({ programs: [...programs, wide, deep] });
+    const { alice, engine } = await open({ programs: [...application.programs, wide, deep] });
 
     await expect(
       engine.render(alice, { build: BUILD, component: 'test/wide', props: {} }),
@@ -594,14 +688,20 @@ describe('the memo', () => {
     });
     const after = await project(engine, alice);
 
-    expect((await engine.stats()).evaluations).toBe(before.evaluations);
+    // A write's replay evaluates again what read a store's table (the package README, "Writing a
+    // field", step 4): the counter it writes, and none of the page's components.
+    expect((await engine.stats()).evaluationsByComponent).toStrictEqual({
+      ...before.evaluationsByComponent,
+      'components/counter': (before.evaluationsByComponent['components/counter'] ?? 0) + 1,
+    });
     expect(after.frame.digest).toBe(first.frame.digest);
-    expect(after.frame.revision).toBe(1);
+    // Of the first render's revision, 1, then the write's own commit and the log's of it.
+    expect(after.frame.revision).toBe(3);
   });
 
   it('keeps what a component it renders from the memo read, as what the page depends on', async () => {
     const parent = program('test/parent', async (_, $) => {
-      const other = await db.counters.get('other');
+      const [other] = await orm.select().from(counters).where(eq(counters.id, 'other'));
       return $.h(
         'div',
         null,
@@ -609,7 +709,7 @@ describe('the memo', () => {
         $.h(componentRef('components/counter'), { id: 'main' }),
       );
     });
-    const { alice, commits, engine } = await open({ programs: [...programs, parent] });
+    const { alice, commits, engine } = await open({ programs: [...application.programs, parent] });
     const root = { build: BUILD, component: 'test/parent', props: {} };
     const count = async (id: string): Promise<void> => {
       const counter = await engine.render(alice, {
@@ -631,7 +731,9 @@ describe('the memo', () => {
     await count('main');
 
     expect(watched.dependsOn(commits.at(-1)!)).toBe(true);
-    expect((await engine.render(alice, root)).frame.fields['counters:main:count']).toBe(1);
+    expect(
+      (await engine.render(alice, root)).frame.fields[fieldKey(counterRow('main').count)],
+    ).toBe(1);
   });
 
   it('renders again, after a while, a component no commit changed what it read of', async () => {
@@ -644,7 +746,7 @@ describe('the memo', () => {
     });
     const { alice, engine } = await open({
       clock: () => now,
-      programs: [...programs, outside],
+      programs: [...application.programs, outside],
     });
     const root = { build: BUILD, component: 'test/outside', props: {} };
 
@@ -746,16 +848,26 @@ describe('what a render depends on', () => {
     expect(listed(after)).toStrictEqual(['t2', 't1']);
   });
 
-  it('does not hear of a commit to another project’s todo, nor another session’s sign-out', async () => {
+  it('does not hear of a commit to a table it read nothing of, nor another session’s sign-out', async () => {
     const { alice, bob, commits, engine } = await open();
     const p1 = await project(engine, alice);
-    const p2 = await project(engine, alice, { filter: 'all', projectId: 'p2', selectedId: 't3' });
+    // A statement that names no key depends on its table, so a write of another project's to-do
+    // is a commit the page depends on too: the commit it does not depend on is of another table,
+    // the counter's — its own, and the log's of it.
+    const counter = await engine.render(alice, {
+      build: BUILD,
+      component: 'components/counter',
+      props: { id: 'other' },
+    });
     const watched = await engine.watch(alice, p1.frame.subscription);
 
-    await write(engine, alice, { binding: editorBinding(p2), updaterId: SET_TITLE, value: '別' });
+    await write(engine, alice, {
+      binding: bindingOf(counter, 'components/counter', 'count'),
+      updaterId: INCREMENT,
+    });
     await engine.logout(bob);
 
-    expect(commits.map((event) => watched.dependsOn(event))).toStrictEqual([false, false]);
+    expect(commits.map((event) => watched.dependsOn(event))).toStrictEqual([false, false, false]);
   });
 
   it('hears of its own session’s sign-out', async () => {
@@ -774,7 +886,7 @@ describe('what a render depends on', () => {
 
     await expect(engine.watch(bob, subscription)).rejects.toMatchObject({ status: 403 });
     await expect(engine.watch(alice, `${subscription}x`)).rejects.toMatchObject({ status: 403 });
-    await expect(engine.watch(alice, subscription)).resolves.toMatchObject({ revision: 0 });
+    await expect(engine.watch(alice, subscription)).resolves.toMatchObject({ revision: 1 });
   });
 });
 
@@ -791,13 +903,14 @@ describe('a write to a field', () => {
     });
     const after = await project(engine, alice);
 
+    // The write's own commit follows the first read of the log's, and the log tells of it again.
     expect(receipt).toStrictEqual({
-      committedRevision: 1,
+      committedRevision: 2,
       deduplicated: false,
       operationId: 'op-title',
     });
-    expect(after.frame.fields['todos:t1:title']).toBe('一覧を直す');
-    expect(after.frame).toMatchObject({ operations: ['op-title'], revision: 1 });
+    expect(after.frame.fields[todoField('t1', 'title')]).toBe('一覧を直す');
+    expect(after.frame).toMatchObject({ operations: ['op-title'], revision: 3 });
   });
 
   it('runs a registered update on the current value with the values its call captured', async () => {
@@ -807,7 +920,7 @@ describe('a write to a field', () => {
     await write(engine, alice, { binding, captures: { step: 1 }, updaterId: ADD_ESTIMATE });
     await write(engine, alice, { binding, captures: { step: 5 }, updaterId: ADD_ESTIMATE });
 
-    expect((await project(engine, alice)).frame.fields['todos:t1:estimate']).toBe(8);
+    expect((await project(engine, alice)).frame.fields[todoField('t1', 'estimate')]).toBe(8);
   });
 
   it('answers a resent operation with its first receipt, writing it once', async () => {
@@ -819,7 +932,7 @@ describe('a write to a field', () => {
     const again = await write(engine, alice, sent);
 
     expect(again).toStrictEqual({ ...first, deduplicated: true });
-    expect((await project(engine, alice)).frame.fields['todos:t1:estimate']).toBe(7);
+    expect((await project(engine, alice)).frame.fields[todoField('t1', 'estimate')]).toBe(7);
     await expect(write(engine, alice, { ...sent, captures: { step: 1 } })).rejects.toMatchObject({
       code: 'OPERATION_REUSED',
       status: 409,
@@ -845,7 +958,7 @@ describe('a write to a field', () => {
       selectedId: 't1',
     });
 
-    expect(moved.frame.fields['todos:t1:title']).toBe('一覧を作る');
+    expect(moved.frame.fields[todoField('t1', 'title', 'p2')]).toBe('一覧を作る');
   });
 
   it('never makes again a todo deleted under a binding of it', async () => {
@@ -884,10 +997,10 @@ describe('a write to a field', () => {
   it('refuses a write a component along its path refuses the session', async () => {
     const leave = {
       leave: async (projectId: Json): Promise<void> => {
-        await db.transaction(async () => {
-          const user = await requireUser();
-          await db.memberships.delete(`${projectId as string}-${user.id}`);
-        });
+        const user = await requireUser();
+        await orm
+          .delete(memberships)
+          .where(eq(memberships.id, `${projectId as string}-${user.id}`));
       },
     };
     const { bob, engine } = await open({
@@ -903,44 +1016,13 @@ describe('a write to a field', () => {
     expect((await project(engine, bob)).status).toBe('forbidden');
   });
 
-  it('refuses a write that would hold a `unique` group another record holds, and makes none', async () => {
-    const setProject = 'u_set_project';
-    const member = program(
-      'test/member',
-      (_, $) => {
-        return $.client({
-          props: {},
-          slots: {},
-          states: { projectId: db.memberships.ref('p1-bob').projectId },
-        });
-      },
-      { updaters: { [setProject]: { keys: ['projectId'], kind: 'set' } }, writable: ['projectId'] },
-    );
-    const { alice, engine } = await open({ programs: [...programs, member] });
-    const rendered = await engine.render(alice, {
-      build: BUILD,
-      component: 'test/member',
-      props: {},
-    });
-    const binding = bindingOf(rendered, 'test/member', 'projectId');
-
-    // p2-bob holds p2 and bob already.
-    await expect(
-      write(engine, alice, { binding, updaterId: setProject, value: 'p2' }),
-    ).rejects.toMatchObject({ code: 'UNIQUE_VIOLATION', status: 409 });
-    expect((await engine.stats()).commits).toBe(0);
-    await expect(
-      write(engine, alice, { binding, updaterId: setProject, value: 'p3' }),
-    ).resolves.toMatchObject({ committedRevision: 1 });
-  });
-
   it('answers a write to a record there is not as not found, and makes none', async () => {
     const ghost = program(
       'test/ghost',
-      (_, $) => $.client({ props: {}, slots: {}, states: { title: db.todos.ref('ghost').title } }),
+      (_, $) => $.client({ props: {}, slots: {}, states: { title: todoRow('p1', 'ghost').title } }),
       { updaters: { [SET_TITLE]: { keys: ['title'], kind: 'set' } }, writable: ['title'] },
     );
-    const { alice, engine } = await open({ programs: [...programs, ghost] });
+    const { alice, engine } = await open({ programs: [...application.programs, ghost] });
     const rendered = await engine.render(alice, {
       build: BUILD,
       component: 'test/ghost',
@@ -954,8 +1036,9 @@ describe('a write to a field', () => {
         value: 'x',
       }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
-    expect(rendered.frame.fields['todos:ghost:title']).toBe('');
-    expect((await engine.stats()).commits).toBe(0);
+    expect(rendered.frame.fields[todoField('ghost', 'title')]).toBe('');
+    // The first read of the log's alone.
+    expect((await engine.stats()).commits).toBe(1);
   });
 
   it('refuses an update its state does not register, a `set` without its value and an `apply` with one', async () => {
@@ -1005,7 +1088,8 @@ describe('a write to a field', () => {
         updaterId: ADD_ESTIMATE,
       }),
     ).rejects.toMatchObject({ code: 'INVALID_VALUE', status: 422 });
-    expect((await engine.stats()).commits).toBe(0);
+    // The first read of the log's alone.
+    expect((await engine.stats()).commits).toBe(1);
   });
 
   it('refuses a binding of another session, one tampered with, and any once the session ends', async () => {
@@ -1022,22 +1106,6 @@ describe('a write to a field', () => {
 
     await expect(write(engine, alice, sent)).rejects.toMatchObject({ status: 401 });
   });
-
-  it('writes an equal value as an operation, and changes nothing that read the record', async () => {
-    const { alice, commits, engine } = await open();
-    const rendered = await project(engine, alice);
-    const before = await engine.stats();
-
-    const receipt = await write(engine, alice, {
-      binding: editorBinding(rendered),
-      updaterId: SET_TITLE,
-      value: '一覧を作る',
-    });
-
-    expect(receipt.committedRevision).toBe(1);
-    expect(commits.at(-1)).toMatchObject({ changed: [], rows: [] });
-    expect((await engine.stats()).memoEvictions).toBe(before.memoEvictions);
-  });
 });
 
 describe('a server operation', () => {
@@ -1051,8 +1119,9 @@ describe('a server operation', () => {
     });
     const after = await project(engine, alice);
 
+    // An operation answers no revision: its writes commit as the log is read before it answers.
     expect(receipt).toStrictEqual({
-      committedRevision: 1,
+      committedRevision: null,
       deduplicated: false,
       operationId: 'op-create',
       result: null,
@@ -1111,15 +1180,15 @@ describe('a server operation', () => {
       status: 422,
     });
     expect(again).toStrictEqual(first);
-    expect((await engine.stats()).commits).toBe(0);
+    // The first read of the log's alone.
+    expect((await engine.stats()).commits).toBe(1);
   });
 
   it('answers an operation that threw after its transaction committed as a failure that committed, again on a resend', async () => {
+    // A statement of the application's database commits as it runs: the operation throws after it.
     const after = {
       retitle: async (): Promise<void> => {
-        await db.transaction(async () => {
-          await db.todos.update('t1', { title: '書いた' });
-        });
+        await orm.update(todos).set({ title: '書いた' }).where(eq(todos.id, 't1'));
         throw new Error('after the commit');
       },
     };
@@ -1134,42 +1203,13 @@ describe('a server operation', () => {
     expect(first).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
     expect((first as Error).message).toContain('after the commit');
     expect(again).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
-    expect((await project(engine, alice)).frame.fields['todos:t1:title']).toBe('書いた');
-  });
-
-  it('writes nothing of a transaction whose code caught a fault it raised, and answers the fault', async () => {
-    const caught = {
-      retitle: async (): Promise<void> => {
-        await db.transaction(async () => {
-          await db.todos.update('t1', { title: '書いた' });
-          try {
-            await db.transaction(async () => {
-              await db.todos.update('t2', { title: 'もう一つ' });
-            });
-          } catch {
-            // Caught: a second transaction is the call's fault all the same.
-          }
-        });
-      },
-    };
-    const { alice, engine } = await open({
-      operations: { ...application.operations, 'test/caught': caught },
-    });
-    const call = { args: [], module: 'test/caught', name: 'retitle', operationId: 'op-caught' };
-
-    const fault = await rejection(operate(engine, alice, call));
-
-    expect((fault as Error).message).toContain('runs one transaction');
-    expect((await engine.stats()).commits).toBe(0);
-    expect((await project(engine, alice)).frame.fields['todos:t1:title']).toBe('一覧を作る');
+    expect((await project(engine, alice)).frame.fields[todoField('t1', 'title')]).toBe('書いた');
   });
 
   it('answers a resend of an operation that committed and never settled as of an unknown outcome, not as a result', async () => {
     const after = {
       retitle: async (): Promise<void> => {
-        await db.transaction(async () => {
-          await db.todos.update('t1', { title: '書いた' });
-        });
+        await orm.update(todos).set({ title: '書いた' }).where(eq(todos.id, 't1'));
         await new Promise(() => {
           // Never settles: the call's time runs out after the commit.
         });
@@ -1237,7 +1277,9 @@ describe('a server operation', () => {
         $.h(componentRef('test/frame'), null, $.h('b', null, 'one'), 'two'),
       );
     });
-    const { alice, engine } = await open({ programs: [...programs, spread, frame, handed] });
+    const { alice, engine } = await open({
+      programs: [...application.programs, spread, frame, handed],
+    });
 
     const rendered = await engine.render(alice, {
       build: BUILD,
@@ -1261,7 +1303,7 @@ describe('a server operation', () => {
         action: { bound: [], kind: 'action', module: 'actions/todos', name: 'deleteTodo' },
       });
     });
-    const { alice, engine } = await open({ programs: [...programs, shaped] });
+    const { alice, engine } = await open({ programs: [...application.programs, shaped] });
 
     const refused = await rejection(
       engine.render(alice, { build: BUILD, component: 'test/shaped', props: {} }),
@@ -1280,7 +1322,7 @@ describe('a server operation', () => {
         },
       });
     });
-    const { alice, commits, engine } = await open({ programs: [...programs, nested] });
+    const { alice, commits, engine } = await open({ programs: [...application.programs, nested] });
 
     const { tree } = await engine.render(alice, {
       build: BUILD,
@@ -1309,11 +1351,11 @@ describe('a server operation', () => {
       module: 'actions/todos',
       name: 'completeProject',
     });
+    expect(receipt.committedRevision).toBeNull();
+    // One commit, of the log the operation's write is read of before it answers: of the table's
+    // rows, after the first read of the log's.
     expect(commits).toHaveLength(1);
-    expect(commits[0]).toMatchObject({
-      changed: ['todos:t1', 'todos:t2'],
-      revision: receipt.committedRevision,
-    });
+    expect(commits[0]).toMatchObject({ changed: ['todos:row'], revision: 2 });
   });
 
   it('reads a write’s value and captures as JSON carries them, `-0` as `0`, however they crossed', () => {
@@ -1334,11 +1376,11 @@ describe('a server operation', () => {
 
     const receipt = await operate(engine, alice, { args: [json('p1')], name: 'completeProject' });
 
+    expect(receipt.committedRevision).toBeNull();
+    // One commit, of the log the operation's writes are read of before it answers: of the table's
+    // rows, after the first read of the log's.
     expect(commits).toHaveLength(1);
-    expect(commits[0]).toMatchObject({
-      changed: ['todos:t1', 'todos:t2'],
-      revision: receipt.committedRevision,
-    });
+    expect(commits[0]).toMatchObject({ changed: ['todos:row'], revision: 2 });
     expect(textOf((await project(engine, alice)).tree)).toContain('未完了 0 件 / 完了 2 件');
   });
 
@@ -1398,11 +1440,11 @@ describe('a server operation', () => {
   it('answers what an operation returns, and no revision where it committed nothing', async () => {
     const reads = {
       titles: async (projectId: Json): Promise<Json> => {
-        const found = await db.todos.findMany({
-          orderBy: [{ id: 'desc' }],
-          select: { title: true },
-          where: { projectId: projectId as string },
-        });
+        const found = await orm
+          .select({ title: todos.title })
+          .from(todos)
+          .where(eq(todos.projectId, projectId as string))
+          .orderBy(desc(todos.id));
         return found.map((todo) => todo.title);
       },
     };
@@ -1414,6 +1456,8 @@ describe('a server operation', () => {
       module: 'test/reads',
     });
 
+    // An operation of the application's database answers no revision whether it wrote or not: what
+    // this holds of one that wrote nothing is its answer, and no revision.
     expect(receipt).toMatchObject({
       committedRevision: null,
       result: ['同期を確認する', '一覧を作る'],
@@ -1433,6 +1477,48 @@ describe('a server operation', () => {
   });
 });
 
+/**
+ * The tables schema 6 made that no authority reads now, as it made them, each with a row: the
+ * records of the tables an authority kept, those it seeded, each record's version, its renderings,
+ * and its log of changes and where each consumer of it was.
+ */
+const SCHEMA_6_DROPPED: readonly string[] = [
+  'CREATE TABLE records (tbl TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (tbl, id))',
+  'CREATE TABLE seeded (tbl TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (tbl, id))',
+  'CREATE TABLE versions (resource TEXT PRIMARY KEY, version INTEGER NOT NULL)',
+  'CREATE TABLE changes (revision INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, changed TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL)',
+  'CREATE TABLE materializations (key TEXT PRIMARY KEY, declaration TEXT NOT NULL, dependencies TEXT NOT NULL, result TEXT NOT NULL, html TEXT NOT NULL)',
+  'CREATE TABLE deliveries (consumer TEXT PRIMARY KEY, revision INTEGER NOT NULL)',
+  "INSERT INTO records VALUES ('todos', 't1', '{\"title\":\"kept\"}')",
+  "INSERT INTO seeded VALUES ('todos', 't1')",
+  "INSERT INTO versions VALUES ('todos:t1', 1)",
+  "INSERT INTO changes VALUES (1, 'event:1', '[\"todos:t1\"]', 'state', 0)",
+  "INSERT INTO materializations VALUES ('m', 'd', '{}', '{}', '')",
+  "INSERT INTO deliveries VALUES ('site', 1)",
+];
+
+/** Every table of schema 7, by name, as an authority of it makes them. */
+const SCHEMA_7_TABLES: readonly string[] = [
+  'artifacts',
+  'children',
+  'ended',
+  'meta',
+  'operations',
+  'personal_views',
+  'sessions',
+  'views',
+];
+
+/** The tables `sqlite` holds, by name: none of SQLite's own. */
+function tablesOf(sqlite: DatabaseSync): readonly unknown[] {
+  return sqlite
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
+    )
+    .all()
+    .map((row) => row['name']);
+}
+
 /** A file in a directory of the test's own, removed when it finishes. */
 async function databaseFile(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), 'reactive-state-engine-'));
@@ -1445,7 +1531,7 @@ async function databaseFile(): Promise<string> {
 describe('the authority’s database', () => {
   it('keeps the records, the revision and the sessions across a restart', async () => {
     const filename = await databaseFile();
-    const first = new Engine({ ...application, filename });
+    const first = await opened({ filename });
     const { sessionId } = await first.login('alice');
     await first.operate(sessionId, {
       args: [json('p1'), form({ title: 'あとで' })],
@@ -1456,73 +1542,116 @@ describe('the authority’s database', () => {
     });
     await first.close();
 
-    const second = new Engine({ ...application, filename });
-    onTestFinished(async () => {
-      await second.close();
-    });
+    const second = await reopened({ filename });
 
-    expect(second.revision()).toBe(1);
+    // The records are the application's database's, which the authority does not hold: what its
+    // own file keeps across the restart is the revision — of the first read of the log, and the
+    // operation's — the sessions, and its place in the log, which it reads on from.
+    expect(second.revision()).toBe(2);
     expect(listed(await project(second, sessionId))).toHaveLength(3);
   });
 
-  it('keeps a seeded record deleted, however often the database is opened again', async () => {
+  it('brings a database of schema 5 up to this one, its shared children’s table made empty, and nothing else', async () => {
     const filename = await databaseFile();
-    const first = new Engine({ ...application, filename });
-    const { sessionId } = await first.login('alice');
-    await operate(first, sessionId, { args: [json('p1'), json('t1')], name: 'deleteTodo' });
-    await first.close();
-
-    const second = new Engine({ ...application, filename });
-    onTestFinished(async () => {
-      await second.close();
-    });
-
-    expect(listed(await project(second, sessionId))).toStrictEqual(['t2']);
-    expect(second.revision()).toBe(1);
-  });
-
-  it.each([
-    { description: 'without an ended-keys table', sql: 'DROP TABLE ended', keys: [] },
-    {
-      description: 'with an ended key',
-      sql: "INSERT INTO ended VALUES ('revoked', 9007199254740991)",
-      keys: [{ key: 'revoked', until: Number.MAX_SAFE_INTEGER }],
-    },
-  ])('migrates schema 5 $description', async ({ keys, sql }) => {
-    const filename = await databaseFile();
-    const first = new Engine({ ...application, filename });
+    const first = await opened({ filename });
     const { sessionId } = await first.login('alice');
     await first.close();
     const sqlite = new DatabaseSync(filename);
+    // As schema 5 left a database: no table of shared children, and no generation given.
     sqlite.exec('DROP TABLE children');
     sqlite.exec("UPDATE meta SET value = '5' WHERE key = 'schema'");
-    sqlite.exec(sql);
     sqlite.close();
 
-    const second = new Engine({ ...application, filename });
-    onTestFinished(async () => {
-      await second.close();
-    });
+    const second = await reopened({ filename });
     const kept = new DatabaseSync(filename, { readOnly: true });
     onTestFinished(() => {
       kept.close();
     });
 
-    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe('6');
+    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe('7');
     expect(kept.prepare('SELECT COUNT(*) AS kept FROM children').get()?.['kept']).toBe(0);
-    expect(
-      kept
-        .prepare('SELECT key, until FROM ended')
-        .all()
-        .map((row) => ({ ...row })),
-    ).toStrictEqual(keys);
     // The rest as it was: Alice's session, signed in before.
     await expect(second.logout(sessionId)).resolves.toBeUndefined();
   });
 
+  it('brings a database of schema 6 up to this one: the tables no authority reads let go of, with what they held, its ended keys’ table made empty, and the rest kept', async () => {
+    const filename = await databaseFile();
+    const first = await opened({ filename });
+    const { sessionId } = await first.login('alice');
+    const call = {
+      args: [json('p1'), form({ title: 'あとで' })],
+      build: BUILD,
+      module: 'actions/todos',
+      name: 'createTodo',
+      operationId: 'op',
+    };
+    const receipt = await first.operate(sessionId, call);
+    const revision = first.revision();
+    await first.close();
+    const sqlite = new DatabaseSync(filename);
+    // As schema 6 left a database: the tables of kept records and of the change log, each holding
+    // a row, and — as an authority before asserted sessions left it — no table of ended keys.
+    for (const statement of SCHEMA_6_DROPPED) {
+      sqlite.exec(statement);
+    }
+    sqlite.exec('DROP TABLE ended');
+    sqlite.exec("UPDATE meta SET value = '6' WHERE key = 'schema'");
+    sqlite.close();
+
+    const second = await reopened({ filename });
+    const kept = new DatabaseSync(filename, { readOnly: true });
+    onTestFinished(() => {
+      kept.close();
+    });
+
+    expect({
+      ended: kept.prepare('SELECT COUNT(*) AS kept FROM ended').get()?.['kept'],
+      schema: kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value'],
+      tables: tablesOf(kept),
+    }).toStrictEqual({ ended: 0, schema: '7', tables: SCHEMA_7_TABLES });
+    // The rest as it was: the revision read on from, the operation's receipt answering its resend,
+    // and Alice's session, signed in before.
+    expect(second.revision()).toBeGreaterThanOrEqual(revision);
+    await expect(second.operate(sessionId, call)).resolves.toStrictEqual({
+      ...receipt,
+      deduplicated: true,
+    });
+    await expect(second.logout(sessionId)).resolves.toBeUndefined();
+  });
+
+  it('brings a database of schema 6 that ended keys up to this one, the keys it ended kept as they were', async () => {
+    const filename = await databaseFile();
+    const first = await opened({ filename });
+    await first.close();
+    const sqlite = new DatabaseSync(filename);
+    // As schema 6 left a database whose application's server ended an asserted key: its row in
+    // `ended`, beside the tables of kept records and of the change log.
+    for (const statement of SCHEMA_6_DROPPED) {
+      sqlite.exec(statement);
+    }
+    sqlite.exec("INSERT INTO ended VALUES ('k-ended', 4102444800000)");
+    sqlite.exec("UPDATE meta SET value = '6' WHERE key = 'schema'");
+    sqlite.close();
+
+    await reopened({ filename });
+    const kept = new DatabaseSync(filename, { readOnly: true });
+    onTestFinished(() => {
+      kept.close();
+    });
+
+    // A key ended before is ended still: a session presented under it stays refused.
+    expect({
+      ended: kept
+        .prepare('SELECT key, until FROM ended')
+        .all()
+        .map((row) => ({ ...row })),
+      schema: kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value'],
+    }).toStrictEqual({ ended: [{ key: 'k-ended', until: 4_102_444_800_000 }], schema: '7' });
+  });
+
   it('brings a database of schema 4 up to this one, its artifacts — of no deployment of the site — let go of, and nothing else', async () => {
     const filename = await databaseFile();
-    const first = new Engine({ ...application, filename });
+    const first = await opened({ filename });
     const { sessionId } = await first.login('alice');
     await first.close();
     const sqlite = new DatabaseSync(filename);
@@ -1535,18 +1664,13 @@ describe('the authority’s database', () => {
     sqlite.exec("UPDATE meta SET value = '4' WHERE key = 'schema'");
     sqlite.close();
 
-    const second = new Engine({ ...application, filename });
-    onTestFinished(async () => {
-      await second.close();
-    });
+    const second = await reopened({ filename });
     const kept = new DatabaseSync(filename, { readOnly: true });
     onTestFinished(() => {
       kept.close();
     });
 
-    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe(
-      String(SCHEMA_VERSION),
-    );
+    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe('7');
     expect(kept.prepare('SELECT COUNT(*) AS kept FROM artifacts').get()?.['kept']).toBe(0);
     expect(
       kept
@@ -1558,45 +1682,37 @@ describe('the authority’s database', () => {
     await expect(second.logout(sessionId)).resolves.toBeUndefined();
   });
 
-  it('brings a database of schema 3, as the authority before it left one, up to this one: every record, session, operation and change kept, and a seed deleted under it still deleted', async () => {
+  it('brings a database of schema 3, as the authority before it left one, up to this one: its revision, session and receipts kept, and the tables of its records and its log let go of', async () => {
     const filename = await databaseFile();
     const sqlite = new DatabaseSync(filename);
     for (const statement of SCHEMA_3_DATABASE) {
       sqlite.exec(statement);
     }
-    // As if the declaration it was made with had no counter `other`: one the declaration gained
-    // since, which no commit wrote.
-    sqlite.exec("DELETE FROM records WHERE tbl = 'counters' AND id = 'other'");
     sqlite.close();
 
-    const engine = new Engine({ ...application, clock: () => SCHEMA_3_OPENED + 10_000, filename });
-    onTestFinished(async () => {
-      await engine.close();
-    });
+    // Within the day Alice's session lasts.
+    const engine = await opened({ clock: () => SCHEMA_3_OPENED + 10_000, filename });
     const kept = new DatabaseSync(filename, { readOnly: true });
     onTestFinished(() => {
       kept.close();
     });
 
-    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe(
-      String(SCHEMA_VERSION),
-    );
+    expect(kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value']).toBe('7');
+    // Its revision read on from: the first read of the application's log is the fourth.
+    expect(engine.revision()).toBe(4);
 
-    // Alice's session, signed in before, sees p1 as it left it — by title: the to-do it made, t1
-    // retitled, and the seed t2 deleted and not made again.
+    // Alice's session, signed in before, renders her project: of the application's tables in D1.
     const rendered = await project(engine, SCHEMA_3_SESSION);
 
-    expect(listed(rendered)).toStrictEqual([SCHEMA_3_CREATED, 't1']);
-    expect(rendered.frame.fields['todos:t1:title']).toBe('一覧を直す');
-    expect(rendered.frame).toMatchObject({ operations: ['op-title'], revision: 4 });
-    // Its three changes, and the counter the declaration gained since — the one seed made.
-    await expect(engine.changes()).resolves.toMatchObject([
-      { changed: [`todos:${SCHEMA_3_CREATED}`], revision: 1 },
-      { changed: ['todos:t2'], revision: 2 },
-      { changed: ['todos:t1'], revision: 3 },
-      { changed: ['counters:other'], kind: 'state', revision: 4 },
-    ]);
-    // An operation it ran, sent again, is answered with its first receipt, and not run again.
+    // The write of t1's title it took (`op-title`), a field's of revision 3, still reflected by her
+    // frame: the receipts of writes to fields are kept as those of operations are.
+    expect({
+      listed: listed(rendered),
+      reflected: rendered.frame.operations,
+      status: rendered.status,
+    }).toStrictEqual({ listed: ['t1', 't2'], reflected: ['op-title'], status: 'rendered' });
+    // An operation it ran, sent again — the test application's, of the same module, name and
+    // arguments — is answered with its first receipt, and not run again.
     await expect(
       operate(engine, SCHEMA_3_SESSION, {
         args: [json('p1'), form({ title: 'あとで' })],
@@ -1609,7 +1725,12 @@ describe('the authority’s database', () => {
       operationId: 'op-create',
       result: null,
     });
+    expect(listed(await project(engine, SCHEMA_3_SESSION))).toStrictEqual(['t1', 't2']);
     expect(engine.revision()).toBe(4);
+    // Its records, of tables an authority kept, its log of changes and the rest no authority reads
+    // now are let go of — the test application's tables are its own, in D1 — and the tables it
+    // lacked are made.
+    expect(tablesOf(kept)).toStrictEqual(SCHEMA_7_TABLES);
   });
 
   it('refuses a database of another schema, and leaves it as it was', async () => {
@@ -1631,98 +1752,34 @@ describe('the authority’s database', () => {
     );
   });
 
-  it('logs a seed the declaration gains, so that a page rendered before hears of it', async () => {
+  it('refuses a database of a later schema, as an authority of an earlier one refuses this one’s, and leaves it as it was', async () => {
     const filename = await databaseFile();
-    const first = new Engine({ ...application, filename });
+    const first = await opened({ filename });
+    await first.login('alice');
     await first.close();
-    const grown = database(
-      { notes: table({ body: text() }) },
-      { seed: { notes: { n1: { body: 'first' } } } },
+    const sqlite = new DatabaseSync(filename);
+    sqlite.exec("UPDATE meta SET value = '8' WHERE key = 'schema'");
+    const before = tablesOf(sqlite);
+    sqlite.close();
+
+    expect(() => new Engine({ ...application, filename })).toThrow(
+      'is of schema 8, and this authority reads schema 7',
     );
 
-    const second = new Engine({ ...application, database: grown, filename, programs: [] });
-    onTestFinished(async () => {
-      await second.close();
+    const kept = new DatabaseSync(filename, { readOnly: true });
+    onTestFinished(() => {
+      kept.close();
     });
 
-    await expect(second.changes()).resolves.toMatchObject([
-      { changed: ['notes:n1'], kind: 'state', revision: 1 },
-    ]);
-  });
-
-  it('refuses a seed that would hold what a record the database keeps holds of a `unique` group', async () => {
-    const filename = await databaseFile();
-    const first = new Engine({ ...application, filename });
-    const { sessionId } = await first.login('alice');
-    const join = {
-      join: async (): Promise<void> => {
-        await db.transaction(async () => {
-          await db.memberships.insert({ canEdit: false, projectId: 'p3', userId: 'carol' });
-        });
-      },
-    };
-    await first.close();
-    const joining = new Engine({ ...application, filename, operations: { 'test/join': join } });
-    await joining.operate(sessionId, {
-      args: [],
-      build: BUILD,
-      module: 'test/join',
-      name: 'join',
-      operationId: 'op',
-    });
-    await joining.close();
-    const seeded = database(
-      {
-        memberships: table(
-          { canEdit: text(), projectId: text(), userId: text() },
-          { unique: [['projectId', 'userId']] },
-        ),
-      },
-      { seed: { memberships: { 'p3-carol': { projectId: 'p3', userId: 'carol' } } } },
-    );
-
-    expect(() => new Engine({ buildId: BUILD, database: seeded, filename, programs: [] })).toThrow(
-      'hold the same projectId, userId',
-    );
-  });
-
-  it('refuses a database that holds a `unique` group twice, though the declaration seeds nothing', async () => {
-    const filename = await databaseFile();
-    const fields = { canEdit: text(), projectId: text(), userId: text() };
-    const loose = database({ memberships: table(fields) });
-    const twice = {
-      join: async (): Promise<void> => {
-        await loose.transaction(async () => {
-          await loose.memberships.insert({ projectId: 'p3', userId: 'carol' });
-          await loose.memberships.insert({ projectId: 'p3', userId: 'carol' });
-        });
-      },
-    };
-    const first = new Engine({
-      buildId: BUILD,
-      database: loose,
-      filename,
-      operations: { 'test/twice': twice },
-      programs: [],
-    });
-    const { sessionId } = await first.login('alice');
-    await first.operate(sessionId, {
-      args: [],
-      build: BUILD,
-      module: 'test/twice',
-      name: 'join',
-      operationId: 'op',
-    });
-    await first.close();
-    const strict = database({ memberships: table(fields, { unique: [['projectId', 'userId']] }) });
-
-    expect(() => new Engine({ buildId: BUILD, database: strict, filename, programs: [] })).toThrow(
-      'hold the same projectId, userId',
-    );
+    expect({
+      schema: kept.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.['value'],
+      sessions: kept.prepare('SELECT COUNT(*) AS kept FROM sessions').get()?.['kept'],
+      tables: tablesOf(kept),
+    }).toStrictEqual({ schema: '8', sessions: 1, tables: before });
   });
 });
 
-describe('sessions, public views and the change log', () => {
+describe('sessions', () => {
   it('renders nothing for a session that ended, and writes nothing for it', async () => {
     const { alice, engine } = await open();
     const binding = editorBinding(await project(engine, alice));
@@ -1735,56 +1792,5 @@ describe('sessions, public views and the change log', () => {
     ).rejects.toMatchObject({
       status: 401,
     });
-  });
-
-  it('shows a record’s public fields to anyone, from its cache until the record changes', async () => {
-    const { alice, engine } = await open();
-    const counter = await engine.render(alice, {
-      build: BUILD,
-      component: 'components/counter',
-      props: { id: 'main' },
-    });
-    const binding = bindingOf(counter, 'components/counter', 'count');
-
-    const first = await engine.publicSnapshot('counters', 'main');
-    const cached = await engine.publicSnapshot('counters', 'main');
-    await write(engine, alice, { binding, captures: { by: 2 }, updaterId: INCREMENT });
-    await write(engine, alice, { binding, updaterId: SET_COUNT, value: 7 });
-    const changed = await engine.publicSnapshot('counters', 'main');
-
-    expect([first.cache, cached.cache, changed.cache]).toStrictEqual(['MISS', 'HIT', 'MISS']);
-    expect(changed.values).toStrictEqual({ count: 7 });
-    await expect(engine.publicSnapshot('todos', 't1')).rejects.toMatchObject({ status: 404 });
-  });
-
-  it('says which of a change’s records a page without a session may show', async () => {
-    const { alice, engine } = await open();
-    const counter = await engine.render(alice, {
-      build: BUILD,
-      component: 'components/counter',
-      props: { id: 'main' },
-    });
-
-    await write(engine, alice, {
-      binding: bindingOf(counter, 'components/counter', 'count'),
-      updaterId: INCREMENT,
-    });
-    await operate(engine, alice, { args: [json('p1')], name: 'completeProject' });
-
-    await expect(engine.changes()).resolves.toMatchObject([
-      { changed: ['counters:main'], published: ['counters:main'] },
-      { changed: ['todos:t1', 'todos:t2'], published: [] },
-    ]);
-  });
-
-  it('keeps a delivery cursor monotonic, and refuses one past the last revision', async () => {
-    const { alice, engine } = await open();
-    await operate(engine, alice, { args: [json('p1')], name: 'completeProject' });
-
-    await engine.acknowledge('site', 1);
-    await engine.acknowledge('site', 0);
-
-    await expect(engine.delivery('site')).resolves.toBe(1);
-    await expect(engine.acknowledge('site', 2)).rejects.toMatchObject({ status: 400 });
   });
 });

@@ -169,6 +169,7 @@ describe("a render's first run of a text, and its plan", () => {
     const { events, fault } = await renderedOf(sql);
 
     expect(fault).toBeUndefined();
+    expect(events[0]).toBe('query asked');
     expect(serialCallsBefore(events)).toBe(0);
   });
 

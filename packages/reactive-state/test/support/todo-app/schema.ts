@@ -12,13 +12,14 @@ import {
 import { ddlOf } from './ddl.ts';
 
 /**
- * The test application's tables as a Drizzle schema of SQLite's, in D1: what
- * `test/support/app/db.ts` declares as tables the authority keeps — the project fixture's projects,
- * their members and their tasks, and a counter — each field a column of its own name, of the
- * default that field had. A field's range is a CHECK and a `unique` group a unique index, which the
- * database refuses a write of, where the authority refused it before. What was public there is
- * not: public views go with kept tables. The schema is the one source: `DDL` is made of it
- * (`ddl.ts`), and each CHECK of `LIMITS`.
+ * The test application's tables as a Drizzle schema of SQLite's, in D1: what the old test
+ * application declared as tables the authority kept — the project fixture's projects, their
+ * members and their tasks, and a counter — each field a column of its own name, of the default
+ * that field had; the schema's suite holds each bound and default as they were declared. A field's
+ * range is a CHECK and a `unique` group a unique index, which the database refuses a write of,
+ * where the authority refused it before. What was public there is not: public views go with kept
+ * tables. The schema is the one source: `DDL` is made of it (`ddl.ts`), and each CHECK of
+ * `LIMITS`.
  *
  * A length is in the database's unit: SQLite's `length()` counts the code points of a text, up to
  * its first NUL, where the old fields counted UTF-16 units — 200 emoji are a title of 200, not of

@@ -75,13 +75,6 @@ async function madeBefore(pg: PGlite): Promise<void> {
   }
 }
 
-/** A PGlite as `opened` makes it, over which such an installation was made. */
-async function openedOver(): Promise<PGlite> {
-  const pg = await opened();
-  await madeBefore(pg);
-  return pg;
-}
-
 /** How many functions the log's schema holds. */
 async function functions(pg: PGlite): Promise<number> {
   const { rows } = await pg.query<{ n: number }>(
@@ -103,80 +96,34 @@ async function callsNote(pg: PGlite): Promise<string> {
   }
 }
 
+async function checkInstallPrivileges(pg: PGlite, definers: boolean): Promise<void> {
+  const [log = '', ...tables] = changeCaptureSql(RELATIONS);
+  await pg.query(log);
+
+  await expect(
+    executable(pg, definers),
+    'reader privileges after installing the log',
+  ).resolves.toStrictEqual([]);
+  await expect(callsNote(pg), 'reader calling note after installing the log').resolves.toBe(
+    'permission denied for function note',
+  );
+
+  for (const [index, statement] of tables.entries()) {
+    await pg.query(statement);
+
+    await expect(
+      executable(pg, definers),
+      `reader privileges after table statement ${index + 1}`,
+    ).resolves.toStrictEqual([]);
+  }
+}
+
 describe('the statements that make the functions of the capture', () => {
   it(
-    'leave none of them executable by a role that may use the log’s schema after any statement, of a first install',
+    'restrict the reader throughout a first install and grant access to the public functions',
     async () => {
       const pg = await opened();
-      const seen: (readonly string[])[] = [];
-
-      for (const statement of changeCaptureSql(RELATIONS)) {
-        await pg.query(statement);
-        seen.push(await executable(pg, false));
-      }
-
-      expect(seen.filter((names) => names.length > 0)).toStrictEqual([]);
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    'leave none of them a definer’s that such a role may execute after any statement, of an install over functions made before',
-    async () => {
-      const pg = await openedOver();
-
-      await expect(executable(pg, true)).resolves.toStrictEqual(DEFINERS);
-
-      const seen: (readonly string[])[] = [];
-      for (const statement of changeCaptureSql(RELATIONS)) {
-        await pg.query(statement);
-        seen.push(await executable(pg, true));
-      }
-
-      expect(seen.filter((names) => names.length > 0)).toStrictEqual([]);
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it.each([
-    ['a first install', opened],
-    ['an install over functions made before', openedOver],
-  ])(
-    'refuse `note` to a role that may use the log’s schema once the statement of %s that makes it has run',
-    async (_what, make) => {
-      const pg = await make();
-      const [log = ''] = changeCaptureSql(RELATIONS);
-
-      await pg.query(log);
-
-      await expect(callsNote(pg)).resolves.toBe('permission denied for function note');
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    'make nothing where the statement of the log fails after it made them: no function is left for any role',
-    async () => {
-      const pg = await opened();
-      // The count of the schema's commands is made after the functions: of a view in its place, the
-      // statement fails there, as it alters what it takes for its table.
-      await pg.exec('CREATE VIEW reactive_state.ddl AS SELECT 1 AS "at"');
-      const [log = ''] = changeCaptureSql(RELATIONS);
-
-      await expect(pg.query(log)).rejects.toThrow('"ddl"');
-      await expect(functions(pg)).resolves.toBe(0);
-      await expect(executable(pg, false)).resolves.toStrictEqual([]);
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    'leave the functions the readers of the log call executable by `PUBLIC`, as they were, and the others to the installer',
-    async () => {
-      const pg = await opened();
-      for (const statement of changeCaptureSql(RELATIONS)) {
-        await pg.query(statement);
-      }
+      await checkInstallPrivileges(pg, false);
       const { rows } = await pg.query<{ name: string; reader: boolean; installer: boolean }>(`
         SELECT p.proname AS name,
                has_function_privilege('reader', p.oid, 'EXECUTE') AS reader,
@@ -201,6 +148,38 @@ describe('the statements that make the functions of the capture', () => {
         ['prune', true, true],
         ['settle', false, true],
       ]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'revoke access to existing definer functions when the log is replaced and keep them restricted',
+    async () => {
+      const pg = await opened();
+      await madeBefore(pg);
+
+      await expect(
+        executable(pg, true),
+        'reader privileges before the upgrade',
+      ).resolves.toStrictEqual(DEFINERS);
+
+      await checkInstallPrivileges(pg, true);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'make nothing where the statement of the log fails after it made them: no function is left for any role',
+    async () => {
+      const pg = await opened();
+      // The count of the schema's commands is made after the functions: of a view in its place, the
+      // statement fails there, as it alters what it takes for its table.
+      await pg.exec('CREATE VIEW reactive_state.ddl AS SELECT 1 AS "at"');
+      const [log = ''] = changeCaptureSql(RELATIONS);
+
+      await expect(pg.query(log)).rejects.toThrow('"ddl"');
+      await expect(functions(pg)).resolves.toBe(0);
+      await expect(executable(pg, false)).resolves.toStrictEqual([]);
     },
     TEST_TIMEOUT_MS,
   );

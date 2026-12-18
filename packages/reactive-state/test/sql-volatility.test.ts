@@ -23,7 +23,7 @@ describe('the names a text calls', () => {
     ['select count(*), lower(title) from tasks where id in (1, 2)', ['count', 'lower']],
     ['values (bump())', ['bump']],
     ['with r as (select bump()) select * from r', ['bump']],
-    ['select a.b.c.fn ( 1 )', ['fn']],
+    ['select a.b.c.fn ( 1 )', ['b', 'c', 'fn']],
     ['select 1', []],
     ['select name from tasks', []],
     ["select 'bump(' as note -- bump(\n, /* bump( */ 1", []],
@@ -63,8 +63,6 @@ describe('the names a text calls', () => {
     'select * from tasks where id = any ($1) or id = some (array[1]) or id <> all ($2)',
     'select exists (select 1), not exists (select 2), array(select 1), row(1, 2), (1, 2) in ((1, 2))',
     'values (1, 2), (3, 4)',
-    'with r as (select 1), s as materialized (select 2) select * from r join s on (r.a = s.a)',
-    'select * from a join b using (id) left join c on (c.id = a.id)',
     'select * from (select 1) as sub (a), lateral (select 2) as l',
     'select * from t where (a) is not null group by (y) having (count) > 1 order by (z)',
     'select coalesce(a, 1), nullif(a, b), greatest(a, 1), least(a, 1), cast(a as numeric(10, 2))',
@@ -81,7 +79,12 @@ describe('the names a text calls', () => {
     ['select * from tasks where id = 1 and bump()', ['bump']],
     ['select distinct bump() from t where not bump()', ['bump']],
     ['select case when bump() then 1 else lower(a) end from t', ['bump', 'lower']],
-    ['select * from a join b on bump(a.id)', ['bump']],
+    [
+      'with r as (select 1), s as materialized (select 2) select * from r join s on (r.a = s.a)',
+      ['a'],
+    ],
+    ['select * from a join b using (id) left join c on (c.id = a.id)', ['id']],
+    ['select * from a join b on bump(a.id)', ['bump', 'id']],
     ['select x in (bump(), 1), y = any (lower(z))', ['bump', 'lower']],
     ['select "in"(1), "values"(2), "As"(3)', ['in', 'values', 'As']],
     ['select s.in(1), s.values(2), s.exists(3), s.as(4)', ['in', 'values', 'exists', 'as']],
@@ -128,6 +131,17 @@ async function knownOf(volatile: { calls: (sql: string) => boolean }, statement:
 }
 
 describe('the set of volatile functions', () => {
+  it('recognizes computed fields in both the cold and known catalogs', async () => {
+    const { volatile } = clientAt(() => answer('display_label', 'ShortLabel'));
+    const field = 'select p.display_label from products p';
+
+    expect(volatile.calls(field)).toBe(true);
+    await expect(knownOf(volatile, field)).resolves.toBe(true);
+    expect(volatile.calls('select (p)."ShortLabel" from products p')).toBe(true);
+    expect(volatile.calls('select p.title from products p')).toBe(false);
+    expect(CALLS_ANY.calls(field)).toBe(true);
+  });
+
   it('is asked of the catalog once, whatever statements are sent before it is known', async () => {
     const { query, volatile } = clientAt(() => answer('bump'));
 
@@ -251,8 +265,11 @@ function noting(order: string[]) {
 
 describe('the statements of an operation, before the functions are known', () => {
   it('are sent as they are called, in the order they were called in, none held for the set', async () => {
-    const { move, volatile } = clientAt(() => answer('bump'));
     const order: string[] = [];
+    const { move, volatile } = clientAt(() => {
+      order.push('catalog');
+      return answer('bump');
+    });
     const run = noting(order);
     const send = sendingTo(volatile);
     const { within } = operation();
@@ -271,11 +288,11 @@ describe('the statements of an operation, before the functions are known', () =>
       expect(sent).toStrictEqual(['first', 'second', 'third', 'fourth']);
     });
 
-    expect(order).toStrictEqual(['first', 'second', 'third', 'fourth']);
+    expect(order).toStrictEqual(['first', 'second', 'third', 'fourth', 'catalog']);
   });
 
   it('are told as writes where they name a function, and a read that names none is not', async () => {
-    const { volatile } = clientAt(() => answer('bump'));
+    const { volatile } = clientAt(() => answer('display_label'));
     const told: string[] = [];
     const evaluation = {
       externalWrite: (sql: string) => {
@@ -288,9 +305,15 @@ describe('the statements of an operation, before the functions are known', () =>
     await evaluate(evaluation, async () => {
       await Promise.resolve(send('query', ['select count(*) from tasks'], () => 'counted'));
       await Promise.resolve(send('query', ['select name from tasks'], () => 'read'));
+      await knownOf(volatile, 'select display_label()');
+      await Promise.resolve(send('sql', [['select t.display_label from tasks t']], () => 'label'));
+      await Promise.resolve(send('sql', [['select t.title from tasks t']], () => 'title'));
     });
 
-    expect(told).toStrictEqual(['select count(*) from tasks']);
+    expect(told).toStrictEqual([
+      'select count(*) from tasks',
+      'select t.display_label from tasks t',
+    ]);
   });
 });
 

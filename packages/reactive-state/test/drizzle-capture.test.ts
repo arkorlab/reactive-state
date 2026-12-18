@@ -2,7 +2,7 @@ import { pgTable, text } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 
 import { followDrizzle } from '../src/sql/index.ts';
-import { openedWith } from './support/drizzle.ts';
+import { openedFromTemplate } from './support/drizzle.ts';
 
 /**
  * `captureSql()`, as a host runs it each time it starts: on a database of writers, a statement that
@@ -17,7 +17,7 @@ const TEST_TIMEOUT_MS = 20_000;
 
 /** What `pg` holds of the table `tasks` once `follow`'s statements ran, in a transaction left open. */
 async function locksOf(
-  { pg }: Awaited<ReturnType<typeof openedWith>>,
+  { pg }: Awaited<ReturnType<typeof openedFromTemplate>>,
   statements: readonly string[],
 ): Promise<readonly string[]> {
   await pg.exec('BEGIN');
@@ -30,7 +30,7 @@ async function locksOf(
 }
 
 /** What each trigger of `tasks` is, as PostgreSQL writes it. */
-async function definitionsOf({ pg }: Awaited<ReturnType<typeof openedWith>>) {
+async function definitionsOf({ pg }: Awaited<ReturnType<typeof openedFromTemplate>>) {
   const { rows } = await pg.query<{ made: string }>(
     "SELECT pg_get_triggerdef(oid) AS made FROM pg_trigger WHERE tgrelid = 'tasks'::regclass AND NOT tgisinternal ORDER BY tgname",
   );
@@ -38,7 +38,7 @@ async function definitionsOf({ pg }: Awaited<ReturnType<typeof openedWith>>) {
 }
 
 /** The triggers `tasks` holds, by name. */
-async function triggersOf({ pg }: Awaited<ReturnType<typeof openedWith>>) {
+async function triggersOf({ pg }: Awaited<ReturnType<typeof openedFromTemplate>>) {
   const { rows } = await pg.query<{ tgname: string; tgnargs: number; tgenabled: string }>(
     "SELECT tgname, tgnargs, tgenabled FROM pg_trigger WHERE tgrelid = 'tasks'::regclass AND NOT tgisinternal ORDER BY tgname",
   );
@@ -49,7 +49,7 @@ describe('captureSql()', () => {
   it(
     'takes no lock of a table whose triggers stand as they should',
     async () => {
-      const setup = await openedWith({ tasks }, DDL);
+      const setup = await openedFromTemplate({ tasks }, DDL);
 
       await expect(locksOf(setup, setup.follow.captureSql())).resolves.toStrictEqual([]);
     },
@@ -59,7 +59,7 @@ describe('captureSql()', () => {
   it(
     'makes a trigger a migration took away, and leaves the others',
     async () => {
-      const setup = await openedWith({ tasks }, DDL);
+      const setup = await openedFromTemplate({ tasks }, DDL);
       const before = await triggersOf(setup);
       await setup.pg.exec('DROP TRIGGER reactive_state_update ON tasks');
 
@@ -73,7 +73,7 @@ describe('captureSql()', () => {
   it(
     'makes a trigger again of the keys the schema holds now',
     async () => {
-      const setup = await openedWith({ tasks }, DDL);
+      const setup = await openedFromTemplate({ tasks }, DDL);
       const keyed = pgTable('tasks', {
         id: text().primaryKey(),
         title: text().notNull().unique(),
@@ -93,7 +93,7 @@ describe('captureSql()', () => {
   it(
     'turns on again a trigger left off, by which the log would hear nothing',
     async () => {
-      const setup = await openedWith({ tasks }, DDL);
+      const setup = await openedFromTemplate({ tasks }, DDL);
       await setup.pg.exec('ALTER TABLE tasks DISABLE TRIGGER reactive_state_update');
 
       for (const statement of setup.follow.captureSql()) await setup.pg.query(statement);
@@ -133,7 +133,7 @@ describe('captureSql()', () => {
   ])(
     'makes again a trigger of its name, function and keys, but %s',
     async (_what, trigger) => {
-      const setup = await openedWith({ tasks }, DDL);
+      const setup = await openedFromTemplate({ tasks }, DDL);
       const before = await definitionsOf(setup);
       await setup.pg.exec(`CREATE OR REPLACE TRIGGER ${trigger}`);
 
@@ -150,7 +150,7 @@ describe('captureSql()', () => {
     'holds the lock of one table at a time, which a start waits on writers with',
     async () => {
       const notes = pgTable('notes', { id: text().primaryKey() });
-      const setup = await openedWith(
+      const setup = await openedFromTemplate(
         { notes, tasks },
         `${DDL}; CREATE TABLE notes (id text PRIMARY KEY)`,
       );
@@ -178,7 +178,7 @@ describe('captureSql()', () => {
   it(
     'runs each statement under a lock two hosts starting at once wait on',
     async () => {
-      const setup = await openedWith({ tasks }, DDL);
+      const setup = await openedFromTemplate({ tasks }, DDL);
       const held: number[] = [];
 
       for (const statement of setup.follow.captureSql()) {

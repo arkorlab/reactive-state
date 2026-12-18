@@ -8,16 +8,13 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { Engine } from '../src/authority/node-engine.ts';
 import { type OperationCall, PROTOCOL_VERSION } from '../src/program.ts';
-import { database, table, text as field } from '../src/server/schema.ts';
 import { databaseFor, engineOf, openedWith } from './support/drizzle.ts';
-import { followInternals } from './support/follow-store.ts';
 
 /**
- * What the authority answers, and keeps, of an operation that writes the application's own tables
- * and the authority's records both, or that is answered before a statement of it has run: the
- * answer is unsettled at once where a write may have landed with a commit of the authority's, a
- * refusal that was kept lets no later statement through, and a refusal that could not be kept
- * leaves no record of a write that was refused.
+ * What the authority answers, and keeps, of an operation that wrote the application's tables and ran
+ * past its time, that is answered before a statement of it has run, or whose statement was refused:
+ * the answer is unsettled at once, as a resend's is; a refusal that was kept lets no later statement
+ * through; and a refusal that could not be kept leaves no record of a write that was refused.
  */
 
 const tasks = pgTable('tasks', { id: text().primaryKey(), title: text().notNull() });
@@ -89,120 +86,39 @@ async function later(
   }
 }
 
-/** A database of the tables a PGlite holds and a table of the authority's own. */
+/** A PGlite of the tasks, which the engine follows. */
 async function setupOf() {
-  const setup = await openedWith(schema, DDL);
-  const declared = database({
-    ...followInternals(setup.follow).tables,
-    notes: table({ body: field({ maxLength: 64 }) }),
-  });
-  return { declared, setup };
+  return openedWith(schema, DDL);
 }
 
-describe('an operation that wrote the application’s tables and committed the authority’s, and ran past its time', () => {
+describe('an operation that wrote the application’s tables and ran past its time', () => {
   it(
-    'is answered as unsettled at once, as a resend is, where a write may have landed',
+    'is answered as unsettled at once, in the words a resend is answered in',
     async () => {
-      const { declared, setup } = await setupOf();
-      const noted: { id?: string } = {};
+      const setup = await setupOf();
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
         {
           [MODULE]: {
-            both: async (): Promise<void> => {
+            slow: async (): Promise<void> => {
               await setup.orm.insert(tasks).values({ id: 't2', title: 'Written' });
-              await declared.transaction(async () => {
-                const record = await declared.notes.insert({ body: 'noted' });
-                noted.id = record.id;
-              });
               await wait(TIME.pastMs);
-            },
-            // What the authority holds of the record `both` committed, read by another operation.
-            observed: async (): Promise<string | null> => {
-              const record = await declared.notes.get(String(noted.id));
-              return record?.body ?? null;
             },
           },
         },
-        { database: declared, timeoutMs: TIME.timeoutMs },
+        { timeoutMs: TIME.timeoutMs },
       );
-      const call = callOf('both');
+      const call = callOf('slow');
 
       const first = await rejection(engine.operate(session, call));
       const again = await rejection(engine.operate(session, call));
-      const observed = await engine.operate(session, callOf('observed'));
 
-      // The commit landed: the record is there, so the record of the operation was settled into it.
-      expect(noted.id).toBeTypeOf('string');
-      expect(observed.result).toBe('noted');
       expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
       expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
-      // What the record says is said the first time: it was made before the commit.
       expect(messageOf(first)).toBe(messageOf(again));
       expect(messageOf(first)).toContain("may have written the application's own tables");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    'is answered as unsettled in the words of its resend where it committed the authority’s first',
-    async () => {
-      const { declared, setup } = await setupOf();
-      const { engine, session } = await engineOf(
-        setup,
-        (_props, $) => $.h('p', null, 'shown'),
-        {
-          [MODULE]: {
-            afterwards: async (): Promise<void> => {
-              await declared.transaction(async () => {
-                await declared.notes.insert({ body: 'noted' });
-              });
-              await setup.orm.insert(tasks).values({ id: 't2', title: 'Written' });
-              await wait(TIME.pastMs);
-            },
-          },
-        },
-        { database: declared, timeoutMs: TIME.timeoutMs },
-      );
-      const call = callOf('afterwards');
-
-      const first = await rejection(engine.operate(session, call));
-      const again = await rejection(engine.operate(session, call));
-
-      expect(first).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
-      expect(messageOf(first)).toBe(messageOf(again));
-      expect(messageOf(first)).toContain('committed at revision');
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  it(
-    'is answered as its fault where it committed the authority’s alone, and as unsettled on a resend',
-    async () => {
-      const { declared, setup } = await setupOf();
-      const { engine, session } = await engineOf(
-        setup,
-        (_props, $) => $.h('p', null, 'shown'),
-        {
-          [MODULE]: {
-            only: async (): Promise<void> => {
-              await declared.transaction(async () => {
-                await declared.notes.insert({ body: 'noted' });
-              });
-              await wait(TIME.pastMs);
-            },
-          },
-        },
-        { database: declared, timeoutMs: TIME.timeoutMs },
-      );
-      const call = callOf('only');
-
-      const first = await rejection(engine.operate(session, call));
-      const again = await rejection(engine.operate(session, call));
-
-      expect(messageOf(first)).toContain('did not settle');
-      expect(again).toMatchObject({ code: 'OPERATION_UNSETTLED', status: 500 });
+      await expect(heldIds(setup.pg)).resolves.toStrictEqual(['t1', 't2']);
     },
     TEST_TIMEOUT_MS,
   );
@@ -212,7 +128,7 @@ describe('an operation whose refusal was kept before a statement of it ran', () 
   it(
     'lets that statement through no more, and answers the refusal to a resend',
     async () => {
-      const { declared, setup } = await setupOf();
+      const setup = await setupOf();
       const late: { error?: unknown; done?: Promise<void> } = {};
       const answered = Promise.withResolvers<undefined>();
       onTestFinished(() => {
@@ -234,7 +150,7 @@ describe('an operation whose refusal was kept before a statement of it ran', () 
             },
           },
         },
-        { database: declared, timeoutMs: TIME.timeoutMs },
+        { timeoutMs: TIME.timeoutMs },
       );
       const call = callOf('hurried');
 
@@ -254,7 +170,7 @@ describe('an operation whose refusal was kept before a statement of it ran', () 
 
 /** An engine of `operations` whose authority is the file `filename`, following `setup`'s tables. */
 function engineAt(
-  setup: Awaited<ReturnType<typeof setupOf>>['setup'],
+  setup: Awaited<ReturnType<typeof setupOf>>,
   filename: string,
   operations: Readonly<Record<string, unknown>>,
 ): Engine {
@@ -282,7 +198,7 @@ describe('an operation whose statement was refused and whose refusal the authori
   it(
     'leaves no record of a write, and is run again by a resend once the storage recovers',
     async () => {
-      const { setup } = await setupOf();
+      const setup = await setupOf();
       const dir = await mkdtemp(path.join(tmpdir(), 'reactive-state-answers-'));
       onTestFinished(async () => {
         await rm(dir, { force: true, recursive: true });

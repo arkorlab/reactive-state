@@ -2,6 +2,7 @@ import {
   type ComponentProgram,
   componentRef,
   type Json,
+  moduleRef,
   type RenderScope,
 } from '../../../src/program.ts';
 import { requireUser } from '../../../src/server/index.ts';
@@ -10,12 +11,12 @@ import { requireProjectAccess } from './permissions.ts';
 import { membershipIdsOf, todoChoicesOf, todoIdsOf, totalsOf } from './reads.ts';
 
 /**
- * The test application's composed project pages, of its Drizzle in D1, as
- * `test/support/workspace.ts` and `workspace-v3.ts` write them of the tables the authority keeps:
- * the project fixture's second version — a root that wraps its content in an access check through
- * `children`, a layout, and a workspace whose list and detail are dynamic sites, with the summary
- * in a slot (`components/workspace-project`) — and its third — the list of the filter a hook
- * holds, and a detail of each panel the page holds open (`components/panels-project`).
+ * The test application's composed project pages, of its Drizzle in D1: the project fixture's
+ * second version, as the old test application wrote it of the tables the authority kept — a
+ * root that wraps its content in an access check through `children`, a layout, and a workspace
+ * whose list and detail are dynamic sites, with the summary in a slot
+ * (`components/workspace-project`) — and its third — the list of the filter a hook holds, and a
+ * detail of each panel the page holds open (`components/panels-project`).
  */
 
 const ProjectAccess = componentRef('components/project-access');
@@ -31,7 +32,7 @@ const MemberEditor = componentRef('components/member-editor');
 const PanelsWorkspace = componentRef('components/panels-workspace');
 
 /** A panel the page holds open: the UI's own id, and the to-do it shows. */
-interface TodoPanel {
+export interface TodoPanel {
   readonly panelId: string;
   readonly todoId: string;
 }
@@ -220,6 +221,26 @@ const panelsWorkspaceProgram = program('components/panels-workspace', async (pro
     slots: {},
     states: { [FILTER]: textOf(props, 'initialFilter'), [PANELS]: initialPanels },
   });
+});
+
+/**
+ * The workspace handed its summary inside a `<Suspense>`, as the project fixture's second version
+ * hands it the summary alone: a part a render defers stands in the workspace's slot, and the whole
+ * fills the workspace's sites around it. Among no list of programs: a suite that renders it adds
+ * it.
+ */
+export const suspendedWorkspaceProgram = program('components/suspended-workspace', (props, $) => {
+  const { projectId } = props;
+  const summary = $.h(
+    moduleRef('react', 'Suspense'),
+    { fallback: null },
+    $.h(ProjectSummary, { projectId }),
+  );
+  return $.h(
+    ProjectWorkspace,
+    { choices: [], initialFilter: 'all', initialSelectedId: 't1', projectId },
+    summary,
+  );
 });
 
 /** v2's programs, beside v1's: what the composed page renders that v1's page does not. */

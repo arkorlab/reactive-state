@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { changesContext, namesTemporaryRowType } from '../src/sql/guards.ts';
+import {
+  changesContext,
+  changesSession,
+  leavesSession,
+  leavesTransactionOpen,
+  namesTemporaryRowType,
+  scopedAfter,
+} from '../src/sql/guards.ts';
 import { namesTypeByText, unknownTypeCast } from '../src/sql/type-guards.ts';
 
 /** A bulk write's parameters: some 140,000 tokens, past the arguments a JavaScript call takes. */
@@ -25,6 +32,74 @@ const KEYWORDS = {
 } as const;
 
 describe('sql admission tokens', () => {
+  it.each([
+    'CREATE FUNCTION plus_one(n integer) RETURNS integer LANGUAGE SQL BEGIN ATOMIC SELECT n + 1; END',
+    'CREATE OR REPLACE PROCEDURE sample() LANGUAGE SQL BEGIN ATOMIC SELECT CASE WHEN true THEN 1 ELSE 0 END; SELECT 2; END',
+  ])('keeps the transaction around a routine declaration: %s', (declaration) => {
+    expect(leavesTransactionOpen(`BEGIN; ${declaration}`, true)).toBe(true);
+    expect(scopedAfter(declaration, true, true)).toStrictEqual({ ran: true, sent: true });
+    expect(leavesTransactionOpen(`BEGIN; ${declaration}; END`, true)).toBe(false);
+    expect(scopedAfter(`${declaration}; END`, true, true)).toStrictEqual({
+      ran: false,
+      sent: true,
+    });
+  });
+
+  const setTimeoutSql = "set_config('statement_timeout', '5s', false)";
+
+  const declarations = [
+    `CREATE FUNCTION f() RETURNS text LANGUAGE SQL BEGIN ATOMIC SELECT ${setTimeoutSql}; END`,
+    `CREATE OR REPLACE FUNCTION f() RETURNS text LANGUAGE SQL RETURN ${setTimeoutSql}`,
+    `CREATE FUNCTION f(value text DEFAULT ${setTimeoutSql}) RETURNS text LANGUAGE SQL RETURN value`,
+    `CREATE OR REPLACE PROCEDURE f() LANGUAGE SQL BEGIN ATOMIC SELECT ${setTimeoutSql}; END`,
+    `CREATE PROCEDURE f(value text DEFAULT ${setTimeoutSql}) LANGUAGE SQL AS $body$ SELECT 1 $body$`,
+  ];
+
+  it.each(declarations)(
+    'only sees settings that SQL runs outside a stored routine: %s',
+    (declaration) => {
+      const after = "DO $$ BEGIN SET LOCAL statement_timeout = '5s'; END $$";
+
+      expect(changesSession(declaration, true)).toBe(false);
+      expect(leavesSession(declaration, true)).toBe(false);
+      expect(scopedAfter(declaration, true, true)).toStrictEqual({ ran: true, sent: true });
+      expect(scopedAfter(`${declaration}; END`, true, true)).toStrictEqual({
+        ran: false,
+        sent: true,
+      });
+      expect(scopedAfter(`${declaration}; ${after}`, true, false)).toStrictEqual({
+        ran: true,
+        sent: true,
+      });
+      expect(leavesSession(`${declaration}; ${after}`, true)).toBe(false);
+      expect(leavesSession(`${declaration}; SET statement_timeout = '5s'`, true)).toBe(true);
+    },
+  );
+
+  it.each(declarations)(
+    'reads the statements around a stored routine in a DO block: %s',
+    (declaration) => {
+      const migration = `DO $do$ BEGIN IF true THEN ${declaration}; END IF;`;
+      const alone = `${migration} END $do$`;
+      const local = `${migration} SET LOCAL statement_timeout = '5s'; END $do$`;
+      const session = `${migration} SET statement_timeout = '5s'; END $do$`;
+
+      expect(changesSession(alone, true)).toBe(false);
+      expect(leavesSession(alone, true)).toBe(false);
+      expect(scopedAfter(alone, true, false)).toStrictEqual({ ran: false, sent: false });
+      expect(scopedAfter(local, true, false)).toStrictEqual({ ran: true, sent: true });
+      expect(leavesSession(local, true)).toBe(false);
+      expect(leavesSession(session, true)).toBe(true);
+    },
+  );
+
+  it('keeps a transaction END after ordinary identifiers named begin and atomic', () => {
+    const statement = 'SELECT begin atomic FROM (VALUES (1)) AS sample(begin); END';
+
+    expect(leavesTransactionOpen(`BEGIN; ${statement}`, true)).toBe(false);
+    expect(scopedAfter(statement, true, true)).toStrictEqual({ ran: false, sent: true });
+  });
+
   it.each([
     'SET search_path = other',
     'SELECT 1; /* context */ RESET ROLE',

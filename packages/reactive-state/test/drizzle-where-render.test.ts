@@ -455,15 +455,17 @@ describe('a state bound to a row of a followed table', () => {
     TEST_TIMEOUT_MS,
   );
 
+  // What PGlite reads of the clock as it runs the row's read is its own: a route of a state no
+  // setter writes is every visitor's; one a setter writes binds a session.
   it.each([
-    ['no setter writes', []],
-    ['a setter writes', ['title']],
-  ])(
-    'renders a state %s for the session, as a view of any query of the application’s',
-    async (_, writable) => {
+    ['no setter writes', [], 'shared'],
+    ['a setter writes', ['title'], 'session'],
+  ] as const)(
+    'renders a route of a state %s as %s',
+    async (_, writable, kind) => {
       const answer = await sharedAnswer(await opened(), writable);
 
-      expect(answer.kind).toBe('session');
+      expect(answer.kind).toBe(kind);
       expect(Object.values(answer.result.frame.fields)).toStrictEqual(['Write docs']);
     },
     TEST_TIMEOUT_MS,

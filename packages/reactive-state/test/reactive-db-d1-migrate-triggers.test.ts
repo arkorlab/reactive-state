@@ -69,6 +69,15 @@ describe('the migrations of a database that was followed', () => {
     // A start: its migrations, then the log and the triggers that follow the tables.
     await host?.migrate(folder);
     await host?.open();
+    const triggers = sql`SELECT name, rowid FROM sqlite_schema WHERE type = 'trigger' ORDER BY name`;
+    const installed = await orm.all(triggers);
+
+    expect(installed.length).toBeGreaterThan(0);
+
+    await host?.migrate(folder);
+
+    await expect(orm.all(triggers)).resolves.toStrictEqual(installed);
+
     // The next start, whose migration drops what the triggers of the first named.
     writeFileSync(path.join(folder, '0001_step.sql'), SECOND);
     writeFileSync(path.join(folder, 'meta/_journal.json'), JSON.stringify(journalOf(2)));

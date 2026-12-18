@@ -100,6 +100,7 @@ function result(changes: unknown, written: unknown, changed: unknown = false) {
 
 const UPDATE = 'update "tasks" set "title" = ? where "id" = ?';
 const RETURNING = 'update "tasks" set "title" = ? where "id" = ? returning "id"';
+const SELECT = 'select "id" from "tasks" where "tasks"."id" = ?';
 
 /** A row of `sqlite_schema` of the table `tasks`, of the type and the text given. */
 function schemaRow(type: string, name: string, sql: string) {
@@ -634,6 +635,139 @@ describe('what an operation is told of its statements', () => {
     });
   });
 
+  describe('of a batch that holds reads beside its writes', () => {
+    /** A result of zero counts of each of `texts`, as D1 answers a batch that wrote no row. */
+    const unwritten = (texts: readonly unknown[]) => texts.map(() => result(0, 0));
+
+    it.each([
+      ['a read before a write', [SELECT, UPDATE]],
+      ['a read after a write', [UPDATE, SELECT]],
+      ['reads around two writes', [SELECT, UPDATE, SELECT, 'delete from "tasks" where "id" = ?']],
+      ['a `WITH … SELECT` and a write', ['with x as (select 1) select * from x', UPDATE]],
+      ['a `VALUES` and a write', ['values (1)', UPDATE]],
+    ])('ends a batch of %s none, of zero counts of each', async (_what, texts) => {
+      await expect(batchEnded(texts, unwritten(texts))).resolves.toBe('none');
+    });
+
+    it.each([
+      ['its write changed a row', [result(0, 0), result(1, 1)]],
+      ['its write’s count is of a row changed', [result(0, 0), result(1, 0)]],
+      ['its write says a row written', [result(0, 0), result(0, 1)]],
+      ['its write says the database changed', [result(0, 0), result(0, 0, true)]],
+      ['its read’s count is of a row changed', [result(1, 0), result(0, 0)]],
+      ['its read says a row written', [result(0, 1), result(0, 0)]],
+      ['its read says the database changed', [result(0, 0, true), result(0, 0)]],
+      ['its read’s result holds no count', [{ results: [] }, result(0, 0)]],
+      ['its read’s counts are no numbers', [result('0', '0'), result(0, 0)]],
+      ['it has a result too few', [result(0, 0)]],
+      ['it has a result too many', [result(0, 0), result(0, 0), result(0, 0)]],
+      ['it has no result', []],
+      ['its answer is one result, not a list', result(0, 0)],
+    ])('ends a batch of a read and a write landed where %s', async (_what, answer) => {
+      await expect(batchEnded([SELECT, UPDATE], answer)).resolves.toBe('landed');
+    });
+
+    it.each([
+      ['a `CREATE`', 'create table x (id)'],
+      ['a `PRAGMA`', 'pragma foreign_keys'],
+      ['an `EXPLAIN` of a read', `explain ${SELECT}`],
+      ['a read that names a pragma function', "select * from pragma_table_info('tasks')"],
+      [
+        'a `WITH` read that names one',
+        'with x as (select * from pragma_optimize(65538)) select * from x',
+      ],
+      ['a write that names one', 'update tasks set a = (select count(*) from pragma_optimize())'],
+      ['a text of two reads', 'select 1; select 2'],
+      ['a text of a read and a write', 'select 1; delete from "tasks"'],
+      ['a read behind a comment', '/* a comment */ select 1'],
+      ['a text of no statement', ' '],
+    ])('ends a zero-count batch of a read, a write and %s landed', async (_what, other) => {
+      const texts = [SELECT, UPDATE, other];
+
+      await expect(batchEnded(texts, unwritten(texts))).resolves.toBe('landed');
+    });
+
+    it('ends a zero-count batch landed where the binding did not see one of its statements', async () => {
+      const { told, within } = operation();
+      const binding = bindingOf([PLAIN]);
+      const seen = [SELECT, UPDATE].map((text) => sentBy(binding, 'prepare', [text], () => ({})));
+      const statements = [...seen, {}];
+
+      await within(() =>
+        sentBy(binding, 'batch', [statements], () => Promise.resolve(unwritten(statements))),
+      );
+
+      expect(told.map((each) => each.ended)).toStrictEqual(['landed']);
+    });
+
+    it.each([
+      ['without a trigger or view', 'none', [PLAIN]],
+      ['with a plain trigger', 'none', [PLAIN, BEFORE]],
+      ['with a view that names a pragma function', 'landed', [PLAIN, VIEW]],
+      ['with a virtual table whose content names one', 'landed', [PLAIN, PRAGMA_CONTENT]],
+      ['with a failed read of the schemas', 'landed', new Error('no')],
+    ])('ends a zero-count batch of a read and a write %s %s', async (_what, ended, rows) => {
+      await expect(batchEnded([SELECT, UPDATE], unwritten([SELECT, UPDATE]), rows)).resolves.toBe(
+        ended,
+      );
+    });
+
+    it('ends a zero-count batch landed where the binding that sent it cannot be read', async () => {
+      const { told, within } = operation();
+      const made = [SELECT, UPDATE].map((text) => sentBy({}, 'prepare', [text], () => ({})));
+
+      await within(() => sentBy({}, 'batch', [made], () => Promise.resolve(unwritten(made))));
+
+      expect(told.map((each) => each.ended)).toStrictEqual(['landed']);
+    });
+
+    it('is told of a batch of a read and a write once, by the texts of both', async () => {
+      const { told, within } = operation();
+      const binding = bindingOf([PLAIN]);
+      const made = [SELECT, UPDATE].map((text) => sentBy(binding, 'prepare', [text], () => ({})));
+
+      await within(() => sentBy(binding, 'batch', [made], () => Promise.resolve(unwritten(made))));
+
+      expect(told).toStrictEqual([{ ended: 'none', sql: `${SELECT}; ${UPDATE}` }]);
+    });
+
+    it('is told nothing of a batch of reads alone, whatever it answers', async () => {
+      const { told, within } = operation();
+      const binding = bindingOf([PLAIN]);
+      const made = [SELECT, 'values (1)'].map((text) =>
+        sentBy(binding, 'prepare', [text], () => ({})),
+      );
+
+      await within(() =>
+        sentBy(binding, 'batch', [made], () => Promise.resolve([result(1, 1), result(1, 1)])),
+      );
+
+      expect(told).toStrictEqual([]);
+    });
+
+    it.each([
+      [[SELECT, 'insert into "tasks" values (?)'], UNIQUE, 'none'],
+      [[SELECT, 'insert or fail into "tasks" values (?)'], UNIQUE, 'none'],
+      [[SELECT, undefined], UNIQUE, 'unknown'],
+      [[SELECT, 'insert into "tasks" values (?)'], 'D1_ERROR: Network connection lost.', 'unknown'],
+    ])('is told that statements %j ended %s of an error: %s', async (texts, message, ended) => {
+      const { told, within } = operation();
+
+      await settled(within(() => sentToD1(texts, () => Promise.reject(d1Error(message)))));
+
+      expect(told.map((each) => each.ended)).toStrictEqual([ended]);
+    });
+
+    it('ends an `exec` of a read and a write on a line each landed, whatever it answers', async () => {
+      const { told, within } = operation();
+      const lines = 'select 1\nupdate tasks set title = 1';
+
+      await within(() => sentBy({}, 'exec', [lines], () => Promise.resolve(result(0, 0))));
+
+      expect(told.map((each) => each.ended)).toStrictEqual(['landed']);
+    });
+  });
+
   describe('of the table an empty RETURNING is read against', () => {
     it.each([
       ['insert into tasks values (1)', 'tasks'],
@@ -916,9 +1050,10 @@ describe('what an operation is told of its statements', () => {
   });
 
   it.each([
-    ['its code’s throw rolled it back', true, new Error('no room'), 'none'],
-    ['PostgreSQL refused its commit', false, postgresError('23505'), 'none'],
-    ['its commit had no answer', false, postgresError('08006'), 'unknown'],
+    ['its code’s throw rolled it back', () => true, new Error('no room'), 'none'],
+    ['PostgreSQL refused its commit', refusedByPostgres, postgresError('23505'), 'none'],
+    ['its commit had no answer', refusedByPostgres, postgresError('08006'), 'unknown'],
+    ['its boundary could not confirm a rollback', () => false, postgresError('23505'), 'unknown'],
   ])('is told a transaction’s writes ended as %s', async (_what, rolledBack, error, ended) => {
     const { told, within } = operation();
 
@@ -926,7 +1061,7 @@ describe('what an operation is told of its statements', () => {
       within(() => {
         const writes = new TransactionWrites();
         writes.sent('insert into tasks values ($1)');
-        return writes.through(Promise.reject(error), () => rolledBack);
+        return writes.through(Promise.reject(error), rolledBack);
       }),
     );
 
