@@ -2,7 +2,7 @@ import type { D1Binding } from './client.ts';
 
 /**
  * The D1 database a deployed `reactiveDb` reads, of the bindings it has: a Durable Object's, the one
- * of its environment — of no host's names, whatever a host lists beside, as the object reads
+ * of its environment — of no platform's names, whatever a host lists beside, as the object reads
  * its site of its own (`REACTIVE_SITE_URL`) — and a Function's, of what its runtime publishes
  * (`upwind.resources`). Of several, the application names one; of none, it says so.
  */

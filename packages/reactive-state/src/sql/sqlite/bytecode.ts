@@ -12,7 +12,10 @@ export interface Instruction {
   readonly p1: unknown;
   readonly p2: unknown;
   readonly p3: unknown;
-  /** Of a virtual table's opening, the table: `vtab:` and the address of its own object. */
+  /**
+   * Of a call, the function's name (`datetime(-1)`); of a text loaded, the text; of a virtual
+   * table's opening, the table: `vtab:` and the address of its own object.
+   */
   readonly p4?: unknown;
 }
 

@@ -1,22 +1,32 @@
 import {
   type ComponentProgram,
-  isFieldRef,
   type Json,
   type SiteDescriptor,
   type SiteInputs,
   type SiteItem,
   type SiteRendering,
 } from '../program.ts';
-import type { DatabaseDefinition } from '../server/schema.ts';
-import { HTTP_FORBIDDEN } from '../status.ts';
-import { digest, frozenJson, isJson, shortDigest } from './canonical.ts';
+import { digest, frozenJson, shortDigest } from './canonical.ts';
+import { insideOf, isSuspense, placeholderOf } from './deferral.ts';
 import { Dependencies } from './dependencies.ts';
-import type { Report } from './error-hook.ts';
-import { AuthorityError } from './errors.ts';
-import { renderEvaluation, type Scope } from './evaluation.ts';
+import { isForbidden } from './errors.ts';
+export { isForbidden } from './errors.ts';
+import { renderEvaluation } from './evaluation.ts';
+import { placed } from './handed.ts';
 import { type CheckedItem, itemsWithin } from './items.ts';
-import type { Memo, MemoEntry } from './memo.ts';
-import { boundOrigin, rowValues } from './row-reads.ts';
+import type { MemoEntry } from './memo.ts';
+import {
+  checkDepth,
+  countComponents,
+  type DepthFrame,
+  enterDepth,
+  includeDepth,
+  leaveDepth,
+  rememberDepth,
+} from './render-depth.ts';
+import { type Renderer, sharedChildOf } from './renderer.ts';
+import { boundOrigin, isBoundState, rowValues } from './row-reads.ts';
+import { keepBeside, type SiteFunctions } from './site-functions.ts';
 import type {
   ClientOutput,
   JsonKind,
@@ -36,6 +46,8 @@ import {
   isNode,
   rendered,
   SCOPE,
+  sentProps,
+  sentStart,
 } from './tree.ts';
 
 /**
@@ -48,39 +60,16 @@ import {
  * A component the memo holds the rendering of — for its props and children, the user and the
  * build, with nothing it read changed since — is not evaluated again, nor is any it renders: what
  * it read is what the render depends on all the same, and what it read that only the request
- * answers binds the render to the request as evaluating it would (`keptOf`). A dynamic site's
+ * answers binds the render to the request as evaluating it would (`keptOf`), as what no commit
+ * announces the change of times a session's render (`Call.untracked`). A dynamic site's
  * rendering is no part of it: a client part keeps what each site reads (`SiteOutput`), and its
- * functions beside it (`siteFunctions`), for each render to render the sites its view shows, its
- * guard holding.
+ * functions beside it (`site-functions.ts`), for each render to render the sites its view shows,
+ * its guard holding.
+ *
+ * A session's render asked to defer leaves each component directly inside a `<Suspense>` that the
+ * memo holds nothing of for later (`Deferring`): a placeholder stands in its place, and no memo
+ * keeps a rendering around one.
  */
-
-/** The most components one render renders: a page of more is a fault, not a slow answer. */
-const MAX_INSTANCES = 2000;
-/** How deeply components may render components: deeper is a fault, as recursion without end is. */
-const MAX_DEPTH = 64;
-
-/** What one render runs with, and counts. */
-export interface Renderer {
-  readonly programs: ReadonlyMap<string, ComponentProgram>;
-  readonly definition: DatabaseDefinition;
-  readonly buildId: string;
-  readonly memo: Memo;
-  readonly scope: Scope;
-  /** The session's user, whose renderings the memo keeps apart from any other's. */
-  readonly userId: string;
-  readonly counts: {
-    evaluations: number;
-    memoHits: number;
-    renderQueries: number;
-    siteRenders: number;
-  };
-  /** The components evaluated, by id: what a check of the memo counts. */
-  readonly evaluatedBy: Map<string, number>;
-  /** The components rendered so far, toward the limit. */
-  instances: number;
-  /** Tells the application's `onError` of a fault of the render's, or logs it. */
-  readonly report: Report;
-}
 
 /**
  * The memo's key for a component's rendering: the component, its props, its children and the other
@@ -100,55 +89,24 @@ export function memoKey(
 /**
  * The memo's rendering of `key` (`memoKey`), where it holds one: the render's call bound to the
  * request where what the rendering read was (`MemoEntry.requestBound`), as evaluating it again would
- * bind the call — no render takes a rendering of the request's from the memo as every visitor's.
+ * bind the call — no render takes a rendering of the request's from the memo as every visitor's —
+ * and timed where what it read was (`MemoEntry.untracked`), as evaluating it again would time it.
  */
 export function keptOf(renderer: Renderer, key: string): MemoEntry | undefined {
   const kept = renderer.memo.get(key);
   if (kept?.requestBound !== undefined) {
     renderer.scope.call.boundToRequest(kept.requestBound);
   }
+  if (kept?.untracked !== undefined) {
+    renderer.scope.call.readUntracked(kept.untracked);
+  }
   return kept;
-}
-
-/**
- * A site's functions: its guard, where it stands under conditions, and its render — or, for a list,
- * its items.
- */
-export type SiteFunctions = Pick<SiteDescriptor, 'guard'> & SiteRendering<SiteInputs>;
-
-/** The functions of each client part's sites, beside the part the memo keeps as plain data. */
-const SITE_FUNCTIONS = new WeakMap<ClientOutput, Readonly<Record<string, SiteFunctions>>>();
-
-/** The functions of the site `site` of `output`, of its inputs; none for a site it has not. */
-export function siteFunctions(output: ClientOutput, site: string): SiteFunctions | undefined {
-  const functions = SITE_FUNCTIONS.get(output);
-  return functions !== undefined && Object.hasOwn(functions, site) ? functions[site] : undefined;
-}
-
-/**
- * The items each list of a client part shows at first, as its states' first values make them and
- * `sitesOf` checked them, beside the part the memo keeps: what a render renders of a list its view
- * does not name, its function run no more.
- */
-const FIRST_ITEMS = new WeakMap<ClientOutput, ReadonlyMap<string, readonly CheckedItem[]>>();
-
-/** Invalid first lists, whose requested overrides are chosen before an ancestor can refuse them. */
-const INVALID_FIRST_ITEMS = new WeakMap<ClientOutput, ReadonlyMap<string, string>>();
-
-/** A first list's original refusal, where no explicit child view replaced its initial choice. */
-export function firstListFailure(output: ClientOutput): string | undefined {
-  return INVALID_FIRST_ITEMS.get(output)?.values().next().value;
 }
 
 type InvalidList = (name: string, message: string) => void;
 
 /** Silently invalid initial lists encountered so far, keeping their containing outputs out of the memo. */
 const OMITTED_LISTS = new WeakMap<Renderer, number>();
-
-/** The items of each list of `output` that shows at first, by its site. */
-export function firstItems(output: ClientOutput): ReadonlyMap<string, readonly CheckedItem[]> {
-  return FIRST_ITEMS.get(output) ?? new Map();
-}
 
 /**
  * Whether a site shows for `inputs`: its guard holds of them — the conditions it stands under, of
@@ -219,39 +177,6 @@ export async function evaluated(
   return answered;
 }
 
-/** Whether `error` is a component's refusal of the session's access: it renders as nothing. */
-export function isForbidden(error: unknown): boolean {
-  return error instanceof AuthorityError && error.status === HTTP_FORBIDDEN;
-}
-
-/** Counts `instances` more components toward the render's limit. */
-function counted(renderer: Renderer, instances: number): void {
-  renderer.instances += instances;
-  if (renderer.instances > MAX_INSTANCES) {
-    throw new Error(`The page renders more than ${String(MAX_INSTANCES)} components.`);
-  }
-}
-
-/**
- * How deeply each rendering the memo keeps rendered components beneath itself, a refusal those it
- * rendered before it refused: a render that takes one from the memo holds it to `MAX_DEPTH` where
- * it stands, as evaluating it there would. Each is noted here as the memo is given it.
- */
-const HEIGHTS = new WeakMap<MemoEntry, number>();
-
-/**
- * Notes that the tree `within` renders a component `depth` deep, toward the deepest of the
- * rendering it is part of, where that is noted (`deepest`): a fault past `MAX_DEPTH`.
- */
-function reached(within: Pick<Within, 'deepest'>, depth: number): void {
-  if (depth > MAX_DEPTH) {
-    throw new Error(`Components render components more than ${String(MAX_DEPTH)} deep.`);
-  }
-  if (within.deepest !== undefined) {
-    within.deepest.depth = Math.max(within.deepest.depth, depth);
-  }
-}
-
 /** Where a component stands in what its parent rendered: its region, and its ordinal there. */
 export interface Place {
   readonly region: string;
@@ -259,17 +184,49 @@ export interface Place {
 }
 
 /**
+ * Whether the memo may keep what a component rendered: no list of its was omitted only at first,
+ * which must be checked as a refusal beneath a requested parent later, and no component of its was
+ * deferred, which its rendering would hold in no form a later render takes.
+ */
+function keepable(
+  renderer: Renderer,
+  before: { readonly omitted: number; readonly deferred: number },
+): boolean {
+  return (
+    (OMITTED_LISTS.get(renderer) ?? 0) === before.omitted &&
+    (renderer.deferring?.count ?? 0) === before.deferred
+  );
+}
+
+/**
  * Renders `node`, one reactive component of a tree, at `depth`, where it stands; what it read joins
  * `parent`.
  */
-async function instanceOf(
+export async function instanceOf(
   renderer: Renderer,
   node: InstanceNode,
   place: Place & { readonly depth: number },
-  parent: Pick<Within, 'asView' | 'deepest' | 'dependencies'>,
+  parent: Pick<Within, 'asView' | 'deferrable' | 'dependencies'>,
 ): Promise<SkeletonInstance> {
+  checkDepth(place.depth, 0);
+  const frame = enterDepth(renderer, place.depth);
+  try {
+    const instance = await instanceWithin(renderer, node, place, { ...parent, frame });
+    rememberDepth(instance, frame);
+    return instance;
+  } finally {
+    leaveDepth(renderer);
+  }
+}
+
+async function instanceWithin(
+  renderer: Renderer,
+  node: InstanceNode,
+  place: Place & { readonly depth: number },
+  parent: Pick<Within, 'asView' | 'deferrable' | 'dependencies'> & { readonly frame: DepthFrame },
+): Promise<SkeletonInstance> {
+  const { frame } = parent;
   const { depth, ordinal, region } = place;
-  reached(parent, depth);
   const { component, key, props } = node;
   const program = programOf(renderer, component);
   const at = {
@@ -280,31 +237,57 @@ async function instanceOf(
     ordinal,
     region,
   } as const;
+  // The root is no child of any: its refusal is the render's status, which a shared rendering would
+  // hold inside it, out of the render's sight.
+  const shared =
+    depth === 0
+      ? undefined
+      : await sharedChildOf(renderer, program, node, {
+          render: async (everyone, dependencies) =>
+            instanceOf(everyone, node, place, { dependencies }),
+          readyOnly: parent.deferrable === true && renderer.deferring?.open === true,
+        });
+  if (shared !== undefined) {
+    checkDepth(depth, shared.rendering.depth);
+    includeDepth(renderer, depth + shared.rendering.depth);
+    countComponents(renderer, shared.rendering.instances);
+    parent.dependencies.merge(shared.rendering.dependencies);
+    return { ...at, output: shared.output };
+  }
   const memoized = memoKey(renderer, component, node);
   const kept = keptOf(renderer, memoized);
   if (kept !== undefined) {
-    // What it rendered beneath itself renders as deep from here as evaluating it here would.
-    reached(parent, depth + (HEIGHTS.get(kept) ?? 0));
-    counted(renderer, kept.instances);
+    checkDepth(depth, kept.depth);
+    includeDepth(renderer, depth + kept.depth);
+    countComponents(renderer, kept.instances);
     renderer.counts.memoHits += 1;
     parent.dependencies.merge(kept.dependencies);
-    return { ...at, output: kept.output };
+    return placed(program, node, at, kept.output);
   }
-  counted(renderer, 1);
+  // Counted toward the render's limit whether it is rendered now or deferred: a render that
+  // deferred it counts it again, as it renders it, on what the first step counted of the rest.
+  countComponents(renderer, 1);
+  const deferred = placeholderOf(renderer, parent.deferrable, {
+    asView: parent.asView,
+    at,
+    node,
+    place,
+  });
+  if (deferred !== undefined) return deferred;
   const before = renderer.instances;
-  // What it, and each component it renders, reads of the request from here on is kept with it.
+  // What it, and each component it renders, reads of the request or untracked from here on is kept
+  // with it.
   const { call } = renderer.scope;
   const mark = call.boundMark;
+  const untrackedMark = call.markUntracked();
   const omitted = OMITTED_LISTS.get(renderer) ?? 0;
+  const deferrals = renderer.deferring?.count ?? 0;
   const dependencies = new Dependencies();
-  // How deeply it, and each component it renders, renders components is kept with it too.
-  const deepest = { depth };
   let output: Output;
   try {
     const answered = await evaluated(renderer, program, node, dependencies);
     output = await outputOf(renderer, program, answered, {
       asView: parent.asView,
-      deepest,
       dependencies,
       depth,
     });
@@ -317,20 +300,19 @@ async function instanceOf(
     }
     output = { kind: 'refused' };
   }
-  // A list omitted only at first must be checked as a refusal beneath a requested parent later.
-  if ((OMITTED_LISTS.get(renderer) ?? 0) === omitted) {
-    const entry: MemoEntry = {
+  if (keepable(renderer, { deferred: deferrals, omitted })) {
+    renderer.memo.set(memoized, {
       dependencies,
       instances: renderer.instances - before + 1,
+      depth: frame.maximum - depth,
       output,
       requestBound: call.boundSince(mark),
-    };
-    HEIGHTS.set(entry, deepest.depth - depth);
-    renderer.memo.set(memoized, entry);
+      untracked: call.untrackedSince(untrackedMark),
+      user: renderer.userId,
+    });
   }
-  reached(parent, deepest.depth);
   parent.dependencies.merge(dependencies);
-  return { ...at, output };
+  return placed(program, node, at, output);
 }
 
 /**
@@ -341,17 +323,15 @@ export type SiteRun = <T>(made: () => T) => T;
 
 /**
  * Where a component's tree is rendered: what it read joins `dependencies`, at `depth` — beneath a
- * site a view names, the site functions of each part in it run as that site's (`asView`).
+ * site a view names, the site functions of each part in it run as that site's (`asView`) — and
+ * whether a component there stands directly inside a `<Suspense>`, which a render may defer
+ * (`deferrable`).
  */
 export interface Within {
   readonly dependencies: Dependencies;
   readonly depth: number;
   readonly asView?: SiteRun | undefined;
-  /**
-   * The deepest the rendering it is part of renders a component so far, where the memo is to keep
-   * that rendering (`HEIGHTS`).
-   */
-  readonly deepest?: { depth: number } | undefined;
+  readonly deferrable?: boolean;
 }
 
 /**
@@ -403,7 +383,7 @@ async function outputOf(
   const invalid = new Map<string, string>();
   const client: ClientOutput = {
     kind: 'client',
-    props: frozenJson(answered.props),
+    props: frozenJson(sentProps(program.component, answered)),
     sites: sitesOf(
       program,
       {
@@ -421,9 +401,7 @@ async function outputOf(
     slots,
     states,
   };
-  SITE_FUNCTIONS.set(client, functions);
-  FIRST_ITEMS.set(client, first);
-  INVALID_FIRST_ITEMS.set(client, invalid);
+  keepBeside(client, { first, functions, invalid });
   return client;
 }
 
@@ -565,9 +543,9 @@ function sitesOf(
 }
 
 /**
- * Where each state of a component's client part comes from: a field reference binds the field
+ * Where each state of a component's client part comes from: a field reference binds a row's column
  * (`boundOrigin`), and anything else is the value a local state starts from, which crosses to the
- * browser as JSON.
+ * browser as JSON — refused where a page would be sent it otherwise than it is (`sentStart`).
  */
 async function statesOf(
   renderer: Renderer,
@@ -579,16 +557,12 @@ async function statesOf(
   const origins: Record<string, StateOrigin> = {};
   for (const [key, state] of Object.entries(states)) {
     let origin: StateOrigin;
-    if (isFieldRef(state)) {
+    if (isBoundState(state)) {
       const { component } = program;
       const { tables } = renderer.definition;
-      origin = boundOrigin(tables, { component, dependencies, key, rows }, state);
-    } else if (isJson(state) && !isNode(state)) {
-      origin = { value: frozenJson(state) };
+      origin = boundOrigin(tables, { component, key, rows }, state);
     } else {
-      throw new TypeError(
-        `The state \`${key}\` of ${program.component} starts from a value that is not JSON, which no page could be sent.`,
-      );
+      origin = { value: frozenJson(sentStart(program.component, key, state)) };
     }
     Object.defineProperty(origins, key, { enumerable: true, value: origin });
   }
@@ -627,17 +601,18 @@ export async function treeOf(
     }
     case 'element':
     case 'module': {
+      const inside = insideOf(within, child.kind === 'module' && isSuspense(child));
       const children = (await treeOf(
         renderer,
         child.children,
-        within,
+        inside.children,
         region,
       )) as readonly Skeleton[];
       const props: Record<string, SkeletonProp> = {};
       for (const [name, value] of Object.entries(child.props)) {
         const prop =
           isNode(value) || Array.isArray(value)
-            ? await treeOf(renderer, value as Child, within, region)
+            ? await treeOf(renderer, value as Child, inside.props, region)
             : value;
         Object.defineProperty(props, name, { enumerable: true, value: prop });
       }

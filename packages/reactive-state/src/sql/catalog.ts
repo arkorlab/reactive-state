@@ -51,6 +51,11 @@ export interface Catalog {
   readonly castTypes?: readonly KnownType[];
   /** The server's keyword categories: proof of syntax words and unquoted column identifiers. */
   readonly typeKeywords?: TypeKeywords | undefined;
+  /**
+   * The names of the functions PostgreSQL holds `VOLATILE` — of any schema, of any overload — whose
+   * answer may change from one call to the next with nothing committed (`clock-plans.ts`).
+   */
+  readonly volatile?: ReadonlySet<string>;
   /** Of each followed table, by its declared name, the key columns its conditions are followed by. */
   readonly keys: ReadonlyMap<string, ReadonlySet<string>>;
   /** Of each followed table, the type PostgreSQL names each of those keys by (`status`, `text`). */
@@ -126,6 +131,7 @@ export function catalogSql(followed: Followed): string {
   // no followed column uses them. Automatic table row types and arrays stay out of this list.
   const permanentTypes = `(SELECT json_agg(json_build_array(n.nspname, t.typname, pg_type_is_visible(t.oid))) FROM pg_type AS t JOIN pg_namespace AS n ON n.oid = t.typnamespace LEFT JOIN pg_class AS c ON c.oid = t.typrelid WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname !~ '^pg_(toast_)?temp_' AND t.typelem = 0 AND (t.typrelid = 0 OR c.relkind = 'c'))`;
   const keywords = `(SELECT json_agg(json_build_array(word, catcode)) FROM pg_catalog.pg_get_keywords())`;
+  const volatile = `(SELECT coalesce(json_agg(DISTINCT p.proname), '[]'::pg_catalog.json) FROM pg_catalog.pg_proc AS p WHERE p.provolatile = 'v')`;
   const inherited = `EXISTS (SELECT 1 FROM pg_inherits AS i WHERE i.inhrelid = c.oid)`;
   // A temporary relation's row type the schema's count follows as it changes, whether an event
   // trigger counts the schema's commands (`capture.ts`) or the digest alone tells (`digest.ts`):
@@ -144,7 +150,7 @@ export function catalogSql(followed: Followed): string {
   // Each type of the session's temporary schema but an array, as of the application's: its
   // relation's kind, where it is a row type, and whether the count follows that relation.
   const temporary = `(SELECT json_agg(json_build_array(n.nspname, t.typname, pg_type_is_visible(t.oid), c.relkind, t.typrelid <> 0 AND ${counted})) FROM pg_type AS t JOIN pg_namespace AS n ON n.oid = t.typnamespace LEFT JOIN pg_class AS c ON c.oid = t.typrelid WHERE t.typnamespace = pg_my_temp_schema() AND t.typelem = 0)`;
-  return `SELECT current_setting('server_version_num')::pg_catalog.int4 AS "version", current_setting('standard_conforming_strings') = 'on' AS "conforming", getdatabaseencoding() = 'UTF8' AS "utf8", ${operators} AS "operators", ${trees} AS "trees", ${bodies} AS "bodies", ${temporary} AS "temporary", ${builtinTypes} AS "builtinTypes", ${permanentTypes} AS "permanentTypes", ${keywords} AS "keywords", coalesce((SELECT json_agg(json_build_object('schema', n.nspname, 'name', c.relname, 'kind', c.relkind, 'typeVisible', pg_type_is_visible(c.reltype), 'partition', c.relispartition, 'inherited', ${inherited}, 'hidden', c.relrowsecurity, 'columns', ${columns})) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE (n.nspname, c.relname) IN (${listed})), '[]'::pg_catalog.json) AS "tables"`;
+  return `SELECT current_setting('server_version_num')::pg_catalog.int4 AS "version", current_setting('standard_conforming_strings') = 'on' AS "conforming", getdatabaseencoding() = 'UTF8' AS "utf8", ${operators} AS "operators", ${trees} AS "trees", ${bodies} AS "bodies", ${temporary} AS "temporary", ${builtinTypes} AS "builtinTypes", ${permanentTypes} AS "permanentTypes", ${keywords} AS "keywords", ${volatile} AS "volatile", coalesce((SELECT json_agg(json_build_object('schema', n.nspname, 'name', c.relname, 'kind', c.relkind, 'typeVisible', pg_type_is_visible(c.reltype), 'partition', c.relispartition, 'inherited', ${inherited}, 'hidden', c.relrowsecurity, 'columns', ${columns})) FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace WHERE (n.nspname, c.relname) IN (${listed})), '[]'::pg_catalog.json) AS "tables"`;
 }
 
 /** `value` as a record of fields, where it is an object of JSON's. */
@@ -354,6 +360,15 @@ function keywordsOf(row: Readonly<Record<string, unknown>>): TypeKeywords | unde
   return all.size === 0 ? undefined : { all, nonTypes, reserved };
 }
 
+/** The names of `value`, a list of JSON's of them. */
+function namesOf(value: unknown): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const each of listOf(value)) {
+    if (typeof each === 'string') names.add(each);
+  }
+  return names;
+}
+
 /** Admission metadata stays available even where no row condition can be followed safely. */
 function admissionOf(row: Readonly<Record<string, unknown>>, followed: Followed) {
   const temporary = temporaryOf(row['temporary']);
@@ -378,7 +393,8 @@ function admissionOf(row: Readonly<Record<string, unknown>>, followed: Followed)
         unknownTypeCast(body, castTypes, row['conforming'] === true, typeKeywords))
     );
   });
-  return { castTypes, temporaryBody, temporaryTypes, typeKeywords, unsupported };
+  const volatile = namesOf(row['volatile']);
+  return { castTypes, temporaryBody, temporaryTypes, typeKeywords, unsupported, volatile };
 }
 
 /** What the rows `catalogSql` answered say, of the tables `followed` follows. */

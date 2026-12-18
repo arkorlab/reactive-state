@@ -6,7 +6,7 @@ import type {
   ProgramUpdater,
   Value,
 } from '../program.ts';
-import { checkValue, defaultOf, type RowField } from '../server/schema.ts';
+import type { RowField } from '../server/schema.ts';
 import {
   HTTP_BAD_REQUEST,
   HTTP_CONFLICT,
@@ -23,20 +23,17 @@ import type { Core, Session } from './model.ts';
 import { replayPath } from './replay.ts';
 import { rowChange, writeRow } from './row-writes.ts';
 import { lastComponentStep } from './skeleton.ts';
-import { checkUnique } from './transaction.ts';
 import { guardedBy, rendererOf } from './views.ts';
 
 /**
  * One write to a field, as a page's setter sends it, in the order its checks run: the session; the
  * binding — signed for this session and build; the update — registered for the binding's state by
  * the component whose state it is; the path the binding names, rendered again (`replayPath`), whose
- * refusal is the write's; a resend of an operation already made, answered with its receipt; the
- * record, which a write never makes; the value — the one a `set` is sent, or the one an `apply`
- * computes from what the field holds and the values the call captured — checked against the field
- * and each `unique` group the field is of; and the record, the operation's receipt and the change
- * log, committed together. Of a row of the application's tables (`row-writes.ts`), the row is
- * written first, through the application's connection, and the receipt then commits with what the
- * row's readers read of it.
+ * refusal is the write's, and the row its state binds; a resend of an operation already made,
+ * answered with its receipt; the row, written through the application's connection
+ * (`row-writes.ts`) — the value the one a `set` is sent, or the one an `apply` computes from what
+ * the column holds and the values the call captured, checked against the column; and then the
+ * operation's receipt, committed with what the row's readers read of it.
  */
 
 /** A thrown value's message, for a refusal that quotes it: never longer than this. */
@@ -96,11 +93,17 @@ function updaterOf(
   return updater;
 }
 
-/** The binding's path, rendered again for the write: whether the state is still there to write. */
+/**
+ * The binding's path, rendered again for the write: whether the state is still there to write. The
+ * memo answers the components above the one whose state it is of a store's tables where what the
+ * logs hold past what the authority committed, read in this turn (`unread`), changed nothing they
+ * read (`replayPath`).
+ */
 async function replayed(
   core: Core,
   session: Session,
   claims: BindingClaims,
+  unread: Unread | undefined,
 ): Promise<BoundRow | 'changed' | 'found'> {
   const call = new Call(`The render of ${claims.root.component} for a write`, core.timeoutMs);
   try {
@@ -110,7 +113,8 @@ async function replayed(
     if ((await guardedBy(core, renderer, claims.root)).refused) {
       throw denied();
     }
-    const outcome = await replayPath(renderer, claims);
+    const tentative = unread === undefined ? undefined : { timeoutMs: core.timeoutMs, unread };
+    const outcome = await replayPath(renderer, claims, tentative);
     if (call.fault !== undefined) {
       throw call.fault.error;
     }
@@ -156,15 +160,23 @@ function columnOf(core: Core, claims: BindingClaims): RowField {
   return column;
 }
 
-/**
- * One write to a field, for the session `sessionId` names; its receipt, or a refusal. `toRow` is
- * told where a row is what it writes, as the log may then tell of it.
- */
+/** What the stores' logs hold past what the authority committed, read in a write's turn. */
+type Unread = () => Promise<readonly RowChange[] | undefined>;
+
+/** What a write to a field is told beside the operation, by the engine's writes. */
+interface FieldWriting {
+  /** Told where a row is what it writes, as the log may then tell of it. */
+  readonly toRow?: (() => void) | undefined;
+  /** What reads the stores' logs in the write's turn (`ExternalTail.unread`): of a store's alone. */
+  readonly unread?: Unread | undefined;
+}
+
+/** One write to a field, for the session `sessionId` names; its receipt, or a refusal. */
 export async function writeField(
   core: Core,
   sessionId: unknown,
   operation: FieldOperation,
-  toRow?: () => void,
+  { toRow, unread }: FieldWriting = {},
 ): Promise<FieldReceipt> {
   const session = core.session(sessionId);
   const claims = verifyBinding(core.secret, operation.binding, {
@@ -177,7 +189,7 @@ export async function writeField(
     lastComponentStep(claims.path)?.c ?? claims.root.component,
   );
   const updater = updaterOf(issuer, claims, operation);
-  const target = await replayed(core, session, claims);
+  const target = await replayed(core, session, claims, unread);
   const row = typeof target === 'string' ? undefined : target;
   if (row !== undefined) toRow?.();
   const fingerprint = fingerprintOf(claims, operation);
@@ -200,59 +212,41 @@ export async function writeField(
   if (target === 'changed') {
     throw refusal(HTTP_CONFLICT, TARGET_CHANGED, 'What this writes to has changed.');
   }
-  const computed = (current: Value): unknown => {
-    core.metrics.updaterRuns += 1;
-    return nextValue(updater, current, operation);
-  };
-  /** Commits the operation with `rows`, as what it changed. */
-  const committed = (rows: readonly RowChange[], external?: true): FieldReceipt => {
-    const event = core.commit({
-      ...(external && { external }),
-      kind: 'state',
-      rows,
-      with: (revision) => {
-        core.db.insertOperation({
-          created: core.clock(),
-          fingerprint,
-          id: operationId,
-          kind: 'field',
-          outcome: JSON.stringify({ committedRevision: revision }),
-          revision,
-          sessionId: session.id,
-        });
-      },
-    });
-    return { committedRevision: event.revision, deduplicated: false, operationId };
-  };
-  if (row !== undefined) {
-    await writeRow(core, {
-      apply: updater.kind === 'set' ? undefined : computed,
-      column: columnOf(core, claims),
-      field: claims.field,
-      row,
-      table: claims.table,
-      value: operation.value,
-    });
-    return committed([rowChange(claims.table, row)], true);
-  }
-  const record = core.tables.get(claims.table, claims.record);
-  const table = core.tables.table(claims.table);
-  const definition = table.fields[claims.field];
-  if (record === null || definition === undefined) {
+  // A state found that binds no row is none a write reaches: every state a binding is issued for
+  // binds a row's column (`boundOrigin`).
+  if (row === undefined) {
     throw refusal(HTTP_NOT_FOUND, 'NOT_FOUND', 'There is no such record.');
   }
-  const current = record[claims.field] ?? defaultOf(definition);
-  const next = computed(current);
-  const wrong = checkValue(definition, next);
-  if (wrong !== undefined) {
-    throw refusal(HTTP_UNPROCESSABLE, 'INVALID_VALUE', wrong);
-  }
-  // An equal value commits the operation, and changes nothing that read the record.
-  const after = Object.freeze({ ...record, [claims.field]: next as Value });
-  // A `unique` group of the field's is held once, as an operation's write keeps it (409).
-  const groups = table.unique.filter((group) => group.includes(claims.field));
-  checkUnique(core.tables, groups, { id: claims.record, table: claims.table, values: after });
-  return committed(
-    next === current ? [] : [{ after, before: record, id: claims.record, table: claims.table }],
-  );
+  await writeRow(core, {
+    apply:
+      updater.kind === 'set'
+        ? undefined
+        : (current: Value): unknown => {
+            core.metrics.updaterRuns += 1;
+            return nextValue(updater, current, operation);
+          },
+    column: columnOf(core, claims),
+    field: claims.field,
+    row,
+    table: claims.table,
+    value: operation.value,
+  });
+  // The receipt, committed with what the row's readers read of it: the row is the application's
+  // own, which the store's log tells the authority of.
+  const event = core.commit({
+    kind: 'state',
+    rows: [rowChange(claims.table, row)],
+    with: (revision) => {
+      core.db.insertOperation({
+        created: core.clock(),
+        fingerprint,
+        id: operationId,
+        kind: 'field',
+        outcome: JSON.stringify({ committedRevision: revision }),
+        revision,
+        sessionId: session.id,
+      });
+    },
+  });
+  return { committedRevision: event.revision, deduplicated: false, operationId };
 }

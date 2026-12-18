@@ -1,4 +1,4 @@
-import { recordResource, resourceOf, type Value } from '../program.ts';
+import type { Value } from '../program.ts';
 import { canonicalJson } from './canonical.ts';
 import { comparableOf, type KeptValues, matches, type Where } from './query.ts';
 
@@ -17,11 +17,11 @@ export interface RowChange {
 }
 
 /**
- * Why a commit changed what was read: a record read by its id (`record`), a row a query's condition
- * names (`row`), a change of a table a query read whole (`whole`), or a row that tells not which
- * record it was (`table`). Only the first two say the read was of what changed.
+ * Why a commit changed what was read: a row a query's condition names (`row`), a change of a table
+ * a query read whole (`whole`), or a row that tells not which record it was, or not its fields
+ * (`table`). Only the first says the read was of what changed.
  */
-export type ChangeCause = 'record' | 'row' | 'table' | 'whole';
+export type ChangeCause = 'row' | 'table' | 'whole';
 
 /** A table a commit changed what was read of, and why. */
 export interface ChangedRead {
@@ -37,8 +37,8 @@ interface Image {
 
 /**
  * What a commit's rows changed, gathered once for every reader held to them (`changedOf`): the
- * tables of rows that tell not which record, or not its fields; the records, by resource; and the
- * fields each row kept of each table, by a field's value as a query first asks of it.
+ * tables of rows that tell not which record, or not its fields; and the fields each row kept of
+ * each table, by a field's value as a query first asks of it.
  */
 class Changed {
   /** The fields each row kept, before and after, by its table: of each row that kept them. */
@@ -47,21 +47,12 @@ class Changed {
   readonly #byValue = new Map<string, Map<string, Map<Value, Image[]>>>();
   /** The tables a row changed, of every row. */
   readonly tables = new Set<string>();
-  /** The tables a row changed of which it tells not which record (`unknown: 'table'`). */
-  readonly unknownTables = new Set<string>();
   /** The tables a row changed of which it tells not which record, or not its fields. */
   readonly uncertainTables = new Set<string>();
-  /** The records the rows changed, by resource: of each row that tells which. */
-  readonly records = new Set<string>();
 
   constructor(rows: readonly RowChange[]) {
     for (const row of rows) {
       this.tables.add(row.table);
-      if (row.unknown === 'table') {
-        this.unknownTables.add(row.table);
-      } else {
-        this.records.add(recordResource(row.table, row.id));
-      }
       if (row.unknown !== undefined) {
         this.uncertainTables.add(row.table);
         continue;
@@ -120,15 +111,6 @@ class Changed {
   }
 }
 
-/** Whether `a` and `b` hold a member alike: each of the fewer looked up in the other. */
-function meet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  const [fewer, more] = a.size <= b.size ? [a, b] : [b, a];
-  for (const each of fewer) {
-    if (more.has(each)) return true;
-  }
-  return false;
-}
-
 /** What each commit's rows changed, of rows frozen as a commit holds them: gathered once. */
 const CHANGED = new WeakMap<readonly RowChange[], Changed>();
 
@@ -143,30 +125,28 @@ function changedOf(rows: readonly RowChange[]): Changed {
   return changed;
 }
 
-/** What an evaluation read, as a store keeps it (`Dependencies.toJSON`). */
+/**
+ * What an evaluation read, as a store keeps it (`Dependencies.toJSON`). A store of an authority
+ * before schema 7 kept beside it the records the evaluation read by id (`records`), which no table
+ * holds now.
+ */
 export interface KeptDependencies {
-  readonly records: readonly string[];
   readonly queries: readonly (readonly [string, readonly Where[]])[];
 }
 
 /**
- * What an evaluation read, as a commit is held to it: each record it read by its id — one it found
- * missing too — and each query it made, by its table and `where`. A commit changes what the
- * evaluation would read when it changed a record the evaluation read, or a record a query names
+ * What an evaluation read, as a commit is held to it: each query it made, by its table and
+ * `where`. A commit changes what the evaluation would read when it changed a record a query names
  * before the commit or after it: one that leaves the query's answer, one that joins it — an empty
  * answer's first — and one that changes in it.
  */
 export class Dependencies {
-  /** What `kept` says was read, as `toJSON` kept it. */
+  /**
+   * What `kept` says was read, as `toJSON` kept it: its queries alone, and nothing of the records
+   * a store of an earlier schema kept beside them.
+   */
   static of(kept: KeptDependencies): Dependencies {
     const dependencies = new Dependencies();
-    for (const record of kept.records) {
-      dependencies.#records.add(record);
-      const table = resourceOf(record)?.table;
-      if (table !== undefined) {
-        dependencies.#recordTables.add(table);
-      }
-    }
     for (const [table, queries] of kept.queries) {
       for (const where of queries) {
         dependencies.query(table, where);
@@ -175,19 +155,8 @@ export class Dependencies {
     return dependencies;
   }
 
-  readonly #records = new Set<string>();
-  /** The tables a record was read of, by their names. */
-  readonly #recordTables = new Set<string>();
   /** The queries of each table, by what they ask: one asked twice is held to a commit once. */
   readonly #queries = new Map<string, Map<string, Where>>();
-
-  /**
-   * Whether `changed` names a record read, or a table read by a record of a row that tells not
-   * which record it was.
-   */
-  #recordsChangedBy(changed: Changed): boolean {
-    return meet(this.#recordTables, changed.unknownTables) || meet(this.#records, changed.records);
-  }
 
   /**
    * Whether `changed` changes a query's answer: one of a table of a row that tells not which record
@@ -226,11 +195,6 @@ export class Dependencies {
     return loose;
   }
 
-  record(table: string, id: string): void {
-    this.#records.add(recordResource(table, id));
-    this.#recordTables.add(table);
-  }
-
   query(table: string, where: Where): void {
     let queries = this.#queries.get(table);
     if (queries === undefined) {
@@ -242,12 +206,6 @@ export class Dependencies {
 
   /** Takes in what `other` depends on: a component's, what each component it renders read too. */
   merge(other: Dependencies): void {
-    for (const record of other.#records) {
-      this.#records.add(record);
-    }
-    for (const table of other.#recordTables) {
-      this.#recordTables.add(table);
-    }
     for (const [table, queries] of other.#queries) {
       for (const where of queries.values()) {
         this.query(table, where);
@@ -255,35 +213,28 @@ export class Dependencies {
     }
   }
 
-  /** Whether nothing was read: no record and no query. */
-  get empty(): boolean {
-    return this.#records.size === 0 && this.#queries.size === 0;
-  }
-
-  /** Whether any record or query read a table in `tables`. */
+  /** Whether any query read a table in `tables`. */
   reads(tables: ReadonlySet<string>): boolean {
     for (const table of tables) {
-      if (this.#recordTables.has(table) || this.#queries.has(table)) return true;
+      if (this.#queries.has(table)) return true;
     }
     return false;
   }
 
-  /** What was read, as JSON a store keeps: the records by resource, the queries by table. */
+  /** What was read, as JSON a store keeps: the queries by table. */
   toJSON(): KeptDependencies {
     return {
       queries: [...this.#queries].map(([table, queries]) => [table, [...queries.values()]]),
-      records: [...this.#records],
     };
   }
 
   /**
    * Whether a commit of `rows` changed anything read: what was read would be read otherwise — a
-   * record read, a table read by a record of a row that tells not which, a query of a table of a
-   * row that tells not which or not its fields, or a query a row's fields match, before or after.
+   * query of a table of a row that tells not which record or not its fields, or a query a row's
+   * fields match, before or after.
    */
   changedBy(rows: readonly RowChange[]): boolean {
-    const changed = changedOf(rows);
-    return this.#recordsChangedBy(changed) || this.#queriesChangedBy(changed);
+    return this.#queriesChangedBy(changedOf(rows));
   }
 
   /**
@@ -292,17 +243,6 @@ export class Dependencies {
    * have run. Asked of a commit that woke a stream alone, never of a render.
    */
   causeOf(rows: readonly RowChange[]): ChangedRead | undefined {
-    const changed = changedOf(rows);
-    for (const record of this.#records) {
-      if (!changed.records.has(record)) continue;
-      const table = resourceOf(record)?.table;
-      if (table !== undefined) return { table, cause: 'record' };
-    }
-    const query = this.#queryCause(changed);
-    if (query?.cause === 'row') return query;
-    for (const table of this.#recordTables) {
-      if (changed.unknownTables.has(table)) return { table, cause: 'table' };
-    }
-    return query;
+    return this.#queryCause(changedOf(rows));
   }
 }

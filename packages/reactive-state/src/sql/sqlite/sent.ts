@@ -49,7 +49,7 @@ import {
  */
 
 /** A statement that begins with `SELECT`, which writes nothing in SQLite. */
-export const READS_ONLY = /^\s*select\b/iu;
+const READS_ONLY = /^\s*select\b/iu;
 /** The words past `SELECT` a statement that reads alone may begin with. */
 const READ_OPENINGS: ReadonlySet<string> = new Set(['values', 'with']);
 /**
@@ -127,8 +127,9 @@ function answeredUnwritten(
 ): Promise<boolean> {
   const { name } = asked;
   const [text] = texts;
-  // A mixed batch can prove it wrote no rows. Read-only statements may accompany row writes, and
-  // every result must confirm the batch was unchanged. Reads alone never reach here (`sentTo`).
+  // Only the counts of a statement of rows mean anything, of every statement of a batch but its
+  // reads, which write nothing. A call of reads alone is told to no operation (`sentTo`), so a
+  // read is asked this beside a write alone: in a batch.
   const counted =
     texts.length > 0 &&
     texts.every((each) => each !== undefined && (countsRows(each) || readsOnly(each)));
@@ -157,6 +158,16 @@ const OWNERS = new WeakMap<WeakKey, unknown>();
 export function readsOnly(sql: string): boolean {
   if (!soleStatement(sql) || namesPragmaFunction(sql)) return false;
   return READS_ONLY.test(sql) || (READ_OPENINGS.has(leadingWord(sql) ?? '') && readsAlone(sql));
+}
+
+/**
+ * Whether `sql`, a render's statement past its refusals, writes nothing by its words: it begins
+ * with `SELECT`, past the comments before it too, or reads alone (`WITH … SELECT`). Such a
+ * statement runs beside its plan, and is a read where no plan says it is not (D1 answers no
+ * `EXPLAIN`, or its batch failed). Of any other, the plan says first whether it writes.
+ */
+export function readsBesidePlan(sql: string): boolean {
+  return READS_ONLY.test(sql) || leadingWord(sql) === 'select' || readsAlone(sql);
 }
 
 /** The text of `error`, and of what caused it, where D1 keeps the database's own. */

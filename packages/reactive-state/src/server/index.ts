@@ -1,9 +1,10 @@
 /**
- * What an application's own modules — its `@/db`, `@/auth`, `@/permissions` and its `'use server'`
- * operations — are written with, for the authority to run them: the database declaration and what
- * it reads and writes, the session's user, and the refusal. Everything here that reads is read
- * inside the authority alone, while it renders a component or runs a server operation; anywhere
- * else it throws.
+ * What an application's own modules — its `@/auth`, `@/permissions`, route middleware and
+ * `'use server'` operations — are written with, for the authority to run them: the session's user,
+ * the refusal, the session's change and the operation's preparation, and the type of the database
+ * the authority is given (`AnyDatabase`), which the application's `@/db` declares of its Drizzle
+ * schema (`followedDb`, `reactiveDb`). Everything here that reads is read inside the authority
+ * alone, while it renders a component or runs a server operation; anywhere else it throws.
  *
  * Runtime-neutral: the authority runs in Node and in a Durable Object (with `nodejs_compat`, for
  * `node:async_hooks`). The browser never imports it.
@@ -14,28 +15,7 @@ import type { User } from '../program.ts';
 import { HTTP_FORBIDDEN } from '../status.ts';
 import { currentEvaluation } from './context.ts';
 
-export {
-  type AnyDatabase,
-  boolean,
-  type Database,
-  database,
-  type Field,
-  type FieldType,
-  integer,
-  MAX_TEXT_LENGTH,
-  type Order,
-  type Query,
-  type RecordOf,
-  type Seed,
-  type Select,
-  type Selected,
-  type Table,
-  table,
-  type TableHandle,
-  text,
-  type Where,
-  type Writable,
-} from './schema.ts';
+export type { AnyDatabase } from './schema.ts';
 export type { FieldRef, Json, User, Value } from '../program.ts';
 export { changeSession } from './change-session.ts';
 export { prepared } from './prepared.ts';

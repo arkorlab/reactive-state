@@ -1,4 +1,3 @@
-import type { Json, RenderResult } from '../program.ts';
 import {
   type GateAnswer,
   type GateRequest,
@@ -7,9 +6,11 @@ import {
   type RouteRegistration,
   type SharedRenderAnswer,
   type SharedRenderRequest,
+  type ShellResumeAnswer,
+  type ShellResumeRequest,
   type SiteShape,
 } from '../routing.ts';
-import { routePathOf, sitePathOf } from '../site-paths.ts';
+import { pathnameOf, routePathOf, sitePathOf } from '../site-paths.ts';
 import { HTTP_CONFLICT, HTTP_FORBIDDEN, HTTP_NOT_FOUND } from '../status.ts';
 import { type ArtifactFit, fitOf, REMAKING } from './artifact-deployments.ts';
 import { digest } from './canonical.ts';
@@ -18,6 +19,7 @@ import { isAuthorityError, refusal } from './errors.ts';
 import {
   artifactAnswer,
   decidedBy,
+  DOCUMENTS_PASS,
   forbiddenAnswer,
   GENERATION_PASS,
   PASS,
@@ -26,12 +28,13 @@ import {
   respondedAnswer,
   unavailableAnswer,
 } from './gate-answers.ts';
-import type { Core, Session } from './model.ts';
+import type { Asked, Core, Session } from './model.ts';
 import { paramsOfPath, rootPropsOf, viewParamsOf } from './route-registry.ts';
 import {
   type Entry,
   dirtyViewKeys,
   forbiddenResult,
+  loadedOf,
   missedOf,
   storedOf,
   viewInfo,
@@ -43,23 +46,14 @@ import {
 } from './shared-entry.ts';
 import { assertFollowerRoom, type SharedFollowing, sharedFollowing } from './shared-following.ts';
 import { bytesOf, pagePathOf } from './shared-generate.ts';
-import { SharedJobs, type SharedJobsHost } from './shared-jobs.ts';
+import { GATE_WAIT_MS, RETENTION_MS, type SharedViewsHost, SWEEP_MS } from './shared-hosts.ts';
+import { SharedJobs } from './shared-jobs.ts';
 import { type SharedOutcome, sharedOutcome } from './shared-render.ts';
 import type { SharedStore } from './shared-store.ts';
+import { shellOutcome } from './shell-render.ts';
+import { ShellViews } from './shell-views.ts';
 import { SiteShapes } from './site-shapes.ts';
 import { generationOf, verifyView } from './view-tokens.ts';
-
-/** The origin a question's URL — a path and a query — is read under, of no site's own. */
-const GATE_ORIGIN = 'https://gate.invalid';
-
-/**
- * The pathname of `url` — a path and its query, as a request names them — read as a server reads
- * its request's target (RFC 9112 §3.3): put after the origin, never resolved against it, so that a
- * path that begins `//` or `/\` is that path still, not a host of its own and a path after it.
- */
-function pathnameOf(url: string): string {
-  return new URL(`${GATE_ORIGIN}${url}`).pathname;
-}
 
 /**
  * The shared views of the application's routes: each route's document as every visitor is
@@ -76,23 +70,8 @@ function pathnameOf(url: string): string {
  * until the view settles, and answers 503 if it does not in time.
  */
 
-export interface SharedViewsHost extends SharedJobsHost {
-  /** The longest the gate holds a request for a view that is settling. */
-  readonly gateWaitMs?: number | undefined;
-  /**
-   * The route's root of `props`, rendered for the request's session — or for none — as any root is
-   * rendered (`viewOf`): its route's guards first, of the params the props give them (`guardedBy`).
-   */
-  readonly renderSession: (
-    route: RouteRegistration,
-    props: Readonly<Record<string, Json>>,
-    session: Session | undefined,
-    admission?: string,
-  ) => Promise<RenderResult>;
-}
+export type { SharedViewsHost } from './shared-hosts.ts';
 
-/** Longest a gate holds a request for a view that is settling. */
-const GATE_WAIT_MS = 10_000;
 /**
  * The most views kept: past it, the one asked for longest ago is let go of, of those nothing is
  * under way for and no page follows (`#held`); and while every one is held so, no other view is
@@ -101,13 +80,6 @@ const GATE_WAIT_MS = 10_000;
 export const MAX_VIEWS = 1000;
 /** The status a view is refused with while there is no room for it: ask again shortly. */
 const HTTP_UNAVAILABLE = 503;
-/**
- * How long a view nobody asks for is kept after it was last asked for: for as long as a page
- * follows it, besides.
- */
-const RETENTION_MS = 86_400_000;
-/** How often the views nobody asked for in `RETENTION_MS` are looked for. */
-const SWEEP_MS = 60_000;
 
 export class SharedViews {
   readonly #host: SharedViewsHost;
@@ -115,6 +87,8 @@ export class SharedViews {
   readonly #store: SharedStore;
   readonly #entries = new Map<string, Entry>();
   readonly #jobs: SharedJobs;
+  /** What is a shell's own of the views of shell routes: its gate, its resume. */
+  readonly #shells: ShellViews;
   #swept = 0;
   /** Where the site serves its routes: the build's, and each deployment's. */
   readonly #sites: SiteShapes;
@@ -126,7 +100,7 @@ export class SharedViews {
     this.#sites = new SiteShapes(host.store, host.core.registry.buildId);
     this.#jobs = new SharedJobs(host, {
       current: (entry) => this.#entries.get(entry.key) === entry,
-      evaluate: (entry, fault) => this.#evaluate(entry, fault),
+      evaluate: (entry, fault) => this.#evaluate(entry, undefined, fault),
       privatize: (entry, reason) => {
         this.#jobs.apply(entry, { kind: 'private', reason });
         this.#persist(entry);
@@ -138,6 +112,20 @@ export class SharedViews {
       sitePath: (entry) =>
         sitePathOf(this.#sites.orBuild(entry.site), pagePathOf(entry.route.route, entry.params)),
     });
+    this.#shells = new ShellViews({
+      ...host,
+      entry: (key) => this.#entries.get(key),
+      evaluate: async (entry, fault, deadline) => this.#evaluate(entry, deadline, fault),
+      jobs: this.#jobs,
+      knowsSite: () => host.site() !== undefined,
+      observe: (key, route, params) => this.#observe(key, route, params),
+    });
+  }
+
+  /** The key of the view of `route` for `params`: a shell's apart from a view every visitor shares. */
+  #keyOf(route: RouteRegistration, params: RouteParams): string {
+    const kind = route.shell === undefined ? 'view' : 'shell';
+    return digest([kind, this.#core.registry.buildId, route.route, params]);
   }
 
   /**
@@ -153,13 +141,13 @@ export class SharedViews {
   async #rendered(
     entry: Entry,
     session: Session | undefined,
-    admission?: string,
+    asked: Asked,
   ): Promise<SharedRenderAnswer> {
     if (entry.status === 'private') {
       const props = rootPropsOf(entry.route, entry.params);
       return {
         kind: 'session',
-        result: await this.#host.renderSession(entry.route, props, session, admission),
+        result: await this.#host.renderSession(entry.route, props, session, asked),
       };
     }
     const shown = entry.status === 'pending' ? entry.candidate : entry.published;
@@ -182,11 +170,22 @@ export class SharedViews {
     };
   }
 
-  /** The render a generation token asks for, where the token is of this view's; none otherwise. */
-  #generationRender(key: string, token: string): SharedRenderAnswer | undefined {
+  /**
+   * The render a generation token asks for, where the token is of the view of the route's `params`
+   * — of a shell's, while its capture, the one request it is for, is under way: the shell is every
+   * visitor's whom the route's guards admit, and its token, replayed or read off a log, takes nobody
+   * past them; refused otherwise (see `render`).
+   */
+  #generationRender(
+    route: RouteRegistration,
+    params: RouteParams | undefined,
+    token: string,
+  ): SharedRenderAnswer {
+    const key = params === undefined ? undefined : this.#keyOf(route, params);
     const claims = generationOf(this.#host.secret, token, this.#core.clock());
-    if (claims?.view !== key) {
-      return undefined;
+    const asked = route.shell === undefined || this.#jobs.asks.underWay(token);
+    if (!asked || key === undefined || claims?.view !== key) {
+      throw refusal(HTTP_FORBIDDEN, 'NOT_A_GENERATION', 'The request names no generation.');
     }
     const entry = this.#entries.get(key);
     const rendering = entry && this.#jobs.rendering(entry, claims);
@@ -316,11 +315,12 @@ export class SharedViews {
   /**
    * The view of `key`, kept from now on, asked for now; none where the views kept are as many as
    * they may be and each is held (`#held`): something under way, which none is let go of in the
-   * middle of, or a page following it.
+   * middle of, or a page following it. One nobody asked for in `RETENTION_MS` is let go of first
+   * (`#sweep`), and taken in anew.
    */
   #observe(key: string, route: RouteRegistration, params: RouteParams): Entry | undefined {
     const now = this.#core.clock();
-    this.#sweep(now);
+    this.#sweep(now, this.#entries.get(key));
     let entry = this.#entries.get(key);
     if (entry === undefined) {
       if (!this.#makeRoom()) {
@@ -396,16 +396,17 @@ export class SharedViews {
   }
 
   /**
-   * Lets go of the views nobody asked for in `RETENTION_MS`, but those held (`#held`), at most once
-   * in `SWEEP_MS`.
+   * Lets go of the views nobody asked for in `RETENTION_MS`, but those held (`#held`): of them all
+   * at most once in `SWEEP_MS`, and of `asked`, the view asked for now, whenever it is asked for.
+   * Such a view kept no store's log read since (`retains`), so what it read of a table the authority
+   * follows may have changed with no commit to mark it: it answers nothing as it stands.
    */
-  #sweep(now: number): void {
-    if (now - this.#swept < SWEEP_MS) {
-      return;
-    }
-    this.#swept = now;
-    for (const entry of this.#entries.values()) {
-      if (now - entry.observed > RETENTION_MS && !this.#held(entry.key)) {
+  #sweep(now: number, asked: Entry | undefined): void {
+    const due = now - this.#swept >= SWEEP_MS;
+    if (due) this.#swept = now;
+    const looked = due ? this.#entries.values() : [asked];
+    for (const entry of looked) {
+      if (entry !== undefined && now - entry.observed > RETENTION_MS && !this.#held(entry.key)) {
         this.#drop(entry);
       }
     }
@@ -418,17 +419,28 @@ export class SharedViews {
     this.#jobs.wake(entry.key);
   }
 
-  /** In the queue: `entry` evaluated at the revision the queue holds, and what follows of it. */
-  async #evaluate(entry: Entry, fault?: EvaluationFault): Promise<void> {
+  /**
+   * In the queue: `entry` evaluated at the revision the queue holds, and what follows of it — a
+   * shell's within the allowance of what asks for it, where it says one (`deadline`). `fault` is
+   * told whether a fault of the render was met, which `onError` was told of at once — or, of a
+   * shell's, an allowance lent that ran out, which is none to tell it of.
+   */
+  async #evaluate(entry: Entry, deadline?: number, fault?: EvaluationFault): Promise<void> {
     let outcome: SharedOutcome;
     try {
-      outcome = await sharedOutcome(this.#core, entry.route, entry.params);
+      outcome = await (entry.route.shell === undefined
+        ? sharedOutcome(this.#core, entry.route, entry.params)
+        : shellOutcome(this.#core, entry.route, entry.params, { deadline, key: entry.key }));
     } catch (error) {
       // A fault of the application's code: nothing is decided, the requests the gate holds for the
       // view answer 503 at once, never evaluating it again themselves — the next request, or
-      // commit, does — and what a commit may have withdrawn of it is revoked (`faulted`).
-      this.#jobs.faulted(entry);
-      this.#persist(entry);
+      // commit, does — and what a commit may have withdrawn of it is revoked (`faulted`). But of an
+      // evaluation within an allowance a caller lent (`deadline`), a resume's, the caller's: the
+      // view is left as it was, dirty, for the job a commit made of it to evaluate on its own.
+      if (deadline === undefined) {
+        this.#jobs.faulted(entry);
+        this.#persist(entry);
+      }
       // Told only once the clean-up held: a fault of its own, thrown above, is not the render's, and
       // a refusal is told to nobody.
       if (fault && !isAuthorityError(error)) fault.told = true;
@@ -467,26 +479,17 @@ export class SharedViews {
     this.#sites.load();
     for (const view of this.#store.views(this.#core.registry.buildId)) {
       const route = this.#core.routes.routes.get(view.route);
-      if (route === undefined) {
+      // A view of a route the build serves otherwise now — every visitor's whole, or a shell — is
+      // none of its: what was kept of it is let go of.
+      if (route === undefined || this.#keyOf(route, view.params) !== view.key) {
         this.#store.drop(view.key);
         continue;
       }
-      this.#entries.set(view.key, {
-        dependencies: Dependencies.of(view.dependencies),
-        digest: view.digest,
-        epoch: view.epoch,
-        exposed: true,
-        generation: view.generation,
-        handed: view.generation,
-        key: view.key,
-        observed: view.observed,
-        observedKept: view.observed,
-        params: view.params,
-        revision: view.revision,
-        route,
-        stale: view.status === 'dirty',
-        status: view.status === 'private' ? 'private' : 'dirty',
-      });
+      const entry = loadedOf(view, route);
+      this.#entries.set(view.key, entry);
+      if (entry.status === 'private' && route.shell !== undefined) {
+        this.#shells.takenIn(entry);
+      }
     }
   }
 
@@ -507,10 +510,6 @@ export class SharedViews {
 
   get streams(): number {
     return this.#jobs.streams;
-  }
-
-  keyOf(route: string, params: RouteParams): string {
-    return digest(['view', this.#core.registry.buildId, route, params]);
   }
 
   /**
@@ -559,38 +558,34 @@ export class SharedViews {
   async render(
     request: SharedRenderRequest,
     session: Session | undefined,
+    asked: Asked = {},
   ): Promise<SharedRenderAnswer> {
     this.#core.metrics.nextRenders += 1;
     this.#sites.learn(request.site);
     const route = this.#routeOf(request.route);
-    const params = route.shared ? viewParamsOf(route, request.props) : undefined;
+    const viewed = route.shared || route.shell !== undefined;
+    const params = viewed ? viewParamsOf(route, request.props) : undefined;
     if (request.generation !== undefined) {
-      const answer =
-        params === undefined
-          ? undefined
-          : this.#generationRender(this.keyOf(route.route, params), request.generation);
-      if (answer === undefined) {
-        throw refusal(HTTP_FORBIDDEN, 'NOT_A_GENERATION', 'The request names no generation.');
-      }
-      return answer;
+      return this.#generationRender(route, params, request.generation);
     }
-    if (params === undefined) {
+    if (params === undefined || route.shell !== undefined) {
       // A route the compile found the request's, or props that are no view's — another page's
-      // render of the root, with props of its own: the root rendered for the session, as any root
-      // is, with the props the page gave it — never one view for all.
-      return {
-        kind: 'session',
-        result: await this.#host.renderSession(route, request.props, session, request.admission),
-      };
+      // render of the root, with props of its own — or a shell route's page rendered for the
+      // request, as it is past a shell: the root rendered for the session, as any root is, with the
+      // props the page gave it — never one view for all; and what a navigation of a shell route's
+      // view left behind it done after it, this turn and its parts' first (`AfterPages`).
+      const result = await this.#host.renderSession(route, request.props, session, asked);
+      if (params !== undefined) this.#shells.pageRendered(this.#keyOf(route, params));
+      return { kind: 'session', result };
     }
-    const key = this.keyOf(route.route, params);
+    const key = this.#keyOf(route, params);
     const entry = this.#admit(key, route, params);
     entry.site = request.site ?? entry.site;
     if (entry.status === 'dirty' || entry.status === 'new') {
       await this.#evaluate(entry);
       this.#jobs.kick(entry);
     }
-    return this.#rendered(entry, session, request.admission);
+    return this.#rendered(entry, session, asked);
   }
 
   /**
@@ -599,21 +594,36 @@ export class SharedViews {
    * no site to make its artifact of; or `pass`, for a request the view is not to answer — a
    * generation's own, a prefetch, a view that is the request's.
    */
-  async gate(request: GateRequest): Promise<GateAnswer> {
+  async gate(request: GateRequest, session?: unknown, alive?: () => boolean): Promise<GateAnswer> {
     this.#core.metrics.gateLookups += 1;
     await this.#sites.heed(request, async (body) => this.#host.run(body));
     const said = this.#sites.said(request);
     const site = this.#sites.orBuild(said);
     const route = this.#core.routes.routes.get(request.route);
     const params = route === undefined ? undefined : this.#paramsOf(route, request.url, site);
-    if (route === undefined || params === undefined || !route.shared) {
+    if (route === undefined || params === undefined || (!route.shared && !route.shell)) {
       return PASS;
     }
     // Artifacts answer the spelling the site rendered (`usePathname()`), while the view's
     // authorization decides every spelling of its route and params before another passes.
     const spelled = pathnameOf(sitePathOf(site, pagePathOf(route.route, params)));
     const artifactPath = pathnameOf(request.url) === spelled;
-    const key = this.keyOf(route.route, params);
+    const key = this.#keyOf(route, params);
+    if (route.shell !== undefined) {
+      const answer = await this.#shells.gate({
+        alive,
+        key,
+        params,
+        request,
+        route,
+        session,
+        site: said,
+        spelled: artifactPath,
+      });
+      // A pass of a shell route says its gate decides a request that takes a shell alone: its host
+      // lets the route's others go on unasked. The capture's own request is one that takes a shell.
+      return answer.kind === 'pass' && answer.capture !== true ? DOCUMENTS_PASS : answer;
+    }
     const generation = request.headers[GENERATION_HEADER];
     if (generation !== undefined && this.#jobs.asks.passes(generation, key, this.#core.clock())) {
       return GENERATION_PASS;
@@ -660,6 +670,7 @@ export class SharedViews {
 
   /** Stops keeping views current, as the authority closes: resolves once nothing is under way. */
   async stop(): Promise<void> {
+    this.#shells.stop();
     await this.#jobs.stop();
   }
 
@@ -682,12 +693,20 @@ export class SharedViews {
     const claims = verifyView(this.#host.secret, token, this.#core.registry.buildId);
     const route = this.#routeOf(claims.route);
     assertFollowerRoom(this.#jobs.streams, MAX_VIEWS);
-    const entry = this.#admit(this.keyOf(route.route, claims.params), route, claims.params);
+    const entry = this.#admit(this.#keyOf(route, claims.params), route, claims.params);
     const following = sharedFollowing(this.#jobs, entry.key, claims, missedOf(entry, claims));
     this.#jobs.kick(entry);
     return following;
   }
+
+  /** A shell's resume, for the session `session` names (`ShellViews.resume`). */
+  async resume(
+    request: ShellResumeRequest,
+    session: unknown,
+    alive?: () => boolean,
+  ): Promise<ShellResumeAnswer> {
+    return this.#shells.resume(request, session, alive);
+  }
 }
 
-export { type Entry } from './shared-entry.ts';
 export type { SharedFollowing } from './shared-following.ts';

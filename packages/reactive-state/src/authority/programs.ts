@@ -141,6 +141,7 @@ function snapshotOf(program: ComponentProgram): ComponentProgram {
     component: program.component,
     evaluate: program.evaluate.bind(program),
     protocolVersion: program.protocolVersion,
+    ...(program.shareable === true && { shareable: true }),
     updaters: Object.freeze(updaters),
     writable: Object.freeze([...program.writable]),
   });
@@ -193,6 +194,19 @@ function operationsOf(
     byModule.set(module, exports as OperationModule);
   }
   return byModule;
+}
+
+/** The functions each server operation module of `registry` exports, by the module's id, in name order. */
+export function operationNames(registry: Registry): ReadonlyMap<string, readonly string[]> {
+  const operations = new Map<string, readonly string[]>();
+  for (const [module, exports] of registry.operations) {
+    const names = Object.keys(exports).filter((name) => typeof exports[name] === 'function');
+    operations.set(
+      module,
+      names.toSorted((a, b) => a.localeCompare(b)),
+    );
+  }
+  return operations;
 }
 
 /**

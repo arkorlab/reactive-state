@@ -1,8 +1,9 @@
 import { nextTurn } from '../authority/turns.ts';
 
 /**
- * The Durable Object's single alarm, shared by delivery and external stores. Every arming reads
- * after the one before it finished, so a later deadline cannot replace an earlier one's alarm.
+ * The Durable Object's single alarm, shared by external stores and the prune of its database's
+ * log. Every arming reads after the one before it finished, so a later deadline cannot replace an
+ * earlier one's alarm.
  */
 interface AlarmStorage {
   readonly getAlarm: () => Promise<number | null>;

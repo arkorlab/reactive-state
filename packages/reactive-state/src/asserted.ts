@@ -27,6 +27,11 @@ export const ASSERTED_SESSION_HEADER = 'x-reactive-session';
 /** What an asserted session's key and user may be: what a record's id may be. */
 const ASSERTED_NAME = /^[\w-]{1,64}$/u;
 
+/** Whether `value` is a user an asserted session may name: what a record's id may be. */
+export function isAssertedUser(value: unknown): value is string {
+  return typeof value === 'string' && ASSERTED_NAME.test(value);
+}
+
 /**
  * `value` as an asserted session — its three own fields, copied — or `undefined` where it is none:
  * a key or a user of another shape than a record's id, or an expiry that is no safe integer.

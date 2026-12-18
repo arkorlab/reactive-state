@@ -76,6 +76,14 @@ export async function inSqliteFile<S extends Readonly<Record<string, unknown>>>(
   const binding = localD1(file);
   // A write answers its own changes, not the rows the log's triggers wrote beside them.
   const orm = drizzle(follow.client(ownChanges(binding)) as never, { schema });
+  // Drizzle sends one batch only when its journal has unapplied migrations.
+  const migrations: LocalD1 = {
+    ...binding,
+    batch: async (statements) => {
+      await uncaptured(binding);
+      return binding.batch(statements);
+    },
+  };
   return {
     host: {
       ...d1Hosted(binding, follow, keptMs),
@@ -86,8 +94,7 @@ export async function inSqliteFile<S extends Readonly<Record<string, unknown>>>(
       },
       listen: () => Promise.resolve(),
       migrate: async (migrationsFolder) => {
-        await uncaptured(binding);
-        await migrator.migrate(orm, { migrationsFolder });
+        await migrator.migrate(drizzle(migrations as never), { migrationsFolder });
       },
       seed: (first) => seedOnce(binding, first),
     },

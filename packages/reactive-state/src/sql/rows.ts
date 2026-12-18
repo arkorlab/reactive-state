@@ -21,6 +21,11 @@ import {
  * of its queries is, and a write is logged by the table's triggers as any of the application's is.
  * What a column holds is what Drizzle reads and writes of it, as `mapFromDriverValue` and
  * `mapToDriverValue` say: of SQLite, a boolean is an integer.
+ *
+ * A write of no value the row was to hold — a `set`'s — writes a row that holds another value
+ * alone, so that a row that holds the value already runs no trigger of its table, the log's among
+ * them. Its dialect decides it in one call to the database (`RowDialect.set`), which writes at most
+ * once: nothing that writes is sent after it, whatever it answers and whenever it answers.
  */
 
 /** How many chunks Drizzle writes `eq(…)` of, and `and(…)` of more than one condition. */
@@ -45,11 +50,15 @@ interface TableKeys {
   }[];
 }
 
-/** One write, as a statement runs with it: of the column, to `value`, where it holds `held`. */
-export interface RowUpdate {
+/** What a write puts in a row, as a statement runs with it: `value`, in the column. */
+export interface RowValue {
   readonly column: string;
   readonly value: unknown;
-  readonly held?: Value;
+}
+
+/** One write of a row that holds `held` of the column still: what an `apply` read of it. */
+export interface RowUpdate extends RowValue {
+  readonly held: Value;
 }
 
 /** What a table's rows are read and written by, as its database's dialect writes them. */
@@ -64,8 +73,20 @@ export interface RowDialect {
     named: Named,
     columns: readonly string[],
   ) => Promise<Readonly<Record<string, unknown>> | undefined>;
-  /** Writes the row, as `RowWrite` says it came to; a fault of anything else. */
+  /**
+   * Writes the row where it holds `held` still, as `RowWrite` says it came to; a fault of anything
+   * else.
+   */
   readonly write: (named: Named, update: RowUpdate) => Promise<RowWrite>;
+  /**
+   * Sets the row, in one call to the database that writes at most once: a row that holds another
+   * value is written, and one that holds `value` already — exactly, of the same type and the same
+   * bytes, so that a write of it would leave the row as it is — is left as it is. `written` of
+   * either; `absent` of no row, and of a row of another value the database kept from the write,
+   * as a write of no row answers. A value the database finds equal and holds otherwise — of a
+   * collation, of another type — is another value: in doubt, the row is written.
+   */
+  readonly set: (named: Named, value: RowValue) => Promise<RowWrite>;
 }
 
 /** The value of a column of `C`, of a state that may bind it: nothing of one it may not. */
@@ -283,11 +304,10 @@ function boundRow(
     },
     write: async (field, value, held) => {
       const column = columnOf(field);
-      return dialect.write(named, {
-        column: column.name,
-        value: column.mapToDriverValue(value),
-        ...(held !== undefined && { held: column.mapToDriverValue(held) as Value }),
-      });
+      const update = { column: column.name, value: column.mapToDriverValue(value) };
+      return held === undefined
+        ? dialect.set(named, update)
+        : dialect.write(named, { ...update, held: column.mapToDriverValue(held) as Value });
     },
   };
 }

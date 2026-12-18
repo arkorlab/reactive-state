@@ -16,6 +16,12 @@ import { type Conditions, conditionsOf, folded, namedAt, runEnd } from './where.
 
 /** How much of a statement a note of it shows. */
 const SHOWN = { characters: 80 } as const;
+/**
+ * What a statement of no plan whose words do not say it reads followed tables alone is, by name: what
+ * a session's render of one is timed by, of no text of the statement, which may hold a value.
+ */
+export const UNPLANNED_READ =
+  'a statement of no plan whose words do not say it reads followed tables alone';
 /** A run of a name's characters, as SQLite reads a word of them. */
 const NAME_RUN = /[\w$\u{80}-\u{10FFFF}]+/uy;
 
@@ -110,5 +116,5 @@ export function unplannedRead(
     }
   }
   const shown = sql.slice(0, SHOWN.characters);
-  return `a statement of no plan whose words do not say it reads followed tables alone (\`${shown}\`)`;
+  return `${UNPLANNED_READ} (\`${shown}\`)`;
 }

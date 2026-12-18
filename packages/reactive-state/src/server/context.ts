@@ -3,22 +3,17 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Json, User } from '../program.ts';
 
 /**
- * The evaluation the application's own modules — its `db`, its `requireUser` — run in while the
- * authority renders a component, replays one for a write, or runs a server operation: what they
- * read and write is answered by it. The authority opens one for each and closes it once it
- * settles, so that a read made later, by a timer or a promise the code left behind, is refused
- * rather than taken for one of another evaluation. A server operation's transaction is an
- * evaluation of its own, opened inside the operation's: its reads see its writes, and the writes
- * wait in it until it is over.
+ * The evaluation the application's own modules — its `requireUser`, the statements of its Drizzle
+ * — run in while the authority renders a component, replays one for a write, or runs a server
+ * operation: what they read is answered, or noted, by it. The authority opens one for each and
+ * closes it once it settles, so that a read made later, by a timer or a promise the code left
+ * behind, is refused rather than taken for one of another evaluation.
  *
  * One `AsyncLocalStorage` for every copy of this module: the authority's engine and an
  * application's modules may each load their own (a bundle that inlines one, a package resolved
  * twice), and a read must find the evaluation the engine opened whichever copy it is made through.
  * Only `run()` is used — workerd implements no `enterWith()`.
  */
-
-/** A record as the application reads it: its `id` beside its fields, or beside those selected. */
-export type Entry = Readonly<Record<string, Json>>;
 
 /**
  * How a statement an operation sent ended, as the client that sent it tells: `landed`, answered;
@@ -27,10 +22,7 @@ export type Entry = Readonly<Record<string, Json>>;
  */
 export type ExternalWriteEnd = 'landed' | 'none' | 'unknown';
 
-/**
- * What the authority answers an evaluation's reads and writes with. Each takes what the
- * application's code handed `db` as it is: the authority checks it against the declaration.
- */
+/** What the authority answers an evaluation's reads with, and notes its code's doings by. */
 export interface Evaluation {
   /** The session's user: the authority's own refusal (401) when there is none. */
   readonly user: () => User;
@@ -44,20 +36,13 @@ export interface Evaluation {
    * that nothing tracks (`./untracked.ts`); none for any other.
    */
   readonly shared?: { readonly boundToRequest: (what: string) => void } | undefined;
-  /** The record of `table` with that id, or `null`: an id no record could have names none. */
-  readonly get: (table: string, id: unknown) => Entry | null;
-  /** The records of `table` a query names (`{ where, select?, orderBy?, limit? }`), in its order. */
-  readonly findMany: (table: string, query: unknown) => readonly Entry[];
-  /** How many records of `table` a query names (`{ where }`). */
-  readonly count: (table: string, query: unknown) => number;
-  /** Makes a record, in the operation's transaction: it answers the record, its id the authority's. */
-  readonly insert: (table: string, fields: unknown) => Entry;
-  /** Changes fields of a record there is, in the operation's transaction. */
-  readonly update: (table: string, id: unknown, patch: unknown) => Entry;
-  /** Deletes a record there is, in the operation's transaction. */
-  readonly delete: (table: string, id: unknown) => void;
-  /** Runs `body` as the operation's one transaction: its writes land together, or none does. */
-  readonly transaction: <T>(body: () => Promise<T>) => Promise<T>;
+  /**
+   * The call of a render — a root's, a component's under it, a guard's — which notes, by name, what
+   * its code reads that no commit announces the change of (`./untracked.ts`): what makes a
+   * session's render timed, and a shared child's rendering, which times each session's render that
+   * takes it. None for an operation.
+   */
+  readonly untracked?: { readonly readUntracked: (what: string) => void } | undefined;
   /**
    * Notes that a render read, by SQL the application wrote itself, the records of each external
    * table `reads` answers that its `where` names — every record of a table whose `where` names
@@ -116,11 +101,19 @@ interface Slot {
 }
 
 const KEY = Symbol.for('arkorlab.reactive-state.evaluation');
+/** Whether what runs is the framework's client's own (`clientsOwn`): one storage, as of `KEY`. */
+const OWN_KEY = Symbol.for('arkorlab.reactive-state.client-own');
 
 function storage(): AsyncLocalStorage<Slot> {
   const shared = globalThis as unknown as Record<symbol, AsyncLocalStorage<Slot> | undefined>;
   shared[KEY] ??= new AsyncLocalStorage<Slot>();
   return shared[KEY];
+}
+
+function ownStorage(): AsyncLocalStorage<true> {
+  const shared = globalThis as unknown as Record<symbol, AsyncLocalStorage<true> | undefined>;
+  shared[OWN_KEY] ??= new AsyncLocalStorage<true>();
+  return shared[OWN_KEY];
 }
 
 /** Runs `body` in `evaluation`, which is closed once `body` settles. */
@@ -175,6 +168,11 @@ export function beganWrite(sql: string): ((ended: ExternalWriteEnd) => void) | u
   return storage().getStore()?.evaluation.externalWrite?.(sql);
 }
 
+/** Whether the server operation under way is told the statements that may write (`beganWrite`). */
+export function writesTold(): boolean {
+  return storage().getStore()?.evaluation.externalWrite !== undefined;
+}
+
 /** What `sentAsWrite` is given besides the statement and how it sends. */
 export interface SentOptions<T = unknown> {
   /** The answer of a statement the operation sends no more of, as its call would fail. */
@@ -184,11 +182,6 @@ export interface SentOptions<T = unknown> {
    * `landed`.
    */
   readonly unwritten?: ((answered: unknown) => boolean | Promise<boolean>) | undefined;
-}
-
-/** Whether the server operation under way is told the statements that may write (`beganWrite`). */
-export function writesTold(): boolean {
-  return storage().getStore()?.evaluation.externalWrite !== undefined;
 }
 
 /**
@@ -322,6 +315,21 @@ export function inThisContext<F extends (...args: never[]) => unknown>(callback:
   return AsyncLocalStorage.bind(callback);
 }
 
+/**
+ * Runs `run`, a call the framework's client makes of the database client for a render — a
+ * statement, its plan, a connection checked out of a pool — as the client's own: what the database
+ * client reads as it runs the call, and as what the call started goes on (PGlite's runtime reads the
+ * clock as its backend runs each statement, `pg` chance as it signs a connection in), is noted
+ * by no render (`readUntracked`), as no render's answer holds it. Of the async context, not of a
+ * flag: the code of another render, which runs while the call awaits, reads in a context of its
+ * own, and is noted as ever. What the call hands the client of the render's own code — a
+ * transaction's body, a statement's callback — is to be bound to the render's context first
+ * (`inThisContext`), where the client calls it as the render's.
+ */
+export function clientsOwn<T>(run: () => T): T {
+  return ownStorage().run(true, run);
+}
+
 /** Whether the render under way is an event stream's (`Evaluation.streamed`). */
 export function streamedRender(): boolean {
   const slot = storage().getStore();
@@ -329,10 +337,17 @@ export function streamedRender(): boolean {
 }
 
 /**
- * The call of the shared render under way, where the code running is one: what notes a read of the
- * request nothing tracks (`./untracked.ts`). None outside an evaluation, or in any other.
+ * Notes a read nothing tracks in the render under way (`./untracked.ts`), of one look at the
+ * evaluation: of a render every visitor shares, `bound`, which makes it the request's
+ * (`Evaluation.shared`) — none where it is `null`, a read that binds no render to the request; of
+ * every render, `read`, the read's name alone, which times a session's (`Evaluation.untracked`).
+ * Nothing outside an evaluation, once it settled, nor in an operation, nor of the database client's
+ * own run of a call of the framework's client (`clientsOwn`).
  */
-export function sharedRender(): { readonly boundToRequest: (what: string) => void } | undefined {
+export function readUntracked(read: string, bound: string | null = read): void {
   const slot = storage().getStore();
-  return slot?.open === true ? slot.evaluation.shared : undefined;
+  if (slot?.open !== true || ownStorage().getStore() === true) return;
+  const { shared, untracked } = slot.evaluation;
+  if (bound !== null) shared?.boundToRequest(bound);
+  untracked?.readUntracked(read);
 }

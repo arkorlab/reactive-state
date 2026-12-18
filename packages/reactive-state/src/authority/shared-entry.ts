@@ -8,13 +8,13 @@ import type {
   SharedView,
   SiteShape,
 } from '../routing.ts';
-import type { Dependencies, RowChange } from './dependencies.ts';
+import { Dependencies, type RowChange } from './dependencies.ts';
 import type { Core } from './model.ts';
 import { rootPropsOf } from './route-registry.ts';
 import { sharedFrame } from './shared-render.ts';
 import type { StoredView, ViewStatus } from './shared-store.ts';
-import { signView, type ViewClaims } from './view-tokens.ts';
-import { type Root, statusView } from './views.ts';
+import { type Profile, signView, type ViewClaims } from './view-tokens.ts';
+import { type DeferredView, type Root, statusView } from './views.ts';
 
 /** A shared view as the authority holds it, between a request and the next commit. */
 
@@ -44,6 +44,54 @@ export interface Rendering {
   readonly generation: number;
   readonly root: Root;
   readonly result: RenderResult;
+  /**
+   * What a shell's render left to each visitor's resume (`Deferral`): the parts it deferred, where
+   * they stand in its rendering, which each resume renders for its session. None of a view every
+   * visitor shares whole.
+   */
+  readonly deferred?: DeferredView | undefined;
+}
+
+/** A generation whose shell is made, as it read (`digest`): the candidate, or the one published. */
+export interface Made {
+  readonly generation: number;
+  readonly digest: string;
+}
+
+/**
+ * Whether the shell of `of`, a generation of `entry`'s, is left unmade yet at `now`, whoever asks for
+ * it — a navigation, or a commit that left the generation as it was (`shellHeld`): its making given
+ * up a moment ago (`Entry.givenUp`), a clock gone back since counting as the while gone by. Another
+ * generation, or one that read otherwise, is made at once; an evaluation that kept the generation,
+ * the same.
+ */
+export function heldBack(entry: Entry, of: Made | undefined, now: number): boolean {
+  const given = entry.givenUp;
+  if (given === undefined || of === undefined) {
+    return false;
+  }
+  const same = given.generation === of.generation && given.digest === of.digest;
+  return same && now >= given.since && now - given.since < given.wait;
+}
+
+/**
+ * Whether the making of `of`, a shell's generation of `entry`, is held back (`heldBack`): no other
+ * view's is.
+ */
+export function shellHeld(entry: Entry, of: Made, now: number): boolean {
+  return entry.route.shell !== undefined && heldBack(entry, of, now);
+}
+
+/**
+ * Whether `entry` is a ready view whose shell's making again (`makeProfile`) was given up at its
+ * generation: what a retry makes again, as no evaluation of it would.
+ */
+export function remakeGivenUp(entry: Entry): boolean {
+  return (
+    entry.status === 'ready' &&
+    entry.route.shell !== undefined &&
+    entry.givenUp?.generation === entry.generation
+  );
 }
 
 /** A generation evaluated, whose artifacts are being made, with what it read. */
@@ -105,6 +153,26 @@ export interface Entry {
    */
   faults?: number | undefined;
   /**
+   * Until when a shell made again of the view, which its page refused, is not asked for again
+   * (`SharedJobs.makeProfile`), by the authority's clock: none while none was refused.
+   */
+  againAfter?: number | undefined;
+  /**
+   * The making given up last of the view's shell (`SharedJobs.#givenUp`): of which generation, as it
+   * read — the candidate pending, or the generation published, made again — since when, and how long
+   * it is not asked for again, whoever asks (`heldBack`): a second after the first given up in a row
+   * (`row`), twice as long after each since, a minute at most. None once a making succeeds.
+   */
+  givenUp?:
+    | {
+        readonly generation: number;
+        readonly digest: string;
+        readonly row: number;
+        readonly since: number;
+        readonly wait: number;
+      }
+    | undefined;
+  /**
    * Where the site serves the view's page, as the latest gate's question of it read it — its own
    * deployment's site — or a page's render of it said: where its artifacts are asked for, by the job
    * that starts next. None before either did, which the build's shape stands in for.
@@ -149,6 +217,32 @@ export function storedOf(build: string, entry: Entry): StoredView {
   };
 }
 
+/**
+ * A view the store kept, as a restarted authority takes it in (`SharedViews.load`): to be evaluated
+ * again before it is answered with, what pages hold of it unknown (`exposed`) — of one kept ready
+ * or dirty, which pages may show; not of one kept as the request's, refused or answered by a guard,
+ * revoked as it became so and shown by no page since — and whatever it publishes next numbered past
+ * what it had.
+ */
+export function loadedOf(view: StoredView, route: RouteRegistration): Entry {
+  return {
+    dependencies: Dependencies.of(view.dependencies),
+    digest: view.digest,
+    epoch: view.epoch,
+    exposed: view.status === 'ready' || view.status === 'dirty',
+    generation: view.generation,
+    handed: view.generation,
+    key: view.key,
+    observed: view.observed,
+    observedKept: view.observed,
+    params: view.params,
+    revision: view.revision,
+    route,
+    stale: view.status === 'dirty',
+    status: view.status === 'private' ? 'private' : 'dirty',
+  };
+}
+
 /** What a page that shows `shown` of the view is told of it, its event stream's token among it. */
 export function viewInfo(
   secret: string,
@@ -177,6 +271,33 @@ export function forbiddenResult(core: Core, entry: Entry): RenderResult {
   return { frame: sharedFrame(core, root, view), status: 'forbidden', tree: null };
 }
 
+/**
+ * The names of the parts a generation's render left to come, in order — a shell's — or none, of a
+ * view every visitor shares whole.
+ */
+export function partsOf(rendering: Pick<Rendering, 'deferred'> | undefined): string[] | undefined {
+  const names = rendering?.deferred?.names;
+  return names === undefined ? undefined : [...names].toSorted(byCodeUnits);
+}
+
+/** The order of text by UTF-16 code unit: the same on every machine and locale. */
+function byCodeUnits(a: string, b: string): number {
+  if (a === b) {
+    return 0;
+  }
+  return a < b ? -1 : 1;
+}
+
+/** The artifacts of a generation of a view every visitor shares, in the order they are made. */
+const SHARED_PROFILES: readonly Profile[] = ['document', 'rsc'];
+/** The artifact of a generation of a shell (`ShellRegistration`): the shell alone. */
+const SHELL_PROFILES: readonly Profile[] = ['shell'];
+
+/** The artifacts of a generation of `entry`'s, in the order they are made. */
+export function profilesOf(entry: Pick<Entry, 'route'>): readonly Profile[] {
+  return entry.route.shell === undefined ? SHARED_PROFILES : SHELL_PROFILES;
+}
+
 /** The views no page shows: refused, or answered by a guard's own response in their place. */
 const REFUSED: ReadonlySet<Entry['status']> = new Set(['denied', 'responded']);
 
@@ -192,8 +313,11 @@ export function missedOf(entry: Entry, claims: ViewClaims): SharedEvent[] {
   return missed;
 }
 
-/** The views a commit's rows are held to: those that show, or refuse, what they read. */
-const READS: ReadonlySet<Entry['status']> = new Set(['denied', 'ready', 'responded']);
+/**
+ * The views a commit's rows are held to: those that show, or refuse, what they read — and those
+ * no one artifact of what they read (`SharedOutcome` `private`), which hold nothing else.
+ */
+const READS: ReadonlySet<Entry['status']> = new Set(['denied', 'private', 'ready', 'responded']);
 
 /** The retained views whose dependencies a commit changes, including unpublished candidates. */
 export function dirtyViewKeys(

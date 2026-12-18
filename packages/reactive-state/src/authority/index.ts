@@ -5,7 +5,6 @@ export type {
   AuthorityEngineOptions,
   CommitEvent,
   EngineOptions,
-  PublicSnapshot,
   Session,
   Stats,
   Watched,

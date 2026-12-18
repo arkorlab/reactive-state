@@ -7,8 +7,11 @@ import { Dependencies } from './dependencies.ts';
 import { AuthorityError, isAuthorityError, refusal } from './errors.ts';
 import { Call, type Scope } from './evaluation.ts';
 import { guardsOf, runGuards } from './guards.ts';
+import type { MemoUse } from './memo.ts';
 import type { Core } from './model.ts';
-import { type Renderer, renderRoot } from './render.ts';
+import { orderedRendering } from './ordered-rendering.ts';
+import { renderRoot } from './render.ts';
+import type { Renderer } from './renderer.ts';
 import { rootPropsOf } from './route-registry.ts';
 import { fillSites } from './sites.ts';
 import type { Root, View } from './views.ts';
@@ -28,7 +31,16 @@ const SHARED_USER = '\0shared';
 const SHARED_TAG = 'shared';
 
 export type SharedOutcome =
-  | { readonly kind: 'private'; readonly reason: string }
+  | {
+      readonly kind: 'private';
+      readonly reason: string;
+      /**
+       * What the evaluation read, where the view is no one artifact of the data it read — a shell
+       * of no part to come, or of more than one leaves — which a commit that changes it has
+       * evaluated again; none where it is of its code, the request's from then on.
+       */
+      readonly dependencies?: Dependencies;
+    }
   | {
       readonly kind: 'denied';
       readonly dependencies: Dependencies;
@@ -73,7 +85,11 @@ function sharedScope(core: Core, call: Call): Scope {
   };
 }
 
-function rendererOf(core: Core, call: Call): Renderer {
+/**
+ * A renderer of `call` for every visitor at once: no session, and the shared memo's entries — of
+ * the memo as `memo` uses it, which a render no request asked for keeps nothing in (`MemoUse`).
+ */
+export function sharedRenderer(core: Core, call: Call, memo: MemoUse = core.memo): Renderer {
   return {
     buildId: core.registry.buildId,
     counts: core.metrics,
@@ -81,7 +97,7 @@ function rendererOf(core: Core, call: Call): Renderer {
     evaluatedBy: core.evaluatedBy,
     instances: 0,
     report: core.report,
-    memo: core.memo,
+    memo,
     programs: core.registry.programs,
     scope: sharedScope(core, call),
     userId: SHARED_USER,
@@ -93,12 +109,17 @@ function isList(tree: Rendered): tree is readonly Rendered[] {
 }
 
 /** Whether the tree shows a site of the page's own anywhere: what no one artifact can hold. */
-function showsSites(tree: Rendered): boolean {
+export function showsSites(tree: Rendered): boolean {
   if (typeof tree !== 'object' || tree === null) {
     return false;
   }
   if (isList(tree)) {
     return tree.some((child) => showsSites(child));
+  }
+  if (tree.kind === 'shared' || tree.kind === 'deferred') {
+    // A shared child binds nothing and shows no site of a page's: a component of states is none. A
+    // shared view defers nothing.
+    return false;
   }
   if (tree.kind === 'client') {
     const { sites, slots } = tree.part;
@@ -157,7 +178,6 @@ async function rendered(
         return '';
       },
       programs: core.registry.programs,
-      tables: core.tables,
     },
     render.root,
   );
@@ -170,7 +190,9 @@ async function rendered(
   const view: View = {
     assembly,
     dependencies,
-    digest: digest({ fields: assembly.fields, status: 'rendered', tree: render.root }),
+    digest: digest(
+      orderedRendering({ fields: assembly.fields, status: 'rendered', tree: render.root }),
+    ),
     named: {},
     revision,
     shown: {},
@@ -187,7 +209,7 @@ export async function sharedOutcome(
 ): Promise<SharedOutcome> {
   core.metrics.sharedEvaluations += 1;
   const call = new Call(`The shared render of ${route.route}`, core.timeoutMs);
-  const renderer = rendererOf(core, call);
+  const renderer = sharedRenderer(core, call);
   const dependencies = new Dependencies();
   try {
     const guarded = await runGuards(core, renderer, guardsOf(core, route.middleware), {

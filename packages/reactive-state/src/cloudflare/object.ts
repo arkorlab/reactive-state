@@ -12,24 +12,26 @@ import {
 } from '../authority/error-hook.ts';
 import { AuthorityError, describeThrown } from '../authority/errors.ts';
 import type { Application, AuthorityEngineOptions, Stats } from '../authority/model.ts';
+import { HOST, type Hosting } from '../authority/parts.ts';
 import { registryOf } from '../authority/programs.ts';
 import { fieldOperationOf, operationCallOf, rootOf, viewRequestOf } from '../authority/requests.ts';
 import { routeRegistryOf } from '../authority/route-registry.ts';
 import { sharedEventStream } from '../authority/shared-events.ts';
 import type { SiteFetch } from '../authority/shared-generate.ts';
 import type {
-  AuthorityClient,
-  Caller,
-  PublicView,
+  AuthorityRpc,
+  KeptReader,
+  RenderWire,
   SessionId,
+  SharedRenderWire,
   SignedIn,
 } from '../client/contract.ts';
-import type { PublicPage } from '../delivery/site.ts';
 import type {
   FieldOperation,
   FieldReceipt,
   OperationCall,
   OperationReceipt,
+  PartsAnswer,
   RenderResult,
   Result,
   RootRequest,
@@ -42,9 +44,11 @@ import type {
   GuardRequest,
   SharedRenderAnswer,
   SharedRenderRequest,
+  ShellResumeAnswer,
+  ShellResumeRequest,
 } from '../routing.ts';
+import { definitionOf } from '../server/schema.ts';
 import { ObjectAlarm, scheduleExternalAlarm } from './alarm.ts';
-import { DELIVERY_DELAY_MS, pagesOf, SiteDelivery } from './delivery.ts';
 import { type AuthorityEnv, siteOf } from './env.ts';
 import { durableObjectSql } from './sql.ts';
 import { EventStreams } from './stream.ts';
@@ -60,10 +64,9 @@ import { EventStreams } from './stream.ts';
  * `AuthorityError` on the caller's side, whatever fields of it the runtime carries. Anything else
  * thrown is a fault, and is thrown — for the caller, an answer it never had.
  *
- * One object is the whole authority — every session, record and change of the application, for
+ * One object is the whole authority — every session, operation and view of the application, for
  * every component and server operation it compiled — and every deployment of the application
- * reaches it by one name (`AUTHORITY_OBJECT_NAME`). It delivers its own change log to the
- * application from its alarm (`delivery.ts`).
+ * reaches it by one name (`AUTHORITY_OBJECT_NAME`).
  */
 
 /**
@@ -79,18 +82,6 @@ export interface AuthorityObjectOptions extends Omit<FaultOptions, 'onError'> {
    * before.
    */
   readonly onError?: ObjectOnError | undefined;
-  /**
-   * How long after a commit the change log goes out; the commits within it go in one request. A
-   * second unless given.
-   */
-  readonly deliveryDelayMs?: number;
-  /**
-   * The pages the application renders without a session (`/public`), each with the records whose
-   * public fields it shows: a delivery waits for a page to show a change to one of them, and a new
-   * deployment has its pages checked. Without any, the site is told of each change, and that is
-   * all.
-   */
-  readonly pages?: readonly PublicPage[];
   /** How often each store's change log is read while a stream follows: a second unless given. */
   readonly externalPollMs?: number | undefined;
 }
@@ -112,8 +103,6 @@ export interface AuthorityStats extends Stats {
 
 interface AuthoritySetup extends AuthorityApplication, Omit<FaultOptions, 'onError'> {
   readonly onError?: ObjectOnError | undefined;
-  readonly deliveryDelayMs?: number | undefined;
-  readonly pages: readonly PublicPage[];
   readonly externalPollMs?: number | undefined;
 }
 
@@ -121,7 +110,7 @@ interface AuthoritySetup extends AuthorityApplication, Omit<FaultOptions, 'onErr
  * `onError`, whose answer the object is kept for: a promise (or any thenable) passed to
  * `waitUntil` prevents the object's eviction until it settles, or for up to 15 minutes, whichever
  * comes first, which a promise that waits on no I/O (a timer) is not kept by otherwise. Its
- * rejection is kept from the runtime: the engine logs it.
+ * rejection is kept from the platform: the engine logs it.
  */
 export function waitingFor(
   ctx: DurableObjectState,
@@ -152,6 +141,8 @@ const HEARTBEAT_MS = 15_000;
 const LOG_MADE = 'reactive-state:log-made';
 /** How often the object prunes the change log of a database it opened, from its alarm. */
 const PRUNE_EVERY_MS = 600_000;
+/** The key its storage keeps the time of its last prune under. */
+const PRUNED_AT = 'reactive-state:pruned-at';
 /**
  * How long the object's start waits for its database's change log, at most: a third of the 30 s
  * Cloudflare lets `blockConcurrencyWhile` wait before it resets the object. Past it, the log is
@@ -174,8 +165,8 @@ async function within(work: Promise<void>, milliseconds: number): Promise<void> 
 
 /**
  * How the object asks its site for a route's page, to make a shared view's artifacts of: the site
- * its change log goes to, through the project's access protection where it has a bypass; none for
- * an object that knows no site, which makes no artifact.
+ * its environment names (`siteOf`), through the project's access protection where it has a bypass;
+ * none for an object that knows no site, which makes no artifact.
  */
 function siteFetchOf(env: AuthorityEnv): SiteFetch | undefined {
   const site = siteOf(env);
@@ -207,7 +198,7 @@ export async function answer<T>(body: () => Promise<T>): Promise<Result<T>> {
 /**
  * What a fault is delivered as: a copy of its name, message and stack, made before anything
  * awaits. The application's `onError` is told of the error itself, on a later turn, and may change
- * it; nothing the call awaits after (the delivery's arming) can then change what it answers.
+ * it; nothing it changes then can change what the call answers, which crosses the RPC after.
  */
 function delivered(error: unknown): unknown {
   if (!(error instanceof Error)) return error;
@@ -222,10 +213,34 @@ function delivered(error: unknown): unknown {
   });
 }
 
-export class AuthorityObject extends DurableObject<AuthorityEnv> implements AuthorityClient {
+/**
+ * The parts a render deferred, on a stream of their own across the RPC, which carries no promise:
+ * one line of JSON, written once the authority has rendered them, in the turn it answered in. The
+ * stream is pulled in the request it is of — the render's — and waits there on the turn's promise,
+ * as a stream of events waits on a commit's.
+ */
+function partsStreamOf(parts: Promise<Result<PartsAnswer>>): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    pull: async (controller) => {
+      controller.enqueue(new TextEncoder().encode(`${JSON.stringify(await parts)}\n`));
+      controller.close();
+    },
+  });
+}
+
+/** A render as it crosses the RPC: the parts it deferred on their stream (`RenderWire`). */
+function wired({ parts, ...result }: RenderResult): RenderWire {
+  return parts === undefined ? result : { ...result, partsStream: partsStreamOf(parts) };
+}
+
+/** A route's render as it crosses the RPC: its render as `RenderWire` (`SharedRenderWire`). */
+function wiredShared(rendered: SharedRenderAnswer): SharedRenderWire {
+  return { ...rendered, result: wired(rendered.result) };
+}
+
+export class AuthorityObject extends DurableObject<AuthorityEnv> implements AuthorityRpc {
   readonly #engine: AuthorityEngine;
   readonly #streams: EventStreams;
-  readonly #delivery: SiteDelivery;
   /** The object's one alarm, which its database's log is pruned at too. */
   readonly #alarm: ObjectAlarm;
   /** What the application's database brings, of one of `reactiveDb`'s: its log. */
@@ -245,8 +260,11 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   #openingSince = 0;
   /** Whether the alarm of its first prune is armed, which a storage that failed it may not have. */
   #armed = false;
-  /** When the object last pruned its database's change log, by its clock. */
-  #prunedAt = 0;
+  /**
+   * When the object last pruned its database's change log, by its clock: read of its storage by a
+   * life's first prune, which the life before it wrote it to.
+   */
+  #prunedAt: number | undefined;
 
   constructor(ctx: DurableObjectState, env: AuthorityEnv, setup: AuthoritySetup) {
     super(ctx, env);
@@ -287,11 +305,22 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     // database opens, in one transaction, and the data is the object's from then on. A database of
     // another schema is refused, and the object with it, rather than read as something else.
     const sql = durableObjectSql(ctx.storage);
-    const options: AuthorityEngineOptions = {
+    const options: AuthorityEngineOptions & Hosting = {
       buildId: setup.buildId,
       database: setup.database,
-      // The external stores' turns: the object's one alarm, shared with delivery, armed once what
-      // the answer wrote is confirmed; and a read that runs on after an answer, kept meanwhile.
+      [HOST]: {
+        // A render's second step begins once its answer is out: the output gate holds an answer
+        // until what was written before it is confirmed — its first step's own writes among it —
+        // which a step that never yields would hold back in turn.
+        confirmed: async () => ctx.storage.sync(),
+        // And runs on after the answer: the object is not let go of meanwhile.
+        keep: (work) => {
+          ctx.waitUntil(work);
+        },
+      },
+      // The external stores' turns: the object's one alarm, shared with the prune of its
+      // database's log, armed once what the answer wrote is confirmed; and a read that runs on
+      // after an answer, kept meanwhile.
       externalHost: {
         keep: (work) => {
           ctx.waitUntil(work);
@@ -312,19 +341,6 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     this.#engine = new AuthorityEngine(options);
     this.#engine.site(site);
     this.#streams = new EventStreams(this.#engine);
-    this.#delivery = new SiteDelivery({
-      alarm,
-      delayMs: setup.deliveryDelayMs ?? DELIVERY_DELAY_MS,
-      engine: this.#engine,
-      env,
-      pages: setup.pages,
-      sql,
-      storage: ctx.storage,
-    });
-    this.#engine.onCommit(() => {
-      this.#delivery.committed();
-    });
-    this.#delivery.resume();
   }
 
   /**
@@ -407,13 +423,23 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   /**
    * Prunes the change log of the database the object opened, at most every `PRUNE_EVERY_MS`: a
    * failure is told to the application's `onError`, or logged where it has none, and the next prune
-   * is the next one due.
+   * is the next one due. The time of the last is kept in the object's storage: an object nobody
+   * reads is let go of between two of its alarms, each a life of its own, which would else prune at
+   * each — a statement to the database every time the log is read. Answers when the next is due.
    */
-  async #pruned(): Promise<void> {
-    const host = this.#host;
+  async #pruned(host: DatabaseHost): Promise<number> {
+    this.#prunedAt ??= await this.#lastPruned();
     const now = Date.now();
-    if (host === undefined || now - this.#prunedAt < PRUNE_EVERY_MS) return;
+    // A time past now is of another clock's: no prune waits for it.
+    const last = this.#prunedAt > now ? 0 : this.#prunedAt;
+    if (now - last < PRUNE_EVERY_MS) return last + PRUNE_EVERY_MS;
     this.#prunedAt = now;
+    try {
+      // Before the prune: a life let go of in it prunes no sooner than this one would have again.
+      await this.ctx.storage.put(PRUNED_AT, now);
+    } catch {
+      /* The next life prunes as it starts, as each did before the time was kept. */
+    }
     try {
       await host.prune();
     } catch (error) {
@@ -423,18 +449,16 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
         `Pruning the change log failed: ${describeThrown(error)}`,
       );
     }
+    return now + PRUNE_EVERY_MS;
   }
 
-  /**
-   * A call that may commit, answered once the delivery its commit asks for is armed: an object
-   * reset in between would otherwise have a change the site takes only once it starts again. A
-   * fault is thrown only then too, since an operation commits before what it does after may fault.
-   */
-  async #committing<T>(body: () => Promise<T>): Promise<Result<T>> {
+  /** When the life before this one last pruned, as the storage keeps it: never, of none it reads. */
+  async #lastPruned(): Promise<number> {
     try {
-      return await answer(body);
-    } finally {
-      await this.#delivery.armed();
+      const kept: unknown = await this.ctx.storage.get(PRUNED_AT);
+      return typeof kept === 'number' ? kept : 0;
+    } catch {
+      return 0;
     }
   }
 
@@ -443,7 +467,7 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
   }
 
   async logout(session: SessionId): Promise<Result<null>> {
-    return this.#committing(async () => {
+    return answer(async () => {
       await this.#engine.logout(session);
       return null;
     });
@@ -454,7 +478,7 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
    * application's own code, after a write of its own, which would else be read within a second.
    */
   async poke(): Promise<Result<null>> {
-    return this.#committing(async () => {
+    return answer(async () => {
       await this.#engine.poke();
       return null;
     });
@@ -462,42 +486,43 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
 
   /** Ends every session the application's server asserted under `key`, and their streams. */
   async endSession(key: string): Promise<Result<null>> {
-    return this.#committing(async () => {
+    return answer(async () => {
       await this.#engine.endSession(key);
       return null;
     });
   }
 
   /**
-   * A page's root and every reactive component its tree renders, for the session, at one
-   * revision: the tree, and the frame it is shown at. A deployment the object has not heard from
-   * has its pages checked. The root is read for its three fields alone (`rootOf`), whatever else
-   * the caller's object carried across the RPC.
+   * Marks every kept view of the reader's user dirty, as the application's server asks where it
+   * changed what the user may see: answered as a read is, for it commits nothing; the output gate
+   * holds the answer until the marks are written.
    */
-  async render(
-    session: SessionId,
-    root: RootRequest,
-    caller?: Caller,
-  ): Promise<Result<RenderResult>> {
+  async expireKept(reader: KeptReader): Promise<Result<null>> {
+    return answer(() => {
+      this.#engine.expireKept(reader);
+      return Promise.resolve(null);
+    });
+  }
+
+  /**
+   * A page's root and every reactive component its tree renders, for the session, at one
+   * revision: the tree, and the frame it is shown at — and the parts it deferred, where it was asked
+   * to defer, on a stream after it (`RenderWire`). The root is read for its fields alone
+   * (`rootOf`), whatever else the caller's object carried across the RPC.
+   */
+  async render(session: SessionId, root: RootRequest): Promise<Result<RenderWire>> {
     await this.#opened();
-    const answered = await answer(async () => this.#engine.render(session, rootOf(root)));
+    const rendered = await answer(async () => this.#engine.render(session, rootOf(root)));
     this.#remadeAt();
-    await this.#delivery.noteCaller(caller);
-    return answered;
+    return rendered.ok ? { ok: true, value: wired(rendered.value) } : rendered;
   }
 
   /**
    * The root a frame's subscription names, rendered again for the view a page shows, as it crossed
    * the RPC: nothing but the request's own fields (`viewRequestOf`).
    */
-  async view(
-    session: SessionId,
-    request: ViewRequest,
-    caller?: Caller,
-  ): Promise<Result<RenderResult>> {
-    const answered = await answer(async () => this.#engine.view(session, viewRequestOf(request)));
-    await this.#delivery.noteCaller(caller);
-    return answered;
+  async view(session: SessionId, request: ViewRequest): Promise<Result<RenderResult>> {
+    return answer(async () => this.#engine.view(session, viewRequestOf(request)));
   }
 
   /**
@@ -505,7 +530,7 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
    * caller sent it, and nothing but the fields a write names (`fieldOperationOf`).
    */
   async update(session: SessionId, operation: FieldOperation): Promise<Result<FieldReceipt>> {
-    return this.#committing(async () => this.#engine.update(session, fieldOperationOf(operation)));
+    return answer(async () => this.#engine.update(session, fieldOperationOf(operation)));
   }
 
   /**
@@ -514,21 +539,7 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
    * preparation of it (`prepared`) as JSON, which the object keeps nowhere.
    */
   async operate(session: SessionId, call: OperationCall): Promise<Result<OperationReceipt>> {
-    return this.#committing(async () => this.#engine.operate(session, operationCallOf(call)));
-  }
-
-  /** A record's public fields, and not what the authority's cache made of them. */
-  async publicView(table: string, id: string): Promise<Result<PublicView>> {
-    return answer(async (): Promise<PublicView> => {
-      const snapshot = await this.#engine.publicSnapshot(table, id);
-      return {
-        id: snapshot.id,
-        resultVersion: snapshot.resultVersion,
-        revision: snapshot.revision,
-        table: snapshot.table,
-        values: snapshot.values,
-      };
-    });
+    return answer(async () => this.#engine.operate(session, operationCallOf(call)));
   }
 
   /**
@@ -540,30 +551,40 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
     session: SessionId,
     subscription: string,
   ): Promise<Result<ReadableStream<Uint8Array>>> {
-    return answer(async () => this.#streams.open(session, subscription));
+    const stream = await answer(async () => this.#streams.open(session, subscription));
+    if (stream.ok) this.#remadeAt();
+    return stream;
   }
 
   /**
    * A route's root as its page renders it: the shared view, or the session's render of a route that
    * is the request's or of props of no view — the request read for the fields it names alone
-   * (`sharedRequestOf`). A deployment the object has not heard from has its pages checked, as a
-   * `render` has them.
+   * (`sharedRequestOf`).
    */
   async renderShared(
     session: SessionId,
     request: SharedRenderRequest,
-    caller?: Caller,
-  ): Promise<Result<SharedRenderAnswer>> {
+  ): Promise<Result<SharedRenderWire>> {
     await this.#opened();
-    const answered = await answer(async () => this.#engine.renderShared(session, request));
+    const rendered = await answer(async () => this.#engine.renderShared(session, request));
     this.#remadeAt();
-    await this.#delivery.noteCaller(caller);
-    return answered;
+    return rendered.ok ? { ok: true, value: wiredShared(rendered.value) } : rendered;
   }
 
-  /** A route's gate's answer to a request for its page. */
-  async gate(request: GateRequest): Promise<Result<GateAnswer>> {
-    return answer(async () => this.#engine.gate(request));
+  /**
+   * A route's gate's answer to a request for its page, of the session the request names, which
+   * decides a shell route's.
+   */
+  async gate(request: GateRequest, session: SessionId = null): Promise<Result<GateAnswer>> {
+    return answer(async () => this.#engine.gate(request, session));
+  }
+
+  /** A shell's resume, for the session: the request read for the fields it names alone. */
+  async shellResume(
+    session: SessionId,
+    request: ShellResumeRequest,
+  ): Promise<Result<ShellResumeAnswer>> {
+    return answer(async () => this.#engine.shellResume(session, request));
   }
 
   /**
@@ -585,7 +606,9 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
           },
         });
       }
-      return sharedEventStream(await this.#engine.followShared(view), HEARTBEAT_MS);
+      const stream = sharedEventStream(await this.#engine.followShared(view), HEARTBEAT_MS);
+      this.#remadeAt();
+      return stream;
     });
   }
 
@@ -597,11 +620,11 @@ export class AuthorityObject extends DurableObject<AuthorityEnv> implements Auth
 
   override async alarm(): Promise<void> {
     await this.#opened();
-    await Promise.all([this.#engine.pollExternal(), this.#delivery.run()]);
-    // After the log's read: what it prunes is read by then.
-    await this.#pruned();
-    // Of no other to arm one, as of no page that reads and no commit, the next prune's own.
-    if (this.#host !== undefined) await this.#alarm.arm(this.#prunedAt + PRUNE_EVERY_MS);
+    await this.#engine.pollExternal();
+    if (this.#host === undefined) return;
+    // After the log's read: what it prunes is read by then. Of no other to arm an alarm, as of no
+    // page that follows a store, the next prune's own.
+    await this.#alarm.arm(await this.#pruned(this.#host));
   }
 }
 
@@ -615,13 +638,12 @@ export type AuthorityObjectClass = new (
  * The authority's Durable Object for an application — what its compile registered, and its
  * database — for a Worker to export under the class name its binding names: a Durable Object
  * module is `authorityObject({ buildId, database, operations, programs })` of the compile's
- * `<out>/authority.mts`, with its public pages, if it has any.
+ * `<out>/authority.mts`.
  *
  * What it is given is checked here, as the Worker loads, and not only as the object first starts:
  * a program compiled for another protocol or another build, a server operation module that is
- * none, a declaration that is no `database()`'s, or a page the object could never see show a
- * change fails the Worker's own start, with why, rather than every request — or every delivery —
- * after it.
+ * none, or a database of no follow's (`followedDb`, `reactiveDb`) fails the Worker's own start,
+ * with why, rather than every request after it. An application of no database runs of no tables.
  */
 export function authorityObject(
   application: AuthorityApplication,
@@ -633,17 +655,15 @@ export function authorityObject(
     { middleware, routes, shareViews },
     registryOf({ buildId, operations, programs }),
   );
-  const pages = pagesOf(options.pages ?? [], database);
-  const { deliveryDelayMs, externalPollMs, onError } = options;
+  definitionOf(database);
+  const { externalPollMs, onError } = options;
   const setup = {
     buildId,
     database,
-    deliveryDelayMs,
     externalPollMs,
     middleware,
     onError,
     operations,
-    pages,
     programs,
     routes,
     sessions,

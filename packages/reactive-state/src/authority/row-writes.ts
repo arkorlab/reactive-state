@@ -10,10 +10,13 @@ import type { Core } from './model.ts';
  * One write to a row of the application's tables, once the binding's path has said the session may
  * make it: the application's connection writes the row, under the condition that named it, and a
  * setter's value is held to what the column may hold — and to what the database's own constraints
- * say, which are the application's. A `set` writes what it is sent, so a resend after a write whose
- * answer was lost writes the same. An `apply` reads the row, and writes what it computes of that
- * only where the row holds that still, reading again where it does not: within a call's time, and
- * up to `ATTEMPTS.apply`. One that computes what the row holds has nothing to write.
+ * say, which are the application's. A `set` writes what it is sent, of a row that holds another
+ * value: a row that holds the value already, of the same type and the same bytes, is left as it is
+ * (`src/sql/rows.ts`), so that no trigger of its table runs, the log's among them, and a resend
+ * after a write whose answer was lost finds the row so. An `apply` reads the row, and writes what
+ * it computes of that only where the row holds that still, reading again where it does not: within
+ * a call's time, and up to `ATTEMPTS.apply`. One that computes what the row holds has nothing to
+ * write. A write that left the row as it is commits the row all the same (`rowChange`).
  *
  * No receipt lands with the row: the row is the application's, and the receipt the authority's. Of
  * a crash between them, or of a statement that outlives its call's time, an `apply` sent again
@@ -55,7 +58,7 @@ function checked(column: RowField, value: unknown): Value {
   return value as Value;
 }
 
-/** What the database answered of a write: nothing where the row took it, else a refusal. */
+/** What the database answered of a write: nothing where the row holds the value, else a refusal. */
 function answered(target: RowTarget, outcome: RowWrite): void {
   const { field, table } = target;
   switch (outcome) {
@@ -128,7 +131,8 @@ export async function writeRow(core: Core, target: RowTarget): Promise<void> {
 /**
  * The commit's row of a row a write reached, as the log will tell of it: what read it by what its
  * condition names renders again at the receipt's revision, without waiting for the log — of an
- * `apply` that wrote nothing too, which read what the log may not have told of yet.
+ * `apply` that wrote nothing and of a `set` of the value the row holds too, each of which found
+ * what the log may not have told of yet, and of which the log tells nothing.
  */
 export function rowChange(table: string, row: BoundRow): RowChange {
   return { after: row.image, before: row.image, id: 'row', table };

@@ -3,28 +3,34 @@ import type { SharedEvent } from '../routing.ts';
 import { ArtifactAsks } from './artifact-asks.ts';
 import { digest } from './canonical.ts';
 import { Dependencies } from './dependencies.ts';
-import { reporterOf } from './error-hook.ts';
-import { describeThrown, isAuthorityError } from './errors.ts';
+import { describeThrown } from './errors.ts';
 import { etagOf } from './gate-answers.ts';
-import type { Core } from './model.ts';
-import { pause } from './pause.ts';
-import type { Candidate, Entry, EvaluationFault, Rendering } from './shared-entry.ts';
+import {
+  type Candidate,
+  type Entry,
+  type EvaluationFault,
+  heldBack,
+  type Made,
+  shellHeld,
+  partsOf,
+  profilesOf,
+  type Rendering,
+  remakeGivenUp,
+} from './shared-entry.ts';
 import {
   fetchArtifact,
   type GeneratedArtifact,
+  generationAsk,
   type SiteFetch,
   UnsharedPageError,
 } from './shared-generate.ts';
+import type { ArtifactAsked, JobCallbacks, SharedJobsHost } from './shared-hosts.ts';
 import type { SharedOutcome } from './shared-render.ts';
-import type { SharedStore } from './shared-store.ts';
+import { tellArtifactFault, tellViewFault } from './view-faults.ts';
 import { ViewFollowers } from './view-followers.ts';
-import { ViewRetries } from './view-retries.ts';
-import {
-  type GenerationClaims,
-  type Profile,
-  signGeneration,
-  type ViewClaims,
-} from './view-tokens.ts';
+import { ATTEMPTS, faultWait, pause, RETRY_MS, ViewRetries } from './view-retries.ts';
+import type { GenerationClaims, Profile, ViewClaims } from './view-tokens.ts';
+import { ViewWaiters } from './view-waiters.ts';
 
 /**
  * What happens to shared views behind the requests that ask for them: a view a commit made dirty
@@ -35,71 +41,16 @@ import {
  * queue but what reads or changes a view, which `run` puts in it.
  */
 
-export interface SharedJobsHost {
-  readonly core: Core;
-  readonly store: SharedStore;
-  readonly secret: string;
-  /** Runs `body` in the engine's queue. */
-  readonly run: <T>(body: () => Promise<T> | T) => Promise<T>;
-  /** How the authority asks its site for a page; none while it knows no site. */
-  readonly site: () => SiteFetch | undefined;
-}
-
-interface Callbacks {
-  /**
-   * Whether `entry` is the view its key holds now: one let go of (`SharedViews.#drop`) is not, and
-   * neither is it once another is taken in under its key — nothing of it is evaluated, made, or told
-   * of after then, which would be told the other's pages and kept under the other's key.
-   */
-  readonly current: (entry: Entry) => boolean;
-  /** In the queue: `entry` evaluated, and what follows of it applied. */
-  readonly evaluate: (entry: Entry, fault: EvaluationFault) => Promise<void>;
-  /** In the queue: `entry` made the request's, for `reason`, as an evaluation that finds it so does. */
-  readonly privatize: (entry: Entry, reason: string) => void;
-  /** In the queue: `candidate`'s artifacts published, where it is still the view's candidate. */
-  readonly publish: (
-    entry: Entry,
-    candidate: Candidate,
-    artifacts: readonly GeneratedArtifact[],
-  ) => void;
-  /**
-   * The path the site serves the page of `entry` at — under its base path, in its own form — as the
-   * view was last asked for (`Entry.site`).
-   */
-  readonly sitePath: (entry: Entry) => string;
-}
-
-/** One profile of a generation's artifact, as the site is asked for it. */
-interface ArtifactAsked {
-  readonly entry: Entry;
-  readonly generation: number;
-  readonly profile: Profile;
-  readonly path: string;
-}
-
 /** How long a view waits for more commits before it is evaluated again. */
 const SETTLE_MS = 10;
 /** How long a generation's token lets its request through. */
 const TOKEN_TTL_MS = 60_000;
-/**
- * How often an artifact is asked for before the generation is given up, and the first wait between
- * two attempts; none after the last.
- */
-const ATTEMPTS = 3;
-const RETRY_MS = 200;
-/**
- * How long a followed view whose evaluation faulted — or the making of its pending generation's
- * artifacts — waits before it is tried again, the first time, twice as long each time after, and
- * the longest: a fault that passes republishes it on its own.
- */
-const FAULT_RETRY_MS = 1000;
-const MAX_FAULT_RETRY_MS = 60_000;
-/** The artifacts of a generation, in the order they are made. */
-const PROFILES: readonly Profile[] = ['document', 'rsc'];
+/** How long a shell made again that its page refused is not asked for again (`Entry.againAfter`). */
+const AGAIN_REFUSED_MS = 60_000;
 
 export class SharedJobs {
   readonly #host: SharedJobsHost;
-  readonly #callbacks: Callbacks;
+  readonly #callbacks: JobCallbacks;
   /** Whether a scheduled evaluation also makes the artifacts of its pending generation. */
   readonly #scheduled = new Map<string, boolean>();
   /** The evaluations scheduled, each until it runs or the authority closes. */
@@ -116,7 +67,7 @@ export class SharedJobs {
   readonly #closing = new AbortController();
   readonly #making = new Map<string, Promise<void>>();
   /** The requests the gate holds for each view, each let go of with whether the view moved. */
-  readonly #waiters = new Map<string, Set<(moved: boolean) => void>>();
+  readonly #waiters = new ViewWaiters();
   /** The pages that follow each view, and the newest generation each knows of. */
   readonly #followers = new ViewFollowers();
   /**
@@ -125,7 +76,7 @@ export class SharedJobs {
    */
   readonly asks: ArtifactAsks;
 
-  constructor(host: SharedJobsHost, callbacks: Callbacks) {
+  constructor(host: SharedJobsHost, callbacks: JobCallbacks) {
     this.#host = host;
     this.#callbacks = callbacks;
     this.asks = new ArtifactAsks(host.secret);
@@ -146,17 +97,7 @@ export class SharedJobs {
         }
       });
     } catch (error) {
-      if (!this.#stopped) {
-        // A fault the render reported is the hook's already, and not told again.
-        // A refusal is told to nobody: its log is written whether or not there is a hook.
-        const report = isAuthorityError(error) ? reporterOf(undefined) : this.#host.core.report;
-        report(
-          error,
-          { kind: 'shared-view' },
-          `A shared view of ${entry.route.route} failed to render: ${describeThrown(error)}`,
-          fault.told,
-        );
-      }
+      if (!this.#stopped) tellViewFault(this.#host.core, entry.route.route, error, fault.told);
       return;
     }
     if (generate && entry.status === 'pending' && entry.candidate !== undefined) {
@@ -172,9 +113,11 @@ export class SharedJobs {
    * hide it and ask for the route again. Once: a view already shown no more is evaluated again with
    * nothing told. Whatever artifacts the store holds of it, of this authority's or kept before it
    * started, are let go of as it is kept next (`Entry.withdrawn`): each time, which costs nothing.
+   * And what it published is forgotten (`digest`): what it shows again is a generation of its own,
+   * never one a capture of the earlier epoch was made of.
    */
   #revoke(entry: Entry): void {
-    entry.withdrawn = true;
+    Object.assign(entry, { digest: '', withdrawn: true });
     if (entry.published !== undefined || entry.exposed === true) {
       entry.epoch = this.#host.store.nextEpoch();
       entry.exposed = false;
@@ -197,16 +140,18 @@ export class SharedJobs {
 
   #evaluated(entry: Entry, outcome: Extract<SharedOutcome, { kind: 'rendered' }>): void {
     const { dependencies, frame, root, view } = outcome;
+    const { deferred } = view;
     const result: RenderResult = { frame, status: 'rendered', tree: view.assembly.tree };
     const handed = entry.handed ?? 0;
     if (entry.generation > 0 && view.digest === entry.digest && handed <= entry.generation) {
       // What it showed, read anew, where no page holds a later generation it would keep over this
       // one: the same generation, now held to what it read this time — told each page that follows
       // it and knows of an older one alone, as one that followed it while it was dirty may.
+      this.#host.core.metrics.shellEvaluationsKept += entry.route.shell === undefined ? 0 : 1;
       Object.assign(entry, {
         candidate: undefined,
         dependencies,
-        published: { generation: entry.generation, result, root },
+        published: { deferred, generation: entry.generation, result, root },
         revision: view.revision,
         status: 'ready',
       });
@@ -218,6 +163,7 @@ export class SharedJobs {
       return;
     }
     entry.candidate = {
+      deferred,
       dependencies,
       digest: view.digest,
       // Past whatever a page holds of the view, published or not — even where it shows what was
@@ -232,15 +178,24 @@ export class SharedJobs {
 
   /**
    * Makes `candidate`'s artifacts, one view at a time, and publishes them where it still stands: of
-   * the page where the site serves it as the job starts (`sitePath`), both of them.
+   * the page where the site serves it as the job starts (`sitePath`), both of them. Not a shell's
+   * whose making was given up a moment ago (`heldBack`), whatever asks — a navigation, or a commit
+   * that left it as it was: the next past the while makes it, and, where a page follows the view, a
+   * retry once the while is past (`#heldRetry`).
    */
   #make(entry: Entry, candidate: Candidate): void {
+    const now = this.#host.core.clock();
+    if (shellHeld(entry, candidate, now)) {
+      this.#heldRetry(entry, now);
+      return;
+    }
     this.#start(entry, candidate, async () => {
       const path = this.#callbacks.sitePath(entry);
       const artifacts: GeneratedArtifact[] = [];
-      for (const profile of PROFILES) {
+      for (const profile of profilesOf(entry)) {
+        const parts = partsOf(candidate);
         const artifact = await this.#artifact(
-          { entry, generation: candidate.generation, path, profile },
+          { entry, generation: candidate.generation, parts, path, profile },
           () => entry.candidate === candidate,
         );
         if (artifact === undefined) {
@@ -261,8 +216,8 @@ export class SharedJobs {
    * new candidate's artifacts are not started beside it: nothing else would make them before a
    * request asked for the view, and a view nobody asks for would be left pending, its streams told
    * of nothing. Where the job faulted making the candidate the view still holds, the view is tried
-   * again behind a backoff while a page follows it (`#backoff`): its pages hear of nothing else
-   * until the generation is made.
+   * again behind a backoff while a page follows it, and held back meanwhile, whoever asks
+   * (`#givenUp`): its pages hear of nothing else until the generation is made.
    */
   #start(entry: Entry, making: Candidate | undefined, job: () => Promise<void>): void {
     const { key } = entry;
@@ -279,20 +234,16 @@ export class SharedJobs {
         // once (`fault`), and a later request, or a commit, tries again — never one of them over and
         // over until its deadline.
         moved = false;
-        this.#host.core.report(
-          error,
-          { kind: 'shared-view' },
-          `A shared view's artifact failed: ${describeThrown(error)}`,
-        );
+        tellArtifactFault(this.#host.core, error);
       } finally {
         this.#making.delete(key);
-        this.#release(key, moved);
+        this.#waiters.release(key, moved);
       }
       const { candidate } = entry;
       if (candidate !== undefined && candidate !== making && entry.status === 'pending') {
         this.#make(entry, candidate);
       } else if (!moved && making !== undefined && candidate === making) {
-        this.#backoff(entry);
+        this.#givenUp(entry, making);
       }
     })();
     this.#making.set(key, made);
@@ -308,37 +259,59 @@ export class SharedJobs {
    * follows it: a second on, twice as long after each fault, a minute at most.
    */
   #backoff(entry: Entry): void {
-    const faults = (entry.faults ?? 0) + 1;
-    entry.faults = faults;
+    entry.faults = (entry.faults ?? 0) + 1;
     if (this.followed(entry.key)) {
-      this.#retry(entry, Math.min(FAULT_RETRY_MS * 2 ** (faults - 1), MAX_FAULT_RETRY_MS));
+      this.#retry(entry, faultWait(entry.faults));
+    }
+  }
+
+  /**
+   * The making of `of`, a generation of `entry`'s, given up (`#artifact`): a fault (`#backoff`), and
+   * its shell not asked for again, whoever asks (`heldBack`), until a second is past, twice as long
+   * after each given up in a row, a minute at most — however an evaluation since kept the
+   * generation: a Function that fails each capture is not asked for one by each navigation or
+   * commit.
+   */
+  #givenUp(entry: Entry, of: Made): void {
+    this.#backoff(entry);
+    const row = (entry.givenUp?.row ?? 0) + 1;
+    const since = this.#host.core.clock();
+    entry.givenUp = {
+      digest: of.digest,
+      generation: of.generation,
+      row,
+      since,
+      wait: faultWait(row),
+    };
+  }
+
+  /**
+   * Has the view of `entry`, whose shell's making is held back (`shellHeld`), evaluated again once
+   * the while is past, where a page follows it: a retry that fired inside the while — its wait
+   * reckoned before the while began — or a navigation's asking would else leave the view pending,
+   * nothing more to make it.
+   */
+  #heldRetry(entry: Entry, now: number): void {
+    const given = entry.givenUp;
+    if (given !== undefined && this.followed(entry.key)) {
+      this.#retry(entry, given.since + given.wait - now);
     }
   }
 
   /**
    * Has the view of `entry` evaluated again `delay` ms on, where it is still the view its key holds
-   * and a page still follows it then.
+   * and a page still follows it then — or, of a ready view whose shell's making again was given up,
+   * its shell made again (`makeProfile`), which an evaluation would leave as it is (`#settle`).
    */
   #retry(entry: Entry, delay: number): void {
     if (this.#stopped || this.#retries.has(entry.key)) {
       return;
     }
     this.#retries.arm(entry, delay, () => {
-      if (this.#callbacks.current(entry) && this.followed(entry.key)) {
-        this.schedule(entry, 0);
-      }
+      if (!this.#callbacks.current(entry) || !this.followed(entry.key)) return;
+      if (remakeGivenUp(entry)) this.makeProfile(entry, 'shell');
+      else this.schedule(entry, 0);
     });
-  }
-
-  /** Lets go of the requests the gate holds for the view of `key`, telling whether it moved. */
-  #release(key: string, moved: boolean): void {
-    const waiters = this.#waiters.get(key);
-    this.#waiters.delete(key);
-    if (waiters !== undefined) {
-      for (const woken of waiters) {
-        woken(moved);
-      }
-    }
   }
 
   /**
@@ -363,27 +336,52 @@ export class SharedJobs {
   /** The page's artifact of one profile of a generation, asked for once, with a token of its own. */
   async #askOnce(fetchSite: SiteFetch, asked: ArtifactAsked): Promise<GeneratedArtifact> {
     const { core, secret } = this.#host;
-    const { entry, generation, path, profile } = asked;
-    const token = signGeneration(secret, {
+    const { entry, generation, parts, path, profile } = asked;
+    const { capture, token } = generationAsk(secret, {
       exp: core.clock() + TOKEN_TTL_MS,
       generation,
       profile,
       view: entry.key,
+      ...(parts !== undefined && { epoch: entry.epoch, parts }),
     });
     this.asks.start(token);
     try {
       const artifact = await fetchArtifact(
         fetchSite,
-        { path, profile, token },
+        { capture, path, profile, token },
         this.#closing.signal,
       );
       if (!this.asks.wasRendered(token)) {
         throw new Error(`${path} answered what no render of the generation made.`);
       }
+      if (profile === 'shell') {
+        core.metrics.shellCaptures += 1;
+      }
       return artifact;
     } finally {
       this.asks.end(token);
     }
+  }
+
+  /**
+   * A page's answer that is no artifact (`reason`): asked for again, it would answer as much, no
+   * failure to retry, nor of the site's — the view the request's from then on (`#privatize`). But of
+   * a shell made again of a view that has one (`again`), the attempt's alone: the view keeps what it
+   * has — every deployment's shell the store holds of it among it — and is not asked for it again
+   * for a while (`AGAIN_REFUSED_MS`), as a refusal of a moment, a deployment's first renders, would
+   * otherwise withdraw them all.
+   */
+  async #refused(asked: ArtifactAsked, current: () => boolean, reason: string): Promise<void> {
+    const { entry } = asked;
+    if (asked.again !== true) {
+      await this.#privatize(entry, current, reason);
+      return;
+    }
+    const { core } = this.#host;
+    core.metrics.generationFailures += 1;
+    entry.againAfter = core.clock() + AGAIN_REFUSED_MS;
+    // eslint-disable-next-line no-console
+    console.error(`A shell of ${asked.path} made again was refused: ${reason}.`);
   }
 
   /**
@@ -397,7 +395,6 @@ export class SharedJobs {
     asked: ArtifactAsked,
     current: () => boolean,
   ): Promise<GeneratedArtifact | undefined> {
-    const { entry } = asked;
     const fetchSite = this.#host.site();
     const { metrics } = this.#host.core;
     if (fetchSite === undefined) {
@@ -416,8 +413,7 @@ export class SharedJobs {
           return undefined;
         }
         if (error instanceof UnsharedPageError) {
-          // Asked for again, the page would answer as much: no failure to retry, nor of the site's.
-          await this.#privatize(entry, current, error.reason);
+          await this.#refused(asked, current, error.reason);
           return undefined;
         }
         metrics.generationFailures += 1;
@@ -516,10 +512,7 @@ export class SharedJobs {
     this.#timers.clear();
     this.#scheduled.clear();
     this.#retries.clear();
-    // Each let go of in turn, as the map is walked: `fault` takes out that view's alone.
-    for (const key of this.#waiters.keys()) {
-      this.fault(key);
-    }
+    this.#waiters.releaseAll(false);
     await Promise.allSettled(this.#making.values());
   }
 
@@ -548,7 +541,7 @@ export class SharedJobs {
       case 'private': {
         this.#revoke(entry);
         Object.assign(entry, { candidate: undefined, published: undefined, status: 'private' });
-        entry.dependencies = new Dependencies();
+        entry.dependencies = outcome.dependencies ?? new Dependencies();
         return;
       }
       case 'denied': {
@@ -588,22 +581,48 @@ export class SharedJobs {
   /**
    * Makes the artifact of `profile` of the published generation, which the store lacks — or holds
    * of another deployment of the site than a gate's question named (`fitOf`): of the deployment the
-   * site serves now, as it answers.
+   * site serves now, as it answers. A shell its page refused so a moment ago (`againAfter`), or
+   * whose making was given up (`heldBack`), is not asked for again yet — a clock gone back since
+   * counting as the while gone by — and the latter tried again once the while is past, where a page
+   * follows the view (`#heldRetry`).
    */
   makeProfile(entry: Entry, profile: Profile): void {
     const asked = entry.generation;
+    const made: Made = { digest: entry.digest, generation: asked };
+    const again = profile === 'shell';
+    const now = this.#host.core.clock();
+    const until = entry.againAfter ?? 0;
+    const refused = now < until && until - now <= AGAIN_REFUSED_MS;
+    if (again && (refused || heldBack(entry, made, now))) {
+      if (!refused) this.#heldRetry(entry, now);
+      return;
+    }
     this.#start(entry, undefined, async () => {
-      const artifact = await this.#artifact(
-        { entry, generation: asked, path: this.#callbacks.sitePath(entry), profile },
-        () => entry.status === 'ready' && entry.generation === asked,
-      );
+      const path = this.#callbacks.sitePath(entry);
+      const parts = partsOf(entry.published);
+      let artifact: GeneratedArtifact | undefined;
+      try {
+        artifact = await this.#artifact(
+          { again, entry, generation: asked, parts, path, profile },
+          () => entry.status === 'ready' && entry.generation === asked,
+        );
+      } catch (error) {
+        // A shell made again given up, as a generation's making is (`#start`): held back a while.
+        if (again) this.#givenUp(entry, made);
+        throw error;
+      }
       if (artifact === undefined) {
         return;
       }
       await this.#host.run(() => {
-        if (entry.status === 'ready' && entry.generation === asked) {
+        const current = entry.status === 'ready' && entry.generation === asked;
+        if (current) {
           this.#keep(entry, asked, artifact);
+          Object.assign(entry, { faults: 0, givenUp: undefined });
         }
+        // A shell made again, kept or discarded: every capture decided, as a candidate's is — and
+        // counted kept once the store kept it, as a candidate is counted published.
+        this.#host.core.metrics[current ? 'shellKept' : 'shellDiscarded'] += again ? 1 : 0;
       });
     });
   }
@@ -611,7 +630,10 @@ export class SharedJobs {
   /** In the queue: `candidate` published as `entry`'s generation, where it still is its candidate. */
   publish(entry: Entry, candidate: Candidate, artifacts: readonly GeneratedArtifact[]): void {
     // A commit that changed what the candidate read since let it go: the next evaluation publishes.
+    const { metrics } = this.#host.core;
+    const shell = entry.route.shell !== undefined;
     if (entry.candidate !== candidate) {
+      metrics.shellDiscarded += shell ? 1 : 0;
       return;
     }
     for (const artifact of artifacts) {
@@ -621,12 +643,15 @@ export class SharedJobs {
       candidate: undefined,
       dependencies: candidate.dependencies,
       digest: candidate.digest,
+      faults: 0,
       generation: candidate.generation,
+      givenUp: undefined,
       published: candidate,
       revision: candidate.revision,
       status: 'ready',
     });
-    this.#host.core.metrics.generations += artifacts.length;
+    metrics.generations += artifacts.length;
+    metrics.shellPublished += shell ? 1 : 0;
     this.notify(entry.key, { epoch: entry.epoch, generation: entry.generation, kind: 'ready' });
   }
 
@@ -640,24 +665,12 @@ export class SharedJobs {
     if (this.#stopped || remaining <= 0) {
       return Promise.resolve(false);
     }
-    return new Promise((resolve) => {
-      const waiters = this.#waiters.get(key) ?? new Set<(moved: boolean) => void>();
-      this.#waiters.set(key, waiters);
-      const timer = setTimeout(() => {
-        waiters.delete(woken);
-        resolve(false);
-      }, remaining);
-      function woken(moved: boolean): void {
-        clearTimeout(timer);
-        resolve(moved);
-      }
-      waiters.add(woken);
-    });
+    return this.#waiters.wait(key, remaining);
   }
 
   /** Wakes the requests the gate holds for the view of `key`, to decide again. */
   wake(key: string): void {
-    this.#release(key, true);
+    this.#waiters.release(key, true);
   }
 
   /**
@@ -667,7 +680,7 @@ export class SharedJobs {
    * code, nor a faulting job, more than once.
    */
   fault(key: string): void {
-    this.#release(key, false);
+    this.#waiters.release(key, false);
   }
 
   /**
