@@ -79,7 +79,7 @@ catalogs:
   # The compiler runs on TypeScript 7.1's own API (`typescript/sync`, `typescript/ast`), which
   # TypeScript 7.1 is the first release to ship; the package depends on it and type-checks with it.
   typescript-api:
-    typescript: 7.1.1-rc
+    typescript: 7.1.2
 
 # Only these dependencies may run install scripts.
 allowBuilds:
