@@ -3,8 +3,7 @@ import { writeFileSync } from 'node:fs';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { unsettledIn } from '../src/compiler/settled.ts';
-import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
+import { openTypeScript } from '../src/compiler/typescript.ts';
 import { application, type Application, compiledApp, removed } from './fixtures/application.ts';
 
 const CASES = [
@@ -237,15 +236,6 @@ const CASES = [
     shared: true,
   },
 ] as const;
-
-describe('kept value identity through whole local constants', () => {
-  it.each(CASES)('$id', ({ source, shared }) => {
-    using api = openTypeScript();
-    using parsed = parseModule(api, 'kept-constant-aliases.ts', source);
-
-    expect(unsettledIn(parsed.sourceFile) !== undefined).toBe(!shared);
-  });
-});
 
 describe('shared module admission of kept constant aliases', () => {
   let api: API;

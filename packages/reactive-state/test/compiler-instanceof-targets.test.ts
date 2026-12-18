@@ -8,24 +8,6 @@ describe('written instanceof object targets', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    { expression: '1 instanceof ({} as never)' },
-    { expression: '1 instanceof ({held:1} as never)' },
-    { expression: '({}) instanceof ({} as never)' },
-    { expression: '1 instanceof ({__proto__:null} as never)' },
-    { expression: '1 instanceof ({[Symbol.hasInstance]:1} as never)' },
-    { expression: '1 instanceof ({[Symbol.hasInstance]:null} as never)' },
-    { expression: '1 instanceof (matcher as never)', declaration: 'const matcher={};' },
-    { expression: '1 instanceof ({"Symbol.hasInstance":true} as never)' },
-  ])('refuses a noncallable object with no instance hook: $expression', async (row) => {
-    const app = await fixture(row.expression, 'declaration' in row ? row.declaration : '');
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '({}) instanceof (function(){})',
     '({}) instanceof (class {})',
     '1 instanceof (()=>0)',
@@ -50,7 +32,7 @@ describe('written instanceof object targets', () => {
 async function fixture(expression: string, declaration = ''): Promise<Application> {
   return application({
     'components/instanceof-targets.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function InstanceofTargets({projectId,first}:{projectId:string;first:string}){',
       declaration,

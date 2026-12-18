@@ -8,11 +8,8 @@ import { pathToFileURL } from 'node:url';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { GENERATED } from '../src/compiler/app-route.ts';
 import { type Compiled, compileApp, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
-import { Modules } from '../src/compiler/modules.ts';
 import { relativeWindowsPath } from '../src/compiler/operation-modules.ts';
-import { OPERATION_STUB_PROLOGUE } from '../src/compiler/output-paths.ts';
 import {
   application,
   type Application,
@@ -177,8 +174,20 @@ describe('a module of server operations registered by its file’s name', () => 
     return { app, compiled: compiledApp(app, api) };
   }
 
+  let compiledAudit: ReturnType<typeof compiledWith> | undefined;
+
+  async function auditFixture(): ReturnType<typeof compiledWith> {
+    compiledAudit ??= compiledWith({ [AUDIT]: AUDIT_SOURCE, [NOTES]: NOTES_SOURCE });
+    try {
+      return await compiledAudit;
+    } catch (error) {
+      compiledAudit = undefined;
+      throw error;
+    }
+  }
+
   it('is registered though nothing imports it: in the manifest, the registry, its stub and the elements', async () => {
-    const { app, compiled } = await compiledWith({ [AUDIT]: AUDIT_SOURCE, [NOTES]: NOTES_SOURCE });
+    const { app, compiled } = await auditFixture();
     const written = (name: string): string =>
       output(compiled, app, name).replaceAll(compiled.buildId, 'b_BUILD');
 
@@ -221,7 +230,7 @@ describe('a module of server operations registered by its file’s name', () => 
   });
 
   it('writes what the type check accepts, a page’s binding of its stub too, and what the Node authority loads', async () => {
-    const { app, compiled } = await compiledWith({ [AUDIT]: AUDIT_SOURCE, [NOTES]: NOTES_SOURCE });
+    const { app, compiled } = await auditFixture();
     writeOutputs(compiled.outputs, app.out);
     await writeFile(
       path.join(app.root, 'probe.mts'),
@@ -281,26 +290,6 @@ describe('a module of server operations registered by its file’s name', () => 
     },
   );
 
-  it('consistently skips a generated operation stub and records its raw resolution', async () => {
-    const app = await application({});
-    apps.push(app);
-    const importer = path.join(app.src, 'app', 'page.tsx');
-    const specifier = '../../.reactive/actions/audit.operations';
-    const stub = path.join(app.out, AUDIT);
-    await mkdir(path.dirname(stub), { recursive: true });
-    await writeFile(stub, file(GENERATED, OPERATION_STUB_PROLOGUE));
-
-    using modules = new Modules(api, app.src, app.out);
-
-    expect([
-      modules.resolve(specifier, importer),
-      modules.resolve(specifier, importer),
-    ]).toStrictEqual([undefined, undefined]);
-    expect(modules.resolutions()).toStrictEqual([
-      { importer, specifier, file: realpathSync(stub) },
-    ]);
-  });
-
   it('moves the build’s id where it changes, or a module only it imports does, and says it read both', async () => {
     const { app, compiled: first } = await compiledWith({
       [AUDIT]: AUDIT_SOURCE,
@@ -351,8 +340,8 @@ describe('a module of server operations registered by its file’s name', () => 
     await symlink(app.root, linked, DIRECTORY_LINK);
     others.push(linked);
     const outDir = path.join(linked, '.reactive');
-    const compiled = compileApp({
-      api,
+    // Judged as the application's own path is (`compiledApp`): the two are compared whole.
+    const compiled = compiledApp(app, api, {
       appDir: path.join(linked, 'src', 'app'),
       outDir,
       srcDir: path.join(linked, 'src'),

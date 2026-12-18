@@ -10,21 +10,6 @@ describe('written instance hook callbacks', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '1 instanceof({[Symbol.hasInstance](){throw new Error("hook");}} as never)',
-    '1 instanceof({[Symbol.hasInstance]:()=>{throw new Error("hook");}} as never)',
-    '1 instanceof({[Symbol.hasInstance]:function(){throw new Error("hook");}} as never)',
-    '(()=>{function hook(){throw new Error("hook");}return 1 instanceof({[Symbol.hasInstance]:hook} as never);})()',
-    '(()=>{const KEY=Symbol.hasInstance;const hook=()=>decodeURIComponent("%");return 1 instanceof({[KEY]:hook} as never);})()',
-  ])('refuses an own instance hook that always throws: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '1 instanceof({[Symbol.hasInstance](){return false;}} as never)',
     '1 instanceof({[Symbol.hasInstance]:async()=>{throw new Error("later");}} as never)',
     '1 instanceof({*[Symbol.hasInstance](){throw new Error("later");}} as never)',

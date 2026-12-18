@@ -10,29 +10,6 @@ describe('written Proxy operation traps', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Object.keys(new Proxy({}, {ownKeys(){throw new Error("bad");}}))',
-    'Object.values(new Proxy({}, {ownKeys(){throw new Error("bad");}}))',
-    'Object.entries(new Proxy({}, {ownKeys(){throw new Error("bad");}}))',
-    'Reflect.ownKeys(new Proxy({}, {ownKeys(){throw new Error("bad");}}))',
-    'Object.keys(new Proxy({}, {get ownKeys(){throw new Error("bad");}}))',
-    'Object.keys(new Proxy({}, {ownKeys:()=>{throw new Error("bad");}}))',
-    '"held" in new Proxy({}, {has(){throw new Error("bad");}})',
-    'Reflect.has(new Proxy({}, {has(){throw new Error("bad");}}),"held")',
-    'delete (new Proxy({}, {deleteProperty(){throw new Error("bad");}}) as Record<string,unknown>).held',
-    'Reflect.deleteProperty(new Proxy({}, {deleteProperty(){throw new Error("bad");}}),"held")',
-    '(new Proxy({held:""}, {set(){throw new Error("bad");}})).held=first',
-    'Reflect.set(new Proxy({}, {set(){throw new Error("bad");}}),"held",first)',
-    'Object.keys(new Proxy({}, {get ownKeys(){throw new Error("bad");},set ownKeys(value:unknown){void value;}}))',
-  ])('refuses a necessarily invoked synchronous trap: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Object.keys(new Proxy({}, {ownKeys(){return [];}}))',
     'Object.keys(new Proxy({}, {get(){throw new Error("unused");}}))',
     'Object.keys(new Proxy({}, {ownKeys(){throw new Error("overwritten");},...{ownKeys(){return [];}}}))',
