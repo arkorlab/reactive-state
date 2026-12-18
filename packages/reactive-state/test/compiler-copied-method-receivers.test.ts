@@ -15,6 +15,10 @@ interface Case {
 const HOOK_IN_CONST =
   'refused:`useEstimate` is called on its own, with `const`, as state is declared';
 
+/**
+ * A hook's call written in the statement refuses it by its
+ * form, called or not (`nestedStateCall`, `statements.ts`): a row the walk took as never called says so.
+ */
 const CASES: readonly Case[] = [
   {
     expected: HOOK_IN_CONST,
@@ -73,7 +77,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'spread-copied-method-skips-source-hook-when-destination-overrides',
     source: `const regular = (() => {
       const base = { run() { return this.read(); }, read() { return useEstimate(0); } };
@@ -82,7 +86,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'property-copied-method-skips-source-hook-when-destination-overrides',
     source: `const regular = (() => {
       const base = { run() { return this.read(); }, read() { return useEstimate(0); } };
@@ -102,7 +106,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'spread-copied-bound-function-keeps-its-receiver-safe-pin',
     source: `const regular = (() => {
       const target = { read() { return 0; } };
@@ -113,7 +117,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'property-copied-bound-function-keeps-its-receiver-safe-pin',
     source: `const regular = (() => {
       const target = { read() { return 0; } };
@@ -132,7 +136,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'uncalled-spread-copy-hook-override-allowed-pin',
     source: `const regular = (() => {
       const base = { run() { return this.read(); }, read() { return 0; } };

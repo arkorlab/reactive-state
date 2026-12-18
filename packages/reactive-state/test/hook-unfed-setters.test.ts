@@ -23,7 +23,7 @@ import { collectWrites } from '../src/compiler/updaters.ts';
 
 const dirs: string[] = [];
 
-const HEAD = "import { useReactiveState } from 'framework/react';\n";
+const HEAD = "import { useReactiveState } from '@arkorlab/reactive-state';\n";
 
 /** A hook of a state started by a literal, which returns its value and a function that writes it. */
 const OBJECT_HOOK = `${HEAD}

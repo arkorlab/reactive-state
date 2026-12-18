@@ -2,7 +2,7 @@ import { type Identifier, isCallExpression, isIdentifier, type Node } from 'type
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameDeclarationOf } from '../src/compiler/framed-bindings.ts';
+import { nearestDeclarationOf } from '../src/compiler/nearest-declarations.ts';
 
 /** Reads of names in a module, each of which no declaration in it answers. */
 const READS = { count: 4000 } as const;
@@ -28,7 +28,7 @@ describe('the declaration of each of many reads', () => {
 
   /** The names `use` is called with in `source`, and how many of them a declaration answers. */
   function lookedUp(source: string): { readonly found: number; readonly took: number } {
-    using parsed = api.createSourceFile('framed-bindings.ts', source);
+    using parsed = api.createSourceFile('nearest-declarations.ts', source);
     const names: Identifier[] = [];
     const visit = (node: Node): void => {
       const [first] = isCallExpression(node) ? node.arguments : [];
@@ -37,7 +37,7 @@ describe('the declaration of each of many reads', () => {
     };
     visit(parsed.sourceFile);
     const started = performance.now();
-    const found = names.filter((name) => frameDeclarationOf(name) !== undefined).length;
+    const found = names.filter((name) => nearestDeclarationOf(name) !== undefined).length;
     return { found, took: performance.now() - started };
   }
 

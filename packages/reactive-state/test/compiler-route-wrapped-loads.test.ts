@@ -129,6 +129,8 @@ describe('a page under a guard that renders a root through a load of a module', 
           return undefined;
         }
       },
+      childrenOf: () => new Map(),
+      registered: [],
       components: [],
       database: undefined,
       modules,
@@ -149,7 +151,13 @@ describe('a page under a guard that renders a root through a load of a module', 
     await expect(refusals(row, false)).resolves.toStrictEqual([]);
   });
 
+  // This tree refuses a load the compile cannot name under a guard (`checkLoadedFile`), where the
+  // public tree takes it as naming no root: what the code computes names no root either way.
   it.each(COMPUTED)('names no root by a specifier the code computes: $id', async (row) => {
-    await expect(refusals(row, true)).resolves.toStrictEqual([]);
+    const found = await refusals(row, true);
+
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain('cannot name a server module load');
+    expect(found[0]).not.toContain('is rendered by');
   });
 });

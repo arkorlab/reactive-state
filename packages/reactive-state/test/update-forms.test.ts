@@ -14,6 +14,10 @@ import type { HookDefinition } from '../src/compiler/hooks.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { readUpdate } from '../src/compiler/update.ts';
 import { updaterId } from '../src/compiler/updaters.ts';
+// This suite compiles the fixture's application of D1 (`reactiveDb` of a Drizzle schema of
+// SQLite's tables), its own sources.
+import { type Application, application, output } from './fixtures/application.ts';
+import { compilerApplications } from './support/compiler-applications.ts';
 
 /**
  * What an update is named by: the id of the updater a setter's call registers is a hash of the
@@ -28,7 +32,7 @@ const HOOKS: Partial<Record<string, HookDefinition>> = {};
 /** A component of two props, `step` and `other`, whose `setTotal` calls hold the updates. */
 function componentOf(updates: readonly string[]): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     '',
     'export default function Total({ step, other }: { step: number; other: number }) {',
     '  const [total, setTotal] = useReactiveState(0);',
@@ -150,5 +154,88 @@ describe('the id of an update', () => {
     const [first, second] = idsOf(updates);
 
     expect(first).toBe(second);
+  });
+});
+
+/** A component of one text state, `title`, whose `setTitle` calls hold the updates. */
+async function titled(updates: readonly string[]): Promise<Application> {
+  return application({
+    'components/title-stamp.reactive.tsx': [
+      "import { eq } from 'drizzle-orm';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
+      "import { requireUser } from '@/auth';",
+      "import { db } from '@/db';",
+      "import { assertCanEditTodo } from '@/permissions';",
+      "import { todos } from '@/schema';",
+      '',
+      'export default async function TitleStamp({ projectId, id }: { projectId: string; id: string }) {',
+      '  const user = await requireUser();',
+      '  await assertCanEditTodo(user, projectId, id);',
+      '  const [title, setTitle] = useReactiveState(db.todos.where(eq(todos.id, id)).title);',
+      '  return (',
+      '    <section>',
+      ...updates.map(
+        (update, index) =>
+          `      <button onClick={() => setTitle(${update})}>${String(index)}</button>`,
+      ),
+      '      <output>{title}</output>',
+      '    </section>',
+      '  );',
+      '}',
+      '',
+    ].join('\n'),
+  });
+}
+
+/** What a whole compile makes of the updates: the id each call names, and what the authority registers. */
+describe('the updaters of a compile', () => {
+  const { apps, compile } = compilerApplications();
+
+  /** The ids the browser's copy of the component names, one for each call, in order. */
+  async function compiledIds(updates: readonly string[]): Promise<{
+    readonly called: readonly string[];
+    readonly registered: readonly string[];
+  }> {
+    const app = await titled(updates);
+    apps.push(app);
+    const compiled = compile(app);
+
+    expect(compiled.refusals).toStrictEqual([]);
+
+    const client = output(compiled, app, 'components/title-stamp.client.tsx');
+    const authority = output(compiled, app, 'components/title-stamp.authority.mts');
+    return {
+      called: [...client.matchAll(/setTitle\.compiled\("(u_[0-9a-f]+)"/gu)].map(
+        ([, id = '']) => id,
+      ),
+      registered: [
+        ...authority.matchAll(/"(u_[0-9a-f]+)": \{ keys: \["title"\], kind: "apply"/gu),
+      ].map(([, id = '']) => id),
+    };
+  }
+
+  it('names two updates that differ in the key of a shorthand property by two ids, both registered', async () => {
+    const { called, registered } = await compiledIds([
+      '(left) => JSON.stringify({ left })',
+      '(right) => JSON.stringify({ right })',
+    ]);
+    const [first, second] = called;
+
+    expect(called).toHaveLength(2);
+    expect(first).not.toBe(second);
+    expect(registered).toHaveLength(2);
+    expect(new Set(registered)).toStrictEqual(new Set(called));
+  });
+
+  it('names two updates that compute alike by one id, registered once', async () => {
+    const { called, registered } = await compiledIds([
+      '(left) => JSON.stringify({ key: left })',
+      '(right) => JSON.stringify({ key: right })',
+    ]);
+    const [first, second] = called;
+
+    expect(called).toHaveLength(2);
+    expect(first).toBe(second);
+    expect(registered).toStrictEqual([first]);
   });
 });

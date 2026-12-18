@@ -8,7 +8,7 @@ import {
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameDeclarationOf, frameMemberName } from '../src/compiler/framed-bindings.ts';
+import { nearestDeclarationOf, constantMemberName } from '../src/compiler/nearest-declarations.ts';
 
 /**
  * What a namespace exports in one of its bodies is a name in each of its others — TypeScript emits
@@ -425,7 +425,7 @@ describe('a read of a name another body of a namespace exports', () => {
     readonly member: string | undefined;
   } {
     using parsed = api.createSourceFile(
-      'framed-bindings.ts',
+      'nearest-declarations.ts',
       `declare const value: unknown[]; declare const kind: boolean; ${outside} ${source}`,
     );
     let read: ElementAccessExpression | undefined;
@@ -442,7 +442,7 @@ describe('a read of a name another body of a namespace exports', () => {
     };
     named(read.argumentExpression);
     if (name === undefined) throw new Error(`No \`key\` is read in ${source}.`);
-    return { declared: frameDeclarationOf(name) !== undefined, member: frameMemberName(read) };
+    return { declared: nearestDeclarationOf(name) !== undefined, member: constantMemberName(read) };
   }
 
   it.each(CASES)('$what', ({ source }) => {
