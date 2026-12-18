@@ -28,8 +28,8 @@ import { globalPathOf } from './code-globals.ts';
 /**
  * What the code computes of numbers alone, as the language computes it — of literals, `NaN`,
  * `Infinity`, the operators of arithmetic, and the language's functions that answer a number of
- * what they are given alone (`Number('bad')`, `Math.sqrt(-1)`) — so that a value the authority
- * would compute to what no JSON holds, a state's first value or a list's key, is told as it compiles.
+ * what they are given alone (`Number('bad')`, `Math.sqrt(-1)`) — so that a list's key the authority
+ * would compute to what no JSON holds is told as it compiles.
  */
 
 /** The globals that hold a number of their own: `NaN`, `Infinity`. */
@@ -55,22 +55,20 @@ export type Resolve = (name: Identifier) => Expression | undefined;
 export type Constant = number | string;
 
 /**
- * How names are read: what `resolve` answers they hold; the expressions the constants being computed
- * hold (`following`), which one read again — a cycle — computes to nothing, kept by the expression
- * and not by the name, so that a name a block gives again is no cycle with the one around it; and
- * what each constant has computed to (`known`, `times`), once whoever reads it, so that one several
- * others read is computed once; and how much work a reading may still do (`work`).
+ * How names are read: what `resolve` answers they hold; the expressions the constants being
+ * computed hold (`following`), which one read again — a cycle — computes to nothing, kept by the
+ * expression and not by the name, so that a name a block gives again is no cycle with the one
+ * around it; and what each constant has computed to (`known`), once whoever reads it, so that one
+ * several others read is computed once; and how much work a reading may still do (`work`).
  */
 interface Names {
   readonly resolve: Resolve | undefined;
   readonly following: ReadonlySet<Expression>;
-  /** What each constant read as a value holds, kept so a constant that many others read is read once. */
+  /** What each constant holds, kept so a constant that many others read is read once. */
   readonly known: Map<Expression, Constant | undefined>;
-  /** The same of each constant read as a date: the time it holds. */
-  readonly times: Map<Expression, number | undefined>;
   /** How many times a constant followed on the way was met: a value read through one is of the way, not kept. */
   readonly cuts: { count: number };
-  /** How many constants may still be read, of either kind, which no source not made to need more does. */
+  /** How many constants may still be read, which no source not made to need more does. */
   readonly work: { left: number };
 }
 
@@ -83,7 +81,6 @@ function startNames(resolve: Resolve | undefined): Names {
     resolve,
     following: new Set(),
     known: new Map(),
-    times: new Map(),
     cuts: { count: 0 },
     work: { left: NAMES_READ },
   };
@@ -191,10 +188,9 @@ function nameOperand(name: Identifier, names: Names): Constant | undefined {
 
 /**
  * What the constant a name stands for holds, as `read` reads it, once however many others read it:
- * the one place a name is followed, for a value (`heldOperand`) and for a date (`timeOf`) alike, so
- * that every way to a constant spends the same bounded work and keeps what it reads in the same way.
- * A constant is followed by the expression it holds, not by its name, so that a name a block gives
- * again is no cycle with the one around it.
+ * the one place a name is followed, so that every way to a constant spends the same bounded work
+ * and keeps what it reads in the same way. A constant is followed by the expression it holds, not
+ * by its name, so that a name a block gives again is no cycle with the one around it.
  */
 function followed<Value>(
   name: Identifier,
@@ -416,9 +412,9 @@ const SETTING_LOCAL: ReadonlySet<string> = new Set([
 
 /**
  * Whether `method` is one of a date's that set its time, and answer it — `NaN` where it holds none
- * since — of which what made it, `new Date(0)`, tells no more (`local-writes.ts`).
+ * since — of which what made it, `new Date(0)`, tells no more.
  */
-export function setsTime(method: string): boolean {
+function setsTime(method: string): boolean {
   return SETTING_UTC.has(method) || SETTING_LOCAL.has(method);
 }
 
@@ -576,18 +572,6 @@ function dateGiven(made: NewExpression, names: Names): readonly Constant[] | und
 }
 
 /**
- * The time of `new Date(…)` of what the code writes, as the engine both sides run reads it — `NaN`
- * of text of no time, of a number past the dates it holds; none of another. Of no argument, it is
- * the time the compile reads of the clock, and of parts or text of no offset, the time they make in
- * the compile's time zone: a date the code makes, and whether it holds a time, all the same, but a
- * time another run need not hold (`fixedTime`).
- */
-function dateTime(made: NewExpression, names: Names): number | undefined {
-  const given = dateGiven(made, names);
-  return given === undefined ? undefined : (Reflect.construct(Date, given) as Date).getTime();
-}
-
-/**
  * The time of `new Date(…)` of what the code writes where it is the same wherever and whenever the
  * code runs: of a number, and of text every time zone reads alike (`fixedText`) — `NaN` of parts
  * that make none in any time zone (`timeless`); none of the clock's, `new Date()`, nor of parts,
@@ -642,21 +626,6 @@ function zonelessText(text: string): boolean {
     ISO_DATE.test(text) ||
     (at !== -1 && ISO_DAY.test(text.slice(0, at)) && ISO_ZONED_TIME.test(text.slice(at + 1)))
   );
-}
-
-/**
- * The time of a date the code writes — `new Date('bad')`, or the name of a constant that holds one
- * — as `dateTime` reads it, the names it reads as what `resolve` answers they hold; none of another.
- */
-export function writtenTime(node: Expression, resolve?: Resolve): number | undefined {
-  return timeOf(node, startNames(resolve));
-}
-
-/** The time of a date the code writes (`writtenTime`), but of a constant followed on the way already. */
-function timeOf(node: Expression, names: Names): number | undefined {
-  const value = unwrapped(node);
-  if (isNewExpression(value)) return dateTime(value, names);
-  return isIdentifier(value) ? followed(value, names, names.times, timeOf) : undefined;
 }
 
 /**
