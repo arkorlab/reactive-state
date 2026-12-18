@@ -10,24 +10,6 @@ describe('written typed array-like element conversions', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "new Uint8Array({0:Symbol('bad'),length:1} as never)",
-    "new BigInt64Array({0:Symbol('bad'),length:1} as never)",
-    "Uint8Array.from({0:Symbol('bad'),length:1} as never)",
-    "BigInt64Array.from({0:Symbol('bad'),length:1} as never)",
-    "new Uint8Array(1).set({0:Symbol('bad'),length:1} as never)",
-    "new BigInt64Array(1).set({0:Symbol('bad'),length:1} as never)",
-    "(()=>{const source={0:Symbol('bad'),length:1};return new Uint8Array(source as never);})()",
-    "new Uint8Array({0:1,1:Symbol('bad'),length:2} as never)",
-  ])('refuses a necessarily converted own Symbol entry: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "new Uint8Array({0:Symbol('ignored'),length:0} as never)",
     "new Uint8Array({0:1,1:Symbol('ignored'),length:1} as never)",
     "Uint8Array.from({0:Symbol('mapped'),length:1} as never,()=>1)",

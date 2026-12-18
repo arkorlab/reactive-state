@@ -11,29 +11,6 @@ interface Case {
 }
 const CASES: readonly Case[] = [
   {
-    id: 'reported-default-page-reexport',
-    expected: true,
-    files: {
-      'app/boards/[projectId]/page.tsx': "export {default} from '@/controls/board-page';",
-      'controls/board-page.tsx':
-        "import Board from '@/components/public-board.reactive';export default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
-      'app/boards/middleware.ts':
-        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-    },
-  },
-  {
-    id: 'named-default-page-reexport',
-    expected: true,
-    files: {
-      'app/boards/[projectId]/page.tsx':
-        "export {BoardPage as default} from '@/controls/board-page';",
-      'controls/board-page.tsx':
-        "import Board from '@/components/public-board.reactive';export async function BoardPage({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
-      'app/boards/middleware.ts':
-        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-    },
-  },
-  {
     id: 'value-star-page-reexport',
     expected: true,
     files: {

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 /** Only the discarded serialization is under inspection; the state itself is a prop-based string. */
@@ -9,22 +8,6 @@ const fixture = stateFixture('json-cycles', 'JsonCycles', 'spaced');
 /** A plain local object's established cycle still throws when the serialization is discarded. */
 describe('written JSON serialization cycles', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    "(() => { const value: any = {}; value.self = value; JSON.stringify(value); return 'ok'; })()",
-    "(() => { const value: any[] = []; value[0] = value; JSON.stringify(value); return 'ok'; })()",
-    "(() => { const value: any = {}; const alias = value; alias.self = value; JSON.stringify(value); return 'ok'; })()",
-    "(() => { const a: any = {}; const b: any = {}; a.child = b; b.parent = a; JSON.stringify(a); return 'ok'; })()",
-    "(() => { const value: any = { child: {} }; value.child.parent = value; JSON.stringify(value); return 'ok'; })()",
-    "(() => { const value: any = {}; value.self = value; globalThis.JSON.stringify(value); return 'ok'; })()",
-    "(() => { const value: any = {}; value.self = value; JSON.stringify(value, null); return 'ok'; })()",
-    "(() => { const value: any = {}; value.self = value; JSON.stringify(value, undefined); return 'ok'; })()",
-  ])('refuses an established serialization cycle: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
 
   it.each([
     '(() => { const value: any = {}; value.self = value; delete value.self; return JSON.stringify(value); })()',

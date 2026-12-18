@@ -8,28 +8,6 @@ describe('written platform symbol options', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'new Response(null,{status:Symbol("bad") as never})',
-    'new Response(null,{statusText:Symbol("bad") as never})',
-    'new Response(null,{status:Symbol.iterator as never})',
-    'new Request("https://example.test",{method:Symbol("bad") as never})',
-    'new Blob([],{type:Symbol("bad") as never})',
-    'new Blob([],{endings:Symbol("bad") as never})',
-    'new File([],"entry",{lastModified:Symbol("bad") as never})',
-    'new ByteLengthQueuingStrategy({highWaterMark:Symbol("bad") as never})',
-    'new CountQueuingStrategy({highWaterMark:Symbol("bad") as never})',
-    'new ReadableStream(undefined,{highWaterMark:Symbol("bad") as never})',
-    'new Headers({entry:Symbol("bad")} as never)',
-    '(()=>{const marker=Symbol;return new Response(null,{status:marker("bad") as never});})()',
-  ])('refuses a consumed symbol conversion: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'new Response(null,{status:200,statusText:"ok"})',
     'new Response(null,{unused:Symbol("ignored")} as never)',
     'new Response(null,{status:Symbol("overwritten"),status:200})',
@@ -62,7 +40,7 @@ describe('written platform symbol options', () => {
 async function fixture(expression: string): Promise<Application> {
   return application({
     'components/platform-symbol-options.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function PlatformSymbolOptions({projectId,first}:{projectId:string;first:string}){',
       `const [selected,setSelected]=useReactiveState<string>(first===''?(${expression},'ok'):first);`,

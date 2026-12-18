@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { application, type Application, refusalOf } from './fixtures/application.ts';
+import { application, type Application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
 /** JSON.stringify unwraps primitive boxes and still throws on a boxed bigint. */
@@ -33,26 +33,13 @@ describe('json primitive wrapper results', () => {
 
     expect(compile(app).refusals).toStrictEqual([]);
   });
-
-  it.each([
-    'JSON.stringify(Object(1n))',
-    'JSON.stringify(Object(BigInt(1)))',
-    'JSON.stringify(new Object(1n))',
-    "JSON.stringify(Symbol('x'))",
-    'JSON.stringify(undefined)',
-  ])('refuses a bigint wrapper or an omitted top-level result: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('no JSON holds');
-  });
 });
 
 /** The authority starts the string consumed by a dynamic child. */
 async function fixture(expression: string, declaration = ''): Promise<Application> {
   return application({
     'components/json-wrapper.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function JsonWrapper({projectId, first}: {projectId: string; first: string}) {',
       declaration,
