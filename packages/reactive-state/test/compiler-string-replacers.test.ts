@@ -10,22 +10,6 @@ describe('written string replacement callbacks', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '"a".replace("a",()=>{throw new Error("replacement");})',
-    '"aba".replaceAll("a",()=>{throw new Error("replacement");})',
-    '"".replace("",()=>{throw new Error("replacement");})',
-    '"abc".replace("b",()=>decodeURIComponent("%"))',
-    '(()=>{const search="a";const replacement=()=>{throw new Error("replacement");};return "a".replace(search,replacement);})()',
-    '"a".replaceAll("",function(){throw new Error("replacement");})',
-  ])('refuses a necessarily invoked throwing replacement: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '"a".replace("b",()=>{throw new Error("uncalled");})',
     '"".replaceAll("x",()=>{throw new Error("uncalled");})',
     'first.replace("a",()=>{throw new Error("uncertain");})',

@@ -50,7 +50,7 @@ describe('list key reading context', () => {
     const { constraint, array, binding, taken } = row;
     const body = hookBody(array, binding);
     const app = await application({
-      'hooks/use-key-values.ts': `import { useReactiveState } from 'framework/react'; export function useKeyValues<T extends ${constraint}>(initial: ${array}) { ${body} }`,
+      'hooks/use-key-values.ts': `import { useReactiveState } from '@arkorlab/reactive-state'; export function useKeyValues<T extends ${constraint}>(initial: ${array}) { ${body} }`,
       'components/key-values.reactive.tsx': [
         "import { useKeyValues } from '@/hooks/use-key-values';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
@@ -85,7 +85,7 @@ function hookBody(array: string, binding: string): string {
 async function fixture(type: string, key: string): Promise<Application> {
   return application({
     'components/key-reading.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       `export default function KeyReading({projectId, first}: {projectId: string; first: readonly ${type}[]}) {`,
       '  const [panels, setPanels] = useReactiveState(first);',

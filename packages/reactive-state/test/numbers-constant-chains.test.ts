@@ -8,6 +8,7 @@ import {
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { constantMemberName } from '../src/compiler/nearest-declarations.ts';
 import { type Constant, constantValue } from '../src/compiler/numbers.ts';
 
 /** How long the constants of a chain are: each reads the one before it twice. */
@@ -117,5 +118,19 @@ describe('the constant a chain of constants ends in', () => {
 
   it.each(PINS)('$what', ({ answer, module }) => {
     expect(computed(module).answer).toBe(answer);
+  });
+
+  it('keeps an outer constant distinct from a block shadow of the same name (pin)', () => {
+    using parsed = api.createSourceFile(
+      'numbers-shadow.ts',
+      'declare const value: Record<string, unknown>; const key = 1; const alias = key + 1; { const key = alias; value[key + alias]; }',
+    );
+    let member: string | undefined;
+    parsed.sourceFile.forEachChild(function visit(node) {
+      member ??= constantMemberName(node);
+      node.forEachChild(visit);
+    });
+
+    expect(member).toBe('4');
   });
 });

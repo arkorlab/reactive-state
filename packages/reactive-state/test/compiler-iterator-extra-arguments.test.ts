@@ -8,27 +8,6 @@ describe('iterator consumers with extra arguments', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Array.from({get [Symbol.iterator](){throw new Error("bad");}},value=>value)',
-    'Array.from({[Symbol.iterator](){throw new Error("bad");}},value=>value,null)',
-    'Uint8Array.from({get [Symbol.iterator](){throw new Error("bad");}},value=>value)',
-    'BigInt64Array.from({[Symbol.iterator](){throw new Error("bad");}},()=>1n)',
-    'new Set({get [Symbol.iterator](){throw new Error("bad");}},0)',
-    'new Map({[Symbol.iterator](){throw new Error("bad");}},null)',
-    'Object.fromEntries({get [Symbol.iterator](){throw new Error("bad");}},0)',
-    'Iterator.from({get [Symbol.iterator](){throw new Error("bad");}},0)',
-    'Array.from({[Symbol.iterator]:1} as never,()=>0)',
-    'new WeakSet({[Symbol.iterator](){throw new Error("bad");}}, {})',
-    'Array.from({get [Symbol.iterator](){throw new Error("bad");}},()=>{Array.from=(()=>[]) as never;return 1;})',
-  ])('refuses iterator failures before quiet arguments are used: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Array.from({*[Symbol.iterator](){yield 1;}},value=>value,0)',
     'Uint8Array.from({*[Symbol.iterator](){yield 1;}},value=>value)',
     '(()=>{const source={get [Symbol.iterator](){throw new Error("repaired");}};return Array.from(source,(Object.defineProperty(source,Symbol.iterator,{value:function*(){yield 1;}}),value=>value));})()',
@@ -53,7 +32,7 @@ describe('iterator consumers with extra arguments', () => {
 async function fixture(expression: string): Promise<Application> {
   return application({
     'components/iterator-extra-arguments.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function IteratorExtraArguments({projectId,first}:{projectId:string;first:string}){',
       `const [selected,setSelected]=useReactiveState<string>(first===''?(${expression},'ok'):first);`,

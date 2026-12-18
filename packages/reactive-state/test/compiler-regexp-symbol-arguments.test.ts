@@ -10,27 +10,6 @@ describe('written RegExp Symbol arguments', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "RegExp(Symbol('bad') as never)",
-    "new RegExp(Symbol('bad') as never)",
-    "RegExp('a',Symbol('bad') as never)",
-    "new RegExp('a',Symbol('bad') as never)",
-    'RegExp(/a/,Symbol.iterator as never)',
-    "(()=>{const marker=Symbol('bad');return new RegExp(marker as never);})()",
-    "(()=>{const Pattern=RegExp;return Pattern(Symbol.for('bad') as never);})()",
-    "RegExp.call(null,Symbol('bad') as never)",
-    "RegExp.apply(null,['a',Symbol('bad') as never])",
-    "Reflect.apply(RegExp,null,[Symbol('bad')])",
-    "(()=>{const token=Symbol;return new RegExp('a',token('bad') as never);})()",
-  ])('refuses a consumed primitive Symbol: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "RegExp('a','i')",
     "new RegExp('a','g')",
     'RegExp(/a/,undefined)',

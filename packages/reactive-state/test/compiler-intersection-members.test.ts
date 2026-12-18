@@ -62,7 +62,7 @@ async function fixture(type: string, use: 'key' | 'state'): Promise<Application>
       `export type Panel=${type};`,
     ].join('\n'),
     'components/intersection-members.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import type {Panel} from '@/types/intersection-members';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       `export default function IntersectionMembers({projectId,first}:{projectId:string;first:${initial}}){`,

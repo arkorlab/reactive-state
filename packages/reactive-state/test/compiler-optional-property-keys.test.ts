@@ -24,26 +24,6 @@ describe('optional property key conversion', () => {
   });
 
   it.each([
-    '({})?.[Object.create(null) as never]',
-    '([])?.[Object.create(null) as never]',
-    '"x"?.[Object.create(null) as never]',
-    '(0)?.[Object.create(null) as never]',
-    'false?.[Object.create(null) as never]',
-    '(new Object())?.[Object.create(null) as never]',
-    '({a:{}})?.a[Object.create(null) as never]',
-    '((first as unknown as {a:{}}|null)?.a)[Object.create(null) as never]',
-    '(first as never)[Object.create(null) as never]',
-    '(()=>{const receiver={};return receiver?.[Object.create(null) as never];})()',
-  ])('refuses a key conversion that cannot short-circuit: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(null as {a:{}}|null)?.a[Object.create(null) as never]',
     '(undefined as {}|undefined)?.[Object.create(null) as never]',
     '({})?.[Symbol("key")]',

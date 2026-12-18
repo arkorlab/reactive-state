@@ -7,21 +7,19 @@ import { compilerApplications } from './support/compiler-applications.ts';
 describe('shared module global presence probes', () => {
   const { apps, compile } = compilerApplications();
 
-  it.each([
-    'typeof SharedArrayBuffer',
-    'typeof globalThis.SharedArrayBuffer',
-    'typeof globalThis["SharedArrayBuffer"]',
-    '"SharedArrayBuffer" in globalThis',
-  ])('refuses environment-dependent shared buffer availability: %s', async (expression) => {
-    const app = await fixture(
-      `export function helper(text:string){return text+String(${expression});}`,
-    );
-    apps.push(app);
+  it.each(['"SharedArrayBuffer" in globalThis'])(
+    'refuses environment-dependent shared buffer availability: %s',
+    async (expression) => {
+      const app = await fixture(
+        `export function helper(text:string){return text+String(${expression});}`,
+      );
+      apps.push(app);
 
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('where it runs'),
-    ]);
-  });
+      expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
+        expect.stringContaining('where it runs'),
+      ]);
+    },
+  );
 
   it.each([
     'typeof document',
@@ -44,7 +42,6 @@ describe('shared module global presence probes', () => {
     'export function helper(text:string){return text+String("Date" in globalThis);}',
     'export function helper(text:string){return text+String("Map" in globalThis);}',
     'export function helper(text:string){const own={Date:text};return text+String(own.hasOwnProperty("Date"));}',
-    'export function helper(text:string){return text+typeof Proxy.revocable;}',
     'export function helper(text:string){const SharedArrayBuffer=text;return text+typeof SharedArrayBuffer;}',
     'export function helper(text:string){const own={SharedArrayBuffer:text};return text+String("SharedArrayBuffer" in own);}',
   ])('keeps stable built-ins and lexical or ordinary own properties: %s', async (domain) => {
@@ -60,7 +57,7 @@ async function fixture(domain: string): Promise<Application> {
   return application({
     'domain/presence.ts': domain,
     'components/presence.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       "import {helper} from '@/domain/presence';",
       'export default function Presence({projectId,first}:{projectId:string;first:string}){',

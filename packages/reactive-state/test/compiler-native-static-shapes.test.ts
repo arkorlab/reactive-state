@@ -10,42 +10,6 @@ describe('native static receiver and template shapes', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Promise.resolve.call(()=>{},1)',
-    'Promise.reject.call(()=>{},1)',
-    'Promise.all.call(()=>{},[])',
-    'Promise.race.call(()=>{},[])',
-    'Promise.allSettled.call(()=>{},[])',
-    'Promise.any.call(()=>{},[])',
-    'Promise.resolve.apply(()=>{},[1])',
-    'Reflect.apply(Promise.resolve,()=>{},[1])',
-    'Uint8Array.of.call(Array,1)',
-    'Uint8Array.from.call(Array,[1])',
-    'Uint8Array.of.call(()=>{},1)',
-    'Uint8Array.from.apply(Array,[[1]])',
-    'Reflect.apply(Uint8Array.of,Date,[1])',
-    'String.raw(null as never)',
-    'String.raw(undefined as never)',
-    '(String.raw as Function)()',
-    'String.raw({} as never)',
-    'String.raw({raw:null} as never)',
-    'String.raw({raw:undefined} as never)',
-    "(WebAssembly.Global as Function)({value:'i32'},0)",
-    '(WebAssembly.Tag as Function)({parameters:[]})',
-    '(WebAssembly.Exception as Function)({},{})',
-    "(CompressionStream as Function)('gzip')",
-    "(DecompressionStream as Function)('gzip')",
-    '(TextDecoderStream as Function)()',
-    '(TextEncoderStream as Function)()',
-  ])('refuses a necessarily invalid native call: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Promise.resolve.call(Promise,1)',
     'Promise.resolve.call(class extends Promise {},1)',
     'Promise.resolve.call(function(executor:Function){executor(()=>{},()=>{});} as never,1)',

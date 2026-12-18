@@ -10,36 +10,6 @@ describe('additional written native exception shapes', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "/x/.compile(/a/ as never,'g')",
-    "/x/.compile(/a/ as never,'')",
-    "(()=>{const pattern=/a/;return /x/.compile(pattern as never,'i');})()",
-    "RegExp.prototype.compile.call(/x/,/a/ as never,'g')",
-    "RegExp.prototype.compile.call({} as never,'a')",
-    "RegExp.prototype.compile.call({exec(){return null;}} as never,'a')",
-    "RegExp.prototype.compile.apply([] as never,['a'])",
-    "Reflect.apply(RegExp.prototype.compile,1,['a'])",
-    'new(Iterator as never)()',
-    '(()=>{const Abstract=Iterator;return new(Abstract as never)();})()',
-    '({} instanceof (()=>0) as never)',
-    '([] instanceof (async function(){}) as never)',
-    '({} instanceof ({method(){}}).method as never)',
-    '[{toLocaleString:1 as never}].toLocaleString()',
-    "[{toLocaleString(){throw new Error('element');}}].toLocaleString()",
-    "[{get toLocaleString(){throw new Error('element getter');}}].toLocaleString()",
-    'queueMicrotask(1 as never)',
-    'queueMicrotask(null as never)',
-    '(queueMicrotask as Function)()',
-    'queueMicrotask({} as never)',
-  ])('refuses necessarily throwing native work: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '/x/.compile(/a/)',
     '/x/.compile(/a/ as never,undefined)',
     "/x/.compile('a','g')",

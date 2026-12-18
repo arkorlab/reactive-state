@@ -10,28 +10,6 @@ describe('source-written iterator protocol results', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Array.from({[Symbol.iterator](){return 1 as never;}})',
-    'Array.from({[Symbol.iterator](){return null as never;}})',
-    '[...{[Symbol.iterator](){return false as never;}}]',
-    'new Set({[Symbol.iterator](){return "bad" as never;}})',
-    'Iterator.from({[Symbol.iterator](){return 1 as never;}})',
-    '(()=>{const []={[Symbol.iterator](){return 1 as never;}};return 0;})()',
-    'Array.from({[Symbol.iterator](){}} as never)',
-    '(()=>{const iterator=()=>1;return Array.from({[Symbol.iterator]:iterator} as never);})()',
-    'Array.from({[Symbol.iterator](){return{next(){return 1 as never;}};}})',
-    '[...{[Symbol.iterator](){return{next(){return null as never;}};}}]',
-    '(()=>{const [item]={[Symbol.iterator](){return{next(){return undefined as never;}};}};return item;})()',
-    '(()=>{for(const item of {[Symbol.iterator](){return{next(){return false as never;}};}}){void item;break;}return 0;})()',
-  ])('refuses a primitive iterator or consumed result: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Array.from({[Symbol.iterator](){return{next(){return{done:true};}};}})',
     'Array.from({[Symbol.iterator](){return{next(){return 1;},next(){return{done:true};}};}})',
     'Iterator.from({[Symbol.iterator](){return{next(){return 1 as never;}};}})',

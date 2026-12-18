@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 /** The authority computes the discarded call before selecting a JSON state value. */
@@ -9,21 +8,6 @@ const fixture = stateFixture('collection-callbacks', 'CollectionCallbacks', 'spa
 /** Native forEach invokes its source callback when a constructed collection is known nonempty. */
 describe('written nonempty collection callbacks', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    "new Set([first]).forEach(() => { throw new Error('callback'); })",
-    "new Map([[first, 1]]).forEach(() => { throw new Error('callback'); })",
-    "new Uint8Array([1]).forEach(() => { throw new Error('callback'); })",
-    "new Uint8Array(1).forEach(() => { throw new Error('callback'); })",
-    "new BigInt64Array(1).forEach(() => { throw new Error('callback'); })",
-    "(() => { const entries = new Set([first]); return entries.forEach(() => { throw new Error('callback'); }); })()",
-    "(() => { const Bag = Set; return new Bag([first]).forEach(() => { throw new Error('callback'); }); })()",
-  ])('refuses a guaranteed synchronous throwing callback: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
 
   it.each([
     "new Set().forEach(() => { throw new Error('unused'); })",

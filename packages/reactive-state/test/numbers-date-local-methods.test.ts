@@ -9,7 +9,7 @@ import {
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameMemberName } from '../src/compiler/framed-bindings.ts';
+import { constantMemberName } from '../src/compiler/nearest-declarations.ts';
 import { constantNumber } from '../src/compiler/numbers.ts';
 
 /**
@@ -99,7 +99,7 @@ describe('what a local method of a date the code makes answers', () => {
 
   it('records no member of a key of a local setter past the dates here', () => {
     const member = withModule('error[new Date(8.64e15).setHours(1)]', (expression) =>
-      isElementAccessExpression(expression) ? frameMemberName(expression) : 'no member read',
+      isElementAccessExpression(expression) ? constantMemberName(expression) : 'no member read',
     );
 
     expect(member).toBeUndefined();

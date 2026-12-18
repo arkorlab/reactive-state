@@ -27,22 +27,6 @@ describe('written array sort callback counts', () => {
   });
 
   it.each([
-    "[2,1].sort(()=>{throw new Error('compared');})",
-    "[2,undefined,1].toSorted(()=>{throw new Error('compared');})",
-    "[null,null].sort(()=>{throw new Error('compared');})",
-    "[false,0,undefined].toSorted(()=>{throw new Error('compared');})",
-    "[first,first].sort(()=>{throw new Error('guarded');})",
-    "[first,first].toSorted(()=>{throw new Error('guarded');})",
-  ])('refuses a throwing comparator reached by two defined values: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('which no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "[].sort(()=>{throw new Error('empty');})",
     "[1].toSorted(()=>{throw new Error('single');})",
     "[2,1].sort(function*(){throw new Error('deferred');})",

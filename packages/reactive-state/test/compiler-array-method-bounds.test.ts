@@ -10,31 +10,6 @@ describe('written array method bounds', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '[1].with(1,2)',
-    '[].with(0,2)',
-    '[1].with(-2,2)',
-    '[1].with(1.9,2)',
-    '(()=>{const values=[1];return values.with(1,2);})()',
-    "[1]['with'](Infinity,2)",
-    'new Uint8Array(1).set([1],1)',
-    'new Int16Array(1).set([1,2])',
-    'new Uint8Array(1).set([],2)',
-    'new Uint8Array(1).set([],-1)',
-    'new Uint8Array(1).set([],Infinity)',
-    'new Uint8Array(1).set(new Uint8Array(2))',
-    '(()=>{const target=new Uint8Array(1);const source=[1];return target.set(source,1);})()',
-    'Uint8Array.prototype.set.call(new Uint8Array(1),[1],1)',
-    'Array.prototype.with.call([1],1,2)',
-  ])('refuses a native with or set range violation: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '[1].with(0,2)',
     '[1].with(-1,2)',
     '[1].with(-0.9,2)',

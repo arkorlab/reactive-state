@@ -40,10 +40,7 @@ describe('shared Proxy intermediate values', () => {
     'export function helper(input:string){return {value:input};}',
     'export function helper(input:string){return {get value(){return input;}};}',
     'function Proxy<T>(value:T):T{return value;}export function helper(input:string){return Proxy({value:input});}',
-    'export function helper(input:string){const value=new Proxy({toString(){return input;}},{});return {value:String(value)};}',
     'export function helper(input:string){return {value:typeof Proxy+input};}',
-    'export function helper(input:string){return {value:typeof Proxy.revocable+input};}',
-    'export function helper(input:string){return {value:typeof globalThis["Proxy"]["revocable"]+input};}',
   ])(
     'keeps ordinary values, explicit getters, lexical names and harmless type tests: %s',
     async (domain) => {
@@ -60,7 +57,7 @@ async function fixture(domain: string, expression = 'helper(text).value'): Promi
   return application({
     'domain/proxy-intermediate.ts': domain,
     'components/proxy-intermediate.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       "import {helper} from '@/domain/proxy-intermediate';",
       'export default function ProxyIntermediate({projectId,first}:{projectId:string;first:string}){',

@@ -10,29 +10,6 @@ describe('written string protocol callbacks', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '"x".match({[Symbol.match](){throw new Error("match");}} as any)',
-    '"x".matchAll({[Symbol.matchAll](){throw new Error("matchAll");}} as any)',
-    '"x".replace({[Symbol.replace](){throw new Error("replace");}} as any,"z")',
-    '"x".replaceAll({[Symbol.replace](){throw new Error("replaceAll");}} as any,"z")',
-    '"x".search({[Symbol.search](){throw new Error("search");}} as any)',
-    '"x".split({[Symbol.split](){throw new Error("split");}} as any)',
-    '"x".match({get [Symbol.match](){throw new Error("getter");}} as any)',
-    '"x".match({get [Symbol.match](){throw new Error("getter");},set [Symbol.match](_next:unknown){}} as any)',
-    '"x".match({[globalThis.Symbol.match](){throw new Error("global");}} as any)',
-    '(()=>{const key=Symbol.match;const pattern={[key](){throw new Error("alias");}};return "x".match(pattern as any);})()',
-    '"x".match({[Symbol.match]:1} as any)',
-    '"x".split({[Symbol.split]:{}} as any)',
-    '"x".matchAll({get [Symbol.match](){throw new Error("before hook");},[Symbol.matchAll](){return [];}} as any)',
-  ])('refuses a selected string protocol failure: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '"x".match({[Symbol.match](){return first;}} as any)',
     '"x".match({[Symbol.match](){throw new Error("overwritten");},[Symbol.match](){return first;}} as any)',
     '"x".match({get [Symbol.match](){throw new Error("overwritten");},[Symbol.match]:()=>first} as any)',

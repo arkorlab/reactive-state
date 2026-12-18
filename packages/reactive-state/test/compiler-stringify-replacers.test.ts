@@ -65,7 +65,7 @@ describe('stringify replacers and local state inputs', () => {
 async function fixture(replacer: string, declaration = ''): Promise<Application> {
   return application({
     'components/stringify-replacer.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function StringifyReplacer({projectId,first}:{projectId:string;first:string}){',
       'const initial={id:first};',

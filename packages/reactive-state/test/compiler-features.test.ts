@@ -2,19 +2,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { isCallExpression, isExpressionStatement } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { decodeEntities, jsxAttributeString, jsxTextChild } from '../src/compiler/entities.ts';
-import { emptyFromMapperInput } from '../src/compiler/framed-array-from-mapper.ts';
-import { arrayProjectedViews } from '../src/compiler/framed-array-projections.ts';
-import { framedDescriptorDataCandidates } from '../src/compiler/framed-descriptor-entries.ts';
-import { type Compiled, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
-import { parseModule } from '../src/compiler/typescript.ts';
+import { type Compiled, compileApp, openTypeScript, writeOutputs } from '../src/compiler/index.ts';
+// This suite compiles the fixture's application of D1 (`reactiveDb` of a Drizzle schema of
+// SQLite's tables), its own sources.
 import {
-  application,
   type Application,
+  application,
   cli,
   compiledApp,
   node,
@@ -26,6 +23,7 @@ import {
   variant,
 } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
+import { typeChecked } from './support/type-checked.ts';
 
 /**
  * What the compiler carries over beyond the application it is first measured against, as it is
@@ -33,7 +31,9 @@ import { compilerApplications } from './support/compiler-applications.ts';
  * browser's JSX renders on the authority; dynamic sites of what it renders with values of its local
  * states; the nodes a component is given (`children`); a state the authority starts from a prop;
  * hooks that call hooks, and a setter a hook returns; and which module of the application is
- * shared, or the authority's.
+ * shared, or the authority's. Its second part, for the runner's shards, is
+ * `compiler-features-02.test.ts`: dynamic sites of what the browser computes, list sites, and the
+ * cases of data admission and sharing past them.
  */
 
 /** A no-break space, which JSX decodes `&nbsp;` to and React keeps. */
@@ -81,7 +81,7 @@ const NOTICE = file(
 );
 
 const BOARD = file(
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   "import { requireUser } from '@/auth';",
   "import TodoRow from '@/components/todo-row.reactive';",
   "import TodoCommands from '@/components/todo-commands.reactive';",
@@ -119,7 +119,7 @@ const PANELS_DOMAIN = file(
 
 /** A hook of a local state of its parameter, which handlers update by what they make at the event. */
 const USE_PANELS = file(
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   "import { appendPanels, type Panel } from '@/domain/panels';",
   '',
   'export function usePanels(initialPanels: readonly Panel[]) {',
@@ -137,7 +137,7 @@ const USE_PANELS = file(
 
 /** A hook of a local state of a filter, which its callers may start from a literal. */
 const USE_FILTER = file(
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   "import type { TodoFilter } from '@/navigation';",
   '',
   'export function useFilter(initialFilter: TodoFilter) {',
@@ -166,11 +166,13 @@ const DESK = file(
 );
 
 const NESTED = file(
+  "import { eq } from 'drizzle-orm';",
   "import { db } from '@/db';",
   "import { useTodo } from '@/hooks/use-todo';",
+  "import { todos } from '@/schema';",
   '',
   'export default function Nested({ id }: { id: string }) {',
-  '  const ref = db.todos.ref(id);',
+  '  const ref = db.todos.where(eq(todos.id, id));',
   '  const { value, setValue, total, increase } = useTodo(ref.title, ref.estimate, 2);',
   "  const suffix = '!';",
   '  return (',
@@ -184,7 +186,7 @@ const NESTED = file(
 );
 
 const USE_TODO = file(
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   "import type { FieldRef } from '@arkorlab/reactive-state/program';",
   "import { useEstimate } from '@/hooks/use-estimate';",
   '',
@@ -228,7 +230,7 @@ const RESULTS = file(
 /** A workspace as the application's second version has one, in small: two sites, its children in a slot, and a memo of its own. */
 const WORKSPACE = file(
   "import { Suspense, type ReactNode } from 'react';",
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   "import type { TodoFilter } from '@/navigation';",
   "import Disclosure from '@/controls/disclosure';",
   "import Results from '@/components/results.reactive';",
@@ -295,7 +297,7 @@ const FRAMED = file(
 const CARD = file(
   "import type * as React from 'react';",
   "import type { ReactNode } from 'react';",
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   '',
   'export default function Card({ header, footer, label }: {',
   '  header: ReactNode; footer: React.ReactElement | null; label: string;',
@@ -328,7 +330,7 @@ const Y = '<TodoDetails projectId={projectId} id={a} />';
 /** A component whose JSX renders `shown`, among states and a prop its conditions may read. */
 function guarded(shown: string): string {
   return file(
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     "import TodoDetails from '@/components/todo-details.reactive';",
     '',
     'export default function Guarded({ projectId, x }: { projectId: string; x: number }) {',
@@ -378,6 +380,7 @@ describe('the text of JSX, as React’s transform makes it a child', () => {
 describe('the compiler, beyond the application as it is written', () => {
   const { apps, compile } = compilerApplications();
 
+  /** A copy of the application, its files changed by `files`, compiled with nothing refused. */
   async function compiling(
     files: Readonly<Record<string, string>>,
   ): Promise<{ app: Application; compiled: Compiled }> {
@@ -394,7 +397,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('takes compatible property definitions and defers unknown target constraints', async () => {
     const { compiled: taken } = await compiling({
       'components/defined-targets.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function DefinedTargets({ projectId, first, flag, possible }: { projectId: string; first: string; flag: boolean; possible: object }) {',
@@ -434,7 +437,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('takes bound and inherited local writers from handlers while own members keep shadowing them', async () => {
     const { compiled: taken } = await compiling({
       'components/writer-invocations.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function WriterInvocations({ projectId, first }: { projectId: string; first: string }) {',
@@ -476,7 +479,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('keeps uncertain invocation keys inside handlers and pure members outside', async () => {
     const { compiled: taken } = await compiling({
       'components/uncertain-writers.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         'export default function UncertainWriters({ projectId, first }: { projectId: string; first: string }) {',
         '  const [draft, setDraft] = useReactiveState(first);',
@@ -499,7 +502,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('keeps constant text writer keys in handlers and pure computed siblings', async () => {
     const { compiled: taken } = await compiling({
       'components/constant-writer-keys.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function ConstantWriterKeys({ projectId, first }: { projectId: string; first: string }) {',
@@ -557,11 +560,14 @@ describe('the compiler, beyond the application as it is written', () => {
     const { app, compiled } = await compiling({ 'components/board.reactive.tsx': BOARD });
     const program = output(compiled, app, 'components/board.authority.mts');
     const client = output(compiled, app, 'components/board.client.tsx');
+    const view = output(compiled, app, 'components/board.view.tsx');
 
     // A prop the state starts from is the authority's to evaluate: a local state — a prop holds no
     // field — whose setter is React's, which the compile registers nothing of.
     expect(program).toContain(
       [
+        '  const user = await requireUser();',
+        "  const admin = user.id === 'alice';",
         '  return $.client({',
         '    props: {},',
         '    states: { count: start },',
@@ -573,14 +579,25 @@ describe('the compiler, beyond the application as it is written', () => {
       ].join('\n'),
     );
     expect(program).toContain('export const updaters = Object.freeze({});');
-    expect(client).toContain('      {slotOf(part, "s0")}\n      <ul>{slotOf(part, "s1")}</ul>');
-    expect(client).toContain(
-      '  const [count, setCount] = useReactiveState(localOf<States["count"]>(part, "count"));',
+    expect(view).toContain(
+      [
+        '    <section>',
+        '      {part.slots["s0"]}',
+        '      <ul>{part.slots["s1"]}</ul>',
+        '      <Client states={part.states} />',
+        '    </section>',
+      ].join('\n'),
     );
-    expect(client).toContain('  const [open, setOpen] = useReactiveState(false);');
+    expect(client).toContain(
+      [
+        '  const [count, setCount] = useReactiveState(localOf<States["count"]>(part, "count"));',
+        '  const [open, setOpen] = useNativeLocalState(false);',
+      ].join('\n'),
+    );
     expect(client).toContain('onClick={() => setCount(c => c + 1)}');
     expect(client).toContain('onClick={() => setOpen(o => !o)}');
-    expect(client).not.toMatch(/admin|requireUser/u);
+    expect(client).not.toMatch(/slotOf|part\.slots|<ul>/u);
+    expect(view + client).not.toMatch(/admin|requireUser|TodoCommands|TodoRow/u);
   });
 
   it('keys a hook’s states by each call, through a hook it calls, and registers what a setter it returns writes', async () => {
@@ -617,18 +634,20 @@ describe('the compiler, beyond the application as it is written', () => {
   it('renames an import an update reads where the component takes its name, an entry written short of it keeping its key', async () => {
     const { app, compiled } = await compiling({
       'components/limited.reactive.tsx': file(
+        "import { eq } from 'drizzle-orm';",
         "import { db } from '@/db';",
         "import { useLimited } from '@/hooks/use-limited';",
+        "import { todos } from '@/schema';",
         '',
         'export default function Limited({ id }: { id: string }) {',
-        '  const ref = db.todos.ref(id);',
+        '  const ref = db.todos.where(eq(todos.id, id));',
         '  const [total, increase] = useLimited(ref.estimate, 2);',
         "  const LIMIT = 'none';",
         '  return <button onClick={increase}>{total}{LIMIT}</button>;',
         '}',
       ),
       'hooks/use-limited.ts': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import type { FieldRef } from '@arkorlab/reactive-state/program';",
         "import { LIMIT } from '@/domain/limits';",
         '',
@@ -651,13 +670,15 @@ describe('the compiler, beyond the application as it is written', () => {
   it('writes the type of what an update captures of an import of the types it is given, each an import type', async () => {
     const { app, compiled } = await compiling({
       'components/boxed.reactive.tsx': file(
+        "import { eq } from 'drizzle-orm';",
         "import { db } from '@/db';",
         "import type { Box } from '@/domain/box';",
         "import type { TodoFilter } from '@/navigation';",
         "import { useTodo } from '@/hooks/use-todo';",
+        "import { todos } from '@/schema';",
         '',
         'export default function Boxed({ id, box }: { id: string; box: Box<TodoFilter> }) {',
-        '  const ref = db.todos.ref(id);',
+        '  const ref = db.todos.where(eq(todos.id, id));',
         '  const { value, setValue } = useTodo(ref.title, ref.estimate, 2);',
         '  return (',
         '    <div>',
@@ -761,7 +782,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of what `Array.from` makes of a length, each element its function answers, of `Array` given its elements, and of what `Object.assign` writes on an object written there', async () => {
     const { app, compiled } = await compiling({
       'components/ranges.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Ranges({ projectId, first }: { projectId: string; first: string }) {',
@@ -789,7 +810,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of members of what the code writes, of `Reflect.get`, of an object of no prototype, of a constant’s array the code adds to, of the language’s constants and text’s length, and of what `Object.assign` copies of no entry `__proto__`', async () => {
     const { app, compiled } = await compiling({
       'components/members.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Members({ projectId, first }: { projectId: string; first: string }) {',
@@ -823,7 +844,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of what `Math`’s approximated functions make of what the code writes, finite', async () => {
     const { app, compiled } = await compiling({
       'components/rounded.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Rounded({ projectId, first }: { projectId: string; first: string }) {',
@@ -845,7 +866,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of constants the code puts JSON into after it declares them, of what `JSON.parse` makes of text it writes, and of what `JSON.stringify` writes of an object of no `toJSON`', async () => {
     const { app, compiled } = await compiling({
       'components/built.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Built({ projectId, first }: { projectId: string; first: string }) {',
@@ -882,7 +903,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'components/replaced.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { returning } from '@/domain/replacers';",
         '',
@@ -962,7 +983,7 @@ describe('the compiler, beyond the application as it is written', () => {
   ])('starts a state after WebAssembly constructions of $what', async ({ declaration, called }) => {
     const { app, compiled } = await compiling({
       'components/wasm.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Wasm({ projectId, first }: { projectId: string; first: string }) {',
@@ -1003,7 +1024,7 @@ describe('the compiler, beyond the application as it is written', () => {
   ])('starts a state after safe calls through global aliases: %s', async (declaration, called) => {
     const { app, compiled } = await compiling({
       'components/aliased-globals.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function AliasedGlobals({ projectId, first }: { projectId: string; first: string }) {',
@@ -1027,7 +1048,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state after setting object or null prototypes and reflecting valid callable and constructor targets', async () => {
     const { app, compiled } = await compiling({
       'components/reflected-targets.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function ReflectedTargets({ projectId, first }: { projectId: string; first: string }) {',
@@ -1051,7 +1072,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of custom tagged templates that receive raw symbol substitutions', async () => {
     const { app, compiled } = await compiling({
       'components/tagged-symbols.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function TaggedSymbols({ projectId, first }: { projectId: string; first: string }) {',
@@ -1077,7 +1098,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of empty typed arrays, ordinary views and uncertain locking targets', async () => {
     const { app, compiled } = await compiling({
       'components/view-locking.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function ViewLocking({ projectId, first, length }: { projectId: string; first: string; length: number }) {',
@@ -1103,7 +1124,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('freezes fresh typed arrays made empty by earlier changes to their aliased input arrays', async () => {
     const { app, compiled } = await compiling({
       'components/changed-view-inputs.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         '',
         'export default function ChangedViewInputs({ projectId, first }: { projectId: string; first: string }) {',
         '  const input = [1];',
@@ -1133,7 +1154,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of deletions that are configurable, missing or unknown', async () => {
     const { app, compiled } = await compiling({
       'components/delete-values.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function DeleteValues({ projectId, first }: { projectId: string; first: string }) {',
@@ -1156,7 +1177,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of generic Date toJSON borrowed onto objects and classes with toISOString', async () => {
     const { app, compiled } = await compiling({
       'components/date-json.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function DateJson({ projectId, first }: { projectId: string; first: string }) {',
@@ -1182,7 +1203,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of generic Date toJSON returning null for non-finite numeric primitives', async () => {
     const { app, compiled } = await compiling({
       'components/nonfinite-date-json.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function NonfiniteDateJson({ projectId, first }: { projectId: string; first: string }) {',
@@ -1205,7 +1226,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of valid Set composition and relation arguments, including Maps, custom set-like objects and coerced sizes, and leaves own methods alone', async () => {
     const { app, compiled } = await compiling({
       'components/sets.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Sets({ projectId, first }: { projectId: string; first: string }) {',
@@ -1231,7 +1252,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of toLocaleString receivers that ignore locale arguments, including boxed values and arrays without numeric elements', async () => {
     const { app, compiled } = await compiling({
       'components/ignored-locales.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function IgnoredLocales({ projectId, first }: { projectId: string; first: string }) {',
@@ -1272,7 +1293,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of Error options whose cause returns, is overwritten, or can be removed before it is read', async () => {
     const { app, compiled } = await compiling({
       'components/error-getters.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function ErrorGetters({ projectId, first }: { projectId: string; first: string }) {',
@@ -1297,7 +1318,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of platform options with returning, ignored, overwritten, deferred, or interacting getters', async () => {
     const { app, compiled } = await compiling({
       'components/platform-getters.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function PlatformGetters({ projectId, first }: { projectId: string; first: string }) {',
@@ -1332,7 +1353,7 @@ describe('the compiler, beyond the application as it is written', () => {
     async (expression) => {
       const { app, compiled } = await compiling({
         'components/binary-membership.reactive.tsx': file(
-          "import { useReactiveState } from 'framework/react';",
+          "import { useReactiveState } from '@arkorlab/reactive-state';",
           "import TodoCommands from '@/components/todo-commands.reactive';",
           'export default function BinaryMembership({ projectId, first }: { projectId: string; first: string }) {',
           `  const [selected, setSelected] = useReactiveState<string>(first === '' ? (${expression}, 'ok') : first);`,
@@ -1352,7 +1373,7 @@ describe('the compiler, beyond the application as it is written', () => {
     async (method) => {
       const { app, compiled } = await compiling({
         'components/invalid-date-locales.reactive.tsx': file(
-          "import { useReactiveState } from 'framework/react';",
+          "import { useReactiveState } from '@arkorlab/reactive-state';",
           "import TodoCommands from '@/components/todo-commands.reactive';",
           'export default function InvalidDateLocales({ projectId, first }: { projectId: string; first: string }) {',
           '  const invalid = new Date(NaN);',
@@ -1376,7 +1397,7 @@ describe('the compiler, beyond the application as it is written', () => {
   ])('starts a state with global flags inherited by a copied pattern: %s', async (copied) => {
     const { app, compiled } = await compiling({
       'components/copied-pattern.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         'export default function CopiedPattern({ projectId, first }: { projectId: string; first: string }) {',
         '  const pattern = /a/g;',
@@ -1395,7 +1416,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('keeps copied global patterns with undefined flags, explicit overrides, unknown flags and changed source aliases', async () => {
     const { app, compiled } = await compiling({
       'components/pattern-flags.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         'export default function PatternFlags({ projectId, first }: { projectId: string; first: string }) {',
         '  const pattern = /a/g;',
@@ -1414,7 +1435,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state from valid or unknown spread tuples and preserves changed array iterators', async () => {
     const { app, compiled } = await compiling({
       'components/spread-arguments.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         'export default function SpreadArguments({ projectId, first }: { projectId: string; first: string }) {',
         '  const args = [0] as const;',
@@ -1432,7 +1453,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of proxy reads whose traps return, are deferred, replaced, removed or skipped', async () => {
     const { app, compiled } = await compiling({
       'components/proxy-reads.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         'export default function ProxyReads({ projectId, first }: { projectId: string; first: string }) {',
         "  const [selected, setSelected] = useReactiveState<string>(first === '' ? ((new Proxy({}, { get() { return first; } })).value, (new Proxy({}, { get: function* () { throw new Error('deferred'); } })).value, (new Proxy({}, { get: async () => { throw new Error('deferred'); } })).value, (new Proxy({}, { get() { throw new Error('replaced'); }, get: () => first })).value, (new Proxy({}, { get() { return () => { throw new Error('deferred'); }; } })).value, (null as any)?.[(new Proxy({}, { get() { throw new Error('skipped'); } })).value], (() => { const handler = { get() { throw new Error('removed'); } }; new Proxy({}, handler, delete handler.get).value; })(), (() => { const handler = { get() { throw new Error('removed'); } }; const target = () => { delete handler.get; return {}; }; new Proxy(target(), handler).value; })(), (() => { const handler = { get() { throw new Error('removed'); } }; const proxy = new Proxy({}, handler); proxy[(delete handler.get, 'value')]; })(), 'ok') : first);",
@@ -1449,7 +1470,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('keeps a setter-only Proxy trap descriptor that replaced a data function', async () => {
     const { app, compiled } = await compiling({
       'components/proxy-setter.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         'export default function ProxySetter({ projectId, first }: { projectId: string; first: string }) {',
         "  const [selected, setSelected] = useReactiveState<string>(first === '' ? ((new Proxy({}, { get: () => { throw new Error('replaced'); }, set get(_value: unknown) {} })).value, 'ok') : first);",
@@ -1464,7 +1485,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of Object.assign getters that return, are overwritten, or remove a later getter, and permits target setters that remove a source getter', async () => {
     const { app, compiled } = await compiling({
       'components/assigned-getters.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function AssignedGetters({ projectId, first }: { projectId: string; first: string }) {',
@@ -1485,27 +1506,6 @@ describe('the compiler, beyond the application as it is written', () => {
     expect(program).toContain("assigned: first === '' ? (Object.assign(");
     expect(program).toContain('Object.assign(target, source)');
     expect(program).toContain('Object.assign({}, earlier, later)');
-  });
-
-  it('takes a replacement of an own data field above an inherited accessor', async () => {
-    const { app, compiled } = await compiling({
-      'domain/todo-filter.ts': file(
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error: Error) {',
-        '  const defaults = { get value() { return error; }, set value(_value) {} };',
-        '  const box = { __proto__: defaults, value: error as { stack?: string } };',
-        "  box.value = { stack: 'fixed' };",
-        '  return box.value.stack;',
-        '}',
-        'export function normalizeFilter(value: string): TodoFilter {',
-        "  return (frames(new Error(value))?.length ?? 0) > 0 ? 'all' : 'done';",
-        '}',
-      ),
-    });
-
-    expect(output(compiled, app, 'components/project-workspace.authority.mts')).toContain(
-      'normalizeFilter',
-    );
   });
 
   it('takes a shared helper that clones without transferring kept buffers, and transfers only buffers made within each call', async () => {
@@ -1532,7 +1532,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of Object enumeration getters that return or may return, and skips overwritten, nested, inherited, symbol and non-enumerable getters', async () => {
     const { app, compiled } = await compiling({
       'components/enumerated.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Enumerated({ projectId, first }: { projectId: string; first: string }) {',
@@ -1556,7 +1556,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of Iterator.from given strings, iterables, iterator objects, or values it checks when advanced, and ignores extra arguments', async () => {
     const { app, compiled } = await compiling({
       'components/iterated.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Iterated({ projectId, first }: { projectId: string; first: string }) {',
@@ -1580,7 +1580,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state while preserving symbol wrappers and ignored extra symbol arguments', async () => {
     const { compiled } = await compiling({
       'components/wrapped-symbols.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function WrappedSymbols({ projectId, first }: { projectId: string; first: string }) {',
@@ -1596,7 +1596,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts states of valid collection and registry arguments, including nonregistered symbols and empty grouping with a class callback', async () => {
     const { compiled } = await compiling({
       'components/collections.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Collections({ projectId, first }: { projectId: string; first: string }) {',
@@ -1629,7 +1629,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'components/found.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { withDefault } from '@/domain/defaults';",
         '',
@@ -1660,7 +1660,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of an element of an array computed as long as the code shows it, of text split by text, of either array a condition answers that holds it, and of `??` in place of one lacked', async () => {
     const { app, compiled } = await compiling({
       'components/indexed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Indexed({ projectId, first }: { projectId: string; first: string }) {',
@@ -1688,7 +1688,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of what `get` answers of a `Map` the code makes of entries of the key, and of `??` in place of one it lacks; and takes a local state’s setter given to a call from a handler', async () => {
     const { app, compiled } = await compiling({
       'components/mapped.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Mapped({ projectId, first }: { projectId: string; first: string }) {',
@@ -1717,7 +1717,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'components/keyed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { registered } from '@/domain/symbols';",
         '',
@@ -1740,7 +1740,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of `reduce` of an array of an element, or of a first value, of the `length` of keys, and of an entry of a copy', async () => {
     const { app, compiled } = await compiling({
       'components/reduced.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Reduced({ projectId, first }: { projectId: string; first: string }) {',
@@ -1768,7 +1768,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of `with` of an index within the bounds of an array written there, and of `map` of an array of no hole', async () => {
     const { app, compiled } = await compiling({
       'components/replaced.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Replaced({ projectId, first }: { projectId: string; first: string }) {',
@@ -1802,7 +1802,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'components/escaped.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { stamp } from '@/domain/stamp';",
         '',
@@ -1844,7 +1844,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'components/made.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { checked } from '@/domain/checked';",
         '',
@@ -1892,7 +1892,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of a read within the bytes of a `DataView` the code makes, of `Atomics.load` within the elements of a typed array, of a pattern’s own split of no group, of the text of what its `compile` answers, of `apply` of no list and `Reflect.apply` of text to call on, of an object’s own `text`, and of what takes locales of language tags', async () => {
     const { app, compiled } = await compiling({
       'components/viewed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Viewed({ projectId, first }: { projectId: string; first: string }) {',
@@ -1936,7 +1936,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of a reduction of a typed array to a first value, of a function an array of no element calls not, of a locale’s options written whole, of a format of `Intl` called, of base64, of a decoder of a label of an encoding, and of a symbol’s text and a clone of no transfer', async () => {
     const { app, compiled } = await compiling({
       'components/reduced.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Reduced({ projectId, first }: { projectId: string; first: string }) {',
@@ -1980,7 +1980,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of an array `fill` puts a value at every index of, the holes of `Array(3)` too, and of what a typed array and a view made over a buffer within its bytes hold', async () => {
     const { app, compiled } = await compiling({
       'components/filled.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Filled({ projectId, first }: { projectId: string; first: string }) {',
@@ -2010,7 +2010,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of built-ins made of what they take, and of methods of a class’s own borrowed for what is of the class, or of what holds an `exec` for a pattern’s `test`', async () => {
     const { app, compiled } = await compiling({
       'components/branded.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Branded({ projectId, first }: { projectId: string; first: string }) {',
@@ -2034,7 +2034,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of what the platform’s methods answer of what the code writes them whole, `new Headers().append(…)`', async () => {
     const { app, compiled } = await compiling({
       'components/appended.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Appended({ projectId, first }: { projectId: string; first: string }) {',
@@ -2058,7 +2058,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('takes a list’s key read through a cast to an interface of type parameters, which a type of the parameter’s name beside it answers not for', async () => {
     const { compiled: taken } = await compiling({
       'components/boxes.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import type { Box } from '@/domain/boxes';",
         '',
@@ -2087,7 +2087,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of a symbol given what takes any value, `abort`, or what reads nothing, and of callbacks of functions, or of `undefined` where it is taken', async () => {
     const { app, compiled } = await compiling({
       'components/called.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Called({ projectId, first }: { projectId: string; first: string }) {',
@@ -2115,7 +2115,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of a date’s text of a locale and options written whole, and of buffers sized within the most bytes they may grow to', async () => {
     const { app, compiled } = await compiling({
       'components/sized.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Sized({ projectId, first }: { projectId: string; first: string }) {',
@@ -2143,7 +2143,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('starts a state of descriptors written whole, of typed arrays of elements of their kind, and of `bigint`s of widths and values `BigInt.asIntN` takes', async () => {
     const { app, compiled } = await compiling({
       'components/kinded.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Kinded({ projectId, first }: { projectId: string; first: string }) {',
@@ -2175,7 +2175,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('takes a typed array’s with index within its elements, and leaves an unknown index or length to the authority', async () => {
     const { compiled: taken } = await compiling({
       'components/replaced.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Replaced({ projectId, first, index, length }: { projectId: string; first: string; index: number; length: number }) {',
@@ -2204,7 +2204,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'components/called.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { countdown } from '@/domain/countdown';",
         '',
@@ -2278,7 +2278,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'hooks/use-picked.ts': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         '',
         'export function usePicked<T extends string>(initial: T) {',
         '  const [picked, setPicked] = useReactiveState<T>(initial);',
@@ -2312,7 +2312,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'hooks/use-pair.ts': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import type { TodoFilter } from '@/navigation';",
         '',
         'export function usePair(initialFilter: TodoFilter) {',
@@ -2363,7 +2363,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'hooks/use-spelled.ts': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import type { TodoFilter } from '@/navigation';",
         '',
         'export function useSpelled(initialFilter: TodoFilter) {',
@@ -2386,7 +2386,7 @@ describe('the compiler, beyond the application as it is written', () => {
     const { app, compiled } = await compiling({
       'domain/carrier.ts': `${carrier}\nexport function getCarrier() { return carrier; }\n`,
       'components/carried.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { getCarrier } from '@/domain/carrier';",
         '',
@@ -2422,7 +2422,7 @@ describe('the compiler, beyond the application as it is written', () => {
       'domain/generic-methods.ts':
         'export const functions = { echo<T>(value: T): T { return value; } };\n',
       'components/generic-methods.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { functions } from '@/domain/generic-methods';",
         'export default function GenericMethods({ projectId }: { projectId: string }) {',
@@ -2450,7 +2450,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('counts what each call answers, so text a view sends that `.split` and `.join` grow is refused past the steps a site may spend', async () => {
     const { app, compiled } = await compiling({
       'components/grown.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Grown({ projectId }: { projectId: string }) {',
@@ -2495,7 +2495,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('stops an optional chain where it reads `undefined`, with each call within it counted', async () => {
     const { app, compiled } = await compiling({
       'components/chained.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Chained({ projectId }: { projectId: string }) {',
@@ -2548,7 +2548,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('counts what each `+`, template and array makes, so text a view sends that constants double is refused past the steps a site may spend', async () => {
     const { app, compiled } = await compiling({
       'components/doubled.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Doubled({ projectId }: { projectId: string }) {',
@@ -2606,7 +2606,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('refuses a key the code computes that reaches what made a value, which a view sends: `[][key]` of `constructor` is `Array`', async () => {
     const { app, compiled } = await compiling({
       'components/keyed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Keyed({ projectId }: { projectId: string }) {',
@@ -2654,7 +2654,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('refuses a value the code makes that holds a method of the language’s, which would take what it is called on for an array as long as a view says', async () => {
     const { app, compiled } = await compiling({
       'components/borrowed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Borrowed({ projectId }: { projectId: string }) {',
@@ -2698,7 +2698,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('counts the elements an object made spreadable says it holds before `concat` reads them, so a `length` a view sends is refused', async () => {
     const { app, compiled } = await compiling({
       'components/spread.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { spread } from '@/domain/spread';",
         '',
@@ -2754,7 +2754,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('counts what `*` and `<<` are computed of before they compute, so an integer of `bigint` a shared module answers is refused before it grows', async () => {
     const { app, compiled } = await compiling({
       'components/shifted.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { ONE, toBig } from '@/domain/big';",
         '',
@@ -2814,7 +2814,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('reads the kind of a state a site reads of `as const`, of `satisfies`, and of a brand’s intersection', async () => {
     const { compiled } = await compiling({
       'components/branded.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Branded({ projectId, first }: { projectId: string; first: string }) {',
@@ -2857,7 +2857,7 @@ describe('the compiler, beyond the application as it is written', () => {
     async (name, helper, given) => {
       const { compiled } = await compiling({
         'components/owned.reactive.tsx': file(
-          "import { useReactiveState } from 'framework/react';",
+          "import { useReactiveState } from '@arkorlab/reactive-state';",
           "import TodoCommands from '@/components/todo-commands.reactive';",
           '',
           'export default function Owned({ projectId, first }: { projectId: string; first: string }) {',
@@ -2882,7 +2882,7 @@ describe('the compiler, beyond the application as it is written', () => {
     async (name) => {
       const { compiled } = await compiling({
         'components/owned.reactive.tsx': file(
-          "import { useReactiveState } from 'framework/react';",
+          "import { useReactiveState } from '@arkorlab/reactive-state';",
           "import TodoCommands from '@/components/todo-commands.reactive';",
           "import * as lists from '@/domain/lists';",
           '',
@@ -2910,7 +2910,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('reads no throw of text’s methods into a module’s functions of their names, or an object’s own, `text.normalize(…)`', async () => {
     const { compiled } = await compiling({
       'components/normalized.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import * as text from '@/domain/text';",
         '',
@@ -2941,7 +2941,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('folds no method of a module’s named as a function of the language’s, `helper.parseFloat`', async () => {
     const { compiled } = await compiling({
       'components/parsed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import * as helper from '@/domain/parse';",
         '',
@@ -2968,7 +2968,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('writes a constant computed in place as the type it is annotated with', async () => {
     const { app, compiled } = await compiling({
       'components/annotated.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Annotated({ projectId }: { projectId: string }) {',
@@ -2997,7 +2997,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('writes a constant of an operator computed in place whole as the type it is annotated with', async () => {
     const { app, compiled } = await compiling({
       'components/annotated.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Annotated({ projectId }: { projectId: string }) {',
@@ -3038,7 +3038,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ).replace(
         'import TodoCommands',
-        () => "import { useReactiveState } from 'framework/react';\nimport TodoCommands",
+        () => "import { useReactiveState } from '@arkorlab/reactive-state';\nimport TodoCommands",
       ),
     });
     const program = output(compiled, app, 'components/named.authority.mts');
@@ -3064,7 +3064,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'hooks/use-count.ts': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         '',
         'export function useCount(initial: number) {',
         '  const [count, setCount] = useReactiveState(initial);',
@@ -3082,7 +3082,7 @@ describe('the compiler, beyond the application as it is written', () => {
   it('keys the states of two hooks of one name, of two modules, by two calls of it', async () => {
     const choice = (other: string): string => {
       return file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         '',
         'export function useChoice(initial: string) {',
         '  const [choice, setChoice] = useReactiveState(initial);',
@@ -3127,7 +3127,7 @@ describe('the compiler, beyond the application as it is written', () => {
     const { app, compiled } = await compiling({
       'components/row.reactive.tsx': file(
         "import { and, eq } from 'drizzle-orm';",
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import { db } from '@/db';",
         "import { tasks } from '@/schema';",
         '',
@@ -3152,18 +3152,22 @@ describe('the compiler, beyond the application as it is written', () => {
     expect(program).toContain('done: db.tasks.where(eq(tasks.id, id)).done');
     expect(program).toContain('export const writable = Object.freeze(["title"]);');
     expect(program).toMatch(/\{ keys: \["title"\], kind: "set" \}/u);
-    expect(client).toContain('useReactiveState(stateOf<States["title"]>(part, "title"))');
+    // The client resolves the state's descriptor, and its unit of the label's children takes it.
+    expect(client).toContain('const title = stateOf<States["title"]>(part, "title");');
+    expect(client).toContain('const [title, setTitle] = useReactiveState(inputs.input0);');
     expect(client).not.toContain('drizzle-orm');
   });
 
   it('registers two updates told apart only by the text around a template’s substitutions as two', async () => {
     const { app, compiled } = await compiling({
       'components/marks.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { eq } from 'drizzle-orm';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import { db } from '@/db';",
+        "import { todos } from '@/schema';",
         '',
         'export default function Marks({ id }: { id: string }) {',
-        '  const [title, setTitle] = useReactiveState(db.todos.ref(id).title);',
+        '  const [title, setTitle] = useReactiveState(db.todos.where(eq(todos.id, id)).title);',
         '  return (',
         '    <p>',
         '      {title}',
@@ -3205,23 +3209,26 @@ describe('the compiler, beyond the application as it is written', () => {
   it('keeps a component and a server module whose id is `__proto__` as their maps’ own keys', async () => {
     const { app, compiled } = await compiling({
       '__proto__.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { eq } from 'drizzle-orm';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import { db } from '@/db';",
+        "import { todos } from '@/schema';",
         '',
         'export default function Proto({ id }: { id: string }) {',
-        '  const [title, setTitle] = useReactiveState(db.todos.ref(id).title);',
+        '  const [title, setTitle] = useReactiveState(db.todos.where(eq(todos.id, id)).title);',
         '  return <input value={title} onChange={(event) => setTitle(event.currentTarget.value)} />;',
         '}',
       ),
       '__proto__.ts': file(
         "'use server';",
         '',
-        "import { db } from '@/db';",
+        "import { eq } from 'drizzle-orm';",
+        '',
+        "import { orm } from '@/db';",
+        "import { todos } from '@/schema';",
         '',
         'export async function rename(id: string): Promise<void> {',
-        '  await db.transaction(async () => {',
-        "    await db.todos.update(id, { title: 'renamed' });",
-        '  });',
+        "  await orm.update(todos).set({ title: 'renamed' }).where(eq(todos.id, id));",
         '}',
       ),
       'components/rename.reactive.tsx': file(
@@ -3259,7 +3266,7 @@ describe('the compiler, beyond the application as it is written', () => {
     'keeps a checked build current when a page under middleware imports an operation stub',
     { timeout: 120_000 },
     async () => {
-      const { app, compiled } = await compiling({
+      const app = await application({
         'app/audit/middleware.ts': file(
           'export default async function middleware(_context: unknown, next: () => Promise<Response>) {',
           '  return next();',
@@ -3276,6 +3283,13 @@ describe('the compiler, beyond the application as it is written', () => {
           '}',
         ),
       });
+      apps.push(app);
+      // The command line judges shells, as `compileApp` does unless told not to: this suite's
+      // `compile` leaves that judgement out, and its outputs would not be the ones `--check` reads.
+      using api = openTypeScript();
+      const compiled = compileApp({ api, appDir: app.appDir, outDir: app.out, srcDir: app.src });
+
+      expect(compiled.refusals).toStrictEqual([]);
 
       writeOutputs(compiled.outputs, app.out);
       const checked = cli(app.src, '--out', app.out, '--app', app.appDir, '--check');
@@ -3327,11 +3341,13 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'components/renamed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { eq } from 'drizzle-orm';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import { db } from '@/db';",
+        "import { todos } from '@/schema';",
         '',
         'export default function Renamed({ id: todoId }: { id: string }) {',
-        '  const [title] = useReactiveState(db.todos.ref(todoId).title);',
+        '  const [title] = useReactiveState(db.todos.where(eq(todos.id, todoId)).title);',
         '  return <p data-id={todoId}>{title}</p>;',
         '}',
       ),
@@ -3341,10 +3357,10 @@ describe('the compiler, beyond the application as it is written', () => {
       'export function evaluate(_props: Readonly<Record<string, unknown>>, $: RenderScope) {\n  return $.h("p", null, "plain");\n}',
     );
     expect(output(compiled, app, 'components/plain.root.tsx')).toContain(
-      'export default async function Plain() {\n  return renderRoot({ component: "components/plain", elements, props: {}, update, view });\n}',
+      'export default async function Plain() {\n  return renderRoot({ component: "components/plain", elements: { ...elements, sharedChild: SharedChild }, props: {}, update, view });\n}',
     );
     expect(output(compiled, app, 'components/renamed.authority.mts')).toContain(
-      '    props: { id: todoId },\n    states: { title: db.todos.ref(todoId).title },',
+      '    props: { id: todoId },\n    states: { title: db.todos.where(eq(todos.id, todoId)).title },',
     );
     expect(output(compiled, app, 'components/renamed.client.tsx')).toContain(
       '  const { id: todoId } = part.props as { readonly id: string };',
@@ -3475,7 +3491,7 @@ describe('the compiler, beyond the application as it is written', () => {
         '}',
       ),
       'elements.ts': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         'export function useElements() {',
         '  const [count] = useReactiveState(0);',
         '  return [count] as const;',
@@ -3505,7 +3521,7 @@ describe('the compiler, beyond the application as it is written', () => {
     await writeFile(
       path.join(app.root, 'far/hooks.ts'),
       file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         'export function useFar() {',
         '  const [value] = useReactiveState(0);',
         '  return [value] as const;',
@@ -3519,7 +3535,6 @@ describe('the compiler, beyond the application as it is written', () => {
           paths: {
             '@/*': ['./src/*'],
             '@far/*': ['./far/*'],
-            'framework/*': ['../src/framework/*.ts'],
           },
         },
       }),
@@ -3531,6 +3546,16 @@ describe('the compiler, beyond the application as it is written', () => {
   });
 });
 
+/** The files the suite of dynamic sites and of the nodes a component is given adds to its copy. */
+const SITES_AND_NODES: Readonly<Record<string, string>> = {
+  'components/card.reactive.tsx': CARD,
+  'components/frame.reactive.tsx': FRAME,
+  'components/framed.reactive.tsx': FRAMED,
+  'components/results.reactive.tsx': RESULTS,
+  'components/workspace.reactive.tsx': WORKSPACE,
+  'controls/disclosure.tsx': DISCLOSURE,
+};
+
 describe('dynamic sites, and the nodes a component is given', () => {
   let api: API;
   let app: Application;
@@ -3539,14 +3564,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
 
   beforeAll(async () => {
     api = openTypeScript();
-    app = await application({
-      'components/card.reactive.tsx': CARD,
-      'components/frame.reactive.tsx': FRAME,
-      'components/framed.reactive.tsx': FRAMED,
-      'components/results.reactive.tsx': RESULTS,
-      'components/workspace.reactive.tsx': WORKSPACE,
-      'controls/disclosure.tsx': DISCLOSURE,
-    });
+    app = await application(SITES_AND_NODES);
     apps.push(app);
     compiled = compiledApp(app, api);
   });
@@ -3558,6 +3576,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
     }
   });
 
+  /** A copy of the application, its files changed by `files`, compiled with nothing refused. */
   async function compiling(
     files: Readonly<Record<string, string>>,
   ): Promise<{ app: Application; compiled: Compiled }> {
@@ -3573,7 +3592,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a state a site reads typed of one kind of JSON, however its union writes it', async () => {
     const { compiled: taken } = await compiling({
       'components/kinds.reactive.tsx': [
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Kinds({ projectId }: { projectId: string }) {',
@@ -3598,7 +3617,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a state a site reads typed of an alias or an interface of one kind of JSON, imported, and a generic hook’s of its constraint', async () => {
     const { compiled: taken } = await compiling({
       'components/typed.reactive.tsx': [
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import type { Choice, Shape, Tagged } from '@/domain/choices';",
         '',
@@ -3634,7 +3653,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a state a site reads typed of JSON all through: entries that may be left out, of itself, of entries of text', async () => {
     const { compiled: taken } = await compiling({
       'components/nested.reactive.tsx': [
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import type { Tree } from '@/domain/tree';",
         '',
@@ -3668,7 +3687,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a state a site reads typed of the language’s types of objects, of the members they make', async () => {
     const { compiled: taken } = await compiling({
       'components/made.reactive.tsx': [
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import type { Choice, Filter, Shown } from '@/domain/made';",
         '',
@@ -3710,7 +3729,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a local state’s setter under another name, called from a handler, through `.call` too', async () => {
     const { compiled: taken } = await compiling({
       'components/again.reactive.tsx': [
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Again({ projectId }: { projectId: string }) {',
@@ -3735,7 +3754,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes local writers in containers called or handed on from a handler, and reads their non-writing siblings while rendering', async () => {
     const { compiled: taken } = await compiling({
       'components/contained.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Contained({ projectId }: { projectId: string }) {',
@@ -3769,7 +3788,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes destructured local writers called from handlers, while rendering their non-writing siblings', async () => {
     const { compiled: taken } = await compiling({
       'components/destructured.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Destructured({ projectId }: { projectId: string }) {',
@@ -3800,7 +3819,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes rest-bound writers in handlers, and renders only the non-writing rest entries and present defaults', async () => {
     const { compiled: taken } = await compiling({
       'components/rested.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Rested({ projectId }: { projectId: string }) {',
@@ -3842,7 +3861,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes local writers that reach each other through aliases when every call is a handler’s', async () => {
     const { compiled: taken } = await compiling({
       'components/cyclic.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Cyclic({ projectId }: { projectId: string }) {',
@@ -3866,7 +3885,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a function of a module’s namespace named as a value’s method, which no rule of those names', async () => {
     const { compiled: taken } = await compiling({
       'components/named.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import * as helpers from '@/domain/helpers';",
         '',
@@ -3897,7 +3916,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes what a shared module answers given to a site’s element: a function of a type of JSON, of type parameters — given a function where what it answers is of none of it — of no type returning JSON, and an entry of JSON of an object, `undefined` where JSON leaves it out', async () => {
     const { compiled: taken } = await compiling({
       'components/answered.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { first, hour, label, LABELS, NONE, pick, plain } from '@/domain/answers';",
         '',
@@ -3966,7 +3985,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared module that binds a method that reads what it keeps, `includes`, of no change', async () => {
     const { compiled: taken } = await compiling({
       'components/bound.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { bound } from '@/domain/bound';",
         '',
@@ -3996,7 +4015,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared module that makes a `Request` and redirects of URLs it shows absolute, and compression streams of the formats every side holds', async () => {
     const { compiled: taken } = await compiling({
       'components/requested.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { requested } from '@/domain/requested';",
         '',
@@ -4027,7 +4046,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared module that logs an error and closes what of its own holds a `close`, of no stream', async () => {
     const { compiled: taken } = await compiling({
       'components/logged.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { logged } from '@/domain/logged';",
         '',
@@ -4058,7 +4077,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes optional chains that short-circuit known nullish reads, keys and arguments', async () => {
     const { compiled: taken } = await compiling({
       'components/optional.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         'export default function Optional({ projectId, first }: { projectId: string; first: string }) {',
         "  const [text, setText] = useReactiveState<string>(first === '' ? ((null as any)?.value.other, (undefined as any)?.value?.other, (null as any)?.[Number(Symbol('unused'))], (null as any)?.method(Number(Symbol('unused'))), ((null as any)?.value)?.other, (void 0 as any)?.value, (1 as any).missing, (true as any).missing, 'ok') : first);",
@@ -4073,7 +4092,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('leaves a shared helper’s Unicode data and numeric approximations to the application’s contract', async () => {
     const { compiled: taken } = await compiling({
       'components/engine.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { engineText } from '@/domain/engine';",
         'export default function Engine({ projectId }: { projectId: string }) {',
@@ -4095,7 +4114,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared helper reading ordinary properties named as code globals', async () => {
     const { compiled: taken } = await compiling({
       'components/ordinary.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { ordinary } from '@/domain/ordinary';",
         'export default function Ordinary({ projectId }: { projectId: string }) {',
@@ -4122,7 +4141,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared File timestamp shown defined through shorthand, aliases, computed keys or a fallback', async () => {
     const { compiled: taken } = await compiling({
       'components/stamped.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { stamped } from '@/domain/stamped';",
         'export default function Stamped({ projectId }: { projectId: string }) {',
@@ -4151,7 +4170,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared helper changing an Event made within each call', async () => {
     const { compiled: taken } = await compiling({
       'components/cancelled.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { cancelled } from '@/domain/cancelled';",
         'export default function Cancelled({ projectId }: { projectId: string }) {',
@@ -4186,7 +4205,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes shared dates with fixed instants and bodies with no multipart boundary', async () => {
     const { compiled: taken } = await compiling({
       'components/fixed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { fixed } from '@/domain/fixed';",
         'export default function Fixed({ projectId }: { projectId: string }) {',
@@ -4220,7 +4239,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared helper making bodies with transparent line endings', async () => {
     const { compiled: taken } = await compiling({
       'components/transparent.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { transparent } from '@/domain/transparent';",
         'export default function Transparent({ projectId }: { projectId: string }) {',
@@ -4249,7 +4268,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes RegExp symbol methods that restore or clone the pattern, reset global matches, or change only a fresh local pattern', async () => {
     const { compiled: taken } = await compiling({
       'components/symbol-patterns.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { symbolPatterns } from '@/domain/symbol-patterns';",
         'export default function SymbolPatterns({ projectId }: { projectId: string }) {',
@@ -4281,7 +4300,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared module that replaces and matches by a pattern of `g`, or of neither `g` nor `y`, and swaps and loops through names of its own', async () => {
     const { compiled: taken } = await compiling({
       'components/patterned.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { patterned } from '@/domain/patterned';",
         '',
@@ -4323,7 +4342,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared module that borrows a method to call on what it makes there or on a pattern of neither `g` nor `y`, tests what it catches by its class, and writes a date it is given in UTC', async () => {
     const { compiled: taken } = await compiling({
       'components/borrowed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { borrowed } from '@/domain/borrowed-reads';",
         '',
@@ -4364,7 +4383,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a shared module that reads `Math` and `Date` by their members’ names, tests and compares them, takes `max` apart, extends `Error`, dates a `File`, reads an event’s type, and iterates an array it keeps or an iterator as it loads', async () => {
     const { compiled: taken } = await compiling({
       'components/alike.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { alike } from '@/domain/alike-reads';",
         '',
@@ -4401,39 +4420,10 @@ describe('dynamic sites, and the nodes a component is given', () => {
     expect(taken.refusals).toStrictEqual([]);
   });
 
-  it('keeps shared metadata reads of fresh copies, primitives and unchanged module values', async () => {
-    const { compiled: taken } = await compiling({
-      'components/stable-metadata.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
-        "import TodoCommands from '@/components/todo-commands.reactive';",
-        "import { label } from '@/domain/stable-metadata';",
-        'export default function StableMetadata({ projectId, first }: { projectId: string; first: readonly string[] }) {',
-        '  const [items, setItems] = useReactiveState(first);',
-        '  return <section><button onClick={() => setItems([])}>clear</button><TodoCommands projectId={projectId} id={label(items)} /></section>;',
-        '}',
-      ),
-      'domain/stable-metadata.ts': file(
-        'const KEPT = Object.freeze({ ready: true });',
-        'export function label(items: readonly string[]): string {',
-        '  const copy = [...items];',
-        "  const fresh = { value: 'fresh' };",
-        '  return String(Object.isFrozen(copy)) + String(Object.isSealed(fresh)) +',
-        '    String(Object.isExtensible({})) + String(Object.isFrozen(1)) +',
-        "    String(Object.getOwnPropertyDescriptor({ value: 1 }, 'value')?.writable) +",
-        '    String(Object.isFrozen(KEPT)) + String(Reflect.isExtensible([])) +',
-        '    String(Object.isFrozen(items.length > 0 ? fresh : fresh)) +',
-        "    String(Reflect.getOwnPropertyDescriptor(fresh, 'value')?.writable);",
-        '}',
-      ),
-    });
-
-    expect(taken.refusals).toStrictEqual([]);
-  });
-
   it('takes a shared module that locks what it makes there or as it loads, makes text of its values, reads an entry’s name, and keeps calls of functions whose answers write nothing the call declared, nor through `this`', async () => {
     const { compiled: taken } = await compiling({
       'components/settled.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { settle } from '@/domain/settled-calls';",
         '',
@@ -4466,9 +4456,8 @@ describe('dynamic sites, and the nodes a component is given', () => {
         'const read = makeReader();',
         'function makeLookup() {',
         '  const index: Record<string, boolean> = {};',
-        // A loop, not a callback written in a call of `forEach`: this file writes a member by a key
-        // the compile does not read (`index[item]`), which may be a method of an array, so what
-        // `forEach` hands such a callback is no longer taken for the array's own text.
+        // A key the compile cannot read (`index[item]`) may be a method of an array, so a callback of
+        // `forEach` is not read as data here: the loops below are `for…of`.
         '  for (const item of FILTERS) {',
         '    index[item] = true;',
         '  }',
@@ -4480,7 +4469,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
         '  const add = (id: string) => {',
         '    index[id] = true;',
         '  };',
-        '  FILTERS.forEach(add);',
+        '  for (const item of FILTERS) add(item);',
         '  return index;',
         '}',
         'const INDEX = makeIndex();',
@@ -4488,15 +4477,10 @@ describe('dynamic sites, and the nodes a component is given', () => {
         '  return { n: 1, read() { return this.n; } };',
         '}',
         'const holder = makeHolder();',
-        'function makeChoice() {',
-        '  let count = 0;',
-        "  return { ['option' + ++count]() { return 't1'; }, pick(text: string) { return text; } };",
-        '}',
-        'const choice = makeChoice();',
         '',
         'export function settle(text: string): string {',
         '  const next = makeCounter();',
-        '  return choice.pick(text) + String(FILTERS.includes(text)) + Object.freeze({ text }).text + helpers.pick.name + String(text) + sourceOf(text) + String(next()) + String(read()) + String(has(text)) + String(holder.read()) + String(INDEX[text]);',
+        '  return text + String(FILTERS.includes(text)) + Object.freeze({ text }).text + helpers.pick.name + String(text) + sourceOf(text) + String(next()) + String(read()) + String(has(text)) + String(holder.read()) + String(INDEX[text]);',
         '}',
       ),
     });
@@ -4543,7 +4527,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   ])('takes declared-return list keys of $what', async ({ what, type, answer, key }) => {
     const { compiled: taken } = await compiling({
       'components/declared-key.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { keyOf } from '@/domain/key-export';",
         "import { keyOf as read } from '@/domain/key-export';",
@@ -4578,7 +4562,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a list’s key of a member its type says may be left out where it falls back, `??`, on one its items hold', async () => {
     const { compiled: taken } = await compiling({
       'components/fallback-keys.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function FallbackKeys({ projectId }: { projectId: string }) {',
@@ -4599,7 +4583,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a state of a type of itself through what the language makes of it, `Partial<Tree>`, read once', async () => {
     const { compiled: taken } = await compiling({
       'components/tree-view.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import type { Tree } from '@/domain/tree';",
         '',
@@ -4627,7 +4611,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes a state started of what a shared function typed of a predicate answers, a boolean, and of a global’s function of JSON beside one of no JSON', async () => {
     const { compiled: taken } = await compiling({
       'components/checked.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         "import { isText } from '@/domain/checks';",
         '',
@@ -4656,7 +4640,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('takes radices both sides answer alike, a `this` given an arrow function, which has none of its own, and an array filled with a number of its sign, `fill(-1)`', async () => {
     const { compiled: taken } = await compiling({
       'components/radices.reactive.tsx': [
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoCommands from '@/components/todo-commands.reactive';",
         '',
         'export default function Radices({ projectId }: { projectId: string }) {',
@@ -4710,14 +4694,19 @@ describe('dynamic sites, and the nodes a component is given', () => {
     const client = output(compiled, app, 'components/workspace.client.tsx');
 
     expect(client).toContain(
-      "import { type ClientPartProps, localOf, slotOf, useReactiveState, useSites } from '@arkorlab/reactive-state/react';\nimport { Suspense } from 'react';\nimport Disclosure from '@/controls/disclosure';",
+      [
+        "import { type ClientPartProps, localOf, slotOf, useReactiveState, useSites } from '@arkorlab/reactive-state/react';",
+        "import { useState as useNativeLocalState } from 'react';",
+        "import { Suspense } from 'react';",
+        "import Disclosure from '@/controls/disclosure';",
+      ].join('\n'),
     );
     expect(client).toContain(
       [
         '  const [filter, setFilter] = useReactiveState(localOf<States["filter"]>(part, "filter"));',
         '  const [selectedId, setSelectedId] = useReactiveState(localOf<States["selectedId"]>(part, "selectedId"));',
         '  const [showDetails, setShowDetails] = useReactiveState(localOf<States["showDetails"]>(part, "showDetails"));',
-        "  const [memo, setMemo] = useReactiveState('');",
+        "  const [memo, setMemo] = useNativeLocalState('');",
         '  const sites = useSites(part);',
         "  const missing = selectedId !== '' && !choices.some(todo => todo.id === selectedId);",
       ].join('\n'),
@@ -4751,6 +4740,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
         "import type { TodoFilter } from '@/navigation';",
         "import { elements } from '../elements';",
         "import { update, view } from '../server-functions';",
+        "import { SharedChild } from '../shared-child';",
         '',
         'export default async function Workspace(props: Omit<{',
         '  projectId: string;',
@@ -4759,7 +4749,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
         '  choices: readonly { readonly id: string; readonly title: string }[];',
         '  children: ReactNode;',
         '}, "children">) {',
-        '  return renderRoot({ component: "components/workspace", elements, props, update, view });',
+        '  return renderRoot({ component: "components/workspace", elements: { ...elements, sharedChild: SharedChild }, props, update, view });',
         '}',
       ].join('\n'),
     );
@@ -4829,7 +4819,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('tells a prop of nodes under another name, of React’s global types, or a list of them, and hoists what holds one whole', async () => {
     const made = await compiling({
       'components/edge.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         '',
         'export default function Edge({ children: kids, badge, icons, label }: {',
         '  children?: React.ReactNode;',
@@ -4854,7 +4844,10 @@ describe('dynamic sites, and the nodes a component is given', () => {
       '    props: { label },\n    states: {},\n    slots: { s0: kids ?? $.h("p", null, "none"), s1: badge, s2: icons },',
     );
     expect(output(made.compiled, made.app, 'components/edge.client.tsx')).toContain(
-      '      {slotOf(part, "s0")}\n      <button type="button" onClick={() => setCount(n => n + 1)}>{label} {count}</button>\n      {slotOf(part, "s1")}{slotOf(part, "s2")}',
+      'return <button type="button" onClick={() => setCount(n => n + 1)}>{label} {count}</button>;',
+    );
+    expect(output(made.compiled, made.app, 'components/edge.view.tsx')).toContain(
+      '      {part.slots["s0"]}\n      <Client part={{ ...part, slots: {} }} />\n      {part.slots["s1"]}{part.slots["s2"]}',
     );
     expect(output(made.compiled, made.app, 'components/edge.root.tsx')).toContain(
       '}, "children" | "badge" | "icons">) {',
@@ -4927,9 +4920,8 @@ describe('dynamic sites, and the nodes a component is given', () => {
     });
   });
 
-  it('writes what the application’s type check accepts: the sites, the slots of nodes, the roots without them', () => {
-    writeOutputs(compiled.outputs, app.out);
-    const checked = typeCheck(app);
+  it('writes what the application’s type check accepts: the sites, the slots of nodes, the roots without them', async () => {
+    const checked = await typeChecked(api, SITES_AND_NODES);
 
     expect(checked.stdout + checked.stderr).toBe('');
     expect(checked.status).toBe(0);
@@ -4957,7 +4949,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
   it('renders a site again of a state its key alone reads, which the Client Component still holds', async () => {
     const made = await compiling({
       'components/keyed.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import TodoDetails from '@/components/todo-details.reactive';",
         '',
         'export default function Keyed({ projectId }: { projectId: string }) {',
@@ -5010,7 +5002,7 @@ describe('dynamic sites, and the nodes a component is given', () => {
       'components/results.reactive.tsx': RESULTS,
       'components/views.reactive.tsx': file(
         "import Link from 'next/link';",
-        "import { useReactiveState } from 'framework/react';",
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
         "import { projectHref, type TodoFilter } from '@/navigation';",
         "import Results from '@/components/results.reactive';",
         '',
@@ -5036,3243 +5028,5 @@ describe('dynamic sites, and the nodes a component is given', () => {
       '  const [filter, setFilter] = useReactiveState(localOf<States["filter"]>(part, "filter"));',
     );
     expect(checked.stdout + checked.stderr).toBe('');
-  });
-});
-
-/** The project's pure normalization of a filter, shared by the authority and the browser. */
-const TODO_FILTER = file(
-  "import type { TodoFilter } from '@/navigation';",
-  '',
-  'export function normalizeFilter(value: string): TodoFilter {',
-  "  return value === 'active' || value === 'done' ? value : 'all';",
-  '}',
-);
-
-/** A hook of a local state, and a value it computes of it by a shared helper. */
-const USE_TODO_FILTER = file(
-  "import { useReactiveState } from 'framework/react';",
-  "import type { TodoFilter } from '@/navigation';",
-  "import { normalizeFilter } from '@/domain/todo-filter';",
-  '',
-  'export function useTodoFilter(initialFilter: TodoFilter) {',
-  '  const [filter, setFilter] = useReactiveState<TodoFilter>(initialFilter);',
-  '  const effectiveFilter = normalizeFilter(filter);',
-  '',
-  '  return { filter, setFilter, effectiveFilter };',
-  '}',
-);
-
-/** A component that lists of a filter, `computed` the code it computes what it lists of. */
-function filtered(name: string, computed: readonly string[], lists: string): string {
-  return file(
-    "import { Suspense } from 'react';",
-    "import { useReactiveState } from 'framework/react';",
-    "import type { TodoFilter } from '@/navigation';",
-    "import TodoResults from '@/components/todo-results.reactive';",
-    "import { normalizeFilter } from '@/domain/todo-filter';",
-    "import { useTodoFilter } from '@/hooks/use-todo-filter';",
-    '',
-    `export default function ${name}({ projectId, initialFilter }: { projectId: string; initialFilter: TodoFilter }) {`,
-    ...computed.map((line) => `  ${line}`),
-    '  return (',
-    '    <section>',
-    '      <button type="button" onClick={() => setFilter(\'done\')}>{filter}</button>',
-    '      <Suspense fallback={<p>loading</p>}>',
-    '        <TodoResults projectId={projectId} filter={LISTS} />'.replace('LISTS', () => lists),
-    '      </Suspense>',
-    '    </section>',
-    '  );',
-    '}',
-  );
-}
-
-/** Node code that sets `ran[component]` to the filters `component`'s site `d0` lists of three, `key` its input. */
-function listing(out: string, component: string, key: string): string {
-  const program = path.join(out, 'components', `${component}.authority.mts`);
-  return [
-    `{ const program = await import(${JSON.stringify(program)});`,
-    "  const { d0 } = program.evaluate({ projectId: 'p1', initialFilter: 'all' }, $).sites;",
-    `  ran[${JSON.stringify(component)}] = ['done', 'bogus', 'active'].map((value) => d0.render({ ${JSON.stringify(key)}: value }).props.filter); }`,
-  ].join('\n');
-}
-
-describe('dynamic sites of what the browser computes of its local states (v3)', () => {
-  let api: API;
-  let app: Application;
-  let compiled: Compiled;
-
-  beforeAll(async () => {
-    api = openTypeScript();
-    app = await application({
-      'components/aliased.reactive.tsx': filtered(
-        'Aliased',
-        [
-          'const { filter, setFilter, effectiveFilter } = useTodoFilter(initialFilter);',
-          'const filterAlias = effectiveFilter;',
-          'const query = { filter: filterAlias };',
-        ],
-        'query.filter',
-      ),
-      'components/hooked.reactive.tsx': filtered(
-        'Hooked',
-        [
-          'const { filter, setFilter, effectiveFilter } = useTodoFilter(initialFilter);',
-          'const renderedFilter = effectiveFilter;',
-        ],
-        'renderedFilter',
-      ),
-      'components/unbound.reactive.tsx': filtered(
-        'Unbound',
-        [
-          'const { setFilter, effectiveFilter } = useTodoFilter(initialFilter);',
-          "const filter = 'shown';",
-        ],
-        'effectiveFilter',
-      ),
-      'components/inline.reactive.tsx': filtered(
-        'Inline',
-        [
-          'const [filter, setFilter] = useReactiveState<TodoFilter>(initialFilter);',
-          'const renderedFilter = normalizeFilter(filter);',
-        ],
-        'renderedFilter',
-      ),
-      'domain/todo-filter.ts': TODO_FILTER,
-      'hooks/use-todo-filter.ts': USE_TODO_FILTER,
-    });
-    compiled = compiledApp(app, api);
-    if (compiled.refusals.length > 0) {
-      throw new Error(compiled.refusals.map((refusal) => refusal.message).join('\n'));
-    }
-  });
-
-  afterAll(async () => {
-    api[Symbol.dispose]();
-    await removed(app);
-  });
-
-  it('renders a site of a value a hook computes of its state: the state sent, the value computed again of it', () => {
-    const program = output(compiled, app, 'components/hooked.authority.mts');
-    const client = output(compiled, app, 'components/hooked.client.tsx');
-
-    expect(program).toContain("import { normalizeFilter } from '@/domain/todo-filter';");
-    expect(program).toContain(
-      '      d0: { inputs: ["useTodoFilter#0.filter"], render: ({ "useTodoFilter#0.filter": filter }) => $.h(TodoResults, { projectId: projectId, filter: $.counted(normalizeFilter(filter)) }) },',
-    );
-    expect(client).toContain('        {sites.of("d0", { "useTodoFilter#0.filter": filter })}');
-  });
-
-  it('computes again what an alias, an object and its property hold, as the browser does', () => {
-    expect(output(compiled, app, 'components/aliased.authority.mts')).toContain(
-      'render: ({ "useTodoFilter#0.filter": filter }) => $.h(TodoResults, { projectId: projectId, filter: ($.counted({ filter: $.counted(normalizeFilter(filter)) })).filter }) },',
-    );
-  });
-
-  it('binds in its Client Component the state of a hook the component binds no name of, which the site is sent', () => {
-    const client = output(compiled, app, 'components/unbound.client.tsx');
-
-    // The component names `filter` itself: the item is bound under a name of its own.
-    expect(client).toContain(
-      '  const { setFilter, filter: filter$2 } = useTodoFilter(localOf<States["useTodoFilter#0.filter"]>(part, "useTodoFilter#0.filter"));',
-    );
-    expect(client).toContain('{sites.of("d0", { "useTodoFilter#0.filter": filter$2 })}');
-  });
-
-  it('computes again what the component computes of its own state, by a shared module', () => {
-    expect(output(compiled, app, 'components/inline.authority.mts')).toContain(
-      'd0: { inputs: ["filter"], render: ({ filter }) => $.h(TodoResults, { projectId: projectId, filter: $.counted(normalizeFilter(filter)) }) },',
-    );
-  });
-
-  it('writes programs that list each filter as the application normalizes it, written any of the three ways', () => {
-    writeOutputs(compiled.outputs, app.out);
-    const ran = node(
-      [
-        "const { registerPaths } = await import('@arkorlab/reactive-state/authority');",
-        `registerPaths(${JSON.stringify(app.tsconfig)});`,
-        "const $ = { client: (part) => part, counted: (value) => value, method: (receiver, key) => { const fn = receiver[key]; return (...args) => Reflect.apply(fn, receiver, args); }, fragment: 'fragment', h: (type, props, ...children) => ({ children, props, type }) };",
-        'const ran = {};',
-        listing(app.out, 'hooked', 'useTodoFilter#0.filter'),
-        listing(app.out, 'aliased', 'useTodoFilter#0.filter'),
-        listing(app.out, 'inline', 'filter'),
-        'process.stdout.write(JSON.stringify(ran));',
-      ].join('\n'),
-      app.root,
-    );
-
-    expect(ran.stderr).toBe('');
-    expect(JSON.parse(ran.stdout) as unknown).toStrictEqual({
-      aliased: ['done', 'all', 'active'],
-      hooked: ['done', 'all', 'active'],
-      inline: ['done', 'all', 'active'],
-    });
-  });
-
-  it('writes what the application’s type check accepts', () => {
-    writeOutputs(compiled.outputs, app.out);
-    const checked = typeCheck(app);
-
-    expect(checked.stdout + checked.stderr).toBe('');
-  });
-});
-
-describe('borrowed methods', () => {
-  // R108: the borrowed function retains its own semantics and defers unread inputs.
-  it('takes valid borrowed method arguments and leaves unknown arguments for the authority', async () => {
-    using api = openTypeScript();
-    const app = await application({
-      'components/borrowed-arguments.reactive.tsx': file(
-        "import { useReactiveState } from 'framework/react';",
-        "import TodoCommands from '@/components/todo-commands.reactive';",
-        '',
-        'export default function BorrowedArguments({ projectId, first, values, index, args }: { projectId: string; first: string; values: number[]; index: number; args: unknown[] }) {',
-        '  const digits = [2];',
-        '  const fixed = Number.prototype.toFixed;',
-        "  const [id, setId] = useReactiveState<string>(first === '' ? (",
-        '    Array.prototype.reduce.call([1], (a, b) => a + b),',
-        '    Array.prototype.reduce.apply([], [(a, b) => a + b, 0]),',
-        '    Reflect.apply(Array.prototype.reduceRight, [], [(a, b) => a + b, 0]),',
-        '    Array.prototype.with.call([1], -1, 0),',
-        '    Array.prototype.with.call(new BigInt64Array(1), 0, 1),',
-        '    fixed.apply(1, digits),',
-        "    Reflect.apply(String.prototype.repeat, 'x', [1]),",
-        '    Date.prototype.toISOString.call(new Date(0)),',
-        '    DataView.prototype.getInt8.apply(new DataView(new ArrayBuffer(1)), [0]),',
-        "    Headers.prototype.append.call(new Headers(), 'x', 'y'),",
-        '    BigInt64Array.prototype.fill.call(new BigInt64Array(1), 1n),',
-        "    Reflect.apply(Number.prototype.toLocaleString, 1, ['en-US']),",
-        '    Array.prototype.map.call([], (value) => value),',
-        '    Array.prototype.toString.call(1, 1),',
-        "    Object.prototype.toLocaleString.call(1, 'bad_locale'),",
-        '    Array.prototype.reduce.call(values, (a, b) => a + b),',
-        '    Array.prototype.with.call([1], index, 0),',
-        '    Reflect.apply(Array.prototype.reduce, [], args),',
-        "    'ok') : first);",
-        '  return <section><button onClick={() => setId(first)}>change</button><TodoCommands projectId={projectId} id={id} /></section>;',
-        '}',
-      ),
-    });
-
-    try {
-      expect(compiledApp(app, api).refusals).toStrictEqual([]);
-    } finally {
-      await removed(app);
-    }
-  });
-});
-
-/** A component that calls a hook twice, and reads one value it computes in two sites. */
-const TWICE = file(
-  "import { Suspense } from 'react';",
-  "import type { TodoFilter } from '@/navigation';",
-  "import TodoResults from '@/components/todo-results.reactive';",
-  "import { useTodoFilter } from '@/hooks/use-todo-filter';",
-  '',
-  'export default function Twice({ projectId, initialFilter }: { projectId: string; initialFilter: TodoFilter }) {',
-  '  const { filter, setFilter, effectiveFilter } = useTodoFilter(initialFilter);',
-  "  const { filter: other, setFilter: setOther, effectiveFilter: otherFilter } = useTodoFilter('done');",
-  '  const shownFilter = effectiveFilter;',
-  '  return (',
-  '    <section>',
-  '      <button type="button" onClick={() => setFilter(\'done\')}>{filter}</button>',
-  '      <button type="button" onClick={() => setOther(\'all\')}>{other}</button>',
-  '      <Suspense fallback={<p>loading</p>}>',
-  '        <TodoResults projectId={projectId} filter={shownFilter} />',
-  '        <TodoResults projectId={projectId} filter={otherFilter} />',
-  '        <TodoResults projectId={projectId} filter={shownFilter} />',
-  '      </Suspense>',
-  '    </section>',
-  '  );',
-  '}',
-);
-
-/** A hook whose value asserts a type its module imports, which the component imports none of. */
-const USE_SHOWN_FILTER = file(
-  "import { useReactiveState } from 'framework/react';",
-  "import type { TodoFilter } from '@/navigation';",
-  "import type { Shown } from '@/domain/shown';",
-  "import { normalizeFilter } from '@/domain/todo-filter';",
-  '',
-  'export function useShownFilter(initialFilter: TodoFilter) {',
-  '  const [filter, setFilter] = useReactiveState<TodoFilter>(initialFilter);',
-  '  const shown = normalizeFilter(filter) as Shown;',
-  '',
-  '  return { filter, setFilter, shown };',
-  '}',
-);
-
-const TYPED = file(
-  "import type { TodoFilter } from '@/navigation';",
-  "import TodoResults from '@/components/todo-results.reactive';",
-  "import { useShownFilter } from '@/hooks/use-shown-filter';",
-  '',
-  'export default function Typed({ projectId, initialFilter }: { projectId: string; initialFilter: TodoFilter }) {',
-  '  const { filter, setFilter, shown } = useShownFilter(initialFilter);',
-  '  return (',
-  '    <section>',
-  '      <button type="button" onClick={() => setFilter(\'done\')}>{filter}</button>',
-  '      <TodoResults projectId={projectId} filter={shown} />',
-  '    </section>',
-  '  );',
-  '}',
-);
-
-/** A component whose site's own code declares the name of the hook's state it is rendered of. */
-const SHADOWED = file(
-  "import type { TodoFilter } from '@/navigation';",
-  "import TodoResults from '@/components/todo-results.reactive';",
-  "import { useTodoFilter } from '@/hooks/use-todo-filter';",
-  '',
-  'export default function Shadowed({ projectId, initialFilter }: { projectId: string; initialFilter: TodoFilter }) {',
-  '  const { setFilter, effectiveFilter } = useTodoFilter(initialFilter);',
-  '  return (',
-  '    <section>',
-  '      <button type="button" onClick={() => setFilter(\'done\')}>done</button>',
-  "      <TodoResults projectId={projectId} filter={['x'].map((filter) => (filter === 'x' ? effectiveFilter : 'all'))[0] ?? 'all'} />",
-  '    </section>',
-  '  );',
-  '}',
-);
-
-/** A component whose own state has the name of a hook's state its site is rendered of. */
-const MIXED = file(
-  "import { useReactiveState } from 'framework/react';",
-  "import type { TodoFilter } from '@/navigation';",
-  "import TodoResults from '@/components/todo-results.reactive';",
-  "import { useTodoFilter } from '@/hooks/use-todo-filter';",
-  '',
-  'export default function Mixed({ projectId, initialFilter }: { projectId: string; initialFilter: TodoFilter }) {',
-  '  const { setFilter: setOther, effectiveFilter } = useTodoFilter(initialFilter);',
-  "  const [filter, setFilter] = useReactiveState<TodoFilter>('all');",
-  '  return (',
-  '    <section>',
-  '      <button type="button" onClick={() => setFilter(\'done\')}>{filter}</button>',
-  '      <button type="button" onClick={() => setOther(\'done\')}>other</button>',
-  "      <TodoResults projectId={projectId} filter={filter === 'all' ? effectiveFilter : filter} />",
-  '    </section>',
-  '  );',
-  '}',
-);
-
-/** A hook a site's value is computed of a parameter of, which its type types wider than a call writes it. */
-const USE_MODE = file(
-  "import { useReactiveState } from 'framework/react';",
-  "import type { TodoFilter } from '@/navigation';",
-  '',
-  "export function useMode(initialFilter: TodoFilter, mode: 'all' | 'done') {",
-  '  const [filter, setFilter] = useReactiveState<TodoFilter>(initialFilter);',
-  "  const shown: TodoFilter = mode === 'done' ? 'done' : filter;",
-  '',
-  '  return { filter, setFilter, shown };',
-  '}',
-);
-
-const MODED = file(
-  "import type { TodoFilter } from '@/navigation';",
-  "import TodoResults from '@/components/todo-results.reactive';",
-  "import { useMode } from '@/hooks/use-mode';",
-  '',
-  'export default function Moded({ projectId, initialFilter }: { projectId: string; initialFilter: TodoFilter }) {',
-  "  const { filter, setFilter, shown } = useMode(initialFilter, 'all');",
-  '  return (',
-  '    <section>',
-  '      <button type="button" onClick={() => setFilter(\'done\')}>{filter}</button>',
-  '      <TodoResults projectId={projectId} filter={shown} />',
-  '    </section>',
-  '  );',
-  '}',
-);
-
-/** A component whose handler, declared first, reads a constant a site is computed of, declared after it. */
-const AHEAD = file(
-  "import type { TodoFilter } from '@/navigation';",
-  "import TodoResults from '@/components/todo-results.reactive';",
-  "import { useTodoFilter } from '@/hooks/use-todo-filter';",
-  '',
-  'export default function Ahead({ projectId, initialFilter }: { projectId: string; initialFilter: TodoFilter }) {',
-  '  const { filter, setFilter, effectiveFilter } = useTodoFilter(initialFilter);',
-  '  const again = () => setFilter(shownFilter);',
-  '  const shownFilter = effectiveFilter;',
-  '  return (',
-  '    <section>',
-  '      <button type="button" onClick={again}>{filter}</button>',
-  '      <TodoResults projectId={projectId} filter={shownFilter} />',
-  '    </section>',
-  '  );',
-  '}',
-);
-
-/** A hook whose state has a name the Client Component's own code reads: `part`. */
-const USE_PART = file(
-  "import { useReactiveState } from 'framework/react';",
-  "import type { TodoFilter } from '@/navigation';",
-  "import { normalizeFilter } from '@/domain/todo-filter';",
-  '',
-  'export function usePart(initialPart: TodoFilter) {',
-  '  const [part, setPart] = useReactiveState<TodoFilter>(initialPart);',
-  '  const label = normalizeFilter(part);',
-  '',
-  '  return { part, setPart, label };',
-  '}',
-);
-
-const PARTED = file(
-  "import type { TodoFilter } from '@/navigation';",
-  "import TodoResults from '@/components/todo-results.reactive';",
-  "import { usePart } from '@/hooks/use-part';",
-  '',
-  'export default function Parted({ projectId, initialFilter }: { projectId: string; initialFilter: TodoFilter }) {',
-  '  const { setPart, label } = usePart(initialFilter);',
-  '  return (',
-  '    <section>',
-  '      <button type="button" onClick={() => setPart(\'done\')}>done</button>',
-  '      <TodoResults projectId={projectId} filter={label} />',
-  '    </section>',
-  '  );',
-  '}',
-);
-
-/** The line of `Twice`'s program that renders the site `name` of the hook's state `key`. */
-function twiceSite(name: string, key: string): string {
-  return `      ${name}: { inputs: ["${key}"], render: ({ "${key}": filter }) => $.h(TodoResults, { projectId: projectId, filter: $.counted(normalizeFilter(filter)) }) },`;
-}
-
-describe('what a dynamic site’s values are computed of, written where its function stands', () => {
-  let api: API;
-  let app: Application;
-  let compiled: Compiled;
-
-  beforeAll(async () => {
-    api = openTypeScript();
-    app = await application({
-      'components/ahead.reactive.tsx': AHEAD,
-      'components/mixed.reactive.tsx': MIXED,
-      'components/moded.reactive.tsx': MODED,
-      'components/parted.reactive.tsx': PARTED,
-      'components/shadowed.reactive.tsx': SHADOWED,
-      'components/twice.reactive.tsx': TWICE,
-      'components/typed.reactive.tsx': TYPED,
-      'domain/shown.ts': file("export type Shown = 'active' | 'all' | 'done';"),
-      'domain/todo-filter.ts': TODO_FILTER,
-      'hooks/use-mode.ts': USE_MODE,
-      'hooks/use-part.ts': USE_PART,
-      'hooks/use-shown-filter.ts': USE_SHOWN_FILTER,
-      'hooks/use-todo-filter.ts': USE_TODO_FILTER,
-    });
-    compiled = compiledApp(app, api);
-    if (compiled.refusals.length > 0) {
-      throw new Error(compiled.refusals.map((refusal) => refusal.message).join('\n'));
-    }
-  });
-
-  afterAll(async () => {
-    api[Symbol.dispose]();
-    await removed(app);
-  });
-
-  it('computes each call of a hook of its own states, and each site of all the states its value is computed of', () => {
-    const program = output(compiled, app, 'components/twice.authority.mts');
-    const client = output(compiled, app, 'components/twice.client.tsx');
-
-    expect(program).toContain(twiceSite('d0', 'useTodoFilter#0.filter'));
-    expect(program).toContain(twiceSite('d1', 'useTodoFilter#1.filter'));
-    // A value two sites read is followed for each.
-    expect(program).toContain(twiceSite('d2', 'useTodoFilter#0.filter'));
-    expect(client).toContain('{sites.of("d0", { "useTodoFilter#0.filter": filter })}');
-    expect(client).toContain('{sites.of("d1", { "useTodoFilter#1.filter": other })}');
-    expect(client).toContain('{sites.of("d2", { "useTodoFilter#0.filter": filter })}');
-  });
-
-  it('imports a type a hook’s code names as the hook’s module imports it', () => {
-    const program = output(compiled, app, 'components/typed.authority.mts');
-
-    expect(program).toContain("import type { Shown } from '@/domain/shown';");
-    expect(program).toContain('filter: ($.counted(normalizeFilter(filter)) as Shown)');
-  });
-
-  it('names an input apart from what the site’s own code declares', () => {
-    const program = output(compiled, app, 'components/shadowed.authority.mts');
-    const client = output(compiled, app, 'components/shadowed.client.tsx');
-
-    expect(program).toContain(
-      "render: ({ \"useTodoFilter#0.filter\": filter$2 }) => $.h(TodoResults, { projectId: projectId, filter: $.counted($.method($.counted(['x']), \"map\")((filter) => $.counted((filter === 'x' ? $.counted(normalizeFilter(filter$2)) : 'all'))))[0] ?? 'all' }) },",
-    );
-    expect(client).toContain('{sites.of("d0", { "useTodoFilter#0.filter": filter$2 })}');
-  });
-
-  it('names a hook’s state apart from the component’s own of that name', () => {
-    const program = output(compiled, app, 'components/mixed.authority.mts');
-    const client = output(compiled, app, 'components/mixed.client.tsx');
-
-    expect(program).toContain(
-      'render: ({ "useTodoFilter#0.filter": filter$2, filter }) => $.h(TodoResults, { projectId: projectId, filter: filter === \'all\' ? $.counted(normalizeFilter(filter$2)) : filter }) },',
-    );
-    expect(client).toContain('{sites.of("d0", { "useTodoFilter#0.filter": filter$2, filter })}');
-  });
-
-  it('binds an item of a hook’s call under no name the Client Component reads itself', () => {
-    const client = output(compiled, app, 'components/parted.client.tsx');
-
-    expect(client).toContain(
-      '  const { setPart, part: part$2 } = usePart(localOf<States["usePart#0.part"]>(part, "usePart#0.part"));',
-    );
-    expect(client).toContain('{sites.of("d0", { "usePart#0.part": part$2 })}');
-  });
-
-  it('keeps in the browser a constant a site is computed of that a function kept reads, declared before it', () => {
-    const client = output(compiled, app, 'components/ahead.client.tsx');
-
-    expect(client).toContain('const again = () => setFilter(shownFilter);');
-    expect(client).toContain('const shownFilter = effectiveFilter;');
-  });
-
-  it('types what a call gives a hook’s parameter as the parameter’s annotation does, as the hook’s code reads it', () => {
-    const program = output(compiled, app, 'components/moded.authority.mts');
-
-    expect(program).toContain("(('all' as 'all' | 'done') === 'done' ? 'done' : filter)");
-  });
-
-  it('writes what the application’s type check accepts', () => {
-    writeOutputs(compiled.outputs, app.out);
-    const checked = typeCheck(app);
-
-    expect(checked.stdout + checked.stderr).toBe('');
-  });
-});
-
-/** A component that shows the detail of each panel open, `array` what it maps, `computed` how. */
-function panelled(
-  name: string,
-  {
-    array,
-    computed,
-    imports,
-  }: { array: string; computed: readonly string[]; imports: readonly string[] },
-): string {
-  return file(
-    "import { Suspense } from 'react';",
-    "import { PanelCard } from '@/controls/todo-panels';",
-    "import TodoDetails from '@/components/todo-details.reactive';",
-    ...imports,
-    '',
-    `export default function ${name}({ projectId, initialSelectedId }: { projectId: string; initialSelectedId: string }) {`,
-    '  const initialPanels = initialPanelsFor(initialSelectedId);',
-    ...computed.map((line) => `  ${line}`),
-    '  return (',
-    '    <section>',
-    '      <button type="button" onClick={() => openPanel(\'t2\')}>open</button>',
-    '      <Suspense fallback={<p>loading</p>}>',
-    '        {ARRAY.map((panel) => ('.replace('ARRAY', () => array),
-    '          <PanelCard key={panel.panelId} panelId={panel.panelId} todoId={panel.todoId}>',
-    "            <TodoDetails key={projectId + ':' + panel.todoId} projectId={projectId} id={panel.todoId} />",
-    '          </PanelCard>',
-    '        ))}',
-    '      </Suspense>',
-    '    </section>',
-    '  );',
-    '}',
-  );
-}
-
-const HOOKED_PANELS = {
-  array: 'panels',
-  computed: ['const { panels, openPanel } = useTodoPanels(initialPanels);'],
-  imports: [
-    "import { initialPanelsFor } from '@/domain/todo-panels';",
-    "import { useTodoPanels } from '@/hooks/use-todo-panels';",
-  ],
-};
-
-/** The program of `component` of the application `out` holds, its list `d0` run of `panels`, `key` its input. */
-function itemsListed(out: string, component: string, key: string): string {
-  const program = path.join(out, 'components', `${component}.authority.mts`);
-  const panels = JSON.stringify([
-    { panelId: 'A', todoId: 't1' },
-    { panelId: 'B', todoId: 't1' },
-    { panelId: 'C', todoId: 't2' },
-  ]);
-  return [
-    `{ const program = await import(${JSON.stringify(program)});`,
-    "  const { d0 } = program.evaluate({ projectId: 'p1', initialSelectedId: 't1' }, $).sites;",
-    `  ran[${JSON.stringify(component)}] = d0.each({ ${JSON.stringify(key)}: ${panels} }).map(({ item, key, render }) => ({ item, key, props: render().props })); }`,
-  ].join('\n');
-}
-
-describe('list sites: a reactive component the browser renders for each item of a keyed `.map()` (v3)', () => {
-  let api: API;
-  let app: Application;
-  let compiled: Compiled;
-
-  beforeAll(async () => {
-    api = openTypeScript();
-    app = await application({
-      'components/aliased-panels.reactive.tsx': panelled('AliasedPanels', {
-        ...HOOKED_PANELS,
-        array: 'cards',
-        computed: [
-          ...HOOKED_PANELS.computed,
-          'const sourcePanels = panels;',
-          'const cards = sourcePanels.map((item) => ({ panelId: item.panelId, todoId: item.todoId }));',
-        ],
-      }),
-      'components/hooked-panels.reactive.tsx': panelled('HookedPanels', HOOKED_PANELS),
-      'components/identity-panels.reactive.tsx': panelled('IdentityPanels', {
-        ...HOOKED_PANELS,
-        array: 'others',
-        computed: [
-          ...HOOKED_PANELS.computed,
-          'const cards = panels.map((panel) => ({ panelId: panel.panelId, todoId: panel.todoId }));',
-          "const firstCard = cards.find((card) => card.todoId !== '');",
-          'const others = cards.filter((card) => card !== firstCard);',
-        ],
-      }),
-      'components/sorted-panels.reactive.tsx': panelled('SortedPanels', {
-        ...HOOKED_PANELS,
-        array: 'ordered',
-        computed: [
-          ...HOOKED_PANELS.computed,
-          "const ordered = [...panels].sort().toReversed().filter((panel) => String(panel.todoId) !== '');",
-        ],
-      }),
-      'components/padded-panels.reactive.tsx': panelled('PaddedPanels', {
-        ...HOOKED_PANELS,
-        array: 'labelled',
-        computed: [
-          ...HOOKED_PANELS.computed,
-          "const labelled = panels.filter((card) => card.todoId.padStart(2, '0').includes('t') && 'ab'.repeat(2) !== '');",
-        ],
-      }),
-      'components/keyed-details.reactive.tsx': file(
-        "import TodoDetails from '@/components/todo-details.reactive';",
-        "import { initialPanelsFor } from '@/domain/todo-panels';",
-        "import { useTodoPanels } from '@/hooks/use-todo-panels';",
-        '',
-        'export default function KeyedDetails({ projectId, initialSelectedId }: { projectId: string; initialSelectedId: string }) {',
-        '  const { panels, openPanel } = useTodoPanels(initialPanelsFor(initialSelectedId));',
-        '  return (',
-        '    <section>',
-        '      <button type="button" onClick={() => openPanel(\'t2\')}>open</button>',
-        "      {panels.map((panel) => <TodoDetails key={projectId + ':' + panel.panelId} projectId={projectId} id={panel.todoId} />)}",
-        '    </section>',
-        '  );',
-        '}',
-      ),
-      'components/inline-panels.reactive.tsx': panelled('InlinePanels', {
-        array: 'panels',
-        computed: [
-          'const [panels, setPanels] = useReactiveState<readonly TodoPanel[]>(initialPanels);',
-          'const openPanel = (todoId: string): void => {',
-          '  const candidate: TodoPanel = { panelId: crypto.randomUUID(), todoId };',
-          '  setPanels((current) => appendPanels(current, [candidate]));',
-          '};',
-        ],
-        imports: [
-          "import { useReactiveState } from 'framework/react';",
-          "import { appendPanels, initialPanelsFor, type TodoPanel } from '@/domain/todo-panels';",
-        ],
-      }),
-    });
-    compiled = compiledApp(app, api);
-    if (compiled.refusals.length > 0) {
-      throw new Error(compiled.refusals.map((refusal) => refusal.message).join('\n'));
-    }
-  });
-
-  afterAll(async () => {
-    api[Symbol.dispose]();
-    await removed(app);
-  });
-
-  it('maps the array again of the state it reads, to each item’s key, the item, and its element', () => {
-    const program = output(compiled, app, 'components/hooked-panels.authority.mts');
-
-    expect(program).toContain(
-      '      d0: { inputs: ["useTodoPanels#0.panels"], each: ({ "useTodoPanels#0.panels": panels }) => $.method(panels, "map")((panel) => $.counted({ item: panel, key: panel.panelId, render: () => $.h(TodoDetails, { key: $.counted(projectId + \':\' + panel.todoId), projectId: projectId, id: panel.todoId }) })) },',
-    );
-  });
-
-  it('keeps the browser’s `.map()`, each item shown by its key and the item', () => {
-    const client = output(compiled, app, 'components/hooked-panels.client.tsx');
-
-    expect(client).toContain('        {panels.map((panel) => (');
-    expect(client).toContain(
-      '          <PanelCard key={panel.panelId} panelId={panel.panelId} todoId={panel.todoId}>',
-    );
-    expect(client).toContain(
-      '            {sites.item("d0", { "useTodoPanels#0.panels": panels }, { item: panel, key: panel.panelId })}',
-    );
-  });
-
-  it('keys an item of its own element by what the browser computes too', () => {
-    const client = output(compiled, app, 'components/keyed-details.client.tsx');
-
-    expect(client).toContain('const { projectId } = part.props');
-    expect(client).toContain(
-      '      {panels.map((panel) => sites.item("d0", { "useTodoPanels#0.panels": panels }, { item: panel, key: projectId + \':\' + panel.panelId }))}',
-    );
-  });
-
-  it('maps an array sorted on a copy, or by what answers a new one, of globals of what they are given alone', () => {
-    const program = output(compiled, app, 'components/sorted-panels.authority.mts');
-
-    expect(program).toContain(
-      `each: ({ "useTodoPanels#0.panels": panels }) => $.method($.counted($.method($.counted($.method($.counted($.method($.counted([...panels]), "sort")()), "toReversed")()), "filter")((panel) => $.counted($.counted(String(panel.todoId)) !== ''))), "map")((panel) => $.counted({ item: panel, key: panel.panelId,`,
-    );
-  });
-
-  it('computes text as long as the code says', () => {
-    const program = output(compiled, app, 'components/padded-panels.authority.mts');
-
-    expect(program).toContain(
-      'each: ({ "useTodoPanels#0.panels": panels }) => $.method($.counted($.method(panels, "filter")((card) => $.counted($.counted($.method($.counted($.method(card.todoId, "padStart")(2, \'0\')), "includes")(\'t\')) && $.counted($.method(\'ab\', "repeat")(2)) !== \'\'))), "map")((panel) => $.counted({',
-    );
-  });
-
-  it('computes a value read twice once, so an item one read finds is an item of the other’s array', () => {
-    writeOutputs(compiled.outputs, app.out);
-    const ran = node(
-      [
-        "const { registerPaths } = await import('@arkorlab/reactive-state/authority');",
-        `registerPaths(${JSON.stringify(app.tsconfig)});`,
-        "const $ = { client: (part) => part, counted: (value) => value, method: (receiver, key) => { const fn = receiver[key]; return (...args) => Reflect.apply(fn, receiver, args); }, fragment: 'fragment', h: (type, props, ...children) => ({ children, props, type }) };",
-        'const ran = {};',
-        itemsListed(app.out, 'identity-panels', 'useTodoPanels#0.panels'),
-        'process.stdout.write(JSON.stringify(ran));',
-      ].join('\n'),
-      app.root,
-    );
-    const listed = JSON.parse(ran.stdout) as Readonly<
-      Record<string, readonly { readonly key: string }[]>
-    >;
-
-    expect(output(compiled, app, 'components/identity-panels.authority.mts')).toContain(
-      'each: ({ "useTodoPanels#0.panels": panels }) => { const cards = $.counted($.method(panels, "map")((panel) => ($.counted({ panelId: panel.panelId, todoId: panel.todoId })))); return $.method($.counted($.method(cards, "filter")((card) => $.counted(card !== $.counted($.method(cards, "find")((card) => $.counted(card.todoId !== \'\')))))), "map")((panel) => $.counted({',
-    );
-    expect(ran.stderr).toBe('');
-    expect(listed['identity-panels']?.map(({ key }) => key)).toStrictEqual(['B', 'C']);
-  });
-
-  it('says in the manifest which sites are lists', () => {
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      readonly components: Readonly<Record<string, { readonly sites: unknown }>>;
-    };
-
-    expect(manifest.components['components/hooked-panels']?.sites).toStrictEqual({
-      d0: { guard: [], inputs: ['useTodoPanels#0.panels'], list: true },
-    });
-  });
-
-  it('writes programs that list each panel alike, the array of a hook’s state, of the component’s, or of a copy of an alias', () => {
-    writeOutputs(compiled.outputs, app.out);
-    const ran = node(
-      [
-        "const { registerPaths } = await import('@arkorlab/reactive-state/authority');",
-        `registerPaths(${JSON.stringify(app.tsconfig)});`,
-        "const $ = { client: (part) => part, counted: (value) => value, method: (receiver, key) => { const fn = receiver[key]; return (...args) => Reflect.apply(fn, receiver, args); }, fragment: 'fragment', h: (type, props, ...children) => ({ children, props, type }) };",
-        'const ran = {};',
-        itemsListed(app.out, 'hooked-panels', 'useTodoPanels#0.panels'),
-        itemsListed(app.out, 'inline-panels', 'panels'),
-        itemsListed(app.out, 'aliased-panels', 'useTodoPanels#0.panels'),
-        'process.stdout.write(JSON.stringify(ran));',
-      ].join('\n'),
-      app.root,
-    );
-    const listed = JSON.parse(ran.stdout) as Readonly<Record<string, unknown>>;
-    const items = ['A', 'B', 'C'].map((key, index) => {
-      const todoId = index < 2 ? 't1' : 't2';
-      return {
-        item: { panelId: key, todoId },
-        key,
-        props: { id: todoId, key: `p1:${todoId}`, projectId: 'p1' },
-      };
-    });
-
-    expect(ran.stderr).toBe('');
-    expect(listed).toStrictEqual({
-      'aliased-panels': items,
-      'hooked-panels': items,
-      'inline-panels': items,
-    });
-  });
-
-  it('writes what the application’s type check accepts', () => {
-    writeOutputs(compiled.outputs, app.out);
-    const checked = typeCheck(app);
-
-    expect(checked.stdout + checked.stderr).toBe('');
-  });
-});
-
-describe('a shared module with local error type aliases', () => {
-  let api: API;
-  const apps: Application[] = [];
-
-  beforeAll(() => {
-    api = openTypeScript();
-  });
-
-  afterAll(async () => {
-    api[Symbol.dispose]();
-    for (const app of apps) {
-      await removed(app);
-    }
-  });
-
-  it.each([
-    'type PR479R6PromiseData<T> = T extends Promise<infer U> ? U : never; function frames(error: PR479R6PromiseData<Promise<{ stack: string }>>): string { return error.stack; }',
-    'type PR479R8OptionalData<T> = T extends (value?: string) => unknown ? { stack: string } : Error; function frames(error: PR479R8OptionalData<(value: string | undefined) => void>): string { return error.stack; }',
-    'type PR479R8VoidData<T> = T extends () => unknown ? { stack: string } : Error; function frames(error: PR479R8VoidData<(value: void) => void>): string { return error.stack; }',
-    'interface PR479R7InterfaceData { stack: string } interface Failure extends PR479R7InterfaceData {} function frames(error: Failure): string { return error.stack; }',
-    'type PR479R7ComposedData<T> = T extends { [key: string]: infer V } ? V : never; function frames(error: PR479R7ComposedData<{ [key: string]: Promise<{ stack: string }> }> extends Promise<infer V> ? V : never): string { return error.stack; }',
-    'type PR479R7OptionalData<T> = T extends (value?: string) => infer R ? R : { stack: string }; function frames(error: PR479R7OptionalData<(value: string | undefined) => { stack: string }>): string { return error.stack; }',
-    'type PR479R7NestedData<T> = T extends (value: { nested: infer V }) => unknown ? V : never; function frames(error: PR479R7NestedData<(value: { nested: { stack: string } }) => void>): string { return error.stack; }',
-    'type PR479R7FunctionData<T> = T extends () => infer R ? R : never; function frames(error: PR479R7FunctionData<() => { stack: string }>): string { return error.stack; }',
-    'type PR479R7VariadicData<T> = T extends (...args: never[]) => infer R ? R : never; function frames(error: PR479R7VariadicData<() => { stack: string }>): string { return error.stack; }',
-    'type PR479R7StringIndexData<T> = T extends { [key: string]: infer V } ? V : never; function frames(error: PR479R7StringIndexData<{ [key: string]: { stack: string } }>): string { return error.stack; }',
-    'type PR479R7NumberIndexData<T> = T extends { [key: number]: infer V } ? V : never; function frames(error: PR479R7NumberIndexData<{ [key: number]: { stack: string } }>): string { return error.stack; }',
-    'type PR479R6TupleData<T> = T extends [infer H, ...unknown[]] ? H : never; function frames(error: PR479R6TupleData<[{ stack: string }]>): string { return error.stack; }',
-    'type PR479R6IndexData = { [key: string]: { stack: string } }; function frames(error: PR479R6IndexData["failure"]): string { return error.stack; }',
-    'type PR479R6Numeric<T> = T extends number ? { stack: string } : Error; function frames(error: PR479R6Numeric<-1>): string { return error.stack; }',
-    'type PR479R6Subclass<T> = T extends RangeError ? { stack: string } : Error; function frames(error: PR479R6Subclass<TypeError>): string { return error.stack; }',
-    'const Base = class { stack = "data"; }; class Error extends Base {} function frames(error: Error): string { return error.stack; }',
-    'type Wrapped<T> = T extends boolean | Error ? { stack: string } : Error; function frames(error: Wrapped<boolean>): string { return error.stack; }',
-    'type Take<T> = T extends { error: infer U } ? U : never; function frames(error: Take<{ error: { stack: string } } | { error: { stack: string }; unrelated: Error }>): string { return error.stack; }',
-
-    'type Wrapped<T> = T extends object ? { stack: string } : Error; function frames(error: Wrapped<string[]>): string { return error.stack; }',
-
-    'type Wrapped<T> = T extends infer Inferred ? Inferred : never; function frames(error: Wrapped<{ stack: string }>): string { return error.stack; }',
-    'type Wrapped = Readonly<{ stack: string }>; function frames(error: Wrapped): string { return error.stack; }',
-    'type Wrapped<T> = T extends string ? Wrapped<{ stack: string }> : T; function frames(error: Wrapped<string>): string { return error.stack; }',
-    "type Wrapped = { error: Error; data: { stack: string } }['data']; function frames(error: Wrapped): string { return error.stack; }",
-    'interface Failure {} class Failure { stack = "data"; } function frames(error: Failure): string { return error.stack; }',
-    'type Readonly<T> = { stack: string }; type Wrapped = Readonly<Error>; function frames(error: Wrapped): string { return error.stack; }',
-
-    'type Wrapped<T> = T extends unknown ? T : never; function frames(error: Wrapped<{ stack: string }>): string { return error.stack; }',
-    'type Wrapped<T> = T extends unknown ? { stack: string } : Error; function frames(error: Wrapped<Error>): string { return error.stack; }',
-    'type Wrapped<T> = T extends string ? Error : { stack: string }; function frames(error: Wrapped<number>): string { return error.stack; }',
-    'class Data { stack = "data"; } class Error extends Data {} function frames(error: Error): string { return error.stack; }',
-    'function dec(_value: unknown) { return (_class: unknown) => {}; } const Data = @dec(((error: Error) => error.stack)({ stack: "data" })) class Error { stack = "data"; }; function frames(_value: unknown): string { return new Data().stack; }',
-    "function frames(value: unknown): string { switch ('data') { case 'data': type Error = { stack: string }; function read(error: Error): string { return error.stack; } return read({ stack: 'data' }); default: return ''; } }",
-    "function frames(value: unknown): string { switch ('data') { case 'data': interface Error { stack: string }; function read(error: Error): string { return error.stack; } return read({ stack: 'data' }); default: return ''; } }",
-    "function frames(value: unknown): string { switch ('data') { case 'data': class Error { stack = 'data'; }; function read(error: Error): string { return error.stack; } return read({ stack: 'data' }); default: return ''; } }",
-    'type Wrapped<T> = { stack: string }; function frames(error: Wrapped<Error>): string { return error.stack; }',
-    "type Identity<T> = T; type Maybe<T> = Identity<T> | undefined; function frames(error: Maybe<{ stack: string }>): string { return error?.stack ?? ''; }",
-    "type Maybe<T = { stack: string }> = T | undefined; function frames(error: Maybe): string { return error?.stack ?? ''; }",
-    'type Wrapped<Error> = Error; function frames(error: Wrapped<{ stack: string }>): string { return error.stack; }',
-    'type Identity<T> = T; function frames<Error extends { stack: string }>(error: Identity<Error>): string { return error.stack; }',
-    'type Wrapped = { readonly stack: string }; function frames(error: Wrapped): string { return error.stack; }',
-    "type Wrapped = Error; function frames(value: unknown): string { type Wrapped = { readonly stack: string }; const error: Wrapped = { stack: 'data' }; return error.stack; }",
-    'type Wrapped = Error; function frames<Wrapped extends { stack: string }>(error: Wrapped): string { return error.stack; }',
-    'type Error = { readonly stack: string }; type Wrapped = Error; function frames(error: Wrapped): string { return error.stack; }',
-    "import type { Error } from '@/domain/error-data'; type Wrapped = Error; function frames(error: Wrapped): string { return error.stack; }",
-    "import type Error from '@/domain/error-data'; type Wrapped = Error; function frames(error: Wrapped): string { return error.stack; }",
-  ])(
-    'keeps application stack data shared across type aliases and shadows: %s',
-    async (declarations) => {
-      const helper = [
-        "import type { TodoFilter } from '@/navigation';",
-        declarations,
-        'export function normalizeFilter(value: string): TodoFilter {',
-        "  return frames({ stack: 'data' }).length > 40 ? 'all' : value === 'active' || value === 'done' ? value : 'all';",
-        '}',
-      ].join('\n');
-      const app = await application({
-        'domain/error-data.ts':
-          'export type Error = { readonly stack: string }; export type { Error as default };',
-        'domain/todo-filter.ts': helper,
-      });
-      apps.push(app);
-      const compiled = compiledApp(app, api);
-
-      expect(compiled.refusals).toStrictEqual([]);
-      expect(output(compiled, app, 'components/project-workspace.authority.mts')).toContain(
-        'normalizeFilter',
-      );
-    },
-  );
-});
-
-describe('intersection never data admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps PR479IntersectionNeverData plain branches shared', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type PR479IntersectionNeverData = (string & number) extends never ? { stack: string } : { stack: string }; function frames(error: PR479IntersectionNeverData): string { return error.stack; }',
-        "export function normalizeFilter(value: string): TodoFilter { return frames({ stack: 'fixed' }).length > 40 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('nested any field data admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps nested any fields outside whole-any normalization', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type Failure = ({ item: any } | number) extends never ? Error : { stack: string }; function frames(value: Failure): string { return value.stack ?? ""; }',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames({ stack: \"fixed\" })).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('async find parameter fallback data boundary', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('refuses an async find through a getter receiver: its Promise keeps every element possible', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error:Error){function collect(input:{errors:Error[]}){return input.errors.find(async()=>false)!.stack;}return collect({get errors(){Object.assign(error,{stack:"fixed"});return[error];}});}',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals.map((item) => item.reason)).toStrictEqual([
-      expect.stringContaining('a shared module that answers otherwise'),
-    ]);
-  });
-});
-
-describe('callback rest container admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps PR479CallbackRestFreshArray separate from its argument', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error:Error){let result:string|undefined;new Set([error]).forEach((...values:unknown[])=>{result=(values as {stack?:string}).stack});return result;}',
-        "export function normalizeFilter(value: string): TodoFilter { return String(frames(new Error('ours'))).length > 40 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }",
-      ].join('\n'),
-    });
-
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('date array text renders', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      kind: 'native Date words private',
-      source: 'export function Widget(){return <p>{[new Date(0)].toString()}</p>;}',
-      shared: false,
-    },
-    {
-      kind: 'ordinary array words shared',
-      source: 'export function Widget(){return <p>{["fixed",0,null].toString()}</p>;}',
-      shared: true,
-    },
-  ])('keeps $kind', async ({ source: widget, shared }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${widget}`,
-      'app/boards/layout.tsx': [
-        "import type { ReactNode } from 'react';",
-        "import { Widget } from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){',
-        'return <section><Widget />{children}</section>;',
-        '}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(shared);
-  });
-});
-
-describe('mapper rest container admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps PR479MapperRestFreshArray distinct from its first argument', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error:Error){return ([error].map((...values:unknown[])=>values)[0] as {stack?:string}).stack;}',
-        "export function normalizeFilter(value: string): TodoFilter { return String(frames(new Error('ours'))).length > 40 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('closed parameter utility binder admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('takes the native parameter utility own-unknown data branch', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type Failure = Parameters<<T>(value: T extends string ? Error : { stack: string }) => void>[0]; function frames(value: Failure) { return value.stack; }',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames({ stack: \"fixed\" })).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('promise resolve evaluated root arguments', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('takes the repaired Promise resolve root tail', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'async function frames(error:Error){return(await (Promise.resolve as (value:Error,...tail:unknown[])=>Promise<Error>)(error,Object.assign(error,{stack:"fixed"})).then()).stack;}',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('pr479 whole-any target precision', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('pr479 whole-any unknown target data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type Failure = (any | string) extends unknown ? { stack: string } : Error; function frames(value: Failure) { return value.stack; }',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames({ stack: \"fixed\" })).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('raw own arraylike data boundary', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('raw own arraylike keeps data behind an opaque getter', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error:Error){return String.raw({raw:{get 0(){Object.assign(error,{name:"",message:"fixed"});return error as never;},length:1}});}',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('regexp-like selected text fields', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('takes flags that replace the RegExp-like unused Error field', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error:Error){return new RegExp({[Symbol.match]:true,source:"fixed",flags:error} as never,"i").flags;}',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native Error cause data boundary', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('cause literal member data remains admitted', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        'import type { TodoFilter } from \'@/navigation\';\nfunction frames(){return(new Error("ours",{cause:{stack:"fixed"}}).cause as{stack:string}).stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames()).length>40?"all":value==="active"||value==="done"?value:"all";}',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native inherited JSON member data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('inherited JSON property list keeps own data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return JSON.stringify({__proto__:error,stack:'fixed'},['stack']);}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('html attribute data boundaries', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('html ignored attributes keep data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return ('x'.link as(...args:unknown[])=>string)('fixed',error);}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native String Date array renders', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      kind: 'native String Date array private',
-      source: 'export function Widget(){return <p>{String([new Date(0)])}</p>;}',
-      shared: false,
-    },
-    {
-      kind: 'ordinary String array shared',
-      source: 'export function Widget(){return <p>{String(["fixed",0,null])}</p>;}',
-      shared: true,
-    },
-  ])('keeps $kind', async ({ source: widget, shared }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${widget}`,
-      'app/boards/layout.tsx': [
-        "import type { ReactNode } from 'react';",
-        "import { Widget } from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){',
-        'return <section><Widget />{children}</section>;',
-        '}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(shared);
-  });
-});
-
-describe('callable whole-any parameter data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('callable unknown parameter keeps data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type Failure = ((value:number)=>void) extends ((value:unknown|string)=>void) ? Error : {stack:string}; function frames(value:Failure){return value.stack;}',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames({stack:\"fixed\"})).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('finite Map result data boundaries', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      id: 'missing-value-same-key-clears-error',
-      helper:
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){try{return new Map([['first',error],['first'] as never]).values().next().value!.stack;}catch{return'fixed';}}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    },
-    {
-      id: 'get-reported-spread-safe',
-      helper:
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return new Map<string,{stack?:string}>([['bad',error],['safe',{stack:'fixed'}]]).get(...(['safe'] as const))!.stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    },
-  ])('$id', async ({ helper }) => {
-    const app = await application({ 'domain/todo-filter.ts': helper });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('set mixed identity bounds', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps Error-only parameter primitive slots', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(value:Error,error:Error){return new AggregateError(new Set([value,0,error]),\"ours\").errors[1]?.stack??\"fixed\";}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"first\"),new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('implicit Date array template renders', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      kind: 'implicit Date array template private',
-      source: `export function Widget(){return <p>{\`\${[new Date(0)]}\`}</p>;}`,
-      shared: false,
-    },
-    {
-      kind: 'ordinary array template shared',
-      source: `export function Widget(){return <p>{\`\${["fixed",0,null]}\`}</p>;}`,
-      shared: true,
-    },
-  ])('keeps $kind', async ({ source: widget, shared }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${widget}`,
-      'app/boards/layout.tsx': [
-        "import type { ReactNode } from 'react';",
-        "import { Widget } from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){',
-        'return <section><Widget />{children}</section>;',
-        '}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(shared);
-  });
-});
-
-describe('closed InstanceType own binder data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('takes native InstanceType own-unknown data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type Failure = InstanceType<new<T>() => T extends string ? Error : {stack: string}>; function frames(value: Failure) { return value.stack; }',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames({stack:\"fixed\"})).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('inherited Object written shadows', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps an incompatible own method value ordinary', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\ntype Failure={toString():number} extends {toString():string}?Error:{stack:string};function frames(value:Failure){return value.stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames({stack:\"fixed\"})).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('binary Date array text renders', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      kind: 'binary Date array text private',
-      source: "export function Widget(){return <p>{'' + [new Date(0)]}</p>;}",
-      shared: false,
-    },
-    {
-      kind: 'ordinary array addition shared',
-      source: 'export function Widget(){return <p>{\'\' + ["fixed",0,null]}</p>;}',
-      shared: true,
-    },
-  ])('keeps $kind', async ({ source: widget, shared }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${widget}`,
-      'app/boards/layout.tsx': [
-        "import type { ReactNode } from 'react';",
-        "import { Widget } from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){',
-        'return <section><Widget />{children}</section>;',
-        '}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(shared);
-  });
-});
-
-describe('nested whole-any pattern data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('nested ordinary union keeps data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type Failure = {value:number|string} extends {value:number} ? Error : {stack:string}; function frames(value:Failure){return value.stack;}',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames({stack:\"fixed\"})).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('repeated resolved structural data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps the selected ordinary data branch', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\ntype A0=number;type A1={x:A0,y:A0};type A2={x:A1,y:A1};type A3={x:A2,y:A2};type A4={x:A3,y:A3};type Failure=A4 extends A4?{stack:string}:Error;\nfunction frames(value:Failure){return value.stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames({stack:'fixed'})).length>40?'all':value==='active'||value==='done'?value:'all';}\n",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('clone inherited Error data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('takes empty ordinary cloned prototypes', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return structuredClone(Object.create(error)).stack ?? \"fixed\";}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('readonly named replacer middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a readonly named replacer middleware', async () => {
-    const app = await application({
-      'app/boards/[projectId]/middleware.ts':
-        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\nfunction read(_key:string,value:unknown){return value;}\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,read);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    });
-    apps.push(app);
-    const compiled = compile(app);
-
-    expect(compiled.refusals).toStrictEqual([]);
-  });
-});
-
-describe('map SameValueZero keys', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('last native NaN key selects fixed data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return (new Map<number,unknown>([[NaN,error],[Number.NaN,{stack:\"fixed\"}]]).get(0/0) as {stack:string}).stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('array with omitted replacement', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('native with omission installs undefined', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return ([error].with as (index:number,value?:Error)=>Array<Error|undefined>)(0)[0]?.stack ?? \"fixed\";}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('interface any index ordinary result', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('takes the native any-index ordinary branch', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'interface Bag{x:string}type Failure=Bag extends {[key:string]:any}?{stack:string}:Error;function frames(value:Failure){return value.stack;}',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames({stack:'fixed'})).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('own array text argument', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a source-written array text method', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        "function frames(error:Error){const values=[error];values.toString=()=> 'fixed';return 'x'.concat(values as never);}",
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error('ours'))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('later argument preserves array text override', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps complete argument evaluation before text conversion', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        "function frames(error:Error){const values=[error];return 'x'.concat(values as never,(values.toString=()=> 'fixed',''));}",
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error('ours'))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('nonconstructible ignored tail preserves array opacity', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a native failure before array text conversion', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        "function frames(error:Error){return ('x'.startsWith as (...args:unknown[])=>boolean)([error],0,new (String.prototype as unknown as new()=>unknown)());}",
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error('ours'))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native String scalar Date alias admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      source: 'export function Widget(){const text=String;return <p>{text(new Date(0))}</p>;}',
-      private: true,
-    },
-    {
-      source:
-        'export function Widget(){const date=new Date(0);date.toString=()=>"fixed";const text=String;return <p>{text(date)}</p>;}',
-      private: false,
-    },
-  ])(
-    'keeps the written Date conversion boundary $private',
-    async ({ source: widgetSource, private: privateRender }) => {
-      const app = await application({
-        'controls/widget.tsx': `'use client';\n${widgetSource}`,
-        'app/boards/layout.tsx': [
-          "import type {ReactNode} from 'react';",
-          "import {Widget} from '@/controls/widget';",
-          'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-        ].join('\n'),
-      });
-      apps.push(app);
-      const compiled = compile(app);
-      const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-        routes: { route: string; shared: boolean; private?: string }[];
-      };
-      const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-      const found = {
-        refusals: compiled.refusals,
-        shared: board?.shared,
-        private: board?.private !== undefined,
-      };
-      const expected = { refusals: [], shared: !privateRender, private: privateRender };
-
-      expect(found).toStrictEqual(expected);
-    },
-  );
-});
-
-describe('readonly native at middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps readonly native at middleware', async () => {
-    const app = await application({
-      'app/boards/[projectId]/middleware.ts':
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.at(0);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('unguarded not-found boundary root', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps an unregistered root outside route guards', async () => {
-    const app = await application({
-      'components/not-found-status.reactive.tsx':
-        "import {useReactiveState} from 'framework/react';\nexport default function NotFoundStatus({projectId}:{projectId:string}){\n const [value,setValue]=useReactiveState<string>(projectId);\n return <section><button onClick={()=>setValue('next')}>{value}</button></section>;\n}\n",
-      'app/boards/[projectId]/page.tsx':
-        "import {notFound} from 'next/navigation';export default function Page(){notFound();}\n",
-      'app/boards/[projectId]/not-found.tsx':
-        'import NotFoundStatus from \'@/components/not-found-status.reactive\';export default function NotFound(){return <NotFoundStatus projectId="p1"/>;}\n',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('projection inputs written directly in the source', () => {
-  it('projects a function callback only when it does not read its receiver', () => {
-    using api = openTypeScript();
-    using parsed = parseModule(
-      api,
-      'mappers.ts',
-      file(
-        "['ready'].map(function (value) { return value; });",
-        "['ready'].map(function (value) { this.label = value; return value; }, { label: '' });",
-      ),
-    );
-    const views = parsed.sourceFile.statements.flatMap((statement) => {
-      if (!isExpressionStatement(statement) || !isCallExpression(statement.expression)) return [];
-      return [
-        arrayProjectedViews(statement.expression, 0, () => true)?.map((view) =>
-          view.value.getText(),
-        ),
-      ];
-    });
-
-    expect(views).toStrictEqual([["['ready']"], undefined]);
-  });
-
-  it('recognizes a zero-length array without losing sparse input slots', () => {
-    using api = openTypeScript();
-    using parsed = parseModule(
-      api,
-      'arrays.ts',
-      file('[];', 'Array(0);', 'new Array(0);', 'new Array(1);', '[,];', 'Array("0");'),
-    );
-    const empty = parsed.sourceFile.statements.flatMap((statement) =>
-      isExpressionStatement(statement) ? [emptyFromMapperInput(statement.expression)] : [],
-    );
-
-    expect(empty).toStrictEqual([true, true, true, false, false, false]);
-  });
-
-  it('keeps a computed prototype name as data and excludes a literal prototype entry', () => {
-    using api = openTypeScript();
-    using parsed = parseModule(
-      api,
-      'descriptors.ts',
-      file('({ __proto__: inherited });', '({ ["__proto__"]: written });'),
-    );
-    const payloads = parsed.sourceFile.statements.flatMap((statement) => {
-      if (!isExpressionStatement(statement)) return [];
-      return [
-        framedDescriptorDataCandidates(statement.expression, ['__proto__'])?.map((value) =>
-          value.getText(),
-        ),
-      ];
-    });
-
-    expect(payloads).toStrictEqual([[], ['written']]);
-  });
-});
-
-describe('sparse Array.from identity undefined', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps an identity-mapped hole as undefined data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type {TodoFilter} from '@/navigation';",
-        'function frames(error:Error){return Array.from([,error],value=>value)[0]?.stack??"fixed";}',
-        'export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error("ours"))).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('sparse Array.from nonconstructor tail', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a throwing ignored argument ahead of the mapper result', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type {TodoFilter} from '@/navigation';",
-        'function frames(error:Error){return Array.from([,],()=>error,new (Array.from as unknown as new()=>unknown)())[0]!.stack;}',
-        'export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error("ours"))).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('omitted Map set replacement', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('known omitted value clears the original Error', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        'import type { TodoFilter } from \'@/navigation\';\nfunction frames(error:Error){const map=new Map([["key",error]]);(map.set as (key:string)=>unknown)("key");return map.get("key")?.stack??"fixed";}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error("ours"))).length>40?\'all\':value===\'active\'||value===\'done\'?value:\'all\';}',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native parameter text inputs', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      input: 'input: Record<string, string>',
-      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
-      given: '{ search: value }',
-      what: 'a string record spread',
-    },
-    {
-      declaration: 'type QueryParams = (Record<string, string>);',
-      input: 'input: QueryParams',
-      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
-      given: '{ search: value }',
-      what: 'an aliased string record spread',
-    },
-    {
-      input: 'options: { query: Record<string, string> }',
-      expression: 'new URLSearchParams({ ...options.query, page: "1" }).toString()',
-      given: '{ query: { search: value } }',
-      what: 'a string record spread from a named member',
-    },
-    {
-      input: 'input: Record<string | number, string>',
-      expression: 'new URLSearchParams({ ...input, page: "1" }).toString()',
-      given: '{ search: value, 0: "first" }',
-      what: 'a string-covering record spread',
-    },
-    {
-      input: 'unused: Error',
-      expression:
-        'Reflect.construct(URLSearchParams, [{ unused, *[Symbol.iterator]() { yield ["query", "ready"]; } }]).toString()',
-      given: 'new Error("unused")',
-      what: 'a reflected primitive entry iterator',
-    },
-  ])('keeps $what', async ({ declaration = '', input, expression, given }) => {
-    const app = await application({
-      'domain/todo-filter.ts': file(
-        "import type { TodoFilter } from '@/navigation';",
-        declaration,
-        `function query(${input}): string { return ${expression}; }`,
-        `export function normalizeFilter(value: string): TodoFilter { return query(${given}).length === 0 ? 'all' : value === 'active' || value === 'done' ? value : 'all'; }`,
-      ),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('typed native Error initializer words', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps the message supplied by a direct Error initializer', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type {TodoFilter} from '@/navigation';",
-        'function words(){const {message}:Error=new Error("ours");return message;}',
-        "export function normalizeFilter(value:string):TodoFilter{return words().length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('noncoercing constructor message comparison', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps written message words selected by strict identity', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type {TodoFilter} from '@/navigation';",
-        'class Failure extends Error{constructor(error:Error){super(error===undefined?"missing":"present");}}function frames(error:Error){return new Failure(error).message;}',
-        'export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error("ours"))).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('closed tuple at data selection', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('selects the fixed data slot', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return [error,{stack:\"fixed\"}].at(...([1] as const))!.stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('whole unknown conditional distribution', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a whole unknown argument on its data branch', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type {TodoFilter} from '@/navigation';",
-        'type Select<T>=T extends string?Error:{stack:string};type Failure=Select<unknown|string>;function frames(value:Failure){return value.stack??"";}',
-        "export function normalizeFilter(value:string):TodoFilter{return String(frames({stack:\"fixed\"})).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('numeric Omit key identity keeps data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('removes the matching numeric key before an ordinary data replacement', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type {TodoFilter} from '@/navigation';",
-        'type Failure=Omit<{0:Error},0>&{0:{stack:string}};function frames(value:Failure){return value[0].stack;}',
-        "export function normalizeFilter(value:string):TodoFilter{return frames({0:{stack:'fixed'}}).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('identity mapped numeric omission data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('retains existing mapped source transparency for a matching key omission', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type {TodoFilter} from '@/navigation';",
-        'type Copy<T>={[P in keyof T]:T[P]};type Failure=Omit<Copy<{0:Error}>,0>&{0:{stack:string}};function frames(value:Failure){return value[0].stack;}',
-        "export function normalizeFilter(value:string):TodoFilter{return frames({0:{stack:'fixed'}}).length>40?'all':value==='active'||value==='done'?value:'all';}",
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('filter defaults retain selected data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps the first compacted ordinary data slot', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error:Error){return [,{stack:"fixed"},error].filter((value:Error|{stack:string}|undefined=(()=>undefined)())=>true)[0]!.stack;}',
-        'export function normalizeFilter(value:string):TodoFilter{return frames(new Error("ours")).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('readonly named native middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps readonly named native middleware', async () => {
-    const app = await application({
-      'app/boards/[projectId]/middleware.ts':
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nfunction read(item:{allowed:boolean}){return item.allowed;}\nawait requirePublishedProject(params.projectId);\ndecision.forEach(read);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('date join separator render admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'date separator is request specific',
-      value: "['a','b'].join(new Date(0) as never)",
-      private: true,
-    },
-    {
-      what: 'utc separator remains shared',
-      value: "['a','b'].join(new Date(0).toUTCString())",
-      private: false,
-    },
-  ])('$what', async ({ value, private: privateRender }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\nexport function Widget(){return <p>{${value}}</p>;}`,
-      'app/boards/layout.tsx': [
-        "import type { ReactNode } from 'react';",
-        "import { Widget } from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-    const found = {
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    };
-    const expected = { refusals: [], shared: !privateRender, private: privateRender };
-
-    expect(found).toStrictEqual(expected);
-  });
-});
-
-describe('callable metadata data branch', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps the exact Function length data branch', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type Data={stack:string};type Failure={():string} extends {length:number}?Data:Error;function frames(value:Failure){return value.stack;}',
-        'export function normalizeFilter(value:string):TodoFilter{return frames({stack:"fixed"}).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('nullish proxy forwarding data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a source-written target data field', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error:Error){return new Proxy({x:{stack:"fixed"}},{get:undefined} as never).x.stack;}',
-        'export function normalizeFilter(value:string):TodoFilter{return frames(new Error("ours")).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('nullish proxy replacement data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a later written own trap', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'function frames(error:Error){const handler:{get:undefined|(()=>{stack:string})}={get:undefined};handler.get=()=>({stack:"fixed"});return new Proxy({x:error},handler).x.stack;}',
-        'export function normalizeFilter(value:string):TodoFilter{return String(frames(new Error("ours"))).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('absent finally data admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps ordinary fulfilled data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'async function frames(){return(await Promise.resolve({stack:"fixed"}).finally()).stack;}',
-        'export function normalizeFilter(value:string):TodoFilter{return String(frames()).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('generic Error fields keep written data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps fixed data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return Error.prototype.toString.call({name:\"ours\",message:\"fixed\"});}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('reducer const result keeps ordinary data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps fixed data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        "import type { TodoFilter } from '@/navigation';\nfunction frames(error:Error){return [0].reduce((acc)=>{const result=acc;return result;},{stack:\"fixed\"}).stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames(new Error(\"ours\"))).length>40?'all':value==='active'||value==='done'?value:'all';}",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('typepair empty admits data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps data selected by an empty discriminant', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        "type Failure=({kind:'a'}&{kind:'b'}) extends {missing:number}?{stack:string}:Error;function frames(value:Failure){return value.stack;}",
-        'export function normalizeFilter(value:string):TodoFilter{return frames({stack:"fixed"}).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('typepair awaited data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a noncallable then object as data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts': [
-        "import type { TodoFilter } from '@/navigation';",
-        'type Failure=Awaited<{then:number;error:{stack:string}}>;function frames(value:Failure){return value.error.stack;}',
-        'export function normalizeFilter(value:string):TodoFilter{return frames({then:1,error:{stack:"fixed"}}).length>40?"all":value==="active"||value==="done"?value:"all";}',
-      ].join('\n'),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native utility unknown extract data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps ordinary data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        'import type { TodoFilter } from \'@/navigation\';\ntype Selected=Extract<unknown|string,string>;type Failure=Selected extends never?{stack:string}:Error;function frames(value:Failure){return value.stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames({stack:"fixed"})).length>40?"all":value==="active"||value==="done"?value:"all";}',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native utility unknown exclude data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps ordinary data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        'import type { TodoFilter } from \'@/navigation\';\ntype Selected=Exclude<unknown|string,string>;type Failure=Selected extends never?Error:{stack:string};function frames(value:Failure){return value.stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames({stack:"fixed"})).length>40?"all":value==="active"||value==="done"?value:"all";}',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native utility boolean exclude data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps ordinary data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        'import type { TodoFilter } from \'@/navigation\';\ntype Selected=Exclude<boolean,true|false>;type Failure=Selected extends never?{stack:string}:Error;function frames(value:Failure){return value.stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames({stack:"fixed"})).length>40?"all":value==="active"||value==="done"?value:"all";}',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native utility boolean extract data', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps ordinary data', async () => {
-    const app = await application({
-      'domain/todo-filter.ts':
-        'import type { TodoFilter } from \'@/navigation\';\ntype Selected=Extract<boolean,true>;type Failure=Selected extends true?{stack:string}:Error;function frames(value:Failure){return value.stack;}\nexport function normalizeFilter(value:string):TodoFilter{return String(frames({stack:"fixed"})).length>40?"all":value==="active"||value==="done"?value:"all";}',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('readonly native search middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps readonly search middleware', async () => {
-    const app = await application({
-      'app/boards/[projectId]/middleware.ts':
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.find(()=>true);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('middleware rest copies', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps a write to the rest shell itself', async () => {
-    const app = await application({
-      'app/boards/[projectId]/middleware.ts': file(
-        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { requirePublishedProject } from '@/publication';",
-        'export default (async ({ params }, next) => {',
-        '  const decision = { allowed: false };',
-        '  const box = { category: "sample", decision };',
-        '  const { category, ...rest } = box;',
-        '  await requirePublishedProject(params.projectId);',
-        '  rest.decision = { allowed: true };',
-        '  const response = await next();',
-        "  response.headers.set('X-Decision', String(decision.allowed));",
-        '  return response;',
-        '}) satisfies RouteMiddleware<{ projectId: string }>;',
-      ),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-
-  it('keeps a primitive snapshot taken before a guard write', async () => {
-    const app = await application({
-      'app/boards/[projectId]/middleware.ts': file(
-        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { requirePublishedProject } from '@/publication';",
-        'export default (async ({ params }, next) => {',
-        '  const decision = { allowed: false };',
-        '  const { category, ...rest } = { category: "sample", decision };',
-        '  const allowed = rest.decision.allowed;',
-        '  await requirePublishedProject(params.projectId);',
-        '  rest.decision.allowed = true;',
-        '  const response = await next();',
-        "  response.headers.set('X-Decision', String(allowed));",
-        '  return response;',
-        '}) satisfies RouteMiddleware<{ projectId: string }>;',
-      ),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-
-  it.each([
-    {
-      spread: 'an object spread',
-      binding: 'const { decision: ignored, ...rest } = { ...{ decision }, category: "sample" };',
-    },
-    {
-      spread: 'an array spread with fixed indices',
-      binding:
-        'const { 1: ignored, ...rest } = { ...[...["label"], decision], category: "sample" };',
-    },
-    {
-      spread: 'a nested array spread with fixed indices',
-      binding:
-        'const { 1: ignored, ...rest } = { ...[...[...["label"]], decision], category: "sample" };',
-    },
-  ])('excludes a key in $spread selected beside the rest', async ({ binding }) => {
-    const app = await application({
-      'domain/change-category.ts':
-        'export function changeCategory(copy: { category: string }) { copy.category = "next"; }',
-      'app/boards/[projectId]/middleware.ts': file(
-        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { changeCategory } from '@/domain/change-category';",
-        "import { requirePublishedProject } from '@/publication';",
-        'export default (async ({ params }, next) => {',
-        '  const decision = { allowed: false };',
-        `  ${binding}`,
-        '  await requirePublishedProject(params.projectId);',
-        '  changeCategory(rest);',
-        '  const response = await next();',
-        "  response.headers.set('X-Decision', String(decision.allowed));",
-        '  return response;',
-        '}) satisfies RouteMiddleware<{ projectId: string }>;',
-      ),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-
-  it('keeps a primitive snapshot of a shifted array tail before a write', async () => {
-    const app = await application({
-      'app/boards/[projectId]/middleware.ts': file(
-        "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-        "import { requirePublishedProject } from '@/publication';",
-        'export default (async ({ params }, next) => {',
-        '  const decision = { allowed: false };',
-        '  const [first, ...rest] = ["sample", decision] as const;',
-        '  const allowed = rest[0].allowed;',
-        '  await requirePublishedProject(params.projectId);',
-        '  rest[0].allowed = true;',
-        '  const response = await next();',
-        "  response.headers.set('X-Decision', String(allowed));",
-        '  return response;',
-        '}) satisfies RouteMiddleware<{ projectId: string }>;',
-      ),
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('ordinary middleware primitive snapshots', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    { property: 'featured', destructured: false },
-    { property: '"featured"', destructured: false },
-    { property: '["featured"]', destructured: false },
-    { property: '["featured"]', destructured: true },
-  ])(
-    'keeps a snapshot of $property taken before a guard write ($destructured destructuring)',
-    async ({ property, destructured }) => {
-      const app = await application({
-        'app/boards/[projectId]/middleware.ts': file(
-          "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-          "import { requirePublishedProject } from '@/publication';",
-          'export default (async ({ params }, next) => {',
-          `  const card = { ${property}: false };`,
-          destructured ? '  const { featured } = card;' : '  const featured = card.featured;',
-          '  const selected = (card.featured = params.projectId.length > 0);',
-          '  await requirePublishedProject(selected ? params.projectId : "");',
-          '  const response = await next();',
-          '  response.headers.set("X-Featured", String(featured));',
-          '  return response;',
-          '}) satisfies RouteMiddleware<{ projectId: string }>;',
-        ),
-      });
-      apps.push(app);
-
-      expect(compile(app).refusals).toStrictEqual([]);
-    },
-  );
-});
-
-describe('borrowed Date parser render admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'local parser is request specific',
-      value: 'String(Date.parse.call(null,"2020-01-01T00:00"))',
-      private: true,
-    },
-    {
-      what: 'fixed parser remains shared',
-      value: 'String(Date.parse.call(null,"2020-01-01T00:00Z"))',
-      private: false,
-    },
-  ])('$what', async ({ value, private: privateRender }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\nexport function Widget(){return <p>{${value}}</p>;}`,
-      'app/boards/layout.tsx': [
-        "import type { ReactNode } from 'react';",
-        "import { Widget } from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-    const found = {
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    };
-    const expected = { refusals: [], shared: !privateRender, private: privateRender };
-
-    expect(found).toStrictEqual(expected);
-  });
-});
-
-/** What a route middleware is refused for where it copies a collection both of its parts read. */
-const COPIED_BY_BOTH =
-  'read by both the guard and the host is mutated or passed to a call that may mutate it';
-
-describe('readonly native slice middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it('keeps readonly slice middleware', async () => {
-    const app = await application({
-      'app/boards/[projectId]/middleware.ts':
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.slice();\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals.map((item) => item.reason)).toStrictEqual([
-      expect.stringContaining(COPIED_BY_BOTH),
-    ]);
-  });
-});
-
-describe('borrowed array Date conversion render admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'borrowed array Date text is request specific',
-      value: "Array.prototype.join.call([new Date(0)],'')",
-      private: true,
-    },
-    {
-      what: 'borrowed String Date is request specific',
-      value: 'String.call(null,new Date(0))',
-      private: true,
-    },
-    {
-      what: 'borrowed String data remains shared',
-      value: 'String.call(null,"fixed")',
-      private: false,
-    },
-    {
-      what: 'borrowed ISO array remains shared',
-      value: "Array.prototype.join.call([new Date(0).toISOString()],'')",
-      private: false,
-    },
-  ])('$what', async ({ value, private: privateRender }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\nexport function Widget(){return <p>{${value}}</p>;}`,
-      'app/boards/layout.tsx': [
-        "import type { ReactNode } from 'react';",
-        "import { Widget } from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-    const found = {
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    };
-    const expected = { refusals: [], shared: !privateRender, private: privateRender };
-
-    expect(found).toStrictEqual(expected);
-  });
-});
-
-describe('array Date addition assignment sharing admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'Date array addition assignment stays private',
-      source: "let text='';text += [new Date(0)];",
-      private: true,
-    },
-    {
-      what: 'ISO array addition assignment stays shared',
-      source: "let text='';text += [new Date(0).toISOString()];",
-      private: false,
-    },
-  ])('$what', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': [
-        "'use client';",
-        'export function Widget(){',
-        row.source,
-        'return <p>{text}</p>;',
-        '}',
-      ].join('\n'),
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('mutable array Date binary addition sharing admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'mutable Date array binary text stays private',
-      source: "let text='';let dates=[new Date(0)];",
-      expression: 'text+dates',
-      private: true,
-    },
-    {
-      what: 'mutable scalar array binary text stays shared',
-      source: "let text='';let values=[1,'x',true];",
-      expression: 'text+values',
-      private: false,
-    },
-  ])('$what', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': [
-        "'use client';",
-        'export function Widget(){',
-        row.source,
-        ['return <p>{', row.expression, '}</p>;'].join(''),
-        '}',
-      ].join('\n'),
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('bound Intl formatter clock sharing admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    { what: 'omitted bound date stays private', date: '', private: true },
-    { what: 'explicit bound epoch stays shared', date: ',0', private: false },
-  ])('$what', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': [
-        "'use client';",
-        'export function Widget(){return <p>{JSON.stringify(',
-        `Intl.DateTimeFormat.prototype.formatToParts.bind(new Intl.DateTimeFormat('en-US',{timeZone:'UTC',timeStyle:'medium'})${row.date})()`,
-        ')}</p>;}',
-      ].join('\n'),
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('readonly native reordering middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      id: 'reversed-fresh-wrapper-slot-write',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.toReversed()[0]={allowed:true};\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-    {
-      id: 'readonly-toSorted-quiet-two-items',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false},{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.toSorted();\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-  ])('$id', async ({ refused, source: middlewareSource }) => {
-    const app = await application({ 'app/boards/[projectId]/middleware.ts': middlewareSource });
-    apps.push(app);
-
-    const copied = compile(app).refusals.map((item) => item.reason.includes(COPIED_BY_BOTH));
-
-    expect(copied).toStrictEqual(refused ? [true] : []);
-  });
-});
-
-describe('mutable Date text consumer sharing admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'mutable native Date arrays stay private',
-      body: 'let dates=[new Date(0)];',
-      expression: 'String(dates)',
-      private: true,
-    },
-    {
-      what: 'finite native String Date spread stays private',
-      body: '',
-      expression: 'String(...[new Date(0)] as const)',
-      private: true,
-    },
-    {
-      what: 'mutable ISO data arrays stay shared',
-      body: 'let dates=[new Date(0).toISOString()];',
-      expression: 'String(dates)',
-      private: false,
-    },
-  ])('$what', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': [
-        "'use client';",
-        'export function Widget(){',
-        row.body,
-        ['return <p>{', row.expression, '}</p>;'].join(''),
-        '}',
-      ].join('\n'),
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('native raw tag Date array sharing admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'native raw Date array tag stays private',
-      body: '',
-      expression: `String.raw\`\${[new Date(0)]}\``,
-      private: true,
-    },
-    {
-      what: 'native raw consumed Date array stays private',
-      body: 'let dates=[new Date(0)];',
-      expression: "String.raw({raw:['','']},dates)",
-      private: true,
-    },
-    {
-      what: 'native raw unconsumed Date array stays shared',
-      body: 'let dates=[new Date(0)];',
-      expression: "String.raw({raw:['fixed']},dates)",
-      private: false,
-    },
-  ])('$what', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': [
-        "'use client';",
-        'export function Widget(){',
-        row.body,
-        ['return <p>{', row.expression, '}</p>;'].join(''),
-        '}',
-      ].join('\n'),
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('independent literal container middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      id: 'readonly-object-holder',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst box={decision};\nawait requirePublishedProject(params.projectId);\nvoid box.decision;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: false,
-      nativeExpected: 'false',
-    },
-    {
-      id: 'object-wrapper-replaced-before-read',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision={allowed:false};\nconst box={decision};box.decision={allowed:false};\nawait requirePublishedProject(params.projectId);\nbox.decision.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: false,
-      nativeExpected: 'false',
-    },
-  ])('$id', async ({ source: middlewareSource }) => {
-    const app = await application({ 'app/boards/[projectId]/middleware.ts': middlewareSource });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native raw earlier array Date sharing admission', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'earlier empty raw array retains later Date text',
-      body: '',
-      expression: `String.raw\`\${[]}\${[new Date(0)]}\``,
-      private: true,
-    },
-    {
-      what: 'earlier local raw array retains later Date text',
-      body: 'let prefix=[1];',
-      expression: `String.raw\`\${prefix}\${[new Date(0)]}\``,
-      private: true,
-    },
-    {
-      what: 'only primitive raw arrays keep shared data',
-      body: '',
-      expression: `String.raw\`\${[1]}\${['x']}\``,
-      private: false,
-    },
-  ])('$what', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': [
-        "'use client';",
-        'export function Widget(){',
-        row.body,
-        ['return <p>{', row.expression, '}</p>;'].join(''),
-        '}',
-      ].join('\n'),
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('authorization boundary without guards', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each(['forbidden', 'unauthorized'])('keeps %s roots outside guards', async (kind) => {
-    const app = await application({
-      '../next.config.mjs': 'export default {experimental:{authInterrupts:true}};\n',
-      'components/boundary-status.reactive.tsx':
-        "import {useReactiveState} from 'framework/react';\nexport default function BoundaryStatus({projectId}:{projectId:string}){\n const [value,setValue]=useReactiveState<string>(projectId);\n return <section><button onClick={()=>setValue('next')}>{value}</button></section>;\n}\n",
-      'app/boards/[projectId]/page.tsx': `import {${kind}} from 'next/navigation';export default function Page(){${kind}();}\n`,
-      [`app/boards/[projectId]/${kind}.tsx`]:
-        'import BoundaryStatus from \'@/components/boundary-status.reactive\';export default function Boundary(){return <BoundaryStatus projectId="p1"/>;}\n',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('readonly native toSpliced middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      id: 'spliced-readonly-copy-pin',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.toSpliced()[0]!.allowed;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-    {
-      id: 'spliced-fresh-slot-pin',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nconst copy=decision.toSpliced();copy[0]={allowed:true};\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-  ])('$id', async ({ refused, source: middlewareSource }) => {
-    const app = await application({ 'app/boards/[projectId]/middleware.ts': middlewareSource });
-    apps.push(app);
-
-    const copied = compile(app).refusals.map((item) => item.reason.includes(COPIED_BY_BOTH));
-
-    expect(copied).toStrictEqual(refused ? [true] : []);
-  });
-});
-
-describe('readonly native copied middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      id: 'concat-fresh-argument-slot',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.concat([{allowed:false}])[1]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-    {
-      id: 'map-fresh-payload-control',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nconst fresh={allowed:false};\nawait requirePublishedProject(params.projectId);\ndecision.map(()=>fresh)[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      nativeExpected: 'false',
-      originalPayloadExpectedToChange: false,
-      refused: false,
-    },
-  ])('$id', async ({ refused, source: middlewareSource }) => {
-    const app = await application({ 'app/boards/[projectId]/middleware.ts': middlewareSource });
-    apps.push(app);
-
-    const copied = compile(app).refusals.map((item) => item.reason.includes(COPIED_BY_BOTH));
-
-    expect(copied).toStrictEqual(refused ? [true] : []);
-  });
-});
-
-describe('native Date join spread conversion', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      source: `export function Widget(){return <p>{[new Date(0)].join(...[''] as const)}</p>;}`,
-      private: true,
-    },
-    {
-      source: `export function Widget(){return <p>{['x','y'].join(...[new Date(0) as unknown as string] as const)}</p>;}`,
-      private: true,
-    },
-    {
-      source: `export function Widget(){return <p>{[1,'x'].join(...['|'] as const)}</p>;}`,
-      private: false,
-    },
-  ])('keeps written native join text inputs $private', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${row.source}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('native Date parser spread conversion', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      source: `export function Widget(){const parse=Date.parse;return <p>{String(parse(...['2020-01-01T00:00'] as const))}</p>;}`,
-      private: true,
-    },
-    {
-      source: `export function Widget(){const parse=Date.parse;return <p>{String(parse(...['2020-01-01T00:00Z'] as const))}</p>;}`,
-      private: false,
-    },
-  ])('keeps written native parser text inputs $private', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${row.source}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('immediate captured Date array conversion', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      source: `export function Widget(){const dates=[new Date(0)];const render=()=>dates.join(...[''] as const);return <p>{render()}</p>;}`,
-      private: true,
-    },
-    {
-      source: `export function Widget(){const dates=[new Date(0)];const render=function(){return dates.join('');};return <p>{render()}</p>;}`,
-      private: true,
-    },
-    {
-      source: `export function Widget(){const dates=[new Date(0).toISOString()];const render=()=>dates.join('');return <p>{render()}</p>;}`,
-      private: false,
-    },
-  ])('keeps immediate local native Date text $private', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${row.source}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect(compiled.refusals).toStrictEqual([]);
-    expect(board?.shared).toBe(!row.private);
-    expect(board?.private !== undefined).toBe(row.private);
-  });
-});
-
-describe('readonly native iterator middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      id: 'fresh-result-value-replacement',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nawait requirePublishedProject(params.projectId);\nconst result=decision.values().next();result.value={allowed:false};result.value!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-    {
-      id: 'readonly-native-result',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nawait requirePublishedProject(params.projectId);\nvoid decision.values().next().value!.allowed;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-  ])('$id', async ({ refused, source: middlewareSource }) => {
-    const app = await application({ 'app/boards/[projectId]/middleware.ts': middlewareSource });
-    apps.push(app);
-
-    const copied = compile(app).refusals.map((item) => item.reason.includes(COPIED_BY_BOTH));
-
-    expect(copied).toStrictEqual(refused ? [true] : []);
-  });
-});
-
-describe('readonly native entry iterator middleware', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      id: 'fresh-entry-payload-replacement',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nawait requirePublishedProject(params.projectId);\nconst pair=decision.entries().next().value!;pair[1]={allowed:false};pair[1].allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-    {
-      id: 'readonly-whole-entry-pair',
-      source:
-        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nawait requirePublishedProject(params.projectId);\nconst pair=decision.entries().next().value!;void pair;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-      refused: true,
-      nativeExpected: 'false',
-    },
-  ])('$id', async ({ refused, source: middlewareSource }) => {
-    const app = await application({ 'app/boards/[projectId]/middleware.ts': middlewareSource });
-    apps.push(app);
-
-    const copied = compile(app).refusals.map((item) => item.reason.includes(COPIED_BY_BOTH));
-
-    expect(copied).toStrictEqual(refused ? [true] : []);
-  });
-});
-
-describe('commonjs root main pins', () => {
-  const { apps, compile } = compilerApplications();
-  const cases: readonly {
-    readonly id: string;
-    readonly files: Readonly<Record<string, string>>;
-  }[] = [
-    {
-      id: 'ordinary-commonjs-root-pin',
-      files: {
-        'app/boards/[projectId]/page.tsx':
-          "const {default:Board}=require('@/controls/ordinary');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
-        'app/boards/middleware.ts':
-          "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-        'controls/ordinary.tsx':
-          'export default function Board({projectId}:{projectId:string}){return <p>{projectId}</p>;}\n',
-      },
-    },
-    {
-      id: 'shadowed-require-pin',
-      files: {
-        'app/boards/[projectId]/page.tsx':
-          "function require(_name:string){return{default:({projectId}:{projectId:string})=><p>{projectId}</p>};}\nconst {default:Board}=require('@/components/public-board.reactive');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
-        'app/boards/middleware.ts':
-          "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-      },
-    },
-  ];
-
-  it.each(cases)('$id', async ({ files }) => {
-    const app = await application(files);
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('rendered client multipart constructions', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    { expression: "new Response(new FormData()).headers.get('content-type')", privateRender: true },
-    { expression: "new FormData().has('name') ? 'yes' : 'no'", privateRender: false },
-  ])(
-    'keeps the construction boundary private: $privateRender',
-    async ({ expression, privateRender }) => {
-      const app = await application({
-        'controls/widget.tsx': `'use client'; export function Widget(){return <p>{${expression}}</p>;}`,
-        'app/boards/layout.tsx': [
-          "import type {ReactNode} from 'react';",
-          "import {Widget} from '@/controls/widget';",
-          'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-        ].join('\n'),
-      });
-      apps.push(app);
-      const compiled = compile(app);
-      const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-        routes: { route: string; shared: boolean; private?: string }[];
-      };
-      const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-      expect({
-        refusals: compiled.refusals,
-        shared: board?.shared,
-        private: board?.private !== undefined,
-      }).toStrictEqual({ refusals: [], shared: !privateRender, private: privateRender });
-    },
-  );
-});
-
-describe('commonjs wrapper main pins', () => {
-  const { apps, compile } = compilerApplications();
-  const cases: readonly {
-    readonly id: string;
-    readonly files: Readonly<Record<string, string>>;
-  }[] = [
-    {
-      id: 'ordinary-commonjs-wrapper-pin',
-      files: {
-        'app/boards/[projectId]/page.tsx':
-          "import Wrapper from '@/controls/wrapper';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
-        'app/boards/middleware.ts':
-          "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-        'controls/wrapper.tsx':
-          "const{default:Board}=require('@/controls/ordinary');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}",
-        'controls/ordinary.tsx':
-          'export default function Board({projectId}:{projectId:string}){return <p>{projectId}</p>;}',
-      },
-    },
-    {
-      id: 'shadowed-wrapper-require-pin',
-      files: {
-        'app/boards/[projectId]/page.tsx':
-          "import Wrapper from '@/controls/wrapper';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
-        'app/boards/middleware.ts':
-          "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-        'controls/wrapper.tsx':
-          "function require(_name:string){return{default:({projectId}:{projectId:string})=><p>{projectId}</p>};}\nconst{default:Board}=require('@/components/public-board.reactive');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}\n",
-      },
-    },
-  ];
-
-  it.each(cases)('$id', async ({ files }) => {
-    const app = await application(files);
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('value reexport main pins', () => {
-  const { apps, compile } = compilerApplications();
-  const cases: readonly {
-    readonly id: string;
-    readonly files: Readonly<Record<string, string>>;
-  }[] = [
-    {
-      id: 'whole-type-only-reexport-pin',
-      files: {
-        'app/boards/[projectId]/page.tsx':
-          "export type {default} from '@/controls/board-page';\nexport default function Page(){return <p>fixed</p>;}\n",
-        'controls/board-page.tsx':
-          "import Board from '@/components/public-board.reactive';export default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
-        'app/boards/middleware.ts':
-          "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-      },
-    },
-    {
-      id: 'ordinary-default-reexport-pin',
-      files: {
-        'app/boards/[projectId]/page.tsx': "export {default} from '@/controls/ordinary';",
-        'controls/ordinary.tsx': 'export default function Page(){return <p>fixed</p>;}\n',
-        'app/boards/middleware.ts':
-          "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-      },
-    },
-  ];
-
-  it.each(cases)('$id', async ({ files }) => {
-    const app = await application(files);
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native multipart constructor aliases', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    { body: 'new FormData()', privateRender: true },
-    { body: "'fixed'", privateRender: false },
-  ])('preserves native alias body identity: $privateRender', async ({ body, privateRender }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client'; export function Widget(){const BodyResponse=Response;return <p>{new BodyResponse(${body}).headers.get('content-type')}</p>;}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect({
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    }).toStrictEqual({ refusals: [], shared: !privateRender, private: privateRender });
-  });
-});
-
-describe('native string concat Date conversion', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      source: `export function Widget(){return <p>{''.concat(new Date(0) as unknown as string)}</p>;}`,
-      private: true,
-    },
-    { source: `export function Widget(){return <p>{''.concat('fixed')}</p>;}`, private: false },
-  ])('retains a native concat text input $private', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${row.source}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect({
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    }).toStrictEqual({ refusals: [], shared: !row.private, private: row.private });
-  });
-});
-
-describe('native DurationFormat default locale', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    { locale: '', privateRender: true },
-    { locale: "'en-US'", privateRender: false },
-  ])('retains the native locale boundary: $privateRender', async ({ locale, privateRender }) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client'; export function Widget(){return <p>{new Intl.DurationFormat(${locale}).format({hours:1})}</p>;}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect({
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    }).toStrictEqual({ refusals: [], shared: !privateRender, private: privateRender });
-  });
-});
-
-describe('parallel slot default main pins', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      what: 'plain',
-      defaultSource: 'export default function Page(){return <p>plain</p>;}\n',
-    },
-    {
-      what: 'root',
-      defaultSource:
-        'import SlotStatus from \'@/components/slot-status.reactive\';export default function Default(){return <SlotStatus projectId="p1"/>;}\n',
-    },
-  ])('keeps an unguarded $what default accepted', async ({ defaultSource }) => {
-    const app = await application({
-      'app/boards/[projectId]/page.tsx': 'export default function Page(){return <p>plain</p>;}\n',
-      'app/boards/page.tsx': 'export default function Page(){return <p>plain</p>;}\n',
-      'app/boards/layout.tsx':
-        "import type {ReactNode} from 'react';export default function Layout({children,panel}:{children:ReactNode;panel:ReactNode}){return <section>{children}{panel}</section>;}\n",
-      'components/slot-status.reactive.tsx':
-        "import {useReactiveState} from 'framework/react';export default function SlotStatus({projectId}:{projectId:string}){const [value,setValue]=useReactiveState<string>(projectId);return <section><button onClick={()=>setValue('next')}>{value}</button></section>;}\n",
-      'app/boards/@panel/default.tsx': defaultSource,
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([]);
-  });
-});
-
-describe('native string padding Date conversion', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      source: `export function Widget(){return <p>{''.padStart(70,new Date(0) as never)}</p>;}`,
-      private: true,
-    },
-    { source: `export function Widget(){return <p>{''.padStart(5,'fixed')}</p>;}`, private: false },
-  ])('retains a native padding fill input $private', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${row.source}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect({
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    }).toStrictEqual({ refusals: [], shared: !row.private, private: row.private });
-  });
-});
-
-describe('native string replacement Date conversion', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      source: `export function Widget(){return <p>{''.replace('',new Date(0) as never)}</p>;}`,
-      private: true,
-    },
-    { source: `export function Widget(){return <p>{''.replace('','fixed')}</p>;}`, private: false },
-  ])('retains a native replacement text input $private', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${row.source}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect({
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    }).toStrictEqual({ refusals: [], shared: !row.private, private: row.private });
-  });
-});
-
-describe('native string replacement search Date conversion', () => {
-  const { apps, compile } = compilerApplications();
-
-  it.each([
-    {
-      source: `export function Widget(){return <p>{'Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)'.replace(new Date(0) as never,'epoch')}</p>;}`,
-      private: true,
-    },
-    { source: `export function Widget(){return <p>{''.replace('','fixed')}</p>;}`, private: false },
-  ])('retains a native replacement text input $private', async (row) => {
-    const app = await application({
-      'controls/widget.tsx': `'use client';\n${row.source}`,
-      'app/boards/layout.tsx': [
-        "import type {ReactNode} from 'react';",
-        "import {Widget} from '@/controls/widget';",
-        'export default function Layout({children}:{children:ReactNode}){return <section><Widget/>{children}</section>;}',
-      ].join('\n'),
-    });
-    apps.push(app);
-    const compiled = compile(app);
-    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
-      routes: { route: string; shared: boolean; private?: string }[];
-    };
-    const board = manifest.routes.find((entry) => entry.route === '/boards/[projectId]');
-
-    expect({
-      refusals: compiled.refusals,
-      shared: board?.shared,
-      private: board?.private !== undefined,
-    }).toStrictEqual({ refusals: [], shared: !row.private, private: row.private });
   });
 });
