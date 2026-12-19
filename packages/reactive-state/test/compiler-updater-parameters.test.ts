@@ -44,11 +44,13 @@ describe('written updater parameter names', () => {
     const app = await application({
       'domain/updater-parameter.ts': 'export const _current=5;',
       'components/updater-parameter.reactive.tsx': [
-        "import {useReactiveState} from 'framework/react';",
+        "import {eq} from 'drizzle-orm';",
+        "import {useReactiveState} from '@arkorlab/reactive-state';",
         "import {db} from '@/db';",
+        "import {todos} from '@/schema';",
         ...(row.imported ? ["import {_current} from '@/domain/updater-parameter';"] : []),
         `export default function UpdaterParameter({${props}}:{${types}}){`,
-        'const [estimate,setEstimate]=useReactiveState(db.todos.ref(id).estimate);',
+        'const [estimate,setEstimate]=useReactiveState(db.todos.where(eq(todos.id,id)).estimate);',
         `return<button onClick={()=>setEstimate(${row.expression})}>`,
         '{estimate}</button>;',
         '}',

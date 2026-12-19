@@ -14,7 +14,7 @@ import process from 'node:process';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { writeOutputs } from '../src/compiler/index.ts';
+import { writeOutputs } from '../src/compiler/write-outputs.ts';
 
 /**
  * What a write of the compile's outputs does with what an earlier build left: a file it wrote that

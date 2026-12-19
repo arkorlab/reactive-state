@@ -4,12 +4,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { NextAdapter, NextConfig } from 'next';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  type MockInstance,
+  onTestFinished,
+  vi,
+} from 'vitest';
 
 import { SHARING_OFF } from '../src/compiler/emit-host.ts';
 import { givenHost, hostOf } from '../src/compiler/host.ts';
 import { PAGE_EXTENSIONS } from '../src/compiler/page-extensions.ts';
-import { createReactiveAdapter, ROUTE_GATES_ENV } from '../src/next/adapter.ts';
+import { createReactiveAdapter, ROUTE_GATES_ENV, ROUTES_SAID_ENV } from '../src/next/adapter.ts';
 import type * as CompileOnBuild from '../src/next/compile-on-build.ts';
 import {
   compileProject,
@@ -32,6 +41,7 @@ import {
   type RouteRegistration,
   routeKeyOf,
 } from '../src/routing.ts';
+import { filterProject } from './fixtures/projected-hook.ts';
 
 /**
  * The adapter a platform's command builds an application of reactive state through
@@ -472,6 +482,15 @@ function greeting(dir: string): unknown {
   return manifest.routes.find(({ route: each }) => each === '/greet/[name]');
 }
 
+/** What is written to standard error from here to the test's end, and shown nowhere. */
+function saidOnError(): MockInstance<typeof process.stderr.write> {
+  const said = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  onTestFinished(() => {
+    said.mockRestore();
+  });
+  return said;
+}
+
 describe('the reactive-state adapter', () => {
   beforeEach(() => {
     vi.mocked(compileProject).mockClear();
@@ -484,17 +503,115 @@ describe('the reactive-state adapter', () => {
     }
   });
 
+  it('says once a production build which routes the server renders for each request, and why', async () => {
+    vi.stubEnv(ROUTES_SAID_ENV, undefined);
+    const said = saidOnError();
+    const dir = project([
+      route({
+        private:
+          '`app/layout.tsx` reads `clsx` of `clsx`, a library whose code the compile does not read',
+      }),
+    ]);
+
+    await modified(dir, completeConfig(), 'phase-development-server');
+
+    expect(said).not.toHaveBeenCalled();
+
+    await modified(dir);
+    await modified(dir);
+
+    expect(said.mock.calls).toStrictEqual([
+      [
+        [
+          '@arkorlab/reactive-state: the server renders these routes for each request, as no one document serves every visitor:',
+          '- /boards/[projectId]: `app/layout.tsx` reads `clsx` of `clsx`, a library whose code the compile does not read',
+          '',
+        ].join('\n'),
+      ],
+    ]);
+  });
+
+  it.each([
+    { said: undefined, shown: route({ shared: true }), what: 'whose routes are all shared' },
+    { said: '1', shown: route({ private: 'x' }), what: 'another process of which has said it' },
+  ])('says nothing of a build $what', async (row) => {
+    vi.stubEnv(ROUTES_SAID_ENV, row.said);
+    const said = saidOnError();
+
+    await modified(project([row.shown]));
+
+    expect(said).not.toHaveBeenCalled();
+  });
+
+  it('checks the final platform loader and aliases before enabling a generated property plan', async () => {
+    const dir = project([]);
+    const source = 'src/consumer.tsx';
+    const buildId = 'b_1234567890';
+    writeFileSync(
+      path.join(dir, source),
+      'export default function Card({ row }) { return row.title; }',
+    );
+    writeFileSync(
+      path.join(dir, '.reactive', 'manifest.json'),
+      JSON.stringify({
+        buildId,
+        propertyImports: { files: [source], requests: ['@/consumer'] },
+        routes: [],
+      }),
+    );
+    const rule = { condition: { content: /use-macro/u }, loaders: ['app-macro'] };
+    const config = () => {
+      return completeConfig({
+        turbopack: {
+          rules: { '**/*.tsx': rule },
+          resolveAlias: { '../build/polyfills/polyfill-module': './polyfill' },
+        },
+      });
+    };
+    const marker = '__REACTIVE_STATE_PROPERTY_BUILD__';
+    const defined = (built: NextConfig) => built.compiler?.defineServer?.[marker];
+    const result = await modified(dir, config());
+
+    expect(defined(result)).toBe(buildId);
+
+    const adapter = createReactiveAdapter({
+      name: 'platform',
+      modifyConfig: (current) => {
+        return {
+          ...current,
+          compiler: { ...current.compiler, defineServer: { [marker]: buildId } },
+          turbopack: { ...current.turbopack, resolveAlias: { '@/consumer': './other.tsx' } },
+        };
+      },
+    });
+    const replaced = await adapter.modifyConfig?.(config(), context(dir));
+
+    expect(defined(replaced ?? {})).not.toBe(buildId);
+
+    const emotion = await modified(dir, completeConfig({ compiler: { emotion: true } }));
+
+    expect(defined(emotion)).not.toBe(buildId);
+
+    writeFileSync(path.join(dir, source), 'import "use-macro";');
+    const transformed = await modified(dir, config());
+
+    expect(defined(transformed)).not.toBe(buildId);
+  });
+
   describe('the config', () => {
     it('compiles the components, and adds their rule, this package and Cache Components to a project with no next.config', async () => {
       const dir = project();
 
       const config = await modified(dir);
 
-      expect(compileProject).toHaveBeenCalledExactlyOnceWith({
-        out: '.reactive',
-        projectDir: dir,
-        src: 'src',
-      });
+      expect(compileProject).toHaveBeenCalledExactlyOnceWith(
+        {
+          out: '.reactive',
+          projectDir: dir,
+          src: 'src',
+        },
+        { projectDir: dir, tsconfigPath: undefined },
+      );
       expect(rulesOf(config)).toStrictEqual({
         [REACTIVE_SOURCES]: reactiveRule({ out: '.reactive', root: dir, src: 'src' }),
       });
@@ -503,6 +620,82 @@ describe('the reactive-state adapter', () => {
         cacheComponents: true,
         experimental: { cachedNavigations: true, useCache: true },
         partialPrefetching: true,
+      });
+    });
+
+    it.each([
+      {
+        option: 'resolveAlias',
+        turbopack: { resolveAlias: { '@/domain/todo-filter': './replacement.ts' } },
+      },
+      { option: 'resolveExtensions', turbopack: { resolveExtensions: ['.tsx', '.ts', '.js'] } },
+    ])(
+      'rechecks hook projection when resolved Turbopack $option changes',
+      async ({ turbopack }) => {
+        const { compileProject: compile } = await vi.importActual<typeof CompileOnBuild>(
+          '../src/next/compile-on-build.ts',
+        );
+        const app = await filterProject();
+        projects.push(app.root);
+        async function build(config: NextConfig) {
+          let recompiled: boolean | undefined;
+          vi.mocked(compileProject).mockImplementationOnce(async (...args) => {
+            const result = await compile(...args);
+            recompiled = result.compiled;
+            return result;
+          });
+          await modified(app.root, completeConfig(config));
+          const client = readFileSync(app.client, 'utf8');
+          return {
+            compiled: recompiled,
+            projected: client.includes("from '../hooks/use-todo-filter.projected'"),
+          };
+        }
+
+        await expect(build({})).resolves.toStrictEqual({ compiled: true, projected: true });
+        await expect(build({ turbopack })).resolves.toStrictEqual({
+          compiled: true,
+          projected: false,
+        });
+        await expect(build({ turbopack })).resolves.toStrictEqual({
+          compiled: false,
+          projected: false,
+        });
+        await expect(build({})).resolves.toStrictEqual({ compiled: true, projected: true });
+      },
+    );
+
+    it('keeps the full hook when a later platform adapter can replace its helper', async () => {
+      const { compileProject: compile } = await vi.importActual<typeof CompileOnBuild>(
+        '../src/next/compile-on-build.ts',
+      );
+      const app = await filterProject();
+      projects.push(app.root);
+      const adapter = createReactiveAdapter({
+        name: 'platform',
+        modifyConfig: (config) => {
+          return {
+            ...config,
+            turbopack: {
+              ...config.turbopack,
+              resolveAlias: { '@/domain/todo-filter': './replacement.ts' },
+            },
+          };
+        },
+      });
+      await vi.mocked(compileProject).withImplementation(compile, async () => {
+        await modified(app.root);
+
+        expect(readFileSync(app.client, 'utf8')).toContain(
+          "from '../hooks/use-todo-filter.projected'",
+        );
+
+        const result = await adapter.modifyConfig?.(completeConfig(), context(app.root));
+
+        expect(result?.turbopack.resolveAlias).toStrictEqual({
+          '@/domain/todo-filter': './replacement.ts',
+        });
+        expect(readFileSync(app.client, 'utf8')).toContain("from '../hooks/use-todo-filter'");
       });
     });
 
@@ -520,10 +713,15 @@ describe('the reactive-state adapter', () => {
           rewrites: () => Promise.resolve(own),
           transpilePackages: ['other'],
           turbopack: { resolveAlias: { underscore: 'lodash' }, rules: { '*.svg': svg } },
+          typescript: { tsconfigPath: 'build-types.json' },
         }),
       );
 
       expect(config.poweredByHeader).toBe(false);
+      expect(compileProject).toHaveBeenCalledExactlyOnceWith(
+        { out: '.reactive', projectDir: dir, src: 'src' },
+        { customBrowserImports: true, projectDir: dir, tsconfigPath: 'build-types.json' },
+      );
       expect(config.transpilePackages).toStrictEqual(['other', '@arkorlab/reactive-state']);
       expect(config.turbopack).toMatchObject({ resolveAlias: { underscore: 'lodash' } });
       expect(rulesOf(config)['*.svg']).toBe(svg);
@@ -551,11 +749,14 @@ describe('the reactive-state adapter', () => {
 
       expect(rulesOf(config)[REACTIVE_SOURCES]).toBe(wrapped.turbopack?.rules?.[REACTIVE_SOURCES]);
       expect(config.transpilePackages).toStrictEqual(['@arkorlab/reactive-state']);
-      expect(compileProject).toHaveBeenCalledExactlyOnceWith({
-        out: '.reactive',
-        projectDir: dir,
-        src: 'reactive',
-      });
+      expect(compileProject).toHaveBeenCalledExactlyOnceWith(
+        {
+          out: '.reactive',
+          projectDir: dir,
+          src: 'reactive',
+        },
+        { projectDir: dir, tsconfigPath: undefined },
+      );
     });
 
     it.each(TOLD)('hands the compile what withReactiveState was told: $id', async (row) => {
@@ -564,12 +765,15 @@ describe('the reactive-state adapter', () => {
 
       await modified(dir, completeConfig(wrapped));
 
-      expect(compileProject).toHaveBeenCalledExactlyOnceWith({
-        out: '.reactive',
-        projectDir: dir,
-        src: 'src',
-        ...row.compile,
-      });
+      expect(compileProject).toHaveBeenCalledExactlyOnceWith(
+        {
+          out: '.reactive',
+          projectDir: dir,
+          src: 'src',
+          ...row.compile,
+        },
+        { projectDir: dir, tsconfigPath: undefined },
+      );
 
       // As the compile reads its host's options: each one given kept, and read as what it names.
       const given = givenHost(row.compile);
@@ -754,6 +958,8 @@ describe('the reactive-state adapter', () => {
 
     it('is told it may block, unless the page says what it means itself', () => {
       const page = 'export default async function Page() {\n  return null;\n}\n';
+      // A constant of the name that the page exports by another: a second one would be no module.
+      const named = `const instant = 1;\nexport { instant as other };\n${page}`;
 
       expect(instantLoader(page)).toBe(`${page}\nexport const instant = false;\n`);
       expect(instantLoader(`${page}export const instant = true;\n`)).toBe(
@@ -762,8 +968,8 @@ describe('the reactive-state adapter', () => {
       expect(
         instantLoader(`const blocking = false;\nexport { blocking as instant };\n${page}`),
       ).not.toContain('export const instant = false');
-      expect(instantLoader(`const instant = 1;\nexport { instant as other };\n${page}`)).toBe(
-        `const instant = 1;\nexport { instant as other };\n${page}\nconst instant$1 = false;\nexport { instant$1 as instant };\n`,
+      expect(instantLoader(named)).toBe(
+        `${named}\nconst instant$1 = false;\nexport { instant$1 as instant };\n`,
       );
     });
 
@@ -1093,12 +1299,36 @@ describe('the reactive-state adapter', () => {
         guarded: false,
       },
       {
-        name: 'explicit sensitive keeps paths distinct',
+        name: 'sensitive SDK dynamic collision',
         pattern: '/hub/[section]/[id]',
         free: 'src/app/HUB/admin/[id]/page.tsx',
         sensitive: true,
-        refused: false,
+        refused: true,
         guarded: false,
+      },
+      {
+        name: 'sensitive SDK static collision',
+        pattern: '/hub/items',
+        free: 'src/app/HUB/items/page.tsx',
+        refused: true,
+        sensitive: true,
+        guarded: false,
+      },
+      {
+        name: 'sensitive SDK pages collision',
+        pattern: '/hub/[section]/[id]',
+        free: 'src/pages/HUB/admin/[id].tsx',
+        refused: true,
+        sensitive: true,
+        guarded: false,
+      },
+      {
+        name: 'sensitive SDK guarded collision',
+        pattern: '/hub/[section]/[id]',
+        free: 'src/app/HUB/admin/[id]/page.tsx',
+        refused: true,
+        sensitive: true,
+        guarded: true,
       },
       {
         name: 'unrelated prefix',

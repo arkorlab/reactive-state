@@ -35,11 +35,13 @@ describe('updates told apart by an expression TypeScript counts among the types'
     const app = await application({
       'domain/update-forms.ts': domain,
       'components/update-forms.reactive.tsx': [
-        "import {useReactiveState} from 'framework/react';",
+        "import {eq} from 'drizzle-orm';",
+        "import {useReactiveState} from '@arkorlab/reactive-state';",
         "import {db} from '@/db';",
+        "import {todos} from '@/schema';",
         `import {${imported}} from '@/domain/update-forms';`,
         'export default function UpdateForms({id,step}:{id:string;step:number}){',
-        'const [estimate,setEstimate]=useReactiveState(db.todos.ref(id).estimate);',
+        'const [estimate,setEstimate]=useReactiveState(db.todos.where(eq(todos.id,id)).estimate);',
         `return<div><button onClick={()=>setEstimate(${first})}>first</button>`,
         `<button onClick={()=>setEstimate(${second})}>second</button>`,
         '{estimate}</div>;',
