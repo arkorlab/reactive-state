@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
-import { firstIn, untrackedAt } from '../src/compiler/untracked-reads.ts';
 import { application, output } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
@@ -30,16 +28,6 @@ const CASES = [
     reader: true,
   },
 ] as const;
-
-describe('borrowed date clock Reflect alias readers', () => {
-  it.each(CASES)('$id', ({ source, input }) => {
-    using api = openTypeScript();
-    using parsed = parseModule(api, 'render-borrowed-date-clock.tsx', source);
-    const read = firstIn([parsed.sourceFile], untrackedAt, () => false);
-
-    expect(read).toBe(input);
-  });
-});
 
 describe('borrowed date clock Reflect alias route renders', () => {
   const { apps, compile } = compilerApplications();

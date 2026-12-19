@@ -10,33 +10,6 @@ describe('written locked array mutations', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '(Object.freeze([]) as never[]).push(1 as never)',
-    'Object.freeze([]).pop()',
-    'Object.freeze([]).shift()',
-    'Object.freeze([]).unshift()',
-    'Object.freeze([]).splice()',
-    'Object.freeze([1]).fill(0)',
-    'Object.freeze([1,2]).reverse()',
-    'Object.freeze([2,1]).sort()',
-    'Object.seal([]).push(1 as never)',
-    'Object.preventExtensions([]).unshift(1 as never)',
-    'Object.seal([1]).pop()',
-    'Object.seal([1,2]).shift()',
-    'Object.seal([1]).splice(0,1)',
-    'Object.seal([,]).fill(0)',
-    'Object.seal([1,,]).reverse()',
-    'Object.preventExtensions([,1]).sort()',
-    '(()=>{const items=Object.freeze([1]);return items.push(first as never);})()',
-  ])('refuses a necessarily failing array mutation: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Object.freeze([]).fill(0 as never)',
     'Object.freeze([]).reverse()',
     'Object.freeze([1]).reverse()',

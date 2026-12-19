@@ -113,7 +113,11 @@ function writtenSignatures(initial: TypeNode): readonly CallSignatureDeclaration
   return undefined;
 }
 
-/** A void receiver is erased. The stub transports the remaining positional parameters. */
+/**
+ * The parameters the stub transports. Direct parameter children remain available when the API omits
+ * an empty parameters array. A `this: void` receiver is erased by TypeScript and carries nothing;
+ * any other written receiver is refused, since the transport carries ordinary argument values alone.
+ */
 function valueParameters(
   signature: Node,
   fail: ReturnType<typeof failIn>,

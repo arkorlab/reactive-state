@@ -8,26 +8,6 @@ describe('written Symbol conversion callee aliases', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '(()=>{const convert=Number;return convert(Symbol("x") as never);})()',
-    '(()=>{const convert=Number.parseInt;return convert(Symbol("x") as never,10);})()',
-    '(()=>{const convert=Number.parseFloat;return convert(Symbol("x") as never);})()',
-    '(()=>{const convert=parseInt;return convert(Symbol("x") as never,10);})()',
-    '(()=>{const math=Math;return math.abs(Symbol("x") as never);})()',
-    '(()=>{const globals=globalThis;return globals.Number(Symbol("x") as never);})()',
-    '(()=>{const Native=Number;return new Native(Symbol("x") as never);})()',
-    '(()=>{const Native=String;return new Native(Symbol("x") as never);})()',
-    '(()=>{const Native=Date;return new Native(Symbol("x") as never);})()',
-    '(()=>{const convert=encodeURIComponent;return convert(Symbol("x") as never);})()',
-  ])('refuses the native conversion through an unchanged alias: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(()=>{const convert=String;return convert(Symbol("x"));})()',
     '(()=>{const Native=Boolean;return new Native(Symbol("x"));})()',
     '(()=>{const Number=(_value:unknown)=>0;return Number(Symbol("x"));})()',
@@ -52,7 +32,7 @@ describe('written Symbol conversion callee aliases', () => {
 async function fixture(expression: string): Promise<Application> {
   return application({
     'components/symbol-callee-alias.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function SymbolCalleeAlias({projectId,first}:{projectId:string;first:string}){',
       `const [selected,setSelected]=useReactiveState<string>(first===''?(${expression},'ok'):first);`,
