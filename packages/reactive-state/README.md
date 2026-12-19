@@ -4803,7 +4803,7 @@ In `src/reactive/session.ts`, run on the application's server:
 import type { OperationPreparation } from '@arkorlab/reactive-state/next';
 
 export const prepareOperation: OperationPreparation = async ({ module, name, args }) => {
-  if (module !== 'actions/members' || name !== 'invite') return undefined;
+  if (module !== 'reactive/actions/members' || name !== 'invite') return undefined;
   const [login] = args as [string];
   return { account: await githubAccountOf(login) }; // with the inviter's own token
 };
@@ -4820,7 +4820,9 @@ export async function invite(login: string): Promise<void> {
 }
 ```
 
-- **The hook.** It is handed `{ module, name, args }`: the arguments as the operation will read
+- **The hook.** It is handed `{ module, name, args }`: the module's id — its path under the compile's
+  source directory (`src` unless said), without the extension: `reactive/actions/members` of
+  `src/reactive/actions/members.ts` — the export's name, and the arguments as the operation will read
   them — copies, JSON as it crosses, a form as a `FormData` of its text entries — so that what it
   does to them changes nothing that is sent. It runs once for a call, after the arguments are
   encoded (a file, or a form past its limits, is refused first), after the application's session
@@ -5451,7 +5453,9 @@ client hooks runs entirely on the server.
 client part as copies, as JSON carries them, and React refuses a tainted object
 (`experimental_taintObjectReference`) by its identity, which a copy has none of. A config that turns
 `experimental.taint` on of such an application is therefore refused, by `withReactiveState` and by
-the adapter, which reads the final config, whichever wrapper set it:
+the adapter, which reads the config it is handed, whichever wrapper set it, and again the config
+the platform's adapter returns (`REACTIVE_STATE_PLATFORM_ADAPTER`), which says `The config the
+platform's adapter, <name>, returns` where it turned taint on:
 
 ```text
 The config withReactiveState is given sets `experimental.taint`, and an application that runs no

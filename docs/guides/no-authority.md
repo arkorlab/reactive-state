@@ -184,9 +184,10 @@ The compile refuses, where it stands, what only an authority runs:
   delete it, and any directory it leaves empty.
 - Next.js's `experimental.taint`: the root hands its Client Components the props and states as
   copies, as JSON carries them, and React refuses a tainted object by its identity, which a copy does
-  not have. `withReactiveState` and the adapter refuse the setting, so nothing tainted reaches the
-  browser unrefused. The Vite and Rspack plugins read no such setting: keep what must not reach the
-  browser out of what a server part hands its client.
+  not have. `withReactiveState` and the adapter refuse the setting, in the config the adapter is
+  handed and again in the config your host's own adapter (`REACTIVE_STATE_PLATFORM_ADAPTER`) returns,
+  so nothing tainted reaches the browser unrefused. The Vite and Rspack plugins read no such setting:
+  keep what must not reach the browser out of what a server part hands its client.
 
 What the other builds hold to still holds here: the compiler's own checks of a component
 ([Compiler rules](../reference/compiler-rules.md)).

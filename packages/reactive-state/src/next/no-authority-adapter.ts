@@ -1,11 +1,15 @@
 import path from 'node:path';
 
+import type { NextAdapter, NextConfig } from 'next';
+
 import { compileNoAuthorityProject } from '../no-authority/compile-project.ts';
 import {
   type LoaderOptions,
   REACTIVE_SOURCES,
   reactiveRule,
+  requireNoTaint,
   type TurbopackRules,
+  withPackage,
 } from './config.ts';
 import type { PropertyBuild } from './property-build-config.ts';
 
@@ -98,4 +102,45 @@ export function developmentRules(
     ...(next.root !== undefined && { devRoot: next.root }),
   };
   return { ...rules, [REACTIVE_SOURCES]: reactiveRule(told) };
+}
+
+/** The config `modifyConfig` is handed, as Next.js declares it. */
+type BuildConfig = Parameters<NonNullable<NextAdapter['modifyConfig']>>[0];
+
+/** Of the build `noAuthorityConfig` makes a config for, what it is told besides `NoAuthorityBuild`. */
+export interface NoAuthorityConfigBuild extends Omit<NoAuthorityBuild, 'tsconfigPath'> {
+  /** The loader's options of a rule the application gave itself, if any (`configuredLoader`). */
+  readonly configured: LoaderOptions | undefined;
+  /** Whether the phase is `next dev`'s, whose loader compiles again as a component's source changes. */
+  readonly developing: boolean;
+  /** The rules of the config's Turbopack. */
+  readonly rules: TurbopackRules | undefined;
+}
+
+/**
+ * `config`, of an application that runs no authority, `build` says: refused where it turns taint on
+ * (`requireNoTaint`, before the compile), compiled (`noAuthorityBuild`), the loader's rule of
+ * development told what the compile read, and this package added to those Next.js compiles; with
+ * what a production build checks of what its roots read, if anything. The platform's adapter, which
+ * the config is handed on to, may turn taint on after: the adapter checks what it returns.
+ */
+export async function noAuthorityConfig(
+  config: BuildConfig,
+  build: NoAuthorityConfigBuild,
+): Promise<{ readonly config: BuildConfig; readonly properties?: PropertyBuild }> {
+  // The config as it is handed here, whichever wrapper set it: a copy of a part's props carries no
+  // taint.
+  requireNoTaint(config.experimental, config.configFileName);
+  // Nothing of the authority's: what the roots may hand their clients, of a production build.
+  const { configured, developing, rules, ...told } = build;
+  const tsconfigPath = (config.typescript as NextConfig['typescript'])?.tsconfigPath;
+  const properties = await noAuthorityBuild({ ...told, tsconfigPath });
+  // Of `next dev`, the loader compiles again as Turbopack reloads a component whose sources changed.
+  if (configured !== undefined && developing) {
+    const root = (config.turbopack as NextConfig['turbopack'])?.root;
+    const next = { projectDir: build.projectDir, root, tsconfigPath };
+    config.turbopack = { ...config.turbopack, rules: developmentRules(rules, configured, next) };
+  }
+  config.transpilePackages = withPackage(config.transpilePackages);
+  return { config, ...(properties !== undefined && { properties }) };
 }

@@ -44,7 +44,7 @@ import {
   withPackage,
   withRule,
 } from './config.ts';
-import { developmentRules, noAuthorityBuild } from './no-authority-adapter.ts';
+import { noAuthorityConfig } from './no-authority-adapter.ts';
 import { definePropertyBuild, type PropertyBuild, propertyBuild } from './property-build-config.ts';
 import { deliveredBuildOf, rewritesOnto } from './rewrites-onto.ts';
 import { refuseCaseShadows } from './route-case-shadows.ts';
@@ -579,6 +579,7 @@ async function reactiveConfig(
 ): Promise<{
   readonly config: BuildConfig;
   readonly delivering: Delivering | undefined;
+  readonly authority: boolean;
   readonly properties?: PropertyBuild;
 }> {
   const projectDir = projectDirOf(context);
@@ -588,25 +589,15 @@ async function reactiveConfig(
   const loader = configured ?? { out: DEFAULT_OUT, root: projectDir, src: DEFAULT_SRC };
   const project = projectOfLoader(loader);
   if (project.authority === false) {
-    // The final config, whichever wrapper set it: a copy of a part's props carries no taint.
-    requireNoTaint(config.experimental, config.configFileName);
-    // Nothing of the authority's: what the roots may hand their clients, of a production build.
-    const tsconfigPath = (config.typescript as NextConfig['typescript'])?.tsconfigPath;
-    const properties = await noAuthorityBuild({
-      building: context.phase === BUILD_PHASE,
-      compiling: COMPILING_PHASES.has(context.phase),
-      loader,
-      projectDir,
-      tsconfigPath,
-    });
-    // Of `next dev`, the loader compiles again as Turbopack reloads a component whose sources changed.
-    if (configured !== undefined && context.phase === DEV_PHASE) {
-      const root = (config.turbopack as NextConfig['turbopack'])?.root;
-      const next = { projectDir, root, tsconfigPath };
-      config.turbopack = { ...config.turbopack, rules: developmentRules(rules, configured, next) };
-    }
-    config.transpilePackages = withPackage(config.transpilePackages);
-    return { config, delivering: undefined, ...(properties !== undefined && { properties }) };
+    const building = context.phase === BUILD_PHASE;
+    const compiling = COMPILING_PHASES.has(context.phase);
+    const developing = context.phase === DEV_PHASE;
+    const phased = { building, compiling, configured, developing, loader, projectDir, rules };
+    return {
+      authority: false,
+      delivering: undefined,
+      ...(await noAuthorityConfig(config, phased)),
+    };
   }
   // Next.js's own unless the application said others: it fills its default in.
   requirePageExtensions(config.pageExtensions, config.configFileName);
@@ -664,7 +655,7 @@ async function reactiveConfig(
     declareGates(routes);
     sayRoutes(routes);
   }
-  return { config, delivering, ...(properties !== undefined && { properties }) };
+  return { authority: true, config, delivering, ...(properties !== undefined && { properties }) };
 }
 
 /**
@@ -714,6 +705,13 @@ export function createReactiveAdapter(inner?: NextAdapter): NextAdapter {
         adapter.onBuildComplete = complete;
       }
       const final = (await inner?.modifyConfig?.(made.config, context)) ?? made.config;
+      if (!made.authority && inner?.modifyConfig !== undefined) {
+        // What Next.js builds by is what this hook returns, which may turn on what was refused above.
+        requireNoTaint(
+          final.experimental,
+          `The config the platform's adapter, ${inner.name}, returns`,
+        );
+      }
       if (context.phase === BUILD_PHASE) definePropertyBuild(final, made.properties);
       return final;
     },
