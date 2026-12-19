@@ -60,7 +60,7 @@ describe('eager browser constants', () => {
 /** A prop-dependent state makes the guarded child a dynamic site. */
 function component(declaration: string): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     "import TodoCommands from '@/components/todo-commands.reactive';",
     "import { helper } from '@/domain/eager';",
     'export default function Eager({ projectId, first, gate }: { projectId: string; first: string; gate: boolean }) {',

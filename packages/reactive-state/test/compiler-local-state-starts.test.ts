@@ -115,7 +115,7 @@ async function fixture(row: Start): Promise<Application> {
       : `const [selected,setSelected]=useReactiveState<string>(${row.expression});`;
   return application({
     'components/local-state-starts.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       "import {decorate} from '@/domain/local-state-start';",
       ...(row.hook === true ? ["import {useLocal} from '@/hooks/use-local-start';"] : []),
@@ -129,7 +129,7 @@ async function fixture(row: Start): Promise<Application> {
     'domain/local-state-start.ts':
       "export function decorate(input:string):string{return input+':fixed';}",
     'hooks/use-local-start.ts': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       'export function useLocal(initial:string){',
       'const [held,setHeld]=useReactiveState(initial);',
       'return {held,setHeld};}',

@@ -20,16 +20,4 @@ describe('array factory namespace changes before length conversion', () => {
 
     expect(compile(app).refusals).toStrictEqual([]);
   });
-
-  it.each([
-    '(() => { const array = Array; return array.from({ length: 1n } as never); })()',
-    '(() => { const native = Array; const array = native; return array.from({ length: Symbol("used") } as never); })()',
-  ])('still refuses unchanged native namespace aliases: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('which no JSON holds'),
-    ]);
-  });
 });

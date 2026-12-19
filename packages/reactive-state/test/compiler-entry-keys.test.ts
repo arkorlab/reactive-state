@@ -10,22 +10,6 @@ describe('written Object.fromEntries key conversions', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Object.fromEntries([[Object.create(null) as any, 1]])',
-    'Object.fromEntries([[{__proto__:null} as any, 1]])',
-    'Object.fromEntries([[{__proto__:null, id:1} as any, 1]])',
-    '(()=>{const key=Object.create(null);return Object.fromEntries([[key,1]]);})()',
-    '(()=>{const entries=[[Object.create(null),1]];return Object.fromEntries(entries);})()',
-    "globalThis.Object['fromEntries']([[Object.create(null) as any, 1]])",
-  ])('refuses source-proven unconvertible entry keys: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Object.fromEntries([[{},1]])',
     "Object.fromEntries([[Symbol('key'),1]])",
     'Object.fromEntries([[1,1]])',

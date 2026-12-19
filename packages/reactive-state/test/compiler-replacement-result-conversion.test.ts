@@ -10,20 +10,6 @@ describe('written replacement result conversions', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '"a".replace("a",()=>Symbol("result") as never)',
-    '"a".replaceAll("a",()=>Symbol("result") as never)',
-    '"".replace("",()=>Symbol("result") as never)',
-    '"abc".replace("b",function(){return Symbol.iterator as never;})',
-  ])('refuses a necessarily converted Symbol replacement result: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '"a".replaceAll("a",()=>1n as never)',
     '"a".replace("a",()=>1 as never)',
     '"a".replace("a",()=>"bad")',

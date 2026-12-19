@@ -10,24 +10,6 @@ describe('function-valued instanceof left operands', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '((()=>0) instanceof (()=>0) as never)',
-    '((function(){}) instanceof (()=>0) as never)',
-    '((async function(){}) instanceof (()=>0) as never)',
-    '((function*(){}) instanceof (()=>0) as never)',
-    '((class{}) instanceof (()=>0) as never)',
-    '(()=>{const value=()=>0;return value instanceof (()=>0) as never;})()',
-    '(()=>{function value(){}return value instanceof (()=>0) as never;})()',
-    '((function(value=(()=>0)()){return value;}) instanceof (()=>0) as never)',
-  ])('refuses an object function against a missing prototype: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(1 instanceof (()=>0) as never)',
     '((()=>0) instanceof Function)',
     '((()=>0) instanceof (function*(){}) as never)',

@@ -180,11 +180,25 @@ describe('the compile of the routes under route middleware that render no reacti
         route: '/account/[tab]',
       },
       {
+        file: 'api/fixture/shared-child-counts/route.ts',
+        middleware: [''],
+        params: [],
+        plain: 'handler',
+        route: '/api/fixture/shared-child-counts',
+      },
+      {
         file: 'api/items/[itemId]/route.ts',
         middleware: [''],
         params: ['itemId'],
         plain: 'handler',
         route: '/api/items/[itemId]',
+      },
+      {
+        file: 'delivery-lab/page.tsx',
+        middleware: [''],
+        params: [],
+        plain: 'page',
+        route: '/delivery-lab',
       },
     ]);
   });
@@ -235,6 +249,13 @@ describe('the compile of the routes under route middleware that render no reacti
       },
       {
         ...under,
+        file: 'api/fixture/shared-child-counts/route.ts',
+        plain: 'handler',
+        route: '/api/fixture/shared-child-counts',
+      },
+      { ...under, file: 'delivery-lab/page.tsx', plain: 'page', route: '/delivery-lab' },
+      {
+        ...under,
         file: 'node_modules/listed/page.tsx',
         plain: 'page',
         route: '/node_modules/listed',
@@ -260,6 +281,13 @@ describe('the compile of the routes under route middleware that render no reacti
     expect(compiled.refusals).toStrictEqual([]);
     expect(plainOf(compiled, app)).toStrictEqual([
       { ...under, file: 'page.tsx', plain: 'page', route: '/' },
+      {
+        ...under,
+        file: 'api/fixture/shared-child-counts/route.ts',
+        plain: 'handler',
+        route: '/api/fixture/shared-child-counts',
+      },
+      { ...under, file: 'delivery-lab/page.tsx', plain: 'page', route: '/delivery-lab' },
       { ...under, file: 'docs/page.tsx', plain: 'page', route: '/docs' },
       { ...under, file: 'docs/deeper/page.tsx', plain: 'page', route: '/docs/deeper' },
       { ...under, file: 'docs/reports/route.ts', plain: 'handler', route: '/docs/reports' },
@@ -287,8 +315,14 @@ describe('the compile of the routes under route middleware that render no reacti
       "import type { MiddlewareProgram, RegisteredRoute } from '@arkorlab/reactive-state/routing';",
     );
     expect(loadedRoutes(app)).toStrictEqual({
-      plain: ['/', '/account'],
-      routes: ['/boards/[projectId]', '/projects/[projectId]', '/projects/[projectId]/publication'],
+      plain: ['/', '/account', '/api/fixture/shared-child-counts', '/delivery-lab'],
+      routes: [
+        '/boards/[projectId]',
+        '/hubs/[projectId]',
+        '/projects/[projectId]',
+        '/projects/[projectId]/publication',
+        '/teams/[projectId]/hub',
+      ],
     });
     expect(diagnosticsOfOutputs(app)).toStrictEqual([]);
   });

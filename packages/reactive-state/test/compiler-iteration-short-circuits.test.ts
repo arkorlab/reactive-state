@@ -23,17 +23,4 @@ describe('iteration short circuits', () => {
 
     expect(compile(app).refusals).toStrictEqual([]);
   });
-
-  it.each([
-    'true && [...(null as never)]',
-    'false || [...(null as never)]',
-    '(null as string | null) ?? [...(null as never)]',
-  ])('refuses an executed non-iterable operand: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
 });

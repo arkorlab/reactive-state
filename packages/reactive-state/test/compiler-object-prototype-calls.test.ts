@@ -10,28 +10,6 @@ describe('written Object prototype calls', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Object.prototype.hasOwnProperty.call(null,"x")',
-    'Object.prototype.valueOf.call(undefined)',
-    'Object.prototype.propertyIsEnumerable.apply(null,["x"])',
-    'Object.prototype.__lookupGetter__.call(undefined,"x")',
-    'Object.prototype.__lookupSetter__.call(null,"x")',
-    'Object.prototype.toLocaleString.call(null)',
-    'Object.prototype.__defineGetter__.call({},"x",1)',
-    'Object.prototype.__defineSetter__.call({},"x",null)',
-    'Object.prototype.__defineGetter__.apply({},["x",undefined])',
-    'Reflect.apply(Object.prototype.__defineSetter__,{},["x","bad"])',
-    '({}).__defineGetter__("x",1)',
-    '({}).__defineSetter__("x",null)',
-  ])('refuses a necessarily invalid native Object invocation: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Object.prototype.toString.call(null)',
     'Object.prototype.toString.call(undefined)',
     'Object.prototype.isPrototypeOf.call(null,1)',

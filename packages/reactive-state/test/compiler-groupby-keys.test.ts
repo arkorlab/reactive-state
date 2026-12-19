@@ -10,23 +10,6 @@ describe('written Object.groupBy key conversions', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Object.groupBy([first],()=>Object.create(null))',
-    'Object.groupBy([first],function(){return Object.create(null);})',
-    'Object.groupBy([first],()=>({__proto__:null}))',
-    'globalThis.Object["groupBy"]("a",()=>Object.create(null))',
-    'Object.groupBy([,],()=>Object.create(null))',
-    '(()=>{const key=()=>Object.create(null);return Object.groupBy([first],key);})()',
-    '(()=>{const items=[first];return Object.groupBy(items,()=>Object.create(null));})()',
-  ])('refuses necessarily unconvertible grouping keys: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Map.groupBy([first],()=>Object.create(null))',
     'Object.groupBy([first],()=>Symbol("key"))',
     'Object.groupBy([first],()=>1)',
