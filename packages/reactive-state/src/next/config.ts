@@ -83,10 +83,10 @@ export interface ReactiveStateOptions {
   /**
    * `false` runs no authority: Next.js renders each component's server part itself, and hands its
    * client part to the Client Component the compile writes. The compile is then run by its CLI with
-   * `--no-authority` — the adapter and `reactive dev`, which run the authority beside Next.js,
-   * refuse it — and none of the authority's options is given: `database`, `session`,
-   * `sessionChange`, `prepareOperation`, `prefetch`, `prefetchCache`. Unless said, the authority
-   * renders them.
+   * `--no-authority`, or by the adapter, which builds nothing of the authority's of it — `reactive
+   * dev`, which runs the authority beside Next.js, refuses it — and none of the authority's options
+   * is given: `database`, `session`, `sessionChange`, `prepareOperation`, `prefetch`,
+   * `prefetchCache`. Unless said, the authority renders them.
    */
   readonly authority?: boolean;
 }
@@ -180,6 +180,32 @@ function refuseAuthorityOptions(options: ReactiveStateOptions): void {
       `\`${given}\` is an option of the authority's, and an application that runs no authority (\`authority: false\`) has none to give it: Next.js renders the components, and reads none of it. Leave it out, or run the authority.`,
     );
   }
+}
+
+/**
+ * Refuses `experimental`, the `experimental` of a config of an application that runs no authority
+ * (`authority: false`), where it turns taint on (`experimental.taint`, which Next.js takes for React's
+ * experimental build, whose `experimental_taintObjectReference` it refuses a tainted object by).
+ * `who` says whose config it is.
+ *
+ * React refuses a tainted object to a Client Component by its identity, and a root of such an
+ * application hands its Client Components the props and the states of its client part as copies, as
+ * JSON carries them (`./no-authority`): a copy is another object, of no taint. What was tainted
+ * would reach the browser, where the application relies on it not to. Handing the objects as they
+ * are would hand Flight what it refuses (a record of no prototype), or what the copy leaves out or
+ * writes otherwise (an `undefined` entry, `-0`), and no copy can tell which objects React holds
+ * tainted — so the config is refused, where the application could not know the promise is broken.
+ */
+export function requireNoTaint(
+  experimental: { readonly taint?: unknown } | undefined,
+  who: string,
+): void {
+  if (experimental?.taint !== true) {
+    return;
+  }
+  throw new Error(
+    `${who} sets \`experimental.taint\`, and an application that runs no authority (\`authority: false\`) hands its Client Components the props and the states of each component as copies, as JSON carries them: React refuses a tainted object (\`experimental_taintObjectReference\`) by its identity, which a copy has none of, so what was tainted would reach the browser. Leave \`experimental.taint\` off of this application, and keep what must not reach the browser out of what the server part of a component hands its client.`,
+  );
 }
 
 /**
@@ -413,8 +439,9 @@ function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): 
  * `nextConfig`, with the Turbopack rule that hands an import of a `.reactive.tsx` source its root
  * entry, and with this package among those it compiles. Every rule `nextConfig` has is kept; one of
  * its own for the same sources is refused, as the two could not both apply, and so are page
- * extensions other than Next.js's own (`requirePageExtensions`), and Cache Components left off
- * where the compile's output needs it on (`requireCacheComponents`).
+ * extensions other than Next.js's own (`requirePageExtensions`), Cache Components left off
+ * where the compile's output needs it on (`requireCacheComponents`), and, of an application that
+ * runs no authority, taint turned on (`requireNoTaint`).
  */
 export function withReactiveState(
   nextConfig: NextConfig = {},
@@ -428,6 +455,9 @@ export function withReactiveState(
     );
   }
   const loader = loaderOptions(options);
+  if (loader.authority === 'off') {
+    requireNoTaint(nextConfig.experimental, 'The config withReactiveState is given');
+  }
   requireCacheComponents(nextConfig, loader);
   requirePrefetchLife(loader.prefetch, nextConfig, 'withReactiveState');
   return {

@@ -52,6 +52,23 @@ const DDL = `
     RETURN x;
   END
   $$;
+  -- PostgreSQL holds an aggregate IMMUTABLE whatever its support functions are: lucky accumulates
+  -- by random(), shuffled finishes by it, and kept declares every function of it IMMUTABLE.
+  CREATE FUNCTION lucky_step(state text, next text) RETURNS text LANGUAGE sql AS $$
+    SELECT CASE WHEN random() < 0.5 THEN next ELSE state END
+  $$;
+  CREATE AGGREGATE lucky(text) (SFUNC = lucky_step, STYPE = text);
+  CREATE FUNCTION first_step(state text, next text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce(state, next)
+  $$;
+  CREATE FUNCTION shuffled_end(state text) RETURNS text LANGUAGE sql AS $$
+    SELECT state || random()::text
+  $$;
+  CREATE AGGREGATE shuffled(text) (SFUNC = first_step, STYPE = text, FINALFUNC = shuffled_end);
+  CREATE FUNCTION plain_end(state text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+    SELECT state || '!'
+  $$;
+  CREATE AGGREGATE kept(text) (SFUNC = first_step, STYPE = text, FINALFUNC = plain_end);
 `;
 const BUILD = 'b_sql_clock_postgres';
 const COMPONENT = 'components/task';
@@ -108,6 +125,9 @@ const CLOCKED: readonly (readonly [string, Read])[] = [
   ['a view of now()', raw('SELECT title AS v FROM overdue')],
   ['a SQL function of now() the plan inlines', raw('SELECT stamped() AS v FROM tasks')],
   ['a function of the default VOLATILE', raw('SELECT chance() AS v FROM tasks')],
+  // PostgreSQL holds an aggregate IMMUTABLE: what its support functions read is the catalog's to say.
+  ['an aggregate of a volatile transition function', raw('SELECT lucky(title) AS v FROM tasks')],
+  ['an aggregate of a volatile final function', raw('SELECT shuffled(title) AS v FROM tasks')],
   [
     "Drizzle's where of sql`now()`",
     async (orm) => {
@@ -231,6 +251,7 @@ const PLAIN: readonly (readonly [string, Read])[] = [
   ["to_char(due, 'YYYY')", raw("SELECT to_char(due, 'YYYY') AS v FROM tasks")],
   ['a column of a default of now()', raw('SELECT made AS v FROM tasks')],
   ['a function declared STABLE', raw('SELECT steady(title) AS v FROM tasks')],
+  ['an aggregate of IMMUTABLE support functions', raw('SELECT kept(title) AS v FROM tasks')],
   [
     "Drizzle's where of a value",
     async (orm) => {

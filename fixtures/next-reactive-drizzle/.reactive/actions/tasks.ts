@@ -5,21 +5,21 @@ import { operate } from '@arkorlab/reactive-state/next';
 import type * as source from '@/actions/tasks';
 
 export async function addTask(...args: Parameters<typeof source.addTask>): Promise<Awaited<ReturnType<typeof source.addTask>>> {
-  return operate("actions/tasks", "addTask", args, "b_fa684bb1a7ffc5534f8e") as Promise<Awaited<ReturnType<typeof source.addTask>>>;
+  return operate("actions/tasks", "addTask", args, "b_7354c1cdb33b821381bd") as Promise<Awaited<ReturnType<typeof source.addTask>>>;
 }
 
 export async function assignTask(...args: Parameters<typeof source.assignTask>): Promise<Awaited<ReturnType<typeof source.assignTask>>> {
-  return operate("actions/tasks", "assignTask", args, "b_fa684bb1a7ffc5534f8e") as Promise<Awaited<ReturnType<typeof source.assignTask>>>;
+  return operate("actions/tasks", "assignTask", args, "b_7354c1cdb33b821381bd") as Promise<Awaited<ReturnType<typeof source.assignTask>>>;
 }
 
 export async function deleteTask(...args: Parameters<typeof source.deleteTask>): Promise<Awaited<ReturnType<typeof source.deleteTask>>> {
-  return operate("actions/tasks", "deleteTask", args, "b_fa684bb1a7ffc5534f8e") as Promise<Awaited<ReturnType<typeof source.deleteTask>>>;
+  return operate("actions/tasks", "deleteTask", args, "b_7354c1cdb33b821381bd") as Promise<Awaited<ReturnType<typeof source.deleteTask>>>;
 }
 
 export async function addMember(...args: Parameters<typeof source.addMember>): Promise<Awaited<ReturnType<typeof source.addMember>>> {
-  return operate("actions/tasks", "addMember", args, "b_fa684bb1a7ffc5534f8e") as Promise<Awaited<ReturnType<typeof source.addMember>>>;
+  return operate("actions/tasks", "addMember", args, "b_7354c1cdb33b821381bd") as Promise<Awaited<ReturnType<typeof source.addMember>>>;
 }
 
 export async function removeMember(...args: Parameters<typeof source.removeMember>): Promise<Awaited<ReturnType<typeof source.removeMember>>> {
-  return operate("actions/tasks", "removeMember", args, "b_fa684bb1a7ffc5534f8e") as Promise<Awaited<ReturnType<typeof source.removeMember>>>;
+  return operate("actions/tasks", "removeMember", args, "b_7354c1cdb33b821381bd") as Promise<Awaited<ReturnType<typeof source.removeMember>>>;
 }

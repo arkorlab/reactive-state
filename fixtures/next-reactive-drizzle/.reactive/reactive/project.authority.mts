@@ -6,7 +6,7 @@ import { requireRole } from '@/permissions';
 import { members, projects, tasks } from '@/schema';
 
 export const protocolVersion = 7;
-export const buildId = "b_fa684bb1a7ffc5534f8e";
+export const buildId = "b_7354c1cdb33b821381bd";
 export const component = "reactive/project";
 const addTask = actionRef("actions/tasks", "addTask");
 const assignTask = actionRef("actions/tasks", "assignTask");
@@ -70,7 +70,7 @@ export async function evaluate({ projectId }: { projectId: string }, $: RenderSc
             ),
             canEdit ? (
               $.h("form", { action: assignTask.bind(null, projectId, task.id), className: "assign" },
-                $.h("select", { name: "assignee", "aria-label": "Assignee", defaultValue: task.assigneeId ?? '' },
+                $.h("select", { key: task.assigneeId ?? '', name: "assignee", "aria-label": "Assignee", defaultValue: task.assigneeId ?? '' },
                   $.h("option", { value: "" }, "nobody"),
                   people.map((person) => (
                     $.h("option", { key: person.userId, value: person.userId }, person.userId)

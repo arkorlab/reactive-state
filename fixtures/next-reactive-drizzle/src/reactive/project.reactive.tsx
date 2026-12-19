@@ -59,7 +59,13 @@ export default async function Project({ projectId }: { projectId: string }) {
             )}
             {canEdit ? (
               <form action={assignTask.bind(null, projectId, task.id)} className="assign">
-                <select name="assignee" aria-label="Assignee" defaultValue={task.assigneeId ?? ''}>
+                {/* Keyed by the stored assignee: another browser's assignment replaces the shown one. */}
+                <select
+                  key={task.assigneeId ?? ''}
+                  name="assignee"
+                  aria-label="Assignee"
+                  defaultValue={task.assigneeId ?? ''}
+                >
                   <option value="">nobody</option>
                   {people.map((person) => (
                     <option key={person.userId} value={person.userId}>

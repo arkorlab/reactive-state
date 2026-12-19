@@ -8,7 +8,7 @@ import { createProject as action$actions$projects_createProject } from './action
 import { addTask as action$actions$tasks_addTask, assignTask as action$actions$tasks_assignTask, deleteTask as action$actions$tasks_deleteTask, addMember as action$actions$tasks_addMember, removeMember as action$actions$tasks_removeMember } from './actions/tasks';
 
 export const elements: Elements = {
-  build: "b_fa684bb1a7ffc5534f8e",
+  build: "b_7354c1cdb33b821381bd",
   modules: {
     "next/link#default": module$next$link_default,
   },

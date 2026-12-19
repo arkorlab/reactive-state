@@ -39,7 +39,9 @@ import { verifiedPropertyBuild } from './property-build.ts';
  * are copied, so that a value the copy refuses is refused either way; and the props of each
  * Client Component the server part answers, in the tree it answers (`selectedElements`). Of a React
  * that can taint a reference, none is kept: React refuses a tainted object by its identity, which a
- * copy has none of (`TAINTABLE`).
+ * copy has none of (`TAINTABLE`). The copy of the part's props and of its states has none either, so
+ * Next.js's `experimental.taint` is refused of an application that runs no authority
+ * (`requireNoTaint`, of `./config.ts`, which the adapter and `withReactiveState` call).
  */
 
 /** What a root's Client Components read of their props, which the compile proved of its build. */

@@ -1,6 +1,6 @@
 'use server';
 
-import { and, eq } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 
 import { orm } from '@/db';
 import { requireRole } from '@/permissions';
@@ -39,7 +39,13 @@ export async function addMember(projectId: string, form: FormData): Promise<void
   await orm
     .insert(members)
     .values({ projectId, userId: textOf(form, 'userId', 64), role })
-    .onConflictDoUpdate({ target: [members.projectId, members.userId], set: { role } });
+    // An invite never changes an owner's role: nothing here grants it, and a project whose only
+    // owner invited herself would have no one left to manage it.
+    .onConflictDoUpdate({
+      target: [members.projectId, members.userId],
+      set: { role },
+      setWhere: ne(members.role, 'owner'),
+    });
 }
 
 export async function removeMember(projectId: string, userId: string): Promise<void> {

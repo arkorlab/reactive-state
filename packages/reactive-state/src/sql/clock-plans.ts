@@ -20,8 +20,9 @@ import type { PlanReads } from './plans.ts';
  *
  * It reads it of a call of a function the catalog holds `VOLATILE` (`Catalog.volatile`) — whose
  * answer PostgreSQL says may change from one call to the next: `clock_timestamp()`, `timeofday()`,
- * `random()`, `gen_random_uuid()`, `nextval()`, and an application's function of no volatility
- * declared, which is `VOLATILE` — and of one of `CLOCKED`, whatever the catalog holds: the `STABLE`
+ * `random()`, `gen_random_uuid()`, `nextval()`, an application's function of no volatility
+ * declared, which is `VOLATILE`, and an aggregate one of whose support functions is, though
+ * PostgreSQL holds the aggregate itself `IMMUTABLE` — and of one of `CLOCKED`, whatever the catalog holds: the `STABLE`
  * functions of the clock (`now()` and its kin), and the `VOLATILE` ones of chance and the clock. It
  * reads it of `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `LOCALTIME` and `LOCALTIMESTAMP`
  * (keywords, unquoted), and of `age(x)` of one argument, of the current date. Not of a function

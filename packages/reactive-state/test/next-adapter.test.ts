@@ -1599,6 +1599,21 @@ describe('the reactive-state adapter', () => {
       expect(onBuildComplete).toHaveBeenCalledExactlyOnceWith(built);
     });
 
+    it('may turn taint on, of an application that runs the authority', async () => {
+      const dir = project();
+      const modifyConfig = vi.fn((config: BuildConfig) => {
+        return {
+          ...config,
+          experimental: { ...config.experimental, taint: true },
+        };
+      });
+      const adapter = createReactiveAdapter({ modifyConfig, name: 'platform' });
+
+      const config = await adapter.modifyConfig?.(completeConfig(), context(dir));
+
+      expect(config?.experimental).toMatchObject({ taint: true });
+    });
+
     it('is none for a build that deploys nowhere, whose outputs nothing reads', () => {
       expect(createReactiveAdapter()).not.toHaveProperty('onBuildComplete');
       expect(createReactiveAdapter({ name: 'platform' })).not.toHaveProperty('onBuildComplete');

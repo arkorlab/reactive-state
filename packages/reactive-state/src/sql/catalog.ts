@@ -53,7 +53,8 @@ export interface Catalog {
   readonly typeKeywords?: TypeKeywords | undefined;
   /**
    * The names of the functions PostgreSQL holds `VOLATILE` — of any schema, of any overload — whose
-   * answer may change from one call to the next with nothing committed (`clock-plans.ts`).
+   * answer may change from one call to the next with nothing committed (`clock-plans.ts`), and of
+   * the aggregates one of whose support functions is.
    */
   readonly volatile?: ReadonlySet<string>;
   /** Of each followed table, by its declared name, the key columns its conditions are followed by. */
@@ -131,7 +132,12 @@ export function catalogSql(followed: Followed): string {
   // no followed column uses them. Automatic table row types and arrays stay out of this list.
   const permanentTypes = `(SELECT json_agg(json_build_array(n.nspname, t.typname, pg_type_is_visible(t.oid))) FROM pg_type AS t JOIN pg_namespace AS n ON n.oid = t.typnamespace LEFT JOIN pg_class AS c ON c.oid = t.typrelid WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname !~ '^pg_(toast_)?temp_' AND t.typelem = 0 AND (t.typrelid = 0 OR c.relkind = 'c'))`;
   const keywords = `(SELECT json_agg(json_build_array(word, catcode)) FROM pg_catalog.pg_get_keywords())`;
-  const volatile = `(SELECT coalesce(json_agg(DISTINCT p.proname), '[]'::pg_catalog.json) FROM pg_catalog.pg_proc AS p WHERE p.provolatile = 'v')`;
+  // PostgreSQL holds an aggregate `IMMUTABLE`, whatever its support functions are: one whose
+  // transition, final, combine, (de)serialization or moving-aggregate function is `VOLATILE` is
+  // named by the aggregate's own name (`volatility.ts` asks the same of an aggregate that writes).
+  const support = `a.aggtransfn, a.aggfinalfn, a.aggcombinefn, a.aggserialfn, a.aggdeserialfn, a.aggmtransfn, a.aggminvtransfn, a.aggmfinalfn`;
+  const volatileSupport = `EXISTS (SELECT 1 FROM pg_catalog.pg_aggregate AS a JOIN pg_catalog.pg_proc AS s ON s.oid IN (${support}) WHERE a.aggfnoid = p.oid AND s.provolatile = 'v')`;
+  const volatile = `(SELECT coalesce(json_agg(DISTINCT p.proname), '[]'::pg_catalog.json) FROM pg_catalog.pg_proc AS p WHERE p.provolatile = 'v' OR ${volatileSupport})`;
   const inherited = `EXISTS (SELECT 1 FROM pg_inherits AS i WHERE i.inhrelid = c.oid)`;
   // A temporary relation's row type the schema's count follows as it changes, whether an event
   // trigger counts the schema's commands (`capture.ts`) or the digest alone tells (`digest.ts`):
