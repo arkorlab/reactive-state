@@ -207,8 +207,10 @@ is committed with the sources, which CI's `--check` holds it to.
 
 Eight more options say what the application's own modules are, and how its roots are rendered; the
 adapter compiles by the first seven as the CLI does (`--database`, `--session`, `--session-change`,
-`--prepare-operation`, `--prefetch`, `--prefetch-cache`, `--no-share`), and refuses the eighth,
-which the CLI compiles by alone (`--no-authority`):
+`--prepare-operation`, `--prefetch`, `--prefetch-cache`, `--no-share`), and by the eighth as the
+CLI does with `--no-authority`, building nothing of the authority's of it
+([A build that runs no authority](#a-build-that-runs-no-authority)); `reactive dev`, which builds
+and runs the authority beside Next.js, alone refuses it:
 
 - **`database`**: the module and the export the application's database is, `@/db#db` unless given
   — for an application whose `@/db` is something else of its own.
@@ -1089,7 +1091,10 @@ server's bundle; a bundler's plugin is given the same by `compileNoAuthorityProj
 development, or of a build whose imports cannot be verified, every root hands its props whole. So does every root of a React that can taint a reference
 (`experimental_taintObjectReference`, of its experimental build, which Next.js takes of
 `experimental.taint`): React refuses a tainted object by its identity, and a copy kept to the paths
-read is another object, which it would hand.
+read is another object, which it would hand. The props and the states of a component's client part
+are copies whatever the paths say — as JSON carries them, which a tainted object has no identity
+in — so a config that turns `experimental.taint` on of an application that runs no authority is
+refused ([A build that runs no authority](#a-build-that-runs-no-authority)).
 
 In the counter fixture, the server view passes `<Client states={part.states} />` once. The client
 reads the authorized count descriptor and passes it to a private component that subscribes to the
@@ -2479,6 +2484,12 @@ object of no prototype as a plain one.
 
 Known limits:
 
+- **A build of no authority has no taint**: the props and the states of a client part are copies, and
+  React refuses a tainted object (`experimental_taintObjectReference`) by its identity. Next.js's own
+  config is refused where it turns taint on ([A build that runs no authority](#a-build-that-runs-no-authority));
+  the plugins of Vite and of Rspack read no such setting, so where the React a build of theirs
+  renders with taints a reference, an object tainted and handed as a prop or as a state reaches the
+  browser as a copy, which React does not refuse.
 - **A build of no authority sends a plain copy of a `Proxy`, and of an array of a class that extends
   `Array`**, as a state's start and in a prop the server part leaves, where a build with the authority
   refuses either as it renders. The page gets the entries the `Proxy` owns, not what its traps answer of
@@ -3338,7 +3349,8 @@ await pg.listen(follow.channel, () => void authority.engine.poke());
   list. It is one where it calls a function the catalog holds `VOLATILE` — `clock_timestamp()`,
   `timeofday()`, `random()`, `gen_random_uuid()`, `nextval()`, and an application's own function
   of no volatility declared, PostgreSQL's default: declare one `STABLE` whose answer is of its
-  arguments and the tables alone — or `now()`, `transaction_timestamp()`,
+  arguments and the tables alone, and an aggregate whose transition, final or other support
+  function is one, though PostgreSQL holds the aggregate itself `IMMUTABLE` — or `now()`, `transaction_timestamp()`,
   `statement_timestamp()`, `pg_conf_load_time()`, `pg_postmaster_start_time()`, or `age(x)` of one
   argument; where it names `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `LOCALTIME` or
   `LOCALTIMESTAMP`; where a string of it or of its plan names `now`, `today`, `tomorrow` or
@@ -3753,7 +3765,10 @@ import { drizzle } from 'drizzle-orm/d1';
 import * as schema from '@/schema';
 
 export const follow = followDrizzle(schema);
-export const orm = drizzle(follow.client(env.DB), { schema });
+export const orm = drizzle(
+  follow.client(() => env.DB),
+  { schema },
+);
 export const db = followedDb(follow);
 ```
 
@@ -3765,15 +3780,25 @@ export async function migrate(binding: D1Database, own: readonly string[]): Prom
   await binding.batch(statements.map((statement) => binding.prepare(statement)));
 }
 
-// The authority's Durable Object: the follow's store reads the log through `env.DB`, the binding
-// `follow.client` was given.
+// The authority's Durable Object: the follow's store reads the log through `env.DB`, which the
+// function `follow.client` was given answers.
 export const Authority = authorityObject(application);
 ```
 
+`follow.client` is given `() => env.DB`, a function that answers the binding, and not `env.DB`
+itself: Cloudflare evaluates a Worker's modules as it takes an upload, of an environment that holds
+no D1 yet, so the binding is read as a statement first runs, never as `@/db` loads. Given
+`env.DB` there, `undefined`, `client` would wrap it in the `Proxy` of its tracked client as the
+module loads, which refuses what is no object, and the upload with it. A function is asked at each
+call of D1's methods and each read of the log, and where it answers none — a Worker whose
+environment holds no such binding — a call throws, naming the store, at the first statement ("Of
+none, no change", below).
+
 A host whose D1 binding is made as its object starts, of the environment the object's constructor
 is given — one of D1's shape over a service and a token, or none where the environment holds none
-— gives `client` a function that answers the binding of now, or none, and connects it in the
-constructor of a class of `authorityObject`'s, before `super` starts the engine:
+— gives `client` a function of its own, that answers the binding its constructor connected, or
+none, and connects it in the constructor of a class of `authorityObject`'s, before `super` starts
+the engine:
 
 ```ts
 // @/db
@@ -4634,9 +4659,9 @@ object. A module that imports it loads in the authority, where it is the marker 
 ### The application's own sessions
 
 An application that signs its users in itself names how its server reads that sign-in
-(`withReactiveState({ session: '@/session#session' })`, `--session`): a function, run on the
-application's server in a page's render and in a route's handler alike, that answers the session
-it vouches for — `{ id, user, expires }`, the key it asserts the session under (`sessionKey`, an
+(`withReactiveState(nextConfig, { session: '@/session#session' })`, `--session`): a function, run
+on the application's server in a page's render and in a route's handler alike, that answers the
+session it vouches for — `{ id, user, expires }`, the key it asserts the session under (`sessionKey`, an
 HMAC of its own sign-in's session id, never that id or its bearer), the user, and when it expires —
 or `null` for a request of none. It reads the request's cookies as the sign-in does, and never
 `connection()`, which a root a link's prefetch carries may not wait for. It may read the clock — to
@@ -4693,7 +4718,7 @@ A server operation may need the application's own session to change once it has 
 invitation up switches the active team. The authority holds no session or cookie of the
 application's, so the operation asks, and the application's server applies the change as the
 answer reaches it. `changeSession(change)` (`./server`) asks, and the application names its
-applier the way it names its session source (`withReactiveState({ sessionChange:
+applier the way it names its session source (`withReactiveState(nextConfig, { sessionChange:
 '@/reactive/session#applySessionChange' })`, `--session-change`):
 
 In `src/reactive/actions/team.ts`, a `'use server'` module the authority runs:
@@ -4766,7 +4791,7 @@ with a token that server alone holds, and refreshes. The authority holds none of
 context and makes no call of its own to the outside, so the application's server looks it up, and
 only the result goes to the authority. The application names a hook that runs before the stub's
 Server Action calls the authority, the way it names its session source
-(`withReactiveState({ prepareOperation: '@/reactive/session#prepareOperation' })`,
+(`withReactiveState(nextConfig, { prepareOperation: '@/reactive/session#prepareOperation' })`,
 `--prepare-operation`); it mirrors `sessionChange`, which runs after the operation. It requires
 the application's own session source (`session`, `--session`): a compile that names a preparation
 without one is refused, and so is a stub's `operate` that is handed a hook and no source. The
@@ -5346,8 +5371,8 @@ the `tsconfig.json` nearest the file that imports it.
 ### Sharing turned off
 
 An application that wants none of its renderings shared — none rests on the compile's judgement that
-a rendering is every viewer's alike — turns sharing off (`withReactiveState({ share: false })`,
-`--no-share`). The compile then shares nothing: no route's view is every visitor's, none is a shell
+a rendering is every viewer's alike — turns sharing off
+(`withReactiveState(nextConfig, { share: false })`, `--no-share`). The compile then shares nothing: no route's view is every visitor's, none is a shell
 ([A shell](#a-shell)), and each root renders for its own session. The manifest gives each route the reason (`the application turned
 sharing off`). Nothing else changes of what the compile reads or refuses. What it writes changes
 as the routes do: with `prefetch`, the root of a route it would have shared renders inside the
@@ -5366,14 +5391,19 @@ shared no route before either.
   the root's render refused by `refuse(code)`, 422 — stops while that root shows what it showed, and
   until a frame of the session it did not show then shows ([In the browser](#in-the-browser),
   "Streams"). Any other refusal is answered as itself, and the page reconnects after its wait.
-  A session holds at most 16 streams open at once; a user of the application's own sessions 256
-  over every session its server asserted for the user — sixteen sessions' worth, a sixteenth of the
-  authority's, so that a user who signs in again and again leaves every other user room (a demo
-  session is counted by no user: anybody may sign in as each of the demo's three); and the
-  authority 4096 for every session together. A stream past any of them is refused before it renders
-  or listens, as 429 `TOO_MANY_STREAMS`, which is answered as itself, so the page waits, doubling
-  the wait with each failure in a row, and asks again. A stream that ends — closed, aborted, failed
-  or signed out — gives its place back, its session's and its user's.
+  A session holds at most 16 streams open at once; a stream past it is refused before it renders or
+  listens, as 429 `TOO_MANY_STREAMS`, which is answered as itself, so the page waits, doubling the
+  wait with each failure in a row, and asks again. An authority holds at most 256 live streams in
+  all — those still opening counted — and 128 of them of visitors of none ([Following a
+  root](#following-a-root)); both hosts, Node's and Cloudflare's, refuse a stream past that first,
+  as 503 `TOO_MANY_LIVE_STREAMS`, which is answered as itself and asked again as the 429 is. The
+  engine's own admission bounds a user of the application's own sessions at 256 over every session
+  its server asserted for the user — sixteen sessions' worth, a sixteenth of the authority's, so
+  that a user who signs in again and again leaves every other user room (a demo session is counted
+  by no user: anybody may sign in as each of the demo's three) — and the authority at 4096 for
+  every session together, each as 429 `TOO_MANY_STREAMS` too; the hosts' 256 is met before either,
+  so neither refuses a stream that comes through a host. A stream that ends — closed, aborted,
+  failed or signed out — gives its place back, its session's and its user's.
   On Cloudflare the Function that proxies a stream does not see its browser leave, and the stream
   holds its place until a write finds the browser gone. So a stream refused at its session's 16 —
   whatever holds them, streams open or streams still rendering for the first time — first has each
@@ -5383,8 +5413,8 @@ shared no route before either.
   live roots asks for them at once, waits in line with it, 16 in all — one more is refused at once.
   Each place that comes back is asked for by the stream first in line alone, and each stream asks
   once more as the wait ends; refused then, it is refused as before. No other
-  session's stream is written to, and a stream past its user's 256, or the authority's 4096, of a
-  session short of its 16 is refused at once. Otherwise a stream whose browser left gives its place
+  session's stream is written to, and a stream past the authority's 256 live streams, of a session
+  short of its 16, is refused at once, as 503. Otherwise a stream whose browser left gives its place
   back at its next heartbeat, within 15 s. The adapter's `enable_request_signal` compatibility flag — the default
   from a compatibility date of 2026-11-17 — would let the Function see the browser leave; whether
   that gives the place back before the stream's next write depends on workerd cancelling the
@@ -5416,6 +5446,21 @@ available at `./next/no-authority` for roots an earlier build wrote.
 The root sends the props the browser reads, selected initial values for React state and slots
 for server-rendered children. A component can return early on the server. A component without
 client hooks runs entirely on the server.
+
+**Next.js's taint is refused.** The root hands the Client Component the props and the states of its
+client part as copies, as JSON carries them, and React refuses a tainted object
+(`experimental_taintObjectReference`) by its identity, which a copy has none of. A config that turns
+`experimental.taint` on of such an application is therefore refused, by `withReactiveState` and by
+the adapter, which reads the final config, whichever wrapper set it:
+
+```text
+The config withReactiveState is given sets `experimental.taint`, and an application that runs no
+authority (`authority: false`) hands its Client Components the props and the states of each component as
+copies, as JSON carries them: React refuses a tainted object (`experimental_taintObjectReference`) by its
+identity, which a copy has none of, so what was tainted would reach the browser. Leave
+`experimental.taint` off of this application, and keep what must not reach the browser out of what the
+server part of a component hands its client.
+```
 
 **Use `useState` from `react` for local state.** A No Authority build rejects runtime imports of
 `useReactiveState` from `@arkorlab/reactive-state` or `@arkorlab/reactive-state/react`, including
@@ -9474,12 +9519,14 @@ application's, and is written to stderr. The authority is a local test bench, ne
 
 ## On Cloudflare
 
-`authorityObject({ buildId, database, middleware, operations, programs, routes }, options)` is the
-authority as a Durable Object class: the compile's registry — its routes and their middleware's
-guards with it, without which no route is shared and no route middleware's guard runs;
-`shareViews: false` among it renders every route for each request, as it does on the Node authority
-— and, as its options, the application's `onError` and how often a store's log is read
-(`externalPollMs`). Of a database of `reactiveDb`'s, its stores are the database's own, and the
+`authorityObject({ buildId, database, middleware, operations, programs, routes, sessions }, options)`
+is the authority as a Durable Object class: the compile's registry — its routes and their
+middleware's guards with it, without which no route is shared and no route middleware's guard
+runs; `shareViews: false` among it renders every route for each request, as it does on the Node
+authority; `sessions`, which the registry of an application with its own session source says
+`'asserted'` ([The application's own sessions](#the-applications-own-sessions)), admits the
+sessions it asserts, and of none the engine runs the demo's — and, as its options, the
+application's `onError` and how often a store's log is read (`externalPollMs`). Of a database of `reactiveDb`'s, its stores are the database's own, and the
 object makes the database's change log as it starts, where its D1 holds it not as `captureSql()`
 makes it, and arms an alarm to prune it; of one of `followedDb`'s, they are its follows'
 ([A database of follows](#a-database-of-follows)), and the object makes nothing of them and arms
@@ -9490,29 +9537,19 @@ constructor connects them before `super(ctx, env)`
 alone, `.reactive/durable-object.mjs`, whose class `ReactiveAuthority` is `authorityObject` of its
 registry, for a host to register. An application that needs more than the registry — a constructor
 of its own — writes a module of its own, which its host registers
-by its path; it starts from what the compile's object is:
+by its path; it starts from what the compile's object is, handed the registry whole:
 
 ```ts
 import { authorityObject } from '@arkorlab/reactive-state/cloudflare';
 
-import {
-  buildId,
-  database,
-  middleware,
-  operations,
-  programs,
-  routes,
-} from '../.reactive/authority.mts';
+import * as application from '../.reactive/authority.mts';
 
-export const ReactiveAuthority = authorityObject({
-  buildId,
-  database,
-  middleware,
-  operations,
-  programs,
-  routes,
-});
+export const ReactiveAuthority = authorityObject(application);
 ```
+
+A module that picks the registry's exports one by one drops what it leaves out: without
+`sessions`, an application of its own session source starts the engine on the demo's sessions, and
+its signed-in users are none to it.
 
 It checks what it is given as the Worker loads — the programs (`registryOf`), and the database
 (`definitionOf`) — so that a mistake fails the upload rather than the first request. One object,
@@ -9670,7 +9707,9 @@ build (`limitations`).
   `reactive_session` cookie per host name, whatever the port: one application per host name. Or
   the application's own, which its server asserts (`--session`): a stream renewed every five
   minutes at most.
-- **Builds.** Turbopack alone. No watch mode, and no compile in a build: compile after a component
+- **Builds.** Turbopack alone. No watch mode: through the adapter, `next build` and `next dev`
+  compile the application as they start — one that runs no authority too, which Next.js then
+  renders alone — and with `withReactiveState` alone, or the CLI, compile after a component
   changes. The compiler runs on TypeScript 7.1.2. `fixtures/next-reactive-drizzle`'s
   `pnpm dev` compiles and starts its authority again as its sources change; in development, a call
   to a Node authority whose port refused it tries again for ten seconds meanwhile.

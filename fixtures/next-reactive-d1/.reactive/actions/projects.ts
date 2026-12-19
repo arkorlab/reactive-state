@@ -5,5 +5,5 @@ import { operate } from '@arkorlab/reactive-state/next';
 import type * as source from '@/actions/projects';
 
 export async function createProject(...args: Parameters<typeof source.createProject>): Promise<Awaited<ReturnType<typeof source.createProject>>> {
-  return operate("actions/projects", "createProject", args, "b_f51e21dca57588cd4170") as Promise<Awaited<ReturnType<typeof source.createProject>>>;
+  return operate("actions/projects", "createProject", args, "b_29a37e78400cef23eff5") as Promise<Awaited<ReturnType<typeof source.createProject>>>;
 }

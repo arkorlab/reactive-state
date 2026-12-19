@@ -6,7 +6,7 @@ import { requireRole } from '@/permissions';
 import { tasks } from '@/schema';
 
 export const protocolVersion = 7;
-export const buildId = "b_f51e21dca57588cd4170";
+export const buildId = "b_29a37e78400cef23eff5";
 export const component = "reactive/task-filter";
 
 export async function evaluate({ projectId }: { projectId: string }, $: RenderScope) {

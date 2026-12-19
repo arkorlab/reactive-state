@@ -6,7 +6,7 @@ import { orm } from '@/db';
 import { members, projects, tasks } from '@/schema';
 
 export const protocolVersion = 7;
-export const buildId = "b_fa684bb1a7ffc5534f8e";
+export const buildId = "b_7354c1cdb33b821381bd";
 export const component = "reactive/projects";
 const Link = moduleRef("next/link", "default");
 const createProject = actionRef("actions/projects", "createProject");

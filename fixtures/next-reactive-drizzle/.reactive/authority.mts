@@ -9,7 +9,7 @@ import * as operations$actions$tasks from '@/actions/tasks';
 import { db as database$ } from '@/db';
 import type { MiddlewareProgram, RouteRegistration } from '@arkorlab/reactive-state/routing';
 
-export const buildId = "b_fa684bb1a7ffc5534f8e";
+export const buildId = "b_7354c1cdb33b821381bd";
 export const programs = [program$reactive$member_list, program$reactive$project, program$reactive$projects, program$reactive$task_filter, program$reactive$task_title];
 export const operations = { "actions/projects": operations$actions$projects, "actions/tasks": operations$actions$tasks };
 export const database = database$;

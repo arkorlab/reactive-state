@@ -6,7 +6,7 @@ import { requireRole } from '@/permissions';
 import { tasks } from '@/schema';
 
 export const protocolVersion = 7;
-export const buildId = "b_fa684bb1a7ffc5534f8e";
+export const buildId = "b_7354c1cdb33b821381bd";
 export const component = "reactive/task-title";
 
 export async function evaluate({ projectId, taskId }: {

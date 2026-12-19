@@ -37,6 +37,7 @@ import {
   projectOfLoader,
   REACTIVE_SOURCES,
   reactiveRule,
+  requireNoTaint,
   requirePageExtensions,
   requirePrefetchLife,
   type TurbopackRules,
@@ -587,6 +588,8 @@ async function reactiveConfig(
   const loader = configured ?? { out: DEFAULT_OUT, root: projectDir, src: DEFAULT_SRC };
   const project = projectOfLoader(loader);
   if (project.authority === false) {
+    // The final config, whichever wrapper set it: a copy of a part's props carries no taint.
+    requireNoTaint(config.experimental, config.configFileName);
     // Nothing of the authority's: what the roots may hand their clients, of a production build.
     const tsconfigPath = (config.typescript as NextConfig['typescript'])?.tsconfigPath;
     const properties = await noAuthorityBuild({

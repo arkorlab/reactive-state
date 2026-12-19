@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { INTERNAL_HEADER, SESSION_COOKIE } from '../src/program.ts';
 
@@ -172,12 +172,70 @@ function textOf(tree: unknown): string {
   return texts.join('');
 }
 
-/** What the fixture's first page shows `cookie`'s session of its projects. */
-async function projectsOf(run: Started, cookie: string): Promise<string> {
-  const root = { build: await buildOf(run), component: PROJECTS, props: {} };
+/** The tree of `component`'s root as `cookie`'s session renders it. */
+async function treeOf(
+  run: Started,
+  cookie: string,
+  component: string,
+  props: Readonly<Record<string, unknown>>,
+): Promise<unknown> {
+  const root = { build: await buildOf(run), component, props };
   const answer = await asked(run, '/api/render', { body: { root }, cookie });
   const { tree } = (await answer.json()) as { readonly tree: unknown };
-  return textOf(tree);
+  return tree;
+}
+
+/** What the fixture's first page shows `cookie`'s session of its projects. */
+async function projectsOf(run: Started, cookie: string): Promise<string> {
+  return textOf(await treeOf(run, cookie, PROJECTS, {}));
+}
+
+/** What the members of the project `launch` show `cookie`'s session. */
+async function membersOf(run: Started, cookie: string): Promise<string> {
+  return textOf(await treeOf(run, cookie, 'reactive/member-list', { projectId: 'launch' }));
+}
+
+/**
+ * Of the project `launch`'s page as `cookie`'s session renders it, each task's id and the key of
+ * its assignee's select: the form that assigns it holds both.
+ */
+async function assigneeKeysOf(run: Started, cookie: string): Promise<Map<string, unknown>> {
+  const keys = new Map<string, unknown>();
+  const pending: unknown[] = [
+    await treeOf(run, cookie, 'reactive/project', { projectId: 'launch' }),
+  ];
+  while (pending.length > 0) {
+    const node = pending.shift();
+    if (Array.isArray(node)) pending.unshift(...(node as unknown[]));
+    else if (isRecord(node)) {
+      const action = isRecord(node['props']) ? node['props']['action'] : undefined;
+      if (isRecord(action) && action['name'] === 'assignTask' && Array.isArray(action['bound'])) {
+        const select = (node['children'] as unknown[]).find(
+          (child) => isRecord(child) && child['type'] === 'select',
+        );
+        keys.set(String((action['bound'] as unknown[])[1]), (select as { key: unknown }).key);
+      }
+      pending.unshift(node['children']);
+    }
+  }
+  return keys;
+}
+
+/** The operation that invites `userId` to the project `launch` as a viewer. */
+function invitation(userId: string) {
+  return {
+    args: [
+      { json: 'launch' },
+      {
+        form: [
+          ['userId', userId],
+          ['role', 'viewer'],
+        ],
+      },
+    ],
+    module: 'actions/tasks',
+    name: 'addMember',
+  };
 }
 
 /** One server operation as `cookie`'s session: the authority's answer. */
@@ -383,6 +441,63 @@ describe("the authority's process", () => {
       await expect(ended).resolves.toStrictEqual({ code: 1, signal: null });
       expect(printed.err).toContain("Unknown option '--share-children'");
       expect(printed.err).toContain('usage: authority.ts <outDir> <srcDir>');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "keeps an owner's role when she invites her own user id, and still changes another member's",
+    async () => {
+      const run = await started();
+      const alice = await signedIn(run);
+
+      await expect(membersOf(run, alice)).resolves.toContain('alice (owner)');
+      await expect(membersOf(run, alice)).resolves.toContain('bob (editor)');
+
+      const self = await operated(run, alice, {
+        ...invitation('alice'),
+        operationId: 'test-invite-self',
+      });
+
+      expect(self.status).toBe(200);
+      // The owner of the project is the owner of it still: she can invite and remove members.
+      await expect(membersOf(run, alice)).resolves.toContain('alice (owner)');
+      await expect(projectsOf(run, alice)).resolves.toContain('Launch — 2 open (owner)');
+
+      const other = await operated(run, alice, {
+        ...invitation('bob'),
+        operationId: 'test-invite-bob',
+      });
+
+      expect(other.status).toBe(200);
+      await expect.poll(async () => membersOf(run, alice), WAIT).toContain('bob (viewer)');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    'keys the assignee select of each task by the assignee it shows, as another browser sets it',
+    async () => {
+      const run = await started();
+      const alice = await signedIn(run);
+
+      const before = await assigneeKeysOf(run, alice);
+
+      expect(new Set(before.values())).toStrictEqual(new Set(['', 'bob']));
+
+      const [unassigned] = [...before].find(([, key]) => key === '') ?? [];
+      assert(unassigned !== undefined);
+      const assigned = await operated(run, alice, {
+        args: [{ json: 'launch' }, { json: unassigned }, { form: [['assignee', 'alice']] }],
+        module: 'actions/tasks',
+        name: 'assignTask',
+        operationId: 'test-assign-task',
+      });
+
+      expect(assigned.status).toBe(200);
+      await expect
+        .poll(async () => (await assigneeKeysOf(run, alice)).get(unassigned), WAIT)
+        .toBe('alice');
     },
     TEST_TIMEOUT_MS,
   );

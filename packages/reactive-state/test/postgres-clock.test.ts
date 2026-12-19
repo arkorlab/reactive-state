@@ -30,6 +30,14 @@ const DDL = `
     RETURN 0.5;
   END
   $$;
+  CREATE FUNCTION lucky_step(state text, next text) RETURNS text LANGUAGE sql AS $$
+    SELECT CASE WHEN random() < 0.5 THEN next ELSE state END
+  $$;
+  CREATE AGGREGATE lucky(text) (SFUNC = lucky_step, STYPE = text);
+  CREATE FUNCTION first_step(state text, next text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce(state, next)
+  $$;
+  CREATE AGGREGATE kept(text) (SFUNC = first_step, STYPE = text);
 `;
 /** What a session's render of such a statement is timed by: its kind, and nothing of its text. */
 const CLOCK = "a statement that reads the database's own clock or chance";
@@ -75,6 +83,7 @@ describe.skipIf(SERVER_URL === undefined)('a statement of the clock or chance, o
     ['random() in a LIMIT', 'SELECT id FROM tasks LIMIT (random() * 2)::int + 1'],
     ['a view of now()', 'SELECT id FROM overdue'],
     ['a function of the default VOLATILE', 'SELECT chance() AS v FROM tasks'],
+    ['an aggregate of a volatile function', 'SELECT lucky(id) AS v FROM tasks'],
     ["a bound 'now'", sql`SELECT id FROM ${tasks} WHERE due < ${'now'}`],
     ["'now()' compared to a date", "SELECT id FROM tasks WHERE due < 'now()'"],
     ["'today' as a text and as a date", "SELECT 'today' AS label, 'today'::date AS day FROM tasks"],
@@ -99,6 +108,7 @@ describe.skipIf(SERVER_URL === undefined)('a statement of the clock or chance, o
     ['a column named now', 'SELECT now AS v FROM tasks'],
     ['the names of calls inside a string', "SELECT 'random(), CURRENT_TIMESTAMP' AS v FROM tasks"],
     ['a column converted to a date', 'SELECT due::date AS v FROM tasks'],
+    ['an aggregate of IMMUTABLE functions', 'SELECT kept(id) AS v FROM tasks'],
     ['a bound date', sql`SELECT id FROM ${tasks} WHERE due < ${'2030-01-01 00:00:00+00'}`],
   ])(
     'notes nothing of %s',
