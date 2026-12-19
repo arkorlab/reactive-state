@@ -7,15 +7,22 @@ import {
 
 import { PROTOCOL_VERSION } from '../program.ts';
 import type { Component, TopLevel } from './analyze.ts';
+import { checkAuthorityHookImport } from './compiled-hook-imports.ts';
 import type { Derivation } from './derive.ts';
 import { Held, type Naming } from './following.ts';
 import type { SiteInput } from './frames.ts';
-import { type ImportBinding, importDeclarations, type ImportLine } from './imports.ts';
+import {
+  type ImportBinding,
+  importDeclarations,
+  type ImportLine,
+  PROGRAM_NAMES,
+} from './imports.ts';
 import { isJsx, type Rendering, rendered, typeOfTag } from './jsx.ts';
 import type { ModuleKind } from './modules.ts';
+import { moved, objectOf, partEntries, propsParameter } from './part-entries.ts';
 import { freeReads, readsBinding } from './scope.ts';
-import { reads, type Sides } from './sides.ts';
-import { accessed, guardOf, operand, type Site, type SiteList } from './sites.ts';
+import type { Sides } from './sides.ts';
+import { accessed, guardOf, type Site, type SiteList } from './sites.ts';
 import {
   indentAt,
   literal,
@@ -29,11 +36,11 @@ import {
 import {
   namesHeld,
   ownText,
-  OWN_NAMES,
   refuseRedeclared,
+  refuseShadowedType,
   refuseShadowing,
   renders,
-  reservedNames,
+  takenNames,
 } from './update-globals.ts';
 import type { ApplySite, Registered } from './updaters.ts';
 
@@ -46,9 +53,6 @@ import type { ApplySite, Registered } from './updaters.ts';
  * guard of the conditions it stands under, and its element, rendered of those states. Its updaters
  * are what a write may run, by id.
  */
-
-/** The widest an object literal is written on one line, past which its entries go one to a line. */
-const WIDTH = 100;
 
 /** How deep the body of an update is written: within its entry of `updaters`. */
 const UPDATE_DEPTH = 4;
@@ -72,6 +76,8 @@ export interface AuthorityInput {
   readonly writable: readonly string[];
   /** The names the props' annotation reads, which each output that copies it imports. */
   readonly propTypes: ReadonlySet<string>;
+  /** Whether the component is a shared child (`judgeChild`). */
+  readonly shareable: boolean;
 }
 
 /** The modules the authority renders, or binds, by reference, which a program imports none of. */
@@ -94,19 +100,7 @@ class ImportPlan {
 
   constructor(input: AuthorityInput) {
     const { component, propTypes, sides, updaters } = input;
-    for (const name of OWN_NAMES) {
-      this.#taken.set(name, '');
-    }
-    // The component's own names, which a site's function holds its inputs by and the server part
-    // declares: an import a site's value is computed by takes none of them.
-    for (const [name, entry] of component.names) {
-      if (entry.kind !== 'import') {
-        this.#taken.set(name, '');
-      }
-    }
-    // What the program writes as it is reads as globals, and what the code written into a site's
-    // function declares or reads as a global (`derive.ts`): no import takes any of them.
-    for (const name of reservedNames(component, sides, updaters)) {
+    for (const name of takenNames(component, sides, updaters)) {
       this.#taken.set(name, '');
     }
     const { refs } = sides;
@@ -126,12 +120,14 @@ class ImportPlan {
         refuseShadowing(binding.name, own, component.fail);
       }
       if (value || sides.authority.types.has(name) || propTypes.has(name)) {
+        refuseShadowedType(binding.name, component.fail);
         this.#add(binding, !value);
       }
     }
   }
 
   #add(binding: ImportBinding, typeOnly: boolean, local = binding.name.text): void {
+    if (!typeOnly) checkAuthorityHookImport(binding);
     if (!this.#taken.has(local)) {
       this.#taken.set(local, identityOf(binding));
     }
@@ -184,9 +180,24 @@ class ImportPlan {
     return this.#require(binding, true);
   }
 
+  /** `wanted`, or a name of it that none of the program's own and none of its imports takes. */
+  free(wanted: string): string {
+    return unusedName(wanted, (name) => this.#taken.has(name));
+  }
+
   declarations(): readonly string[] {
     return importDeclarations(this.#lines);
   }
+}
+
+/**
+ * The flag of a shared child's program (`shareable`): declared under `local`, a name none of the
+ * program's own takes (`ImportPlan.free`), and exported as the flag.
+ */
+function shareableFlag(local: string): readonly string[] {
+  return local === 'shareable'
+    ? ['export const shareable = true;']
+    : [`const ${local} = true;`, `export { ${local} as shareable };`];
 }
 
 /**
@@ -201,7 +212,7 @@ function identityOf(binding: ImportBinding): string {
 export function emitAuthority(input: AuthorityInput): string {
   const { component, sides } = input;
   const { refs } = sides;
-  const stateful = component.returned !== undefined;
+  const stateful = component.render !== undefined;
   const lines = new ImportPlan(input);
   const updaterLines = updaterEntries(input, lines);
   const values = [
@@ -230,7 +241,7 @@ export function emitAuthority(input: AuthorityInput): string {
     `export const component = ${literal(component.id)};`,
     ...consts,
     '',
-    `export ${component.isAsync ? 'async ' : ''}function evaluate(${propsParameter(input)}, ${usesScope ? '$' : '_$'}: RenderScope) {`,
+    `export ${component.isAsync ? 'async ' : ''}function evaluate(${propsParameter(component, sides)}, ${usesScope ? '$' : '_$'}: RenderScope) {`,
     ...body,
     '}',
     '',
@@ -243,6 +254,7 @@ export function emitAuthority(input: AuthorityInput): string {
           ...updaterLines.map((line) => `  ${line}`),
           '} satisfies Readonly<Record<string, ProgramUpdater>>);',
         ].join('\n'),
+    ...(input.shareable ? shareableFlag(lines.free('shareable')) : []),
     '',
   ].join('\n');
 }
@@ -273,23 +285,6 @@ function refConst(binding: ImportBinding, sides: Sides): readonly string[] {
     : [`const ${name} = actionRef(${literal(action.module)}, ${literal(action.name)});`];
 }
 
-/** `evaluate`'s props: the ones the program reads, destructured, typed as the component types them. */
-function propsParameter(input: AuthorityInput): string {
-  const { component, sides } = input;
-  const { parameter, propsType, sourceFile } = component;
-  if (parameter === undefined) {
-    return '_props: Readonly<Record<string, unknown>>';
-  }
-  const read = component.props.filter(
-    (prop) => reads(sides.authority, prop.local.text) || reads(sides.browser, prop.local.text),
-  );
-  const pattern = `{ ${read.map((prop) => prop.element.getText(sourceFile)).join(', ')} }`.replace(
-    '{  }',
-    '{}',
-  );
-  return propsType === undefined ? pattern : `${pattern}: ${propsType.getText(sourceFile)}`;
-}
-
 /** What `evaluate` runs: the server part, then — for a component with state — its client part. */
 function bodyOf(input: AuthorityInput, plan: ImportPlan): readonly string[] {
   const { component, sides } = input;
@@ -300,30 +295,10 @@ function bodyOf(input: AuthorityInput, plan: ImportPlan): readonly string[] {
     .join('')
     .replace(/^\n+/u, '');
   const lines = server === '' ? [] : [server];
-  if (component.returned === undefined) {
+  if (component.render === undefined) {
     return lines;
   }
-  const first = component.states[0]?.statement ?? component.returned;
-  const indent = indentAt(sourceFile.text, first.getStart(sourceFile));
-  const inner = `${indent}  `;
-  const props = component.props
-    .filter((prop) => reads(sides.browser, prop.local.text))
-    .map((prop) => {
-      if (prop.name === '__proto__') {
-        return `[${literal(prop.name)}]: ${prop.local.text}`;
-      }
-      return prop.name === prop.local.text
-        ? prop.name
-        : `${propertyName(prop.name)}: ${prop.local.text}`;
-    });
-  const writing = { rewrite, sourceFile };
-  const states = sides.evaluated.map((state) => {
-    const start = moved(state.input, inner, writing);
-    const value =
-      state.type === undefined ? start : `${operand(state.input, start)} as ${state.type}`;
-    return `${propertyName(state.key)}: ${value}`;
-  });
-  const slots = sides.slots.map((slot) => `${slot.name}: ${moved(slot.unit, inner, writing)}`);
+  const { indent, inner, props, slots, states } = partEntries(component, sides, rewrite);
   const siteWriting: SiteWriting = {
     component,
     derivation: sides.derivation,
@@ -422,7 +397,7 @@ function siteFunction(
     return (
       used.has(name) ||
       name === '$' ||
-      OWN_NAMES.has(name) ||
+      PROGRAM_NAMES.has(name) ||
       writing.imports.includes(name) ||
       derivation.taken.has(name) ||
       (entry !== undefined && !BROWSER_NAMES.has(entry.kind))
@@ -487,37 +462,6 @@ function siteRewrite(writing: SiteWriting, naming: Naming): Rewrite {
     return composed(node);
   }
   return composed;
-}
-
-/** The text of `node`, its JSX rendered, its lines after the first indented from `indent`. */
-function moved(
-  node: Node,
-  indent: string,
-  context: { readonly rewrite: Rewrite; readonly sourceFile: SourceFile },
-): string {
-  const { rewrite, sourceFile } = context;
-  return reindented(
-    textOf(node, sourceFile, rewrite),
-    indentAt(sourceFile.text, node.getStart(sourceFile)),
-    indent,
-  );
-}
-
-/** An object literal of `entries`: on one line where it is short, else one entry to a line. */
-function objectOf(entries: readonly string[], indent: string): string {
-  if (entries.length === 0) {
-    return '{}';
-  }
-  const flat = `{ ${entries.join(', ')} }`;
-  if (!flat.includes('\n') && indent.length + flat.length <= WIDTH) {
-    return flat;
-  }
-  const inner = `${indent}  `;
-  return [
-    '{',
-    ...entries.map((entry) => `${inner}${reindented(entry, indent, inner)},`),
-    `${indent}}`,
-  ].join('\n');
 }
 
 /** The rewrite of the authority's code: each JSX node rendered as `$.h(…)`. */

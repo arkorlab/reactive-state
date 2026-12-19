@@ -7,7 +7,7 @@ import {
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameDeclarationOf } from '../src/compiler/framed-bindings.ts';
+import { nearestDeclarationOf } from '../src/compiler/nearest-declarations.ts';
 
 /** How many members an enum has, each of which reads a name, in each row. */
 const MEMBERS = [500, 1000, 2000, 4000] as const;
@@ -44,7 +44,7 @@ describe('the declaration of each name the members of an enum read', () => {
     readonly reads: number;
     readonly took: number;
   } {
-    using parsed = api.createSourceFile('framed-bindings.ts', source);
+    using parsed = api.createSourceFile('nearest-declarations.ts', source);
     const reads: Identifier[] = [];
     const visit = (node: Node): void => {
       if (isIdentifier(node) && node.text === 'key' && isElementAccessExpression(node.parent)) {
@@ -54,7 +54,7 @@ describe('the declaration of each name the members of an enum read', () => {
     };
     visit(parsed.sourceFile);
     const started = performance.now();
-    const found = reads.filter((name) => frameDeclarationOf(name) !== undefined).length;
+    const found = reads.filter((name) => nearestDeclarationOf(name) !== undefined).length;
     return { found, reads: reads.length, took: performance.now() - started };
   }
 

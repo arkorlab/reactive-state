@@ -181,7 +181,7 @@ function importOf(name: string, at: TypeSite, reading: TypeReading): Imported | 
       isStringLiteral(statement.moduleSpecifier)
     ) {
       return {
-        file: reading.modules.resolve(statement.moduleSpecifier.text, at.file),
+        file: reading.modules.resolveTypes(statement.moduleSpecifier.text, at.file),
         name: exported,
       };
     }
@@ -353,7 +353,7 @@ function reExported(
   const from = (): TypeSite | undefined => {
     const file =
       specifier !== undefined && isStringLiteral(specifier)
-        ? reading.modules.resolve(specifier.text, site.file)
+        ? reading.modules.resolveTypes(specifier.text, site.file)
         : undefined;
     return file === undefined ? undefined : siteOf(file, reading);
   };

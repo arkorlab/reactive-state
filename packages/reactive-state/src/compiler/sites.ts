@@ -39,7 +39,7 @@ import type { Derivation } from './derive.ts';
 import { jsxTextChild } from './entities.ts';
 import { KEY_READS, refusedInCondition, unsettledRefusal } from './following.ts';
 import { inDeclarationOrder, type SiteInput } from './frames.ts';
-import { checkSiteValue } from './json-values.ts';
+import { checkSiteValue } from './json-checks.ts';
 import { isJsx } from './jsx.ts';
 import { checkKeyType } from './key-types.ts';
 import { authorityVisitor, entryOf, type SideState } from './reads.ts';

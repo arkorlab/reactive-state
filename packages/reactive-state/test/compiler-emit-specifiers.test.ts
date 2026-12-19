@@ -30,7 +30,7 @@ const IDS: readonly { readonly id: string; readonly quoted: string }[] = [
 /** A component as far as the registry and the elements read it: its id, and whether it has a client part. */
 function componentOf(id: string): CompiledComponent {
   return {
-    component: { id, returned: {} },
+    component: { id, render: {} },
     sides: { refs: { modules: new Map() } },
   } as unknown as CompiledComponent;
 }
@@ -48,6 +48,7 @@ function operationOf(id: string): OperationModule {
 function inputOf(id: string): AppInput {
   return {
     buildId: 'b',
+    children: new Map(),
     classes: new Map(),
     components: [componentOf(id)],
     database: { name: 'db', specifier: '@/db' },

@@ -29,7 +29,6 @@ import {
   isStringLiteral,
   isTypeAliasDeclaration,
   isTypeAssertion,
-  isTypeNode,
   isTypeOfExpression,
   isTypeParameterDeclaration,
   isVariableStatement,
@@ -43,6 +42,7 @@ import {
 import { globalOf, unwrapped } from './bounded.ts';
 import { holdsValues, mergedExports, namespaceStatements } from './local-type-namespaces.ts';
 import { bindingIdentifiers, freeReads, hoistedIn, readsBinding } from './scope.ts';
+import { isTypeNode } from './type-nodes.ts';
 import { isAmbient } from './type-syntax.ts';
 import { isTakenApart, useOf } from './uses.ts';
 
@@ -119,6 +119,12 @@ export function readsCodeGlobal(node: Node): boolean {
   return readsConstructor(node);
 }
 
+/** Bound retained names per node even when the source has a long chain of member accesses. */
+const CACHE_LIMIT = { names: 4 } as const;
+
+/** The lexical global path of a syntax node, or a miss for an expression with no global root. */
+const GLOBAL_PATHS = new WeakMap<Node, readonly string[] | null>();
+
 /**
  * The names a read of a global goes by, the global first — `crypto`, `subtle` of `crypto.subtle`,
  * of `globalThis.crypto.subtle` too, the global object read past — by its name or by text in
@@ -128,6 +134,16 @@ export function readsCodeGlobal(node: Node): boolean {
  * where no declaration in scope gives it, though one elsewhere in the module does (`scopedGlobal`).
  */
 export function globalPathOf(node: Node): readonly string[] | undefined {
+  const known = GLOBAL_PATHS.get(node);
+  if (known !== undefined) return known ?? undefined;
+  const path = readGlobalPath(node);
+  if (path === undefined || path.length <= CACHE_LIMIT.names) {
+    GLOBAL_PATHS.set(node, path ?? null);
+  }
+  return path;
+}
+
+function readGlobalPath(node: Node): readonly string[] | undefined {
   const names: string[] = [];
   let each = node;
   for (;;) {
@@ -346,17 +362,19 @@ function importedNames(declaration: ImportDeclaration): readonly string[] {
 }
 
 /**
- * The reads in `node` of a name no declaration inside it gives: none a function's, a block's or a
- * `catch`'s (`freeReads`), nor, where `node` is a namespace, its body's or a nested one's
- * (`namespaceReads`) — what reads a constant of the module, where nothing inside declares it again.
+ * Where `node` is used as the value it gives: past what wraps it (`useOf`) and the commas it is the
+ * last operand of, whose value it is — `(0, node).get` uses it as `.get`'s receiver.
+ * As an earlier operand it is used by the comma alone.
  */
-export function unshadowedReadsIn(node: Node): readonly Identifier[] {
-  if (!isModuleDeclaration(node)) {
-    return freeReads(node);
-  }
-  const reads = new Set<Identifier>();
-  namespaceReads(node, new Set(), reads);
-  return [...reads];
+export function lastOperandUse(node: Node): { readonly at: Node; readonly parent: Node } {
+  let use = useOf(node);
+  while (
+    isBinaryExpression(use.parent) &&
+    use.parent.operatorToken.kind === SyntaxKind.CommaToken &&
+    use.parent.right === use.at
+  )
+    use = useOf(use.parent);
+  return use;
 }
 
 /**
@@ -404,7 +422,7 @@ function readsConstructor(node: Node): boolean {
 }
 
 /** The functions of globals that read a member of what they are given by the key given next. */
-export const KEY_READERS: ReadonlySet<string> = new Set([
+const KEY_READERS: ReadonlySet<string> = new Set([
   'Object.getOwnPropertyDescriptor',
   'Reflect.get',
   'Reflect.getOwnPropertyDescriptor',
@@ -515,4 +533,4 @@ function textOf(node: Node): string | undefined {
     : undefined;
 }
 
-export { isTakenApart, useOf } from './uses.ts';
+export { useOf } from './uses.ts';

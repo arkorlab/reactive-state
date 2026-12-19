@@ -13,9 +13,16 @@ interface Case {
 
 const HOOKS = new Set(['useEstimate', 'useFilter']);
 
+/** What a hook's call written in the statement is refused by, called or not. */
+const HOOK_IN_CONST =
+  'refused:`useEstimate` is called on its own, with `const`, as state is declared';
+
 /**
  * `stateStatementOf` inspects every declarator and synchronous sub-expression of a variable
  * statement so combined, wrapped, projected, or nested state and custom-hook calls are refused.
+ *
+ * A hook's call written in the statement refuses it by its
+ * form, called or not (`nestedStateCall`, `statements.ts`): a row the walk took as never called says so.
  */
 const CASES: readonly Case[] = [
   {
@@ -97,7 +104,7 @@ const CASES: readonly Case[] = [
     source: 'const [first, setFirst] = useReactiveState(a), regular = 0;',
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'plain-multi-declarator-and-type-query-constant-pin',
     mode: 'constant',
     source:

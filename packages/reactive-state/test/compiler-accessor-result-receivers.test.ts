@@ -15,6 +15,10 @@ interface Case {
 const HOOK_IN_CONST =
   'refused:`useEstimate` is called on its own, with `const`, as state is declared';
 
+/**
+ * A hook's call written in the statement refuses it by its
+ * form, called or not (`nestedStateCall`, `statements.ts`): a row the walk took as never called says so.
+ */
 const CASES: readonly Case[] = [
   {
     expected: HOOK_IN_CONST,
@@ -76,7 +80,7 @@ const CASES: readonly Case[] = [
     }).run();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'getter-returns-a-bound-function-that-keeps-its-receiver',
     source: `const regular = (() => {
       const target = { read() { return 0; } };

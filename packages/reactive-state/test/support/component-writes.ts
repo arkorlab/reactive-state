@@ -27,7 +27,7 @@ export interface Registered {
 /** A component whose state is `count`, with `before` ahead of its `return` of `jsx`. */
 export function writesOf(jsx: string, before = ''): Registered {
   const source = [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     '',
     'export default function Counter({ first }: { first: number }) {',
     '  const [count, setCount] = useReactiveState(first);',

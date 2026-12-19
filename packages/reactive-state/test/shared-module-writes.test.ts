@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import type { API } from 'typescript/sync';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import { analyzeComponent } from '../src/compiler/analyze.ts';
 import { failIn, ReactiveCompileError } from '../src/compiler/errors.ts';
@@ -6,6 +7,7 @@ import type { HookDefinition } from '../src/compiler/hooks.ts';
 import { Modules } from '../src/compiler/modules.ts';
 import { authorityVisitor, browserVisitor, Collected } from '../src/compiler/reads.ts';
 import { walk } from '../src/compiler/scope.ts';
+import { TypeSession } from '../src/compiler/type-checker.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
 /**
@@ -28,7 +30,7 @@ const SAYS =
 /** A component whose server part is `body`, and whose JSX is `jsx`, which the browser runs. */
 function sourceOf(body: string, jsx: string, imported = '{ defaults, helper }'): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     `import ${imported} from '${SHARED_MODULE}';`,
     "import { loadInto } from '@/lib/load';",
     '',
@@ -42,9 +44,9 @@ function sourceOf(body: string, jsx: string, imported = '{ defaults, helper }'):
 }
 
 /** Why a compile of `source` refuses its server part, or its JSX where the browser runs it. */
-function reasonOf(source: string, side: 'authority' | 'browser'): string | undefined {
-  using api = openTypeScript();
-  using parsed = parseModule(api, 'lab.reactive.tsx', source);
+function reasonOf(api: API, source: string, side: 'authority' | 'browser'): string | undefined {
+  using session = new TypeSession(api);
+  using parsed = parseModule(api, 'lab.reactive.tsx', source, session);
   using modules = new Modules(api, process.cwd());
   const { sourceFile } = parsed;
   const fail = failIn(sourceFile, 'lab.reactive.tsx');
@@ -87,8 +89,9 @@ function reasonOf(source: string, side: 'authority' | 'browser'): string | undef
       for (const statement of component.server) {
         walk(statement, names, authorityVisitor(state, false), fail);
       }
-    } else if (component.returned !== undefined) {
-      walk(component.returned, names, browserVisitor(state), fail);
+    } else if (component.render) {
+      for (const statement of component.render.statements)
+        walk(statement, names, browserVisitor(state), fail);
     }
     return undefined;
   } catch (error) {
@@ -102,6 +105,15 @@ function reasonOf(source: string, side: 'authority' | 'browser'): string | undef
 const VIEW = '<p>{String(value)}</p>';
 
 describe('a server part that writes an export of a shared module', () => {
+  let api: API;
+
+  beforeAll(() => {
+    api = openTypeScript();
+    return () => {
+      api[Symbol.dispose]();
+    };
+  });
+
   it.each([
     { id: 'an assignment to a member', body: 'defaults.value = first;' },
     { id: 'a compound assignment', body: 'defaults.value += first;' },
@@ -123,7 +135,7 @@ describe('a server part that writes an export of a shared module', () => {
     { id: 'a parenthesised target', body: '(defaults).value = first;' },
     { id: 'a non-null target', body: 'defaults!.value = first;' },
   ])('refuses $id', ({ body }) => {
-    const reason = reasonOf(sourceOf(body, VIEW), 'authority');
+    const reason = reasonOf(api, sourceOf(body, VIEW), 'authority');
 
     expect(reason).toContain(SAYS);
     expect(reason).toContain(`\`defaults\` is \`${SHARED_MODULE}\`'s`);
@@ -152,7 +164,7 @@ describe('a server part that writes an export of a shared module', () => {
       body: '(defaults as unknown as { value: number }).value++;',
     },
   ])('refuses a write through a type assertion: $id', ({ body }) => {
-    const reason = reasonOf(sourceOf(body, VIEW), 'authority');
+    const reason = reasonOf(api, sourceOf(body, VIEW), 'authority');
 
     expect(reason).toContain(SAYS);
     expect(reason).toContain(`\`defaults\` is \`${SHARED_MODULE}\`'s`);
@@ -173,13 +185,13 @@ describe('a server part that writes an export of a shared module', () => {
     { id: 'a loop that writes a member', body: 'for (defaults.value of [first]) {}' },
     { id: 'Object.freeze', body: 'Object.freeze(defaults);' },
   ])('refuses a method or a function that changes what it is given: $id', ({ body }) => {
-    const reason = reasonOf(sourceOf(body, VIEW), 'authority');
+    const reason = reasonOf(api, sourceOf(body, VIEW), 'authority');
 
     expect(reason).toContain(SAYS);
   });
 
   it('says what to write instead', () => {
-    expect(reasonOf(sourceOf('defaults.value = first;', VIEW), 'authority')).toContain(
+    expect(reasonOf(api, sourceOf('defaults.value = first;', VIEW), 'authority')).toContain(
       'Copy it deeply — `const mine = structuredClone(defaults)` — and write the copy, or keep the value in a state.',
     );
   });
@@ -209,7 +221,7 @@ describe('a server part that writes an export of a shared module', () => {
       body: 'const own = { value: first };\nown.value = 2;',
     },
   ])('takes $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW), 'authority')).toBeUndefined();
+    expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toBeUndefined();
   });
 
   it.each([
@@ -239,7 +251,7 @@ describe('a server part that writes an export of a shared module', () => {
     { id: 'a member searched', body: 'const found = defaults.items.includes(first);' },
     { id: 'a member looped over', body: 'for (const item of defaults.items) { String(item); }' },
   ])('takes what only reads it, through a cast or not: $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW), 'authority')).toBeUndefined();
+    expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toBeUndefined();
   });
 
   it.each([
@@ -255,7 +267,7 @@ describe('a server part that writes an export of a shared module', () => {
     { id: 'a receiver cast', body: 'const sum = (defaults as typeof defaults).add(1, 2);' },
     { id: 'a name in brackets', body: "const sum = defaults['add'](1, 2);" },
   ])('takes a call of an export of a namespace import, $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW, '* as defaults'), 'authority')).toBeUndefined();
+    expect(reasonOf(api, sourceOf(body, VIEW, '* as defaults'), 'authority')).toBeUndefined();
   });
 
   it.each([
@@ -270,7 +282,7 @@ describe('a server part that writes an export of a shared module', () => {
     { id: 'a delete of a member', body: 'delete defaults.config;' },
     { id: 'a push to a member through a cast', body: '(defaults.items as number[]).push(first);' },
   ])('refuses a write of a member of a namespace import: $id', ({ body }) => {
-    const reason = reasonOf(sourceOf(body, VIEW, '* as defaults'), 'authority');
+    const reason = reasonOf(api, sourceOf(body, VIEW, '* as defaults'), 'authority');
 
     expect(reason).toContain(SAYS);
     expect(reason).toContain(`\`defaults\` is \`${SHARED_MODULE}\`'s`);
@@ -294,7 +306,7 @@ describe('a server part that writes an export of a shared module', () => {
       body: 'new EventTarget().dispatchEvent(defaults.event);',
     },
   ])('refuses a write into it that a call makes beside its receiver: $id', ({ body }) => {
-    const reason = reasonOf(sourceOf(body, VIEW), 'authority');
+    const reason = reasonOf(api, sourceOf(body, VIEW), 'authority');
 
     expect(reason).toContain(SAYS);
   });
@@ -322,7 +334,7 @@ describe('a server part that writes an export of a shared module', () => {
       body: 'new EventTarget().dispatchEvent(new Event(defaults.name));',
     },
   ])('takes what a call writes into that is no part of it: $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW), 'authority')).toBeUndefined();
+    expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toBeUndefined();
   });
 
   it.each([
@@ -338,7 +350,7 @@ describe('a server part that writes an export of a shared module', () => {
     { id: 'a pattern as the target of a loop', body: 'for ([defaults.value] of [[first]]) {}' },
     { id: 'a cast in a pattern', body: '[(defaults as { value: number }).value] = [first];' },
   ])('refuses a write of the import as a target of a pattern: $id', ({ body }) => {
-    const reason = reasonOf(sourceOf(body, VIEW), 'authority');
+    const reason = reasonOf(api, sourceOf(body, VIEW), 'authority');
 
     expect(reason).toContain(SAYS);
   });
@@ -361,7 +373,7 @@ describe('a server part that writes an export of a shared module', () => {
       body: 'const [head] = [...defaults.items];\nlet own = head;\nown = first;',
     },
   ])('takes a pattern that only reads the import: $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW), 'authority')).toBeUndefined();
+    expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toBeUndefined();
   });
 
   it.each([
@@ -391,7 +403,7 @@ describe('a server part that writes an export of a shared module', () => {
       body: 'Object.assign(defaults.config ?? {}, { first });',
     },
   ])('refuses a write into the import through a value that picks it: $id', ({ body }) => {
-    const reason = reasonOf(sourceOf(body, VIEW), 'authority');
+    const reason = reasonOf(api, sourceOf(body, VIEW), 'authority');
 
     expect(reason).toContain(SAYS);
   });
@@ -420,7 +432,7 @@ describe('a server part that writes an export of a shared module', () => {
       body: 'const own = { v: 0 };\nown.v = defaults.value ?? first;',
     },
   ])('takes a value that picks the import where it is only read: $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW), 'authority')).toBeUndefined();
+    expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toBeUndefined();
   });
 
   describe('a pattern of two hundred targets', () => {
@@ -432,14 +444,14 @@ describe('a server part that writes an export of a shared module', () => {
     it('takes the import read for each of them', () => {
       const body = `${declared}\n[${names.join(', ')}] = [${reads}];`;
 
-      expect(reasonOf(sourceOf(body, VIEW), 'authority')).toBeUndefined();
+      expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toBeUndefined();
     });
 
     it('refuses the import as the last of them', () => {
       const targets = [...names.slice(0, SIZE - 1), 'defaults.last'];
       const body = `${declared}\n[${targets.join(', ')}] = [${reads}];`;
 
-      expect(reasonOf(sourceOf(body, VIEW), 'authority')).toContain(SAYS);
+      expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toContain(SAYS);
     });
   });
 
@@ -447,13 +459,13 @@ describe('a server part that writes an export of a shared module', () => {
     const sum = Array.from({ length: 500 }, (_, at) => `defaults.field${at}`).join(' + ');
 
     it('takes it', () => {
-      expect(reasonOf(sourceOf(`const total = ${sum};`, VIEW), 'authority')).toBeUndefined();
+      expect(reasonOf(api, sourceOf(`const total = ${sum};`, VIEW), 'authority')).toBeUndefined();
     });
 
     it('refuses a write of the import beside it', () => {
       const body = `const total = ${sum};\ndefaults.total = total;`;
 
-      expect(reasonOf(sourceOf(body, VIEW), 'authority')).toContain(SAYS);
+      expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toContain(SAYS);
     });
   });
 
@@ -475,14 +487,14 @@ describe('a server part that writes an export of a shared module', () => {
       body: '({ a: defaults.value = 0 } = { a: first });',
     },
   ])('refuses a write that reaches the import through literals and spreads: $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW), 'authority')).toContain(SAYS);
+    expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toContain(SAYS);
   });
 
   it.each([
     { id: 'a method named by a string in brackets', body: "defaults.items['push'](first);" },
     { id: 'a member and a method both in brackets', body: "defaults['items']['sort']();" },
   ])('refuses a write by a method whose key the code writes as text: $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW), 'authority')).toContain(SAYS);
+    expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toContain(SAYS);
   });
 
   it.each([
@@ -499,7 +511,7 @@ describe('a server part that writes an export of a shared module', () => {
       body: 'const shown = defaults.handlers[String(first)](first);',
     },
   ])('takes a call whose key the compile cannot read: $id', ({ body }) => {
-    expect(reasonOf(sourceOf(body, VIEW), 'authority')).toBeUndefined();
+    expect(reasonOf(api, sourceOf(body, VIEW), 'authority')).toBeUndefined();
   });
 
   it('takes a write the browser runs, which has a copy of its own', () => {
@@ -509,6 +521,6 @@ describe('a server part that writes an export of a shared module', () => {
       '</button>',
     ].join('');
 
-    expect(reasonOf(sourceOf('', jsx), 'browser')).toBeUndefined();
+    expect(reasonOf(api, sourceOf('', jsx), 'browser')).toBeUndefined();
   });
 });

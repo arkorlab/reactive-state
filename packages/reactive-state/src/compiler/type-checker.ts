@@ -28,32 +28,38 @@ import {
   type SnapshotOperation,
   SymbolFlags,
   type Type,
+  TypeFlags,
 } from 'typescript/sync';
 
 import { aliasesOf, nearestTsconfig } from '../authority/aliases.ts';
 
-/** The global types the questions read, by their ids in a program's checker. */
-export interface CheckerGlobals {
-  /** The global `Error` interface. */
-  readonly error: Type;
-  /** The language's and the platform's Error types, each value of which is an Error. */
-  readonly errorFamily: ReadonlySet<number>;
-  /** The global collection types of each kind, whose type arguments say what it holds. */
-  readonly natives: Readonly<Record<'Map' | 'Set', ReadonlySet<number>>>;
-}
-
 /** A node asked about, as the program's checker reads it. */
 export interface CheckedNode {
   readonly checker: Checker;
-  readonly globals: CheckerGlobals;
   readonly node: Node;
 }
 
-/** The native collection types an annotation may name, by the collection's kind. */
-const NATIVES: Readonly<Record<'Map' | 'Set', readonly string[]>> = {
-  Map: ['Map', 'ReadonlyMap', 'WeakMap'],
-  Set: ['ReadonlySet', 'Set', 'WeakSet'],
-};
+/** Whether TypeScript's flags hold any of `wanted`. */
+export function flagged(flags: number, ...wanted: readonly number[]): boolean {
+  // eslint-disable-next-line no-bitwise -- TypeScript records a type's kinds in these flags.
+  return wanted.some((each) => (flags & each) !== 0);
+}
+
+/** Every value of this type is primitive. It cannot supply an application method of its own. */
+export function primitiveType(type: Type): boolean {
+  if (type.isUnionType()) return type.getTypes().every((part) => primitiveType(part));
+  return flagged(
+    type.flags,
+    TypeFlags.StringLike,
+    TypeFlags.NumberLike,
+    TypeFlags.BooleanLike,
+    TypeFlags.BigIntLike,
+    TypeFlags.ESSymbolLike,
+    TypeFlags.Null,
+    TypeFlags.VoidLike,
+    TypeFlags.Never,
+  );
+}
 
 /**
  * A declaration file, which may declare what the application reads as global: of the files a
@@ -73,19 +79,6 @@ export function framedApplicationFile(file: string): boolean {
   return APPLICATION_FILE.test(file);
 }
 
-/** The language's and the platform's Error types. */
-const ERROR_FAMILY = [
-  'Error',
-  'EvalError',
-  'RangeError',
-  'ReferenceError',
-  'SyntaxError',
-  'TypeError',
-  'URIError',
-  'AggregateError',
-  'DOMException',
-];
-
 /** Records which file `specifier`, written in `importer`, names: the compile's own choice of one. */
 export type RecordResolution = (specifier: string, importer: string) => void;
 
@@ -101,7 +94,6 @@ interface Checked {
   readonly dispose: () => void;
   readonly program: Program | undefined;
   readonly checker: Checker | undefined;
-  readonly globals: CheckerGlobals | undefined;
   readonly texts: ReadonlyMap<string, string>;
   readonly files: Map<string, SourceFile | undefined>;
 }
@@ -150,8 +142,7 @@ export class TypeSession implements Disposable {
   /**
    * A program of every text the session read under `config`, and of the declaration files the
    * configuration names itself, with its parsed options, the defaults where there is none; one
-   * whose program, or whose `Error`, TypeScript cannot give answers nothing, and every question of
-   * it admits an Error.
+   * whose program, or whose `Error`, TypeScript cannot give answers nothing.
    */
   #made(config: string): Checked {
     const texts = new Map([...this.#texts].filter(([file]) => this.#configOf(file) === config));
@@ -168,21 +159,14 @@ export class TypeSession implements Disposable {
         createPrograms: [{ rootFiles: [...roots], compilerOptions: parsed?.options ?? {} }],
       } as never) as { readonly operation: SnapshotOperation; readonly dispose: () => void };
       const program = snapshot.operation.createdPrograms?.[0];
-      const checker = program?.getProject().checker;
+      const checker = withError(program?.getProject().checker);
       if (program !== undefined) this.#record(program, config);
       const dispose = (): void => {
         snapshot.dispose();
       };
-      return { dispose, program, checker, globals: checker && globalsOf(checker), texts, files };
+      return { dispose, program, checker, texts, files };
     } catch {
-      return {
-        dispose: keep,
-        program: undefined,
-        checker: undefined,
-        globals: undefined,
-        texts,
-        files,
-      };
+      return { dispose: keep, program: undefined, checker: undefined, texts, files };
     }
   }
 
@@ -212,7 +196,7 @@ export class TypeSession implements Disposable {
    * Records the choice of file for each import of `file`, an application's own the program holds,
    * once for the session: the compile resolves what it reads itself, and an import of a type alone
    * is one it does not, which the checker resolves for it. The choice is the compile's own
-   * (`moduleFile`) — the one a later build checks again against the disk, whatever the checker
+   * (`Modules.resolveTypes`) — the one a later build checks again against the disk, whatever the checker
    * took. Imports are TypeScript's list of a file's: declarations, `export … from`, `import x =
    * require()`, and a type's `import('…')`.
    */
@@ -269,24 +253,9 @@ export function defaultTypeSession(api: API): TypeSession {
   return session;
 }
 
-/** The global types a program's checker reads, by their ids; none where it has no `Error`. */
-function globalsOf(checker: Checker): CheckerGlobals | undefined {
-  const symbol = checker.resolveName('Error', SymbolFlags.Type);
-  if (symbol === undefined) return undefined;
-  return {
-    error: checker.getDeclaredTypeOfSymbol(symbol),
-    errorFamily: typeIds(checker, ERROR_FAMILY),
-    natives: { Map: typeIds(checker, NATIVES.Map), Set: typeIds(checker, NATIVES.Set) },
-  };
-}
-
-function typeIds(checker: Checker, names: readonly string[]): ReadonlySet<number> {
-  const ids = new Set<number>();
-  for (const name of names) {
-    const symbol = checker.resolveName(name, SymbolFlags.Type);
-    if (symbol !== undefined) ids.add(checker.getDeclaredTypeOfSymbol(symbol).id);
-  }
-  return ids;
+/** A program's checker, none of one that has no `Error`: the language's types are not in it. */
+function withError(checker: Checker | undefined): Checker | undefined {
+  return checker?.resolveName('Error', SymbolFlags.Type) === undefined ? undefined : checker;
 }
 
 /**
@@ -298,15 +267,15 @@ export function framedChecked(node: Node): CheckedNode | undefined {
   const parsed = PARSED.get(node.getSourceFile());
   if (parsed === undefined) return undefined;
   const checked = parsed.session.checked(parsed.file, parsed.text);
-  const { checker, globals, program } = checked;
-  if (checker === undefined || globals === undefined || program === undefined) return undefined;
+  const { checker, program } = checked;
+  if (checker === undefined || program === undefined) return undefined;
   let sourceFile = checked.files.get(parsed.file);
   if (!checked.files.has(parsed.file)) {
     sourceFile = program.getSourceFile(parsed.file);
     checked.files.set(parsed.file, sourceFile);
   }
   const found = sourceFile === undefined ? undefined : programNode(sourceFile, node);
-  return found === undefined ? undefined : { checker, globals, node: found };
+  return found === undefined ? undefined : { checker, node: found };
 }
 
 /** The node of the program's copy of a file at the same position as `target`, of its kind. */

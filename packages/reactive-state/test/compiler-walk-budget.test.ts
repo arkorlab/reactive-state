@@ -24,6 +24,10 @@ function aliasGraph(levels: number, first: string): string {
   return `${lines.join('\n')}\nreturn f${levels}();`;
 }
 
+/**
+ * A hook's call written in the statement refuses it by its
+ * form, called or not (`nestedStateCall`, `statements.ts`): a row the walk took as never called says so.
+ */
 const CASES: readonly Case[] = [
   {
     expected: 'constant',
@@ -44,7 +48,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'alias-graph-within-the-budget-skips-a-hook-no-callee-reaches-pin',
     source: `const regular = (() => {
       const unused = () => useEstimate(0);

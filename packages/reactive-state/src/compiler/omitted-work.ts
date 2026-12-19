@@ -16,8 +16,10 @@ import {
   isPrefixUnaryExpression,
   isPropertyAssignment,
   isSourceFile,
+  isStatement,
   isTypeOfExpression,
   isVariableStatement,
+  type Node,
   NodeFlags,
   type SourceFile,
   type Statement,
@@ -101,7 +103,12 @@ export function canOmit(statement: VariableStatement): boolean {
  * shows nothing. What a body declares is read once of the body (`namesOf`), so each statement of
  * it is answered by looking a name up.
  */
-function shownAt(statement: VariableStatement): Shown {
+function shownAt(node: Node): Shown {
+  let statement = node;
+  while (!isStatement(statement)) {
+    if (isSourceFile(statement)) return () => false;
+    statement = statement.parent;
+  }
   const body = statement.parent;
   const fn = body.parent;
   if (!isBlock(body) || !isAnswering(fn) || fn.body !== body) {
@@ -179,7 +186,7 @@ function declaredBy(statement: Statement): readonly string[] {
  * A literal, function or data container whose evaluation does not call or coerce another value,
  * and reads no name but one the code shows initialised (`shown`).
  */
-function inertValue(expression: Expression, shown: Shown): boolean {
+export function inertValue(expression: Expression, shown = shownAt(expression)): boolean {
   const pending = [expression];
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     const children = inertChildren(unwrapped(next), shown);

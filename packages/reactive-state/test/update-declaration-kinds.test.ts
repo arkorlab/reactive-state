@@ -28,7 +28,7 @@ const HOOKS: Partial<Record<string, HookDefinition>> = {};
 /** A component of one state, `total`, whose handlers call `setTotal` with each of the updates. */
 function componentOf(updates: readonly string[]): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     '',
     'export default function Total({ step }: { step: number }) {',
     '  const [total, setTotal] = useReactiveState(0);',

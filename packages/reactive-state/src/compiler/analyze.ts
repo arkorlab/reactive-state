@@ -1,5 +1,7 @@
 import {
   type BindingElement,
+  type ExpressionStatement,
+  isExpressionStatement,
   type FunctionDeclaration,
   type Identifier,
   type ImportDeclaration,
@@ -7,10 +9,9 @@ import {
   isIdentifier,
   isImportDeclaration,
   isObjectBindingPattern,
-  isReturnStatement,
+  isVariableStatement,
   type Node,
   type ParameterDeclaration,
-  type ReturnStatement,
   type SourceFile,
   type Statement,
   SyntaxKind,
@@ -20,11 +21,17 @@ import {
 } from 'typescript/ast';
 
 import type { Fail } from './errors.ts';
+import { fileDeclaration, type FileDeclaration } from './file-declarations.ts';
 import type { HookDefinition } from './hooks.ts';
 import { type ImportBinding, type ImportedModule, INTRINSIC, readImports } from './imports.ts';
+import { appliedMemo, type MemoDirective, memoDirectivesOf } from './memo-directives.ts';
+import { FRAMEWORK } from './module-names.ts';
 import type { ModuleClass } from './modules.ts';
-import { isNodeProp } from './nodes.ts';
+import { withNativeInitializers } from './native-initializer-constants.ts';
+import { checkNativeHooks } from './native-state.ts';
+import { nodePropReader } from './nodes.ts';
 import { prefixDeclarations } from './prefix.ts';
+import { type RenderFlow, renderFlow, startsRender } from './render-flow.ts';
 import { bindingIdentifiers, declaredWithin } from './scope.ts';
 import {
   constantOf,
@@ -36,18 +43,18 @@ import {
 
 /**
  * The shape a `.reactive.tsx` component must have, read off its syntax: imports, and one
- * default-exported function — async or not — taking its props as one destructured parameter, whose
+ * default-exported function, plus private declarations in a build of no authority. The function
+ * takes one destructured parameter. The start of its
  * body is its server part — any code, which the authority runs, `return`s of JSX among it — then,
- * where it has state, its states, then the constants the browser computes, then one `return` of
- * JSX. Without state, the whole body is the server part, and the component renders on the
- * authority alone. Anything else is refused where it stands, never compiled around.
+ * starting at its first client hook, the states, constants and effects in source order and the
+ * render flow. The whole body stays on the server when no hook starts a client.
  */
 
 /** The longest name a component has: its client part is named by it. */
 const MAX_NAME_LENGTH = 128;
 
 /** One prop the component destructures: its name, and the name the component reads it by. */
-interface Prop {
+export interface Prop {
   readonly name: string;
   readonly local: Identifier;
   readonly element: BindingElement;
@@ -66,6 +73,7 @@ export interface HookCall extends HookCallStatement {
 
 /** What one of the names a component's — or a hook's — body sees at its top level is. */
 export type TopLevel =
+  | FileDeclaration
   | { readonly kind: 'constant'; readonly declaration: VariableDeclaration }
   | { readonly kind: 'hooked'; readonly call: HookCall; readonly item: string }
   | { readonly kind: 'import'; readonly binding: ImportBinding }
@@ -95,17 +103,31 @@ export interface Component {
   readonly declaration: FunctionDeclaration;
   readonly isAsync: boolean;
   readonly modules: readonly ImportedModule[];
+  readonly fileDeclarations?: ReadonlyMap<string, FileDeclaration>;
   readonly parameter: ParameterDeclaration | undefined;
   readonly props: readonly Prop[];
+  /** Newly forwarded props whose inferred client uses need only their truth value. */
+  readonly inferredBooleanProps?: ReadonlySet<string>;
   /** The props' type, as the component annotates them. */
   readonly propsType: TypeNode | undefined;
-  /** What runs before the state: the code the authority runs. Without state, the whole body. */
+  /** The statements the authority runs in source order. Without a client hook, the whole body. */
   readonly server: readonly Statement[];
   readonly states: readonly OwnedState[];
-  /** What the browser computes after the state. */
+  /** Where client hooks start, before moving any supporting declarations. */
+  readonly firstClient: Statement | undefined;
+  /** Top-level React calls and wrappers identified when checking hook order. */
+  readonly native: ReadonlySet<VariableStatement>;
+  /** The declarations emitted in the Client Component alongside the state calls. */
   readonly constants: readonly VariableStatement[];
-  /** The `return` of the browser's JSX, for a component with state. */
-  readonly returned: ReturnStatement | undefined;
+  /** Standalone React effect calls, retained even when the component has no state. */
+  readonly effects: readonly ExpressionStatement[];
+  /** Absent precisely when the server runs the whole body. */
+  readonly render: RenderFlow | undefined;
+  /**
+   * The React Compiler's directive the component gives, at the top of its file or of its body,
+   * which the Client Components written of it carry (`memo-directives.ts`); none of none.
+   */
+  readonly memo?: MemoDirective | undefined;
   readonly names: ReadonlyMap<string, TopLevel>;
   /** The identifiers that declare the top-level names. */
   readonly declaring: ReadonlySet<Node>;
@@ -116,6 +138,7 @@ export interface Component {
 
 /** What a component is read with. */
 export interface ComponentReading {
+  readonly allowFileDeclarations?: boolean | undefined;
   readonly id: string;
   readonly fileName: string;
   readonly sourceFile: SourceFile;
@@ -125,13 +148,23 @@ export interface ComponentReading {
   readonly fail: Fail;
 }
 
-export function analyzeComponent(reading: ComponentReading): Component {
-  const fail: Fail = reading.fail;
+function besideComponent(
+  reading: ComponentReading,
+  declaration: FunctionDeclaration,
+  ignored: ReadonlySet<Statement>,
+): { declarations: ImportDeclaration[]; local: Map<string, FileDeclaration> } {
   const { sourceFile } = reading;
-  const { body, declaration, name } = componentOf(sourceFile, fail);
+  const fail: Fail = reading.fail;
   const declarations: ImportDeclaration[] = [];
+  const local = new Map<string, FileDeclaration>();
   for (const statement of sourceFile.statements) {
-    if (statement === declaration) {
+    if (statement === declaration || ignored.has(statement)) {
+      continue;
+    }
+    if (reading.allowFileDeclarations === true && !isImportDeclaration(statement)) {
+      const entry = fileDeclaration(statement, local, fail);
+      if (local.has(entry.name.text)) fail('Each file declaration needs its own name.', entry.name);
+      local.set(entry.name.text, entry);
       continue;
     }
     if (!isImportDeclaration(statement)) {
@@ -142,6 +175,18 @@ export function analyzeComponent(reading: ComponentReading): Component {
     }
     declarations.push(statement);
   }
+  return { declarations, local };
+}
+
+export function analyzeComponent(reading: ComponentReading): Component {
+  const fail: Fail = reading.fail;
+  const { sourceFile } = reading;
+  const { body, declaration, name } = componentOf(sourceFile, fail, reading.allowFileDeclarations);
+  // The React Compiler's directives at the top of the file and of the body, which no side runs.
+  const fileMemo = memoDirectivesOf(sourceFile.statements, sourceFile);
+  const bodyMemo = memoDirectivesOf(body.statements, sourceFile);
+  const statements = body.statements.filter((statement) => !bodyMemo.statements.has(statement));
+  const { declarations, local } = besideComponent(reading, declaration, fileMemo.statements);
   const { intrinsic, modules } = readImports(declarations, sourceFile, reading.classify, fail);
   const bindings = new Map(
     modules.flatMap((module) => module.bindings.map((binding) => [binding.name.text, binding])),
@@ -154,94 +199,123 @@ export function analyzeComponent(reading: ComponentReading): Component {
     isHook: (identifier: Identifier) => hookOf(identifier) !== undefined,
     sourceFile,
   };
-  const parts = splitBody(body.statements, { hookOf, reading: statementReading }, fail);
+  const { native, client } = modules.some(
+    (module) => module.specifier === 'react' || module.target.file !== undefined,
+  )
+    ? checkNativeHooks(body, fail, { isCompiledHook: statementReading.isHook })
+    : { native: new Set<VariableStatement>(), client: new Set<Statement>() };
+  const parts = splitBody(statements, { hookOf, client, reading: statementReading }, fail);
   if (intrinsic === undefined) {
     const declared = parts.states.find((state) => state.kind === 'state');
     if (declared !== undefined) {
       fail(
-        `\`${INTRINSIC}\` is imported from \`framework/react\`: \`import { ${INTRINSIC} } from 'framework/react'\`.`,
+        `\`${INTRINSIC}\` is imported from \`${FRAMEWORK}\`: \`import { ${INTRINSIC} } from '${FRAMEWORK}'\`.`,
         declared.statement,
       );
     }
   }
-  const { parameter, props, propsType } = propsOf(declaration, bindings, fail);
+  const { parameter, props, propsType } = propsOf(declaration, bindings, fail, local);
   const names = topLevelNames(
-    { ...parts, intrinsic, modules, name: declaration.name, props },
+    {
+      ...parts,
+      constants: [
+        ...parts.constants,
+        ...(parts.render?.statements.filter(isVariableStatement) ?? []),
+      ],
+      intrinsic,
+      modules,
+      name: declaration.name,
+      props,
+      local,
+    },
     fail,
   );
   const declared = new Set(declaredWithin(body));
   for (const topName of names.names.keys()) {
     declared.add(topName);
   }
-  return {
+  const memo = appliedMemo(fileMemo.directive, bodyMemo.directive);
+  const first = statements[parts.server.length];
+  const component: Component = {
     ...parts,
+    ...(memo !== undefined && { memo }),
     declaration,
     declared,
     declaring: names.declaring,
     fail,
     fileName: reading.fileName,
+    firstClient: first,
     id: reading.id,
+    ...(local.size > 0 && { fileDeclarations: local }),
     isAsync:
       declaration.modifiers?.some((modifier) => modifier.kind === SyntaxKind.AsyncKeyword) === true,
     modules,
     name,
+    native,
     names: names.names,
     parameter,
     props,
     propsType,
     sourceFile,
   };
+  return first !== undefined && isVariableStatement(first) && native.has(first)
+    ? withNativeInitializers(component, first)
+    : component;
 }
 
-/** The body's parts: its server part, its states, its constants and its last `return`. */
-interface BodyParts {
-  readonly server: readonly Statement[];
-  readonly states: readonly OwnedState[];
-  readonly constants: readonly VariableStatement[];
-  readonly returned: ReturnStatement | undefined;
-}
+type BodyParts = Pick<Component, 'server' | 'states' | 'constants' | 'effects' | 'render'>;
 
-/**
- * The body, split where its first state is declared: before it, the server part; then the states,
- * one after another; then the browser's constants and the `return` of its JSX. A body of no state
- * is its server part whole.
- */
+/** Split at the first client hook, leaving any earlier guards and reads on the server. */
 function splitBody(
   statements: readonly Statement[],
   context: {
     readonly reading: Reading;
+    readonly client: ReadonlySet<Statement>;
     readonly hookOf: (identifier: Identifier) => HookDefinition | undefined;
   },
   fail: Fail,
 ): BodyParts {
-  const { hookOf, reading } = context;
+  const { hookOf, client, reading } = context;
   const first = statements.findIndex(
-    (statement) => stateStatementOf(statement, reading, fail) !== null,
+    (statement) => client.has(statement) || stateStatementOf(statement, reading, fail) !== null,
   );
   if (first === -1) {
-    return { constants: [], returned: undefined, server: statements, states: [] };
+    return { constants: [], effects: [], render: undefined, server: statements, states: [] };
   }
+  const tail = statements.findIndex((statement, at) => at > first && startsRender(statement));
   const returned = statements.at(-1);
-  if (returned === undefined || !isReturnStatement(returned) || returned.expression === undefined) {
+  if (tail === -1) {
     return fail(
-      'A component with state ends with `return` and its JSX.',
+      'A component with client hooks ends with `return` and its JSX.',
       returned ?? statements[first],
     );
   }
   const states: OwnedState[] = [];
   const callIndexes = new Map<string, number>();
-  let end = first;
-  while (end < statements.length - 1) {
-    const state = stateStatementOf(statements[end], reading, fail);
-    if (state === null) {
-      break;
+  const constants: VariableStatement[] = [];
+  const effects: ExpressionStatement[] = [];
+  const suffix = statements.slice(tail);
+  for (const statement of suffix) {
+    if (client.has(statement))
+      fail('Call hooks unconditionally before the first client branch.', statement);
+  }
+  const browser = statements.slice(first, tail);
+  for (const statement of browser) {
+    if (isExpressionStatement(statement) && client.has(statement)) {
+      effects.push(statement);
+      continue;
     }
-    states.push(state.kind === 'state' ? state : hookCallOf(state, hookOf, callIndexes));
-    end += 1;
+    const state = stateStatementOf(statement, reading, fail);
+    if (state === null) {
+      constants.push(constantOf(statement, reading, fail));
+    } else {
+      states.push(state.kind === 'state' ? state : hookCallOf(state, hookOf, callIndexes));
+    }
   }
   return {
-    constants: statements.slice(end, -1).map((statement) => constantOf(statement, reading, fail)),
-    returned,
+    constants,
+    effects,
+    render: renderFlow(suffix, reading, fail),
     server: statements.slice(0, first),
     states,
   };
@@ -265,12 +339,20 @@ function hookCallOf(
 function componentOf(
   sourceFile: SourceFile,
   fail: Fail,
+  allowFileDeclarations = false,
 ): {
   readonly body: NonNullable<FunctionDeclaration['body']>;
   readonly declaration: FunctionDeclaration;
   readonly name: string;
 } {
-  const [declaration, ...others] = sourceFile.statements.filter(isFunctionDeclaration);
+  const [declaration, ...others] = sourceFile.statements
+    .filter(isFunctionDeclaration)
+    .filter((fn) => {
+      return (
+        !allowFileDeclarations ||
+        fn.modifiers?.some((modifier) => modifier.kind === SyntaxKind.DefaultKeyword) === true
+      );
+    });
   if (declaration?.body === undefined || others.length > 0) {
     return fail('A component file holds one function: the default-exported component.');
   }
@@ -316,6 +398,7 @@ function propsOf(
   declaration: FunctionDeclaration,
   imports: ReadonlyMap<string, ImportBinding>,
   fail: Fail,
+  local: ReadonlyMap<string, FileDeclaration>,
 ): {
   readonly parameter: ParameterDeclaration | undefined;
   readonly props: readonly Prop[];
@@ -335,6 +418,7 @@ function propsOf(
   ) {
     return fail(PROPS_SHAPE, parameter);
   }
+  const isNodeProp = nodePropReader(parameter.type, imports, local, fail);
   const props = pattern.elements.map((element): Prop => {
     const property = element.propertyName ?? element.name;
     if (
@@ -347,13 +431,14 @@ function propsOf(
     ) {
       return fail(PROPS_SHAPE, element);
     }
-    const node = isNodeProp(property.text, parameter.type, imports);
+    const node = isNodeProp(property.text);
     return { element, local: element.name, name: property.text, node };
   });
   return { parameter, props, propsType: parameter.type };
 }
 
 interface Parts {
+  readonly local: ReadonlyMap<string, FileDeclaration>;
   readonly modules: readonly ImportedModule[];
   readonly intrinsic: Identifier | undefined;
   readonly name: Identifier | undefined;
@@ -425,6 +510,7 @@ function topLevelNames(
   const bindings = parts.modules.flatMap((module) => module.bindings);
   const entries: readonly Named[] = [
     [parts.intrinsic, { kind: 'intrinsic' }],
+    ...[...parts.local.values()].map((entry) => named(entry.name, entry)),
     ...bindings.map((binding) => named(binding.name, { binding, kind: 'import' })),
     [parts.name, { kind: 'self' }],
     ...parts.props.map((prop) => named(prop.local, { kind: prop.node ? 'node' : 'prop', prop })),

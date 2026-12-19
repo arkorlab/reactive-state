@@ -5,6 +5,7 @@ import {
   type Identifier,
   isAwaitExpression,
   isCallExpression,
+  isExpressionWithTypeArguments,
   isIdentifier,
   isLiteralExpression,
   isNewExpression,
@@ -27,8 +28,10 @@ import type { TopLevel } from './analyze.ts';
 import type { Fail } from './errors.ts';
 import type { ImportBinding } from './imports.ts';
 import { isJsx } from './jsx.ts';
-import { isTypeOnly, readsBinding, walk } from './scope.ts';
+import { checkStripped } from './prefix.ts';
+import { readsBinding, walk } from './scope.ts';
 import { functionOf } from './statements.ts';
+import { isTypeNode } from './type-nodes.ts';
 import { useOf } from './uses.ts';
 
 /**
@@ -39,10 +42,15 @@ import { useOf } from './uses.ts';
  * application's shared modules, and globals: what both sides have alike, and nothing else.
  */
 
-/** A value an update captures, which its call sends, and its type in the authority's program. */
-interface Capture {
-  readonly name: string;
+/** A type inferred only from reads in the updater must hold at the call as well. */
+export interface CaptureType {
   readonly type: string;
+  readonly checkAtCall?: true;
+}
+
+/** A value an update captures, which its call sends, and its type in the authority's program. */
+interface Capture extends CaptureType {
+  readonly name: string;
 }
 
 export interface Update {
@@ -69,7 +77,7 @@ export interface UpdateScope {
   readonly sourceFile: SourceFile;
   readonly fail: Fail;
   /** The type of a value an update captures, in the authority's program; refused where it has none. */
-  readonly captureType: (name: Identifier) => string;
+  readonly captureType: (name: Identifier, reads: readonly Identifier[]) => string | CaptureType;
   /** Whether a name the code holds is a function, or a setter, which an update captures none of. */
   readonly holdsFunction: (name: Identifier) => boolean;
 }
@@ -96,7 +104,7 @@ export function readUpdate(fn: ArrowFunction | FunctionExpression, scope: Update
       fn,
     );
   }
-  const captures = new Map<string, Capture>();
+  const captures = new Map<string, [Identifier, ...Identifier[]]>();
   const imports = new Map<string, ImportBinding>();
   walk(
     fn,
@@ -116,6 +124,7 @@ export function readUpdate(fn: ArrowFunction | FunctionExpression, scope: Update
             node,
           );
         }
+        checkStripped(node, fail, 'An update, on the authority,');
       },
       read: (identifier, space) => {
         readName(identifier, space, { captures, imports, scope });
@@ -128,7 +137,11 @@ export function readUpdate(fn: ArrowFunction | FunctionExpression, scope: Update
   );
   const name = parameter !== undefined && isIdentifier(parameter.name) ? parameter.name : undefined;
   return {
-    captures: [...captures.values()],
+    captures: [...captures].map(([key, reads]) => {
+      const [first] = reads;
+      const type = scope.captureType(first, reads);
+      return typeof type === 'string' ? { name: key, type } : { name: key, ...type };
+    }),
     fn,
     form: formOf(fn.body, { captures, imports, parameter: name?.text }),
     imports: [...imports.values()],
@@ -138,7 +151,7 @@ export function readUpdate(fn: ArrowFunction | FunctionExpression, scope: Update
 }
 
 interface Reading {
-  readonly captures: Map<string, Capture>;
+  readonly captures: Map<string, [Identifier, ...Identifier[]]>;
   readonly imports: Map<string, ImportBinding>;
   readonly scope: UpdateScope;
 }
@@ -146,7 +159,7 @@ interface Reading {
 function readName(identifier: Identifier, space: 'type' | 'value', reading: Reading): void {
   const { captures, imports, scope } = reading;
   const entry = scope.names.get(identifier.text);
-  if (entry === undefined) {
+  if (entry === undefined || entry.kind === 'file') {
     return;
   }
   if (entry.kind === 'import') {
@@ -190,9 +203,10 @@ const CALLING: ReadonlySet<string> = new Set(['apply', 'bind', 'call']);
 
 /**
  * Whether the update calls what `identifier` names — `onSave()`, `onSave?.()`, `new onSave()`, a
- * template it tags, `onSave.call(…)` — within parentheses, `!`, `satisfies` and casts (`useOf`). What is called is a
- * function, whatever type its owner gives it: an alias or an interface that a component or a hook
- * imports is no type this compile reads, and its member, or the parameter, may be one.
+ * template it tags, `onSave.call(…)` — within parentheses, `!`, `satisfies` and casts (`useOf`).
+ * What is called is a function, whatever type its owner gives it: an alias or an interface that a
+ * component or a hook imports is no type this compile reads, and its member, or the parameter, may
+ * be one.
  */
 function isCalled(identifier: Identifier): boolean {
   const { at, parent } = useOf(identifier);
@@ -232,17 +246,14 @@ function capture(
       identifier,
     );
   }
-  if (!captures.has(identifier.text)) {
-    captures.set(identifier.text, {
-      name: identifier.text,
-      type: scope.captureType(identifier),
-    });
-  }
+  const uses = captures.get(identifier.text);
+  if (uses === undefined) captures.set(identifier.text, [identifier]);
+  else uses.push(identifier);
 }
 
 interface Forming {
   readonly parameter: string | undefined;
-  readonly captures: ReadonlyMap<string, Capture>;
+  readonly captures: ReadonlyMap<string, readonly Identifier[]>;
   readonly imports: ReadonlyMap<string, ImportBinding>;
 }
 
@@ -250,11 +261,12 @@ interface Forming {
  * An update's body as the compiler's own form: each node by its kind, the current value as `$`,
  * what it captures by name, what it imports by module and export, and a literal by its value — the
  * text of a template's parts between its substitutions, and a private name, among them, which no
- * child of theirs holds. Types are no part of it, nor how a node is spelled. A shorthand property
- * is both its key and its value, and the value is `$` or a capture: its key is a part of the form
- * as well, or `left => ({ left })` and `right => ({ right })` would be one update; and so is the kind
- * of a declaration, `let` or `const` or `var`, which `{ let r = n; { let r = 0; } return r; }` is
- * another update of than the same with `var`.
+ * child of theirs holds. Types are no part of it, nor how a node is spelled — but `f<T>` and a
+ * class's `extends`, which TypeScript counts among the type nodes, are, as their expression runs.
+ * A shorthand property is both its key and its value, and the value is `$` or a capture: its key is
+ * a part of the form as well, or `left => ({ left })` and `right => ({ right })` would be one update;
+ * and so is the kind of a declaration, `let` or `const` or `var`, which `{ let r = n; { let r = 0; }
+ * return r; }` is another update of than the same with `var`.
  */
 function formOf(node: Node, forming: Forming): string {
   if (isIdentifier(node)) {
@@ -265,7 +277,7 @@ function formOf(node: Node, forming: Forming): string {
   }
   const parts: string[] = [...besideChildren(node)];
   node.forEachChild((child) => {
-    if (!isTypeOnly(child)) {
+    if (!isTypeNode(child) || isExpressionWithTypeArguments(child)) {
       parts.push(formOf(child, forming));
     }
   });

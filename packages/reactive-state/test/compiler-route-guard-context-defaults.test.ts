@@ -191,6 +191,8 @@ describe('the facts of a route middleware guard', () => {
           return undefined;
         }
       },
+      childrenOf: () => new Map(),
+      registered: [],
       components: [],
       database: undefined,
       modules,
@@ -199,7 +201,7 @@ describe('the facts of a route middleware guard', () => {
     const [compiled] = routing.middleware;
     return {
       guard: compiled?.registration.guard === true,
-      kept: compiled?.facts.kept,
+      kept: compiled?.facts.kept?.name,
       refusals,
       untracked: compiled?.facts.untracked,
     };

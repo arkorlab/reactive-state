@@ -42,6 +42,12 @@ function isReactive(route: RegisteredRoute): route is RouteRegistration {
   return !isPlainRoute(route);
 }
 
+/** The routes a compile registered a shell of. */
+function shellsOf({ result }: Compile): readonly string[] {
+  const routes = (result.manifest?.routes ?? []).filter((each) => isReactive(each));
+  return routes.filter((each) => each.shell !== undefined).map((each) => each.route);
+}
+
 /** The fixture's sources, which `application()` copies. */
 const FIXTURE = new URL('../../../fixtures/next-project-todo/src/', import.meta.url);
 
@@ -161,10 +167,27 @@ describe('what the host tells the compile', () => {
     const shared = routes.filter((each) => each.shared).map((each) => each.route);
     const privateRoute: unknown = expect.objectContaining({ private: SHARING_OFF, shared: false });
     const unsharedRoutes = unshared.manifest.routes.filter((each) => isReactive(each));
+    // And some of its components are shared children, which no component is with sharing off.
+    const children = Object.values(neither.result.manifest?.components ?? {});
+    const unsharedChildren = Object.values(unshared.manifest.components);
 
     expect(shared).not.toStrictEqual([]);
     expect(unshared.status).toBe(0);
     expect(unsharedRoutes).toStrictEqual(routes.map(() => privateRoute));
+    expect(children.some((each) => each.shareable)).toBe(true);
+    expect(
+      unsharedChildren.map(({ shareable, unshared: why }) => ({ shareable, why })),
+    ).toStrictEqual(unsharedChildren.map(() => ({ shareable: false, why: SHARING_OFF })));
+  });
+
+  it('registers no shell of an application’s own sessions, which the edge’s gate cannot read', () => {
+    const [shell] = shellsOf(neither);
+    const route = told.result.manifest?.routes.find((each) => each.route === shell);
+
+    // Told nothing, the fixture's hubs are shells.
+    expect(shell).toBeDefined();
+    expect(shellsOf(told)).toStrictEqual([]);
+    expect(route).toMatchObject({ unshelled: expect.stringContaining('own sessions') as unknown });
   });
 
   it('refuses a lifetime no prefetch carries', () => {

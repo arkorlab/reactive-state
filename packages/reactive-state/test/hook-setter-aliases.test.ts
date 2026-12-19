@@ -9,7 +9,7 @@ import { cleanUp, read } from './support/hook-callers.ts';
  * setCount` — and returns is the setter, for its callers: they hold the name to the same.
  */
 
-const HEAD = "import { useReactiveState } from 'framework/react';\n";
+const HEAD = "import { useReactiveState } from '@arkorlab/reactive-state';\n";
 
 /** A hook of a state a parameter feeds (`fed`) or that it starts itself, with `body` ahead of its return. */
 function hookOf(body: string, ret: string, started = 'useReactiveState(start)'): string {

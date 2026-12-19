@@ -9,6 +9,7 @@ import {
 
 import type { Component } from './analyze.ts';
 import type { Fail } from './errors.ts';
+import { PROGRAM_NAMES } from './imports.ts';
 import { isJsx } from './jsx.ts';
 import { freeReads } from './scope.ts';
 import type { Sides } from './sides.ts';
@@ -25,31 +26,11 @@ const ALIAS = /\$\d+$/u;
 const PROGRAM_READS: ReadonlySet<string> = new Set(['Object', 'undefined']);
 
 /**
- * The names a program declares itself, or reads as a global in what it writes of its own — the
- * `PROGRAM_READS`, and `Readonly` and `Record` of the types it writes — which an import it writes
- * for an update may not take.
+ * The global types that the text a program writes of its own names: `Readonly<Record<string,
+ * ProgramUpdater>>`, which its updaters are checked against. An import of either name — a type, or
+ * a value that may be a class, which declares one — would take the type from that text.
  */
-export const OWN_NAMES: ReadonlySet<string> = new Set([
-  '_$',
-  '_props',
-  'actionRef',
-  'buildId',
-  'component',
-  'componentRef',
-  'evaluate',
-  'moduleRef',
-  'Object',
-  'ProgramUpdater',
-  'protocolVersion',
-  'Readonly',
-  'Record',
-  'RenderScope',
-  'States',
-  'StatesOf',
-  'undefined',
-  'updaters',
-  'writable',
-]);
+const PROGRAM_TYPE_READS: ReadonlySet<string> = new Set(['Readonly', 'Record']);
 
 /**
  * The names a program may not give an import: what it declares or reads as a global in a site's
@@ -65,7 +46,7 @@ export const OWN_NAMES: ReadonlySet<string> = new Set([
  *   written under would equal, and the update would read as its own. An update's import under its
  *   own name is the import's, and no alias.
  */
-export function reservedNames(
+function reservedNames(
   component: Component,
   sides: Sides,
   updaters: ReadonlyMap<string, Registered>,
@@ -135,7 +116,7 @@ function reserveUpdate(update: ApplySite['update'], reserved: Set<string>): void
 }
 
 /** Each name an update reads as a global, with the keys the updates that read it write. */
-export function updateGlobals(
+function updateGlobals(
   updaters: ReadonlyMap<string, Registered>,
 ): ReadonlyMap<string, ReadonlySet<string>> {
   const found = new Map<string, Set<string>>();
@@ -183,7 +164,7 @@ export function ownText(component: Component, updaters: ReadonlyMap<string, Regi
   if (component.parameter === undefined) {
     declared.add('_props');
   }
-  if (component.returned === undefined && !renders(component.server)) {
+  if (component.render === undefined && !renders(component.server)) {
     declared.add('_$');
   }
   return { declared, readers: updateGlobals(updaters) };
@@ -243,4 +224,40 @@ export function refuseShadowing(name: Identifier, own: OwnText, fail: Fail): voi
       name,
     );
   }
+}
+
+/**
+ * Refuses an import the program writes under its own name, whose name is that of a global type its
+ * own text writes (`PROGRAM_TYPE_READS`): the import cannot be written under another name, and the
+ * text, written as it is, would read the import for the global.
+ */
+export function refuseShadowedType(name: Identifier, fail: Fail): void {
+  if (PROGRAM_TYPE_READS.has(name.text)) {
+    fail(
+      `\`${name.text}\` is imported here, and the program for the authority writes it under its own name, where the program's own code reads the global type \`${name.text}\`: it would read the import. Import it under another name.`,
+      name,
+    );
+  }
+}
+
+/**
+ * The names the import plan starts with, none of which an import of the program's may take: those
+ * it declares itself, the component's own names that are no imports (a site's function holds its
+ * inputs by them, and the server part declares them), and what `reservedNames` reserves.
+ */
+export function takenNames(
+  component: Component,
+  sides: Sides,
+  updaters: ReadonlyMap<string, Registered>,
+): ReadonlySet<string> {
+  const taken = new Set(PROGRAM_NAMES);
+  for (const [name, entry] of component.names) {
+    if (entry.kind !== 'import') {
+      taken.add(name);
+    }
+  }
+  for (const name of reservedNames(component, sides, updaters)) {
+    taken.add(name);
+  }
+  return taken;
 }

@@ -1,15 +1,13 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { Engine } from '../src/authority/index.ts';
 import { PROTOCOL_VERSION } from '../src/program.ts';
-import { database, table, text } from '../src/server/index.ts';
+import { opened } from './support/todo-app/engine.ts';
 
 // The application imports these before the first authority is constructed.
 const capturedNow = Date.now;
 const capturedRandom = Math.random;
 const capturedFetch = fetch;
 const BUILD = 'b_captured';
-const db = database({ notes: table({ body: text({ maxLength: 200 }) }) });
 const CASES = [
   { id: 'captured-clock', read: () => capturedNow(), expected: 'session' },
   { id: 'current-clock', read: () => Date.now(), expected: 'session' },
@@ -32,9 +30,8 @@ const CASES = [
 
 describe('untracked reads captured before authority construction', () => {
   it.each(CASES)('$id', async ({ read, expected }) => {
-    const engine = new Engine({
+    const engine = await opened({
       buildId: BUILD,
-      database: db,
       programs: [
         {
           buildId: BUILD,
@@ -57,9 +54,6 @@ describe('untracked reads captured before authority construction', () => {
           shared: true,
         },
       ],
-    });
-    onTestFinished(async () => {
-      await engine.close();
     });
     const answer = await engine.renderShared(null, { build: BUILD, props: {}, route: '/stamp' });
 

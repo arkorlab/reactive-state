@@ -1,9 +1,9 @@
 import {
   type CallExpression,
   type ExportDeclaration,
-  type Expression,
+  type ExportSpecifier,
   type ImportDeclaration,
-  isCallExpression,
+  type ImportSpecifier,
   isExportDeclaration,
   isExternalModuleReference,
   isImportDeclaration,
@@ -17,11 +17,8 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { unwrapped } from './bounded.ts';
 import { browserOnlyIn } from './browser-only.ts';
-import { globalPathOf } from './code-globals.ts';
-import { literalSpecifier } from './load-specifiers.ts';
-import { callsRequire, effectiveLoadSpecifier } from './write-module-loads.ts';
+import { callsRequire, isImport, literalSpecifier } from './load-specifiers.ts';
 
 /**
  * What a module of the application's imports, re-exports or loads at run time, read off its
@@ -35,10 +32,29 @@ export interface Imported {
   readonly specifier: string;
   /** The names it brings, as the module exports them; `*` for all of them. */
   readonly names: readonly string[];
+  /**
+   * How the file brings it, where it does not import it: `again`, an `export … from` that exports
+   * it again; `loaded`, a literal `import()` as the file runs.
+   */
+  readonly form?: 'again' | 'loaded';
+  /**
+   * Of an import whose clause names types alone, inline — `import { type ClassValue } from 'clsx'`,
+   * which brings no name and loads the module all the same — those types, as the source names them.
+   */
+  readonly types?: readonly string[];
 }
 
-/** The names an import brings at run time: `default`, each it names, or `*`; none of types alone. */
-function importedNames(statement: ImportDeclaration): readonly string[] | undefined {
+/** An element of an import's clause as the source writes it, but its `type`: `A`, `A as B`. */
+function writtenOf(element: ExportSpecifier | ImportSpecifier): string {
+  const { name, propertyName } = element;
+  return propertyName === undefined ? name.text : `${propertyName.text} as ${name.text}`;
+}
+
+/**
+ * The names an import brings at run time: `default`, each it names, or `*`; none of types alone —
+ * and, where its clause names types alone, inline, those types (`Imported.types`).
+ */
+function importedNames(statement: ImportDeclaration): Omit<Imported, 'specifier'> | undefined {
   const clause = statement.importClause;
   if (clause?.phaseModifier === SyntaxKind.TypeKeyword) {
     return undefined;
@@ -46,33 +62,46 @@ function importedNames(statement: ImportDeclaration): readonly string[] | undefi
   const named = clause?.namedBindings;
   const names = clause?.name === undefined ? [] : ['default'];
   if (named === undefined) {
-    return names;
+    return { names };
   }
   if (isNamespaceImport(named)) {
-    return [...names, '*'];
+    return { names: [...names, '*'] };
   }
   const values = named.elements.filter((element) => !element.isTypeOnly);
-  return [...names, ...values.map((element) => (element.propertyName ?? element.name).text)];
+  const brought = [
+    ...names,
+    ...values.map((element) => (element.propertyName ?? element.name).text),
+  ];
+  return brought.length === 0 && named.elements.length > 0
+    ? { names: brought, types: named.elements.map((element) => writtenOf(element)) }
+    : { names: brought };
 }
 
-/** The names a re-export brings at run time: each it names, or `*`; none of types alone. */
-function exportedNames(statement: ExportDeclaration): readonly string[] | undefined {
+/**
+ * The names a re-export brings at run time: each it names, or `*`; none of types alone — and,
+ * where its clause names types alone, inline, `export { type ClassValue } from 'clsx'`, which
+ * loads the module all the same, those types (`Imported.types`).
+ */
+function exportedNames(statement: ExportDeclaration): Omit<Imported, 'specifier'> | undefined {
   if (statement.isTypeOnly) {
     return undefined;
   }
   const clause = statement.exportClause;
-  return clause !== undefined && isNamedExports(clause)
-    ? clause.elements
-        .filter((element) => !element.isTypeOnly)
-        .map((element) => (element.propertyName ?? element.name).text)
-    : ['*'];
+  if (clause === undefined || !isNamedExports(clause)) {
+    return { form: 'again', names: ['*'] };
+  }
+  const values = clause.elements.filter((element) => !element.isTypeOnly);
+  const names = values.map((element) => (element.propertyName ?? element.name).text);
+  return names.length === 0 && clause.elements.length > 0
+    ? { form: 'again', names, types: clause.elements.map((element) => writtenOf(element)) }
+    : { form: 'again', names };
 }
 
 /**
  * The module `statement` imports or re-exports at run time, with the names it brings of it — of
  * TypeScript's `import state = require('x')`, the module whole — none of types alone.
  */
-function importOf(statement: Statement): Imported | undefined {
+export function importOf(statement: Statement): Imported | undefined {
   if (isImportEqualsDeclaration(statement)) {
     const reference = statement.moduleReference;
     return !statement.isTypeOnly &&
@@ -87,13 +116,13 @@ function importOf(statement: Statement): Imported | undefined {
     isStringLiteral(statement.moduleSpecifier)
       ? statement.moduleSpecifier.text
       : undefined;
-  let names: readonly string[] | undefined;
+  let brought: Omit<Imported, 'specifier'> | undefined;
   if (isImportDeclaration(statement)) {
-    names = importedNames(statement);
+    brought = importedNames(statement);
   } else if (isExportDeclaration(statement)) {
-    names = exportedNames(statement);
+    brought = exportedNames(statement);
   }
-  return specifier === undefined || names === undefined ? undefined : { names, specifier };
+  return specifier === undefined || brought === undefined ? undefined : { ...brought, specifier };
 }
 
 /** The modules a file imports or re-exports at run time, with the names it brings of each. */
@@ -110,18 +139,22 @@ export function importsOf(sourceFile: SourceFile): readonly Imported[] {
 }
 
 /**
- * Whether a file loads a module it names as it runs (`import(name)`), which the compile cannot
- * classify: as it may be the platform's, or anything else's, an input nothing tracks.
+ * The specifiers `sourceFile` loads modules by as it runs, written as literals (`literalSpecifier`:
+ * past the parentheses and assertions around them), of each call `loads` is, outside the code of the
+ * browser alone unless the caller includes it.
  */
-export function loadsUnnamed(sourceFile: SourceFile, skips?: (node: Node) => boolean): boolean {
-  let found = false;
+function specifiersLoaded(
+  sourceFile: SourceFile,
+  loads: (node: Node) => node is CallExpression,
+  includeBrowser = false,
+): readonly string[] {
+  const found: string[] = [];
+  const skips = includeBrowser ? undefined : browserOnlyIn(sourceFile);
   const visit = (node: Node): void => {
-    if (found || skips?.(node) === true) {
-      return;
-    }
-    if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
-      const [specifier] = node.arguments;
-      found = literalSpecifier(specifier) === undefined;
+    if (skips?.(node) === true) return;
+    const specifier = loads(node) ? literalSpecifier(node.arguments[0]) : undefined;
+    if (specifier !== undefined) {
+      found.push(specifier);
     }
     node.forEachChild(visit);
   };
@@ -129,74 +162,25 @@ export function loadsUnnamed(sourceFile: SourceFile, skips?: (node: Node) => boo
   return found;
 }
 
-/** Which of a file's code is read for what it loads: `within` alone, and outside what `apart` says. */
-interface LoadedOf {
-  readonly within?: readonly Node[] | undefined;
-  readonly apart?: ((node: Node) => boolean) | undefined;
-}
-
-/**
- * The specifiers `sourceFile` loads modules by as it runs, written as literals (`literalSpecifier`:
- * past the parentheses and assertions around them), of each call `loads` is — in `of.within`, where
- * given, alone, and outside what `of.apart` says runs elsewhere.
- */
-function specifiersLoaded(
-  sourceFile: SourceFile,
-  loads: (call: CallExpression) => boolean,
-  selected: (call: CallExpression) => Expression | undefined = (call) => call.arguments[0],
-  of: LoadedOf = {},
-): readonly string[] {
-  const { apart, within } = of;
-  const found: string[] = [];
-  const skips = browserOnlyIn(sourceFile);
-  const visit = (node: Node): void => {
-    if (skips(node) || apart?.(node) === true) return;
-    if (isCallExpression(node) && loads(node)) {
-      const specifier = literalSpecifier(selected(node));
-      if (specifier !== undefined) {
-        found.push(specifier);
-      }
-    }
-    node.forEachChild(visit);
-  };
-  if (within === undefined) {
-    sourceFile.forEachChild(visit);
-  } else {
-    for (const node of within) {
-      visit(node);
-    }
-  }
-  return found;
+/** A client module can load another module even in code the server never runs. */
+export function clientLoadsOf(sourceFile: SourceFile): readonly string[] {
+  return specifiersLoaded(
+    sourceFile,
+    (node): node is CallExpression => isImport(node) || callsRequire(node),
+    true,
+  );
 }
 
 /** What a file loads as it runs, by a specifier written as a literal: `import('x')`. */
 export function loadsOf(sourceFile: SourceFile): readonly Imported[] {
-  const loaded = specifiersLoaded(
-    sourceFile,
-    (call) => call.expression.kind === SyntaxKind.ImportKeyword,
-  );
-  return loaded.map((specifier) => ({ names: ['*'], specifier }));
+  const loaded = specifiersLoaded(sourceFile, isImport);
+  return loaded.map((specifier) => ({ form: 'loaded', names: ['*'], specifier }));
 }
 
 /**
- * What a file loads by CommonJS's `require` as it runs, by a specifier written as a literal —
- * `require('x')` — where no code of the file's declares `require` where it is called
- * (`callsRequire`): the scan of the writes another module makes reads it alike. Of `within`, where
- * given, what those nodes of the file load alone; and nothing of the code `apart` says runs
- * elsewhere than as the file's does.
+ * What a file loads by CommonJS's `require` as it runs, by a specifier written as a literal:
+ * `require('x')` (`callsRequire`).
  */
-export function requiredOf(
-  sourceFile: SourceFile,
-  within?: readonly Node[],
-  apart?: (node: Node) => boolean,
-): readonly string[] {
-  return specifiersLoaded(
-    sourceFile,
-    (call) => {
-      const direct: boolean = callsRequire(call);
-      return direct || globalPathOf(unwrapped(call.expression))?.join('.') === 'require';
-    },
-    effectiveLoadSpecifier,
-    { apart, within },
-  );
+export function requiredOf(sourceFile: SourceFile): readonly string[] {
+  return specifiersLoaded(sourceFile, callsRequire);
 }
