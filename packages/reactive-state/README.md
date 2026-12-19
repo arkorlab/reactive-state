@@ -4812,6 +4812,8 @@ export const prepareOperation: OperationPreparation = async ({ module, name, arg
 In `src/reactive/actions/members.ts`, a `'use server'` module the authority runs:
 
 ```ts
+'use server';
+
 import { prepared } from '@arkorlab/reactive-state/server';
 
 export async function invite(login: string): Promise<void> {
