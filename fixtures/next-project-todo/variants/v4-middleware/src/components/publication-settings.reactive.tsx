@@ -1,5 +1,7 @@
-import { useReactiveState } from 'framework/react';
+import { eq } from 'drizzle-orm';
+import { useReactiveState } from '@arkorlab/reactive-state';
 import { db } from '@/db';
+import { projects } from '@/schema';
 import { TextInput } from '@/ui';
 import { publishBoard, withdrawBoard } from '@/actions/publication';
 
@@ -8,10 +10,10 @@ export default async function PublicationSettings({ projectId }: {
 }) {
   // The matched route middleware supplies the owner precondition in this variant.
 
-  const ref = db.projects.ref(projectId);
-  const [title, setTitle] = useReactiveState(ref.title);
-  const [published] = useReactiveState(ref.published);
-  const [internalNote, setInternalNote] = useReactiveState(ref.internalNote);
+  const project = db.projects.where(eq(projects.id, projectId));
+  const [title, setTitle] = useReactiveState(project.title);
+  const [published] = useReactiveState(project.published);
+  const [internalNote, setInternalNote] = useReactiveState(project.internalNote);
 
   return (
     <section data-testid="publication-settings">

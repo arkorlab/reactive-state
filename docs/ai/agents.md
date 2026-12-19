@@ -24,14 +24,14 @@ Read a prompt before you paste it: open **Show prompt** under the button.
 <!-- cards -->
 
 - [Set up reactive-state](../getting-started/quickstart.md) — install, configure and run a first live component.
-- [Build the tutorial app](../getting-started/tutorial.md) — a multi-user to-do list with permissions and operations.
+- [Build the tutorial app](../getting-started/tutorial.md) — a multi-user app with permissions and server operations.
 - [Add to an existing app](../guides/adopt-in-existing-app.md) — convert one screen, leave the rest.
-- [Declare your tables](../guides/database.md) — fields, limits, unique groups and a seed.
-- [Move to Drizzle](../guides/drizzle.md) — follow your own PostgreSQL or D1 schema.
+- [Set up your database](../guides/drizzle.md) — follow your own PostgreSQL or D1 schema with Drizzle.
 - [Connect your sign-in](../guides/authentication.md) — a session source and sign-out.
 - [Guard routes](../guides/route-middleware.md) — a route middleware the authority runs.
 - [Handle errors and status](../guides/errors-and-status.md) — error boundaries, outcomes, the notice.
 - [Prepare for deployment](../guides/deployment.md) — sessions, committed output, CI and secrets.
+- [Run without an authority](../guides/no-authority.md) — let your framework render the components.
 - [Fix compiler refusals](../guides/troubleshooting.md) — read each refusal and fix it safely.
 
 <!-- /cards -->
@@ -48,10 +48,16 @@ This app uses reactive-state: `.reactive.tsx` components whose state the server 
 Docs: https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/README.md
 
 - Run the app with `pnpm exec reactive dev`, never `next dev` alone.
-- In a `.reactive.tsx` component, authorization goes in the server part, before the first
-  `useReactiveState`. A component with a setter checks that the user may change the data: the
-  authority replays that check for every write.
-- Server operations check permissions inside `db.transaction`.
+- Import the hook as `import { useReactiveState } from '@arkorlab/reactive-state'`, by name. A
+  component imports its own modules by `@/…`, never by a relative path.
+- The data is the Drizzle schema in `src/schema.ts`; `src/db.ts` is `reactiveDb(schema)`. A component
+  binds a column with `db.<table>.where(…).<column>` and reads and writes with `orm`, the app's own
+  Drizzle.
+- In a `.reactive.tsx` component, authorization goes in the server part, before the first client
+  hook. A component with a setter checks that the user may change the data: the authority replays
+  that check for every write.
+- Server operations check permissions before they write, and write each change as one statement
+  whose condition holds the permission.
 - Never work around a compiler refusal (casts, renames, moving checks after the states). Read it,
   then fix the code as https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/guides/troubleshooting.md
   says.

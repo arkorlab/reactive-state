@@ -1,13 +1,15 @@
-import { db } from '@/db';
+import { asc, eq } from 'drizzle-orm';
+import { orm } from '@/db';
+import { todos as todoTable } from '@/schema';
 
 export default async function PublicBoardTodos({ projectId }: {
   projectId: string;
 }) {
-  const todos = await db.todos.findMany({
-    where: { projectId },
-    select: { id: true, title: true, completed: true },
-    orderBy: [{ title: 'asc' }, { id: 'asc' }],
-  });
+  const todos = await orm
+    .select({ id: todoTable.id, title: todoTable.title, completed: todoTable.completed })
+    .from(todoTable)
+    .where(eq(todoTable.projectId, projectId))
+    .orderBy(asc(todoTable.title), asc(todoTable.id));
 
   if (todos.length === 0) {
     return <p data-testid="public-empty">公開する Todo はまだありません。</p>;

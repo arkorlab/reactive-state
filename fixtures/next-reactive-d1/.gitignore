@@ -1,0 +1,2 @@
+# The SQLite file that stands in for D1, and the authority's own state, between runs of `pnpm dev`.
+/.data

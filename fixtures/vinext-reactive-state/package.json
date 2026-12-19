@@ -1,0 +1,32 @@
+{
+  "name": "@arkorlab/fixture-vinext-reactive-state",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A vinext application of `.reactive.tsx` components that runs no authority, compiled by the package's Vite plugin: built and served on Node and in workerd.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "build:workers": "vite build --config vite.workers.config.ts",
+    "dev": "vite dev",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@arkorlab/reactive-state": "workspace:*",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "1.69.1",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "@vitejs/plugin-rsc": "0.5.41",
+    "oxc-transform-react": "0.156.0",
+    "typescript": "catalog:",
+    "vinext": "1.4.7",
+    "vite": "catalog:",
+    "wrangler": "catalog:"
+  }
+}

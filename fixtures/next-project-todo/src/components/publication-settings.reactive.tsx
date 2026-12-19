@@ -1,7 +1,9 @@
-import { useReactiveState } from 'framework/react';
+import { and, eq } from 'drizzle-orm';
+import { useReactiveState } from '@arkorlab/reactive-state';
 import { requireUser } from '@/auth';
 import { assertOwnsProject } from '@/permissions';
 import { db } from '@/db';
+import { projects } from '@/schema';
 import { TextInput } from '@/ui';
 import { publishBoard, withdrawBoard } from '@/actions/publication';
 
@@ -11,10 +13,13 @@ export default async function PublicationSettings({ projectId }: {
   const user = await requireUser();
   await assertOwnsProject(user, projectId);
 
-  const ref = db.projects.ref(projectId);
-  const [title, setTitle] = useReactiveState(ref.title);
-  const [published] = useReactiveState(ref.published);
-  const [internalNote, setInternalNote] = useReactiveState(ref.internalNote);
+  // The row is its owner's alone: a project of another owner is no row of the condition.
+  const project = db.projects.where(
+    and(eq(projects.id, projectId), eq(projects.ownerId, user.id)),
+  );
+  const [title, setTitle] = useReactiveState(project.title);
+  const [published] = useReactiveState(project.published);
+  const [internalNote, setInternalNote] = useReactiveState(project.internalNote);
 
   return (
     <section data-testid="publication-settings">

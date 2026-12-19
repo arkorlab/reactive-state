@@ -1,0 +1,4 @@
+# What the package's Rspack rule compiles of `src`, and what rshono writes: `dev`'s output (`build`'s,
+# `dist`, the repository's ignores already).
+/.reactive
+/.rshono

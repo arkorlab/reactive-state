@@ -22,7 +22,7 @@ export interface Resolved {
   readonly external: boolean;
 }
 
-/** The built file of a page: `guides/database.md` is `guides/database.html`. */
+/** The built file of a page: `guides/drizzle.md` is `guides/drizzle.html`. */
 export function htmlPathOf(page: string): string {
   const directory = path.posix.dirname(page);
   const base = path.posix.basename(page, '.md');

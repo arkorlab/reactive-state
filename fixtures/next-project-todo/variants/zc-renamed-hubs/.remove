@@ -1,0 +1,4 @@
+# The hubs, moved: the public one to /private/[projectId], the team's to
+# /public/[projectId]/members. The framework names no route, and reads no folder's name.
+src/app/hubs
+src/app/teams

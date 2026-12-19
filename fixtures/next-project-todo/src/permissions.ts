@@ -1,15 +1,20 @@
 import { forbidden } from '@arkorlab/reactive-state/server';
+import { and, eq, exists, or, sql, type SQL } from 'drizzle-orm';
 import type { User } from '@/auth';
-import { db } from '@/db';
+import { orm } from '@/db';
+import { memberships, projects, todos } from '@/schema';
 
 export async function requireProjectAccess(user: User, projectId: string) {
-  const project = await db.projects.get(projectId);
-  if (project === null) forbidden();
+  const [project] = await orm
+    .select({ id: projects.id, ownerId: projects.ownerId, title: projects.title })
+    .from(projects)
+    .where(eq(projects.id, projectId));
+  if (project === undefined) forbidden();
 
-  const memberships = await db.memberships.findMany({
-    where: { projectId, userId: user.id },
-  });
-  const membership = memberships[0];
+  const [membership] = await orm
+    .select({ canEdit: memberships.canEdit })
+    .from(memberships)
+    .where(and(eq(memberships.projectId, projectId), eq(memberships.userId, user.id)));
   const owner = project.ownerId === user.id;
   if (!owner && membership === undefined) forbidden();
 
@@ -27,30 +32,65 @@ export async function assertCanEditProject(user: User, projectId: string): Promi
 }
 
 export async function assertOwnsProject(user: User, projectId: string): Promise<void> {
-  const project = await db.projects.get(projectId);
-  if (project === null || project.ownerId !== user.id) forbidden();
+  const [project] = await orm
+    .select({ ownerId: projects.ownerId })
+    .from(projects)
+    .where(eq(projects.id, projectId));
+  if (project === undefined || project.ownerId !== user.id) forbidden();
 }
 
 export async function assertCanReadTodo(
   user: User, projectId: string, todoId: string,
 ): Promise<void> {
   await requireProjectAccess(user, projectId);
-  const todo = await db.todos.get(todoId);
-  if (todo === null || todo.projectId !== projectId) forbidden();
+  const [todo] = await orm
+    .select({ projectId: todos.projectId })
+    .from(todos)
+    .where(eq(todos.id, todoId));
+  if (todo === undefined || todo.projectId !== projectId) forbidden();
 }
 
 export async function assertCanEditTodo(
   user: User, projectId: string, todoId: string,
 ): Promise<void> {
   await assertCanEditProject(user, projectId);
-  const todo = await db.todos.get(todoId);
-  if (todo === null || todo.projectId !== projectId) forbidden();
+  const [todo] = await orm
+    .select({ projectId: todos.projectId })
+    .from(todos)
+    .where(eq(todos.id, todoId));
+  if (todo === undefined || todo.projectId !== projectId) forbidden();
 }
 
 export async function assertCanManageMembership(
   user: User, projectId: string, membershipId: string,
 ): Promise<void> {
   await assertOwnsProject(user, projectId);
-  const membership = await db.memberships.get(membershipId);
-  if (membership === null || membership.projectId !== projectId) forbidden();
+  const [membership] = await orm
+    .select({ projectId: memberships.projectId })
+    .from(memberships)
+    .where(eq(memberships.id, membershipId));
+  if (membership === undefined || membership.projectId !== projectId) forbidden();
+}
+
+// The edit permission as a condition of a statement: the project is there, and its owner is the
+// user or a membership of the user's lets the user edit it. D1 runs no transaction an operation's
+// code runs in, so the statement that writes holds this itself, beside the check read before it.
+export function mayEdit(userId: string, projectId: string): SQL {
+  const editing = orm
+    .select({ one: sql`1` })
+    .from(memberships)
+    .where(and(
+      eq(memberships.projectId, projectId),
+      eq(memberships.userId, userId),
+      eq(memberships.canEdit, true),
+    ));
+  return exists(
+    orm
+      .select({ one: sql`1` })
+      .from(projects)
+      .where(and(
+        eq(projects.id, projectId),
+        or(eq(projects.ownerId, userId), exists(editing)),
+      )),
+  );
 }

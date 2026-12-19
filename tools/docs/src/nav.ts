@@ -38,12 +38,12 @@ export const SECTIONS: readonly NavSection[] = [
     title: 'Guides',
     pages: [
       'guides/adopt-in-existing-app.md',
-      'guides/database.md',
       'guides/drizzle.md',
       'guides/authentication.md',
       'guides/route-middleware.md',
       'guides/errors-and-status.md',
       'guides/deployment.md',
+      'guides/no-authority.md',
       'guides/troubleshooting.md',
     ],
   },

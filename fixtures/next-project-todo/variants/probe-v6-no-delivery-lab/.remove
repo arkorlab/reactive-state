@@ -1,0 +1,4 @@
+# The sixth version's input without its navigation page, so that the hubs are shown to be
+# kept current by no list of links: nothing reads delivery-lab to register or warm a hub.
+src/app/delivery-lab
+src/delivery-navigation.ts
