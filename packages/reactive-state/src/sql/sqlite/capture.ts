@@ -23,8 +23,11 @@ import type { SqliteKeyColumn } from './keys.ts';
 
 /** The log the triggers write, as `changeLogSql` makes it. */
 const LOG = '_rs_changes';
-/** The milliseconds since the epoch, as SQLite tells them of its clock. */
-const NOW_MS = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+/**
+ * The milliseconds since the epoch, as SQLite tells them of its clock: what the triggers stamp an
+ * entry with, and what a page of the log reads the same clock by (`store.ts`).
+ */
+export const NOW_MS = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
 /** How many of a row's keys one `json_object` takes, as D1 limits a function's arguments. */
 const KEYS_A_CALL = 16;
 /** The id of every change of a row: none of the log's tables is read by its records' ids. */
@@ -180,6 +183,16 @@ function triggerName(declared: string, event: (typeof EVENTS)[number]): string {
 }
 
 /**
+ * The names of the triggers `captureSql()` drops of the table declared as `declared`: of each
+ * event, whether it makes one of the name again or not — of a table of no keys, none of the two
+ * before an insert and an update. A trigger of one of them it makes not is none of the log as it
+ * makes it (`standing.ts`).
+ */
+export function sqliteTriggerNamesOf(declared: string): readonly string[] {
+  return EVENTS.map((event) => triggerName(declared, event));
+}
+
+/**
  * The triggers of `table`, which log each row a statement changes of it, by their names: each
  * one's statement, as `sqlite_schema` keeps it, which the store holds the database's to.
  */
@@ -254,9 +267,7 @@ export function sqliteTriggersOf(table: FollowedSqliteTable): ReadonlyMap<string
 /** The statements that make the triggers of `table` anew: each dropped, then made. */
 function triggersOf(table: FollowedSqliteTable): readonly string[] {
   return [
-    ...EVENTS.map(
-      (event) => `DROP TRIGGER IF EXISTS ${quoted(triggerName(table.declared, event))}`,
-    ),
+    ...sqliteTriggerNamesOf(table.declared).map((name) => `DROP TRIGGER IF EXISTS ${quoted(name)}`),
     ...sqliteTriggersOf(table).values(),
   ];
 }
@@ -266,7 +277,8 @@ function triggersOf(table: FollowedSqliteTable): readonly string[] {
  * table's triggers, made anew, then an entry of each table alone. A migration that makes one of the
  * tables again drops its triggers with it, and its rows with no entry of them — of a schema whose
  * text may be as it was, which the store's digest tells not: run these after it, in one D1 batch,
- * and whatever read the tables renders again.
+ * and whatever read the tables renders again. A host that makes the log as it starts runs none of
+ * them where the database holds the log as they make it (`standing.ts`).
  */
 export function sqliteCaptureSql(tables: readonly FollowedSqliteTable[]): readonly string[] {
   return [

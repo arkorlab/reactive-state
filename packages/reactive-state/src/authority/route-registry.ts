@@ -50,7 +50,8 @@ export interface RouteOptions {
   /**
    * Whether a route the compile found to be one view for every visitor is shared: unless this says
    * `false`, which renders every route's root for each request, as a route that is the request's —
-   * what a measurement compares sharing with, on the same build and the same data.
+   * no view every visitor shares, nor a shell (`RouteRegistration.shell`) — what a measurement
+   * compares sharing with, on the same build and the same data.
    */
   readonly shareViews?: boolean | undefined;
 }
@@ -169,9 +170,36 @@ function malformedRoute(
   // A shared view is one of all the path's params, as the gate reads them: a generation is
   // rendered with the props of them, which a root given fewer cannot render.
   const ungiven = paramsOfRoute(route.route).filter((param) => !given.includes(param));
-  return route.shared && ungiven.length > 0
-    ? `is shared, but its root is not given every param of its path (${ungiven.join(', ')}): a view every visitor shares is one of all of them`
-    : undefined;
+  if ((route.shared || route.shell !== undefined) && ungiven.length > 0) {
+    return `is shared, but its root is not given every param of its path (${ungiven.join(', ')}): a view every visitor shares is one of all of them`;
+  }
+  return route.shell === undefined ? undefined : malformedShell(route, registry, params);
+}
+
+/**
+ * Why `route`'s shell (`ShellRegistration`) is none the authority can render, or nothing where it is
+ * one: of a route no view every visitor shares whole is of, of a component the authority runs, given
+ * props of the path's params alone.
+ */
+function malformedShell(
+  route: RouteRegistration,
+  registry: Registry,
+  params: ReadonlySet<string>,
+): string | undefined {
+  // Read as the module it was imported of has it, whatever its type says.
+  const shell: unknown = route.shell;
+  const { child, props } = (typeof shell === 'object' && shell !== null ? shell : {}) as Partial<
+    Record<string, unknown>
+  >;
+  if (typeof child !== 'string' || typeof props !== 'object' || props === null || route.shared) {
+    return 'names a shell, which is no child and its props of a route that is not shared';
+  }
+  if (!registry.programs.has(child)) {
+    return `has a shell of ${child}, which the authority does not run`;
+  }
+  return Object.values(props).every((param) => typeof param === 'string' && params.has(param))
+    ? undefined
+    : 'gives its shell a prop of no param of its path';
 }
 
 /** Whether `values` are text, each of them, and at least one. */
@@ -258,9 +286,15 @@ function register(
         );
       }
     }
-    const shared = context.options.shareViews === false ? { ...route, shared: false } : route;
-    into.routes.set(name, shared);
+    into.routes.set(name, context.options.shareViews === false ? unsharedOf(route) : route);
   }
+}
+
+/** `route` as an authority that shares no view holds it: the request's, neither shared nor a shell. */
+function unsharedOf(route: RouteRegistration): RouteRegistration {
+  const unshared = { ...route, shared: false };
+  Reflect.deleteProperty(unshared, 'shell');
+  return unshared;
 }
 
 /** What a compile registered, checked against the programs the authority runs. */

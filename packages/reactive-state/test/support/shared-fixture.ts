@@ -1,3 +1,6 @@
+import { asc, eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { onTestFinished } from 'vitest';
 
 import { Engine } from '../../src/authority/index.ts';
@@ -14,15 +17,23 @@ import {
   type RouteRegistration,
   type SharedEvent,
 } from '../../src/routing.ts';
-import { boolean, currentUser, database, forbidden, table, text } from '../../src/server/index.ts';
+import { currentUser, forbidden } from '../../src/server/index.ts';
+import { followDrizzle, followedDb } from '../../src/sql/index.ts';
+import type { D1Binding } from '../../src/sql/sqlite/client.ts';
 import { nextPageParam } from './next-page.ts';
+import { ownD1 } from './own-d1.ts';
+import { IDLE_POLL_MS } from './todo-app/build.ts';
 
 /**
  * The shared views of an application of its own — a public board of a project's to-dos, which shows
  * only a published project; a page of the to-do a pin names; and a page that says who is reading
  * it — rendered through the engine's own gate, with a site that renders the page as the page's root
  * entry does: by asking the engine for the route's root with the generation's token. No Next.js, no
- * edge: what the authority decides, and what it counts.
+ * edge: what the authority decides, and what it counts. Its tables are Drizzle's in a D1 of the
+ * test's own (`ownD1`), which the authority follows: a read is a statement of the application's
+ * Drizzle, and an operation's writes reach the authority as it reads the log, before the operation
+ * answers. An authority opened again in the same test — over its file, after a restart — is of the
+ * same D1.
  */
 
 export const BUILD = 'b_shared';
@@ -41,36 +52,54 @@ const WRITE_GAP_MS = 15;
 /** How long `quiet` lets the engine's timers run: past a view's settling, and what follows it. */
 const QUIET_MS = 50;
 
-const db = database(
-  {
-    projects: table({
-      ownerId: text({ maxLength: 64 }),
-      title: text({ maxLength: 200 }),
-      published: boolean(),
-      internalNote: text({ maxLength: 2000 }),
-    }),
-    todos: table({
-      projectId: text({ maxLength: 64 }),
-      title: text({ maxLength: 200 }),
-      completed: boolean(),
-    }),
-    // Which to-do the pinned page shows: a row read only to choose which other row to read.
-    pins: table({ todoId: text({ maxLength: 64 }) }),
-  },
-  {
-    seed: {
-      pins: { main: { todoId: 't1' } },
-      projects: {
-        p1: { internalNote: 'PRIVATE_P1', ownerId: 'alice', published: true, title: '開発' },
-        p2: { internalNote: 'PRIVATE_P2', ownerId: 'alice', published: false, title: '運用' },
-      },
-      todos: {
-        t1: { completed: false, projectId: 'p1', title: '一覧を作る' },
-        t2: { completed: false, projectId: 'p1', title: '同期を確認する' },
-      },
-    },
-  },
-);
+const projects = sqliteTable('projects', {
+  id: text().primaryKey(),
+  ownerId: text('owner_id').notNull().default(''),
+  title: text().notNull().default(''),
+  published: integer({ mode: 'boolean' }).notNull().default(false),
+  internalNote: text('internal_note').notNull().default(''),
+});
+
+const todos = sqliteTable('todos', {
+  id: text().primaryKey(),
+  projectId: text('project_id').notNull().default(''),
+  title: text().notNull().default(''),
+  completed: integer({ mode: 'boolean' }).notNull().default(false),
+});
+
+/** Which to-do the pinned page shows: a row read only to choose which other row to read. */
+const pins = sqliteTable('pins', {
+  id: text().primaryKey(),
+  todoId: text('todo_id').notNull().default(''),
+});
+
+const schema = { pins, projects, todos };
+
+/** The seed, under its ids: p1 published, p2 not, both Alice's; p1's two to-dos; the pin `main`. */
+const SEED: readonly string[] = [
+  "INSERT INTO projects (id, owner_id, title, published, internal_note) VALUES ('p1', 'alice', '開発', 1, 'PRIVATE_P1'), ('p2', 'alice', '運用', 0, 'PRIVATE_P2')",
+  "INSERT INTO todos (id, project_id, title, completed) VALUES ('t1', 'p1', '一覧を作る', 0), ('t2', 'p1', '同期を確認する', 0)",
+  "INSERT INTO pins (id, todo_id) VALUES ('main', 't1')",
+];
+
+/** The D1 the application reads and writes through: the test's own, while it runs. */
+const connection: { binding?: D1Binding | undefined } = {};
+
+/** What the authority follows of the tables: their log, of the store `shared`. */
+const tablesFollow = followDrizzle(schema, { store: 'shared' });
+const orm = drizzle(tablesFollow.client(() => connection.binding) as never, { schema });
+const db = followedDb(tablesFollow);
+
+/** Makes the test's D1, connected until the test ends, unless the test made it already. */
+async function connectOnce(): Promise<void> {
+  if (connection.binding !== undefined) {
+    return;
+  }
+  connection.binding = await ownD1(tablesFollow, [projects, todos, pins], SEED);
+  onTestFinished(() => {
+    connection.binding = undefined;
+  });
+}
 
 type Props = Readonly<Record<string, unknown>>;
 
@@ -83,7 +112,7 @@ function pause(milliseconds: number): Promise<void> {
 /** A published project's title and its to-dos; for any other project, the generic refusal. */
 async function board(props: Props, $: RenderScope): Promise<unknown> {
   const projectId = String(props['projectId']);
-  const project = await db.projects.get(projectId);
+  const [project] = await orm.select().from(projects).where(eq(projects.id, projectId));
   if (project?.published !== true) {
     forbidden();
   }
@@ -95,17 +124,28 @@ async function board(props: Props, $: RenderScope): Promise<unknown> {
   );
 }
 
+/** A project's to-dos, in the order of their ids: a statement that names no key, of the table. */
 async function boardTodos(props: Props, $: RenderScope): Promise<unknown> {
-  const todos = await db.todos.findMany({ where: { projectId: String(props['projectId']) } });
-  return todos.length === 0
+  const shown = await orm
+    .select({ id: todos.id, title: todos.title })
+    .from(todos)
+    .where(eq(todos.projectId, String(props['projectId'])))
+    .orderBy(asc(todos.id));
+  return shown.length === 0
     ? $.h('p', null, 'empty')
-    : $.h('ul', null, ...todos.map((todo) => $.h('li', { key: todo.id }, todo.title)));
+    : $.h('ul', null, ...shown.map((todo) => $.h('li', { key: todo.id }, todo.title)));
 }
 
 /** The title of the to-do the pin names: the pin read, and then that one to-do alone. */
 async function pinned(props: Props, $: RenderScope): Promise<unknown> {
-  const pin = await db.pins.get(String(props['pinId']));
-  const todo = pin === null ? null : await db.todos.get(pin.todoId);
+  const [pin] = await orm
+    .select({ todoId: pins.todoId })
+    .from(pins)
+    .where(eq(pins.id, String(props['pinId'])));
+  const [todo] =
+    pin === undefined
+      ? []
+      : await orm.select({ title: todos.title }).from(todos).where(eq(todos.id, pin.todoId));
   return $.h('p', null, todo?.title ?? 'none');
 }
 
@@ -175,54 +215,65 @@ function routeOf(path: string): RouteRegistration {
   return ROUTE_OF_SEGMENT.get(segment) ?? BOARD_ROUTE;
 }
 
+/** The application's operations, of statements of its Drizzle: `addTodo` makes the to-do's id. */
 const admin = {
   async setPublished(id: unknown, published: unknown): Promise<void> {
-    await db.transaction(async () => {
-      await db.projects.update(String(id), { published: published === true });
-    });
+    await orm
+      .update(projects)
+      .set({ published: published === true })
+      .where(eq(projects.id, String(id)));
   },
   async setNote(id: unknown, internalNote: unknown): Promise<void> {
-    await db.transaction(async () => {
-      await db.projects.update(String(id), { internalNote: String(internalNote) });
-    });
+    await orm
+      .update(projects)
+      .set({ internalNote: String(internalNote) })
+      .where(eq(projects.id, String(id)));
   },
   async setTodoTitle(id: unknown, title: unknown): Promise<void> {
-    await db.transaction(async () => {
-      await db.todos.update(String(id), { title: String(title) });
-    });
+    await orm
+      .update(todos)
+      .set({ title: String(title) })
+      .where(eq(todos.id, String(id)));
   },
   async addTodo(projectId: unknown, title: unknown): Promise<void> {
-    await db.transaction(async () => {
-      await db.todos.insert({
-        completed: false,
-        projectId: String(projectId),
-        title: String(title),
-      });
+    await orm.insert(todos).values({
+      completed: false,
+      id: crypto.randomUUID(),
+      projectId: String(projectId),
+      title: String(title),
     });
   },
   async pin(id: unknown, todoId: unknown): Promise<void> {
-    await db.transaction(async () => {
-      await db.pins.update(String(id), { todoId: String(todoId) });
-    });
+    await orm
+      .update(pins)
+      .set({ todoId: String(todoId) })
+      .where(eq(pins.id, String(id)));
   },
   /**
    * Renames a project and each of its to-dos after it (`<title>/<id>`), and adds one
-   * (`<title>/added`): rows of two tables in one transaction, which waits between its writes as an
-   * operation that awaits something between them does.
+   * (`<title>/added`): rows of two tables, written one statement after another, waiting between its
+   * writes as an operation that awaits something between them does. D1 holds no transaction the
+   * code runs in: what the authority is told of them is what it reads of the log as the operation
+   * ends, before it answers.
    */
   async rewrite(projectId: unknown, title: unknown): Promise<void> {
     const id = String(projectId);
     const name = String(title);
-    await db.transaction(async () => {
-      await db.projects.update(id, { title: name });
-      const todos = await db.todos.findMany({ where: { projectId: id } });
-      await pause(WRITE_GAP_MS);
-      await Promise.all(
-        todos.map(async (todo) => db.todos.update(todo.id, { title: `${name}/${todo.id}` })),
-      );
-      await pause(WRITE_GAP_MS);
-      await db.todos.insert({ completed: false, projectId: id, title: `${name}/added` });
-    });
+    await orm.update(projects).set({ title: name }).where(eq(projects.id, id));
+    const named = await orm.select({ id: todos.id }).from(todos).where(eq(todos.projectId, id));
+    await pause(WRITE_GAP_MS);
+    await Promise.all(
+      named.map(async (todo) => {
+        await orm
+          .update(todos)
+          .set({ title: `${name}/${todo.id}` })
+          .where(eq(todos.id, todo.id));
+      }),
+    );
+    await pause(WRITE_GAP_MS);
+    await orm
+      .insert(todos)
+      .values({ completed: false, id: crypto.randomUUID(), projectId: id, title: `${name}/added` });
   },
 };
 
@@ -230,7 +281,7 @@ export interface OpenOptions {
   /** The site the engine asks for a page, made of the engine: `pageOf`'s unless given. */
   readonly site?: (engine: Engine) => SiteFetch;
   readonly gateWaitMs?: number;
-  /** The database file; in memory unless given. */
+  /** The authority's own database file; in memory unless given. */
   readonly filename?: string;
   /** The build the application was compiled in: `BUILD` unless given. */
   readonly build?: string;
@@ -249,12 +300,18 @@ export interface Opened {
   readonly close: () => Promise<void>;
 }
 
-/** The application's engine, its site, and Alice signed in to run its operations. */
+/**
+ * The application's engine, its site, and Alice signed in to run its operations: over the test's
+ * D1, made for its first engine, the log read once before it is answered — and never on a timer
+ * while the test runs.
+ */
 export async function open(options: OpenOptions = {}): Promise<Opened> {
   const { build = BUILD, site, ...given } = options;
+  await connectOnce();
   const engine = new Engine({
     buildId: build,
     database: db,
+    externalPollMs: IDLE_POLL_MS,
     operations: { 'actions/admin': admin },
     programs: programsOf(build),
     routes: ROUTES,
@@ -272,6 +329,7 @@ export async function open(options: OpenOptions = {}): Promise<Opened> {
     asked.push({ path, rsc: headers['rsc'] === '1' });
     return render(path, headers, signal);
   });
+  await engine.poke();
   const { sessionId: alice } = await engine.login('alice');
   let operations = 0;
   return {

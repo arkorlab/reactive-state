@@ -16,7 +16,6 @@ import {
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { type FieldRef, isFieldRef } from '../src/program.ts';
-import { database, table, text as textField } from '../src/server/index.ts';
 import { isRecordId } from '../src/server/schema.ts';
 import { followDrizzle, followedDb } from '../src/sql/index.ts';
 
@@ -121,20 +120,6 @@ function declared() {
   return followedDb(followDrizzle(schema));
 }
 
-/** `where` of a table whose type holds none, as a caller in JavaScript may call it. */
-function whereOf(handle: unknown, condition: unknown): unknown {
-  const where = Reflect.get(handle as Record<string, unknown>, 'where') as (
-    given: unknown,
-  ) => unknown;
-  return where(condition);
-}
-
-/** `ref` of a table whose type holds none, as a caller in JavaScript may call it. */
-function refOf(handle: unknown, id: string): unknown {
-  const ref = Reflect.get(handle as Record<string, unknown>, 'ref') as (given: string) => unknown;
-  return ref(id);
-}
-
 describe('db.<table>.where', () => {
   it('answers a reference of each column a state may bind of the row a condition names', () => {
     const row = declared().tasks.where(eq(tasks.id, ID));
@@ -225,17 +210,5 @@ describe('db.<table>.where', () => {
     const row = declared().tasks.where(eq(tasks.id, ID));
 
     expect(Reflect.get(row, 'missing')).toBeUndefined();
-  });
-
-  it('refuses a table the authority keeps, and tells why', () => {
-    const db = database({ notes: table({ title: textField() }) });
-
-    expect(() => whereOf(db.notes, eq(tasks.id, ID))).toThrow(
-      'db.notes.where: a condition names a row of a table of a Drizzle schema',
-    );
-  });
-
-  it('points `ref` of a followed table at `where`', () => {
-    expect(() => refOf(declared().tasks, ID)).toThrow('db.tasks.where');
   });
 });

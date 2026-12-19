@@ -15,8 +15,14 @@ export const SESSION_COOKIE = 'reactive_session';
  */
 export const INTERNAL_HEADER = 'x-reactive-internal';
 
+/**
+ * The type of a render's answer over HTTP where the parts it deferred come after it on the same
+ * response: a line of JSON for the answer, then one for the parts (`RenderResult.parts`).
+ */
+export const LINES_TYPE = 'application/x-ndjson';
+
 /** The version of what a compile writes and of what the authority answers. */
-export const PROTOCOL_VERSION = 6;
+export const PROTOCOL_VERSION = 7;
 
 /** The user a session belongs to. */
 export interface User {
@@ -50,8 +56,9 @@ declare const VALUE: unique symbol;
 export const REFERENCE: unique symbol = Symbol.for('arkorlab.reactive-state.reference');
 
 /**
- * What became of a write to a row, as the application's database answered it: the row took the
- * value (`written`); no row is there to take it, or none holds what it was to hold still (`absent`);
+ * What became of a write to a row, as the application's database answered it: the row holds the
+ * value — it took it, or, of a write of no value it was to hold, held it already and was left as it
+ * is (`written`); no row is there to take it, or none holds what it was to hold still (`absent`);
  * another row holds that value of a unique key (`taken`); the database refuses the value (`invalid`);
  * or a privilege or a policy of the database refuses the write (`denied`).
  */
@@ -70,19 +77,21 @@ export interface BoundRow {
   readonly read: (
     fields: readonly string[],
   ) => Promise<Readonly<Record<string, Value>> | undefined>;
-  /** Writes `value` to `field`, of a row that holds `held` there where it is given. */
+  /**
+   * Writes `value` to `field`: of a row that holds `held` there, where it is given; where none is,
+   * of a row that holds another value — one that holds `value` already is left as it is.
+   */
   readonly write: (field: string, value: Value, held?: Value) => Promise<RowWrite>;
   /** What the change log keeps of the row, of the keys its condition names (`capture.ts`). */
   readonly image: Readonly<Record<string, string>>;
 }
 
 /**
- * One field of one record of the application's database, as `db.<table>.ref(id)` gives it — or one
- * column of one row, as `db.<table>.where(…)` does: what a component binds a state to. It names the
- * field and nothing else — the authority reads what the field is from the database it was given,
- * never from the reference — and its value's type is the reference's type alone. It is marked as a
- * compile's references are (`REFERENCE`): JSON shaped as one — a prop's, a value the application
- * read — starts a state as that value, and binds nothing.
+ * One column of one row of the application's tables, as `db.<table>.where(…)` gives it: what a
+ * component binds a state to. It names the column and nothing else — the authority reads what the
+ * column is from the database it was given, never from the reference — and its value's type is the
+ * reference's type alone. It is marked as a compile's references are (`REFERENCE`): JSON shaped as
+ * one — a prop's, a value the application read — starts a state as that value, and binds nothing.
  */
 export interface FieldRef<T extends Value = Value> {
   readonly [REFERENCE]: true;
@@ -90,7 +99,7 @@ export interface FieldRef<T extends Value = Value> {
   readonly table: string;
   readonly id: string;
   readonly field: string;
-  /** The row a column is of: none of a record the authority keeps. */
+  /** The row the column is of. */
   readonly row?: BoundRow | undefined;
   /** Never there at run time. */
   readonly [VALUE]?: T;
@@ -100,7 +109,7 @@ export interface FieldRef<T extends Value = Value> {
 export type FieldValue<R> = R extends FieldRef<infer T> ? T : never;
 
 /**
- * Whether `value` is a field reference, as `db.<table>.ref(id).<field>` makes one, and not JSON
+ * Whether `value` is a field reference, as `db.<table>.where(…).<column>` makes one, and not JSON
  * shaped as one.
  */
 export function isFieldRef(value: unknown): value is FieldRef {
@@ -328,15 +337,51 @@ export interface RenderedClient {
 }
 
 /**
+ * A component every viewer's render of it is alike of — what it reads, the database alone; what it
+ * renders, nothing a session binds — rendered once for each of its props and for every root that
+ * renders it (a shared child): which rendering it is, of the child (`child`, an entry the authority
+ * keeps of the component and its props) and its generation, and the rendering itself, which the
+ * host renders where no cache of its own holds the generation's already.
+ */
+export interface RenderedShared {
+  readonly kind: 'shared';
+  readonly component: string;
+  readonly key: string | null;
+  readonly child: string;
+  readonly generation: number;
+  /**
+   * A digest of the rendering, which the host keeps it by beside the child: a generation another
+   * database, or the same one restored, gives again names no rendering a host kept before.
+   */
+  readonly digest: string;
+  readonly tree: Rendered;
+}
+
+/**
+ * A part of a session's render that comes later (`part`, its name in the render): a component
+ * directly inside a `<Suspense>` the authority had not rendered for the session yet, which it renders
+ * once it has answered with everything around it — at the same revision, in the same turn — for the
+ * host to take (`PartsAnswer`), under the key the component was rendered with. The page shows the
+ * boundary's fallback meanwhile.
+ */
+export interface RenderedDeferred {
+  readonly kind: 'deferred';
+  readonly part: string;
+  readonly key: string | null;
+}
+
+/**
  * What the authority renders a page's reactive components into: plain data, which the host turns
  * into React elements (`next`). Text and numbers render as they are; `null`, `true` and `false`
  * render nothing.
  */
 export type Rendered =
   | RenderedClient
+  | RenderedDeferred
   | RenderedElement
   | RenderedFragment
   | RenderedModule
+  | RenderedShared
   | boolean
   | number
   | string
@@ -492,8 +537,19 @@ export interface SetUpdater {
 
 export type ProgramUpdater = ApplyUpdater | SetUpdater;
 
+/** The JSON paths a compiled consumer observes within each named prop. A null step visits each array item. */
+export type PropertyPaths = Readonly<Record<string, readonly (readonly (string | null)[])[]>>;
+
+/** Certified consumers of this build, by module and export (`module#name`) or compiled client component id. */
+export interface PropertyReads {
+  readonly modules?: Readonly<Record<string, PropertyPaths>>;
+  readonly clients?: Readonly<Record<string, PropertyPaths>>;
+}
+
 /** What a compile writes for the authority (`<name>.authority.mts`), for each component. */
 export interface ComponentProgram {
+  /** Present on one program of a build whose compiler proved narrower transfers. */
+  readonly propertyReads?: PropertyReads;
   readonly protocolVersion: number;
   /** The compile's build: one for every component of it. */
   readonly buildId: string;
@@ -511,6 +567,14 @@ export interface ComponentProgram {
   readonly writable: readonly string[];
   /** Its updaters, by id. */
   readonly updaters: Readonly<Record<string, ProgramUpdater>>;
+  /**
+   * Whether every viewer's rendering of the component is alike for its props, as the compile judged
+   * it of the component and every component it renders: none reads the session's identity, an
+   * input nothing tracks, a library or the request, or keeps what a function writes between calls,
+   * and none holds a state. The authority renders such a component once for every viewer and every
+   * root that renders it (`RenderedShared`), and checks the render besides as it runs it.
+   */
+  readonly shareable?: boolean;
 }
 
 /** A `'use server'` module a component imports, as the authority runs it: its exports, by name. */
@@ -540,9 +604,49 @@ export interface StateBinding {
 
 /** The component a page renders the authority's way, and the props it renders it with. */
 export interface RootRequest {
+  /** Internal: the host uses this build's compiled consumers for this render. */
+  readonly projection?: string;
   readonly component: string;
   readonly props: Readonly<Record<string, Json>>;
   readonly build: string;
+  /**
+   * Whether the render may defer the parts inside a `<Suspense>` it is not ready with
+   * (`RenderedDeferred`): a host that takes them asks so, and one that does not is never handed a
+   * tree with a part to come.
+   */
+  readonly defer?: true;
+  /**
+   * Whether the render may be answered of what the authority keeps of the user's view of the root,
+   * where nothing it read has changed since it was evaluated (`personal-views.ts`), without
+   * evaluating it: a host asks so of a root its deployment's cache keeps (`prefetchable`), for the
+   * application's own session, where the page has the compile's `expire` to call. The authority
+   * takes it for no demo session, nor for a render that asks to defer as well. Of the fence of the
+   * reader's kept views where the host reads one (`KeptFence`): a view is answered of what is kept
+   * only to the fence it was kept under; of `true` alone — a root the host keeps private, whose
+   * entry reads no fence — only within thirty seconds of its evaluation.
+   */
+  readonly kept?: true | KeptFence;
+}
+
+/**
+ * The fence of a user's kept views, as a kept render presents it (`RootRequest.kept`): a value of
+ * the deployment's cache, the same for every session of the user, tagged by the user's bucket of
+ * the reader's kept roots, made anew where that tag was expired — whether or not the authority was
+ * told of the expiry.
+ */
+export interface KeptFence {
+  readonly fence: string;
+}
+
+/**
+ * The parts a render deferred, rendered in the turn it rendered the rest, at the same revision: each
+ * part's tree by its name, and the frame of the whole render, which completes the one the rest was
+ * shown with. They come after the render's answer on the call that asked for it
+ * (`RenderResult.parts`).
+ */
+export interface PartsAnswer {
+  readonly parts: Readonly<Record<string, Rendered>>;
+  readonly frame: Frame;
 }
 
 /**
@@ -566,6 +670,8 @@ export const SET_STATES = '$set';
  * subscription names them.
  */
 export interface ViewRequest {
+  /** Internal: the host uses this build's compiled consumers for this render. */
+  readonly projection?: string;
   readonly subscription: string;
   readonly view: View;
 }
@@ -612,6 +718,40 @@ export interface Frame {
    * for no session (`unauthenticated`), which there is nothing to follow of.
    */
   readonly subscription: string;
+  /**
+   * Whether parts of the tree are still to come (`RenderedDeferred`): the frame of the rest alone,
+   * which the frame the parts come with completes — of the whole render, at the same revision. A page
+   * follows the root from the first, for a refusal or a denial, and takes a newer revision its stream
+   * tells of only once the parts complete the frame.
+   */
+  readonly deferred?: true;
+  /**
+   * Of a shell route's view (`ShellRegistration`), the view it is of: the shell's own frame, every
+   * visitor's, and the frame a visitor's resume completes it with, of the visitor's session — which
+   * completes it though its root's key names the session the shell's does not.
+   */
+  readonly shell?: string;
+  /**
+   * Of a frame answered to a session of the application's own, its user's count of the notices of
+   * the user's views as of the frame (`NoticeCount`): the frame reflects every notice told up to
+   * it, so that a page can tell what it was given is behind the count its first stream opens with,
+   * and whether what it missed would have had it call. None of a demo session's, nor of a
+   * visitor's of none, nor of an older authority's.
+   */
+  readonly count?: NoticeCount;
+}
+
+/**
+ * A user's count of the notices of the user's views, as a notice says it (`event: notice`): the id
+ * the authority made the count under, at random — another after it starts again, or lets the
+ * user's count go — the count of every notice (`seq`), and of those a page that read it would call
+ * `forget` for, not knowing which root it shows (`changed`): a view whose digest or status changed,
+ * not one let go of (`''`), nor one kept again after it.
+ */
+export interface NoticeCount {
+  readonly life: string;
+  readonly seq: number;
+  readonly changed: number;
 }
 
 /** Whether the root rendered, or the session may not see it. */
@@ -622,6 +762,12 @@ export interface RenderResult {
   readonly status: RenderStatus;
   readonly tree: Rendered;
   readonly frame: Frame;
+  /**
+   * Where the render deferred parts (`RenderedDeferred`): the parts, as the authority renders them
+   * after this answer, in the same turn — carried on the call that asked for the render, after its
+   * answer, never by a request of their own. The host's alone: no transport carries it as it is.
+   */
+  readonly parts?: Promise<Result<PartsAnswer>>;
 }
 
 /**
@@ -692,39 +838,18 @@ export type Result<T> =
       readonly message: string;
     };
 
-/** One committed change, as the authority's change log keeps it. */
+/** One committed change: its revision and id, the resources it changed, its kind, and when. */
 export interface ChangeEvent {
   readonly revision: number;
   readonly eventId: string;
   readonly changed: readonly string[];
-  /**
-   * Of `changed`, the records of tables with public fields: what a page rendered without a session
-   * may show, and so all a site that renders such pages is told of.
-   */
-  readonly published: readonly string[];
   readonly kind: 'session' | 'state';
   readonly created: number;
 }
 
-/** A table's name, and a record's id. */
-const RESOURCE = /^([A-Za-z]\w{0,63}):([\w-]{1,64})$/u;
-
-/** The resource name a record changes under, in the change log and in a cache tag. */
+/** The resource name a record changes under, as a commit names it and a render's reads do. */
 export function recordResource(table: string, id: string): string {
   return `${table}:${id}`;
-}
-
-/** The cache tag the framework gives what renders a record; applications do not keep it. */
-export function recordTag(table: string, id: string): string {
-  return `rq:${recordResource(table, id)}`;
-}
-
-/** The table and record a resource name names; nothing for any other resource. */
-export function resourceOf(
-  resource: string,
-): { readonly table: string; readonly id: string } | undefined {
-  const match = RESOURCE.exec(resource);
-  return match === null ? undefined : { id: match[2] ?? '', table: match[1] ?? '' };
 }
 
 /**

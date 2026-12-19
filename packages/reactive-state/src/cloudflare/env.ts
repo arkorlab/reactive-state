@@ -1,12 +1,12 @@
 /**
- * What the authority's Durable Object reads from its environment: where the application it delivers
- * its change log to is, and what its requests there present. All of it is optional: an object
- * without it answers everything else, and keeps why it delivers nothing (`delivery.ts`).
+ * What the authority's Durable Object reads from its environment: where the application's site is,
+ * which it asks for the pages a shared view's artifacts are made of, and what its requests there
+ * present. All of it is optional: an object without it shares no view, and answers everything else.
  */
 export interface AuthorityEnv {
   /** The internal token the application's own routes take (`x-reactive-internal`). */
   readonly REACTIVE_ENGINE_TOKEN?: string;
-  /** The application's origin, for the change log and a shared view's artifacts. */
+  /** The application's origin, for a shared view's artifacts. */
   readonly REACTIVE_SITE_URL?: string;
   /** A bypass of the site's access protection, when it has one, sent in the header named below. */
   readonly REACTIVE_ACCESS_BYPASS?: string;
@@ -22,7 +22,7 @@ interface SiteBypass {
   readonly value: string;
 }
 
-/** Where the change log is delivered, and what its requests carry; or why it is not. */
+/** The site a shared view's artifacts are asked of, and what its requests carry; or why none is. */
 export type SiteTarget =
   | {
       readonly kind: 'site';
@@ -51,27 +51,26 @@ function withoutTrailingSlashes(url: string): string {
 }
 
 /**
- * The site the change log goes to (`REACTIVE_SITE_URL`), the internal token its route takes, and
+ * The site the object asks for pages (`REACTIVE_SITE_URL`), the internal token its routes take, and
  * the bypass its access protection lets through, where the environment names both its header and
- * its value. Without a site or a token, the log stays where it is — the reason is answered
- * instead, for the object to keep.
+ * its value. Without a site or a token, it asks for none — the reason is answered instead.
  */
 export function siteOf(env: AuthorityEnv): SiteTarget {
   const site = setting(env.REACTIVE_SITE_URL);
   if (site === undefined) {
     return {
       kind: 'disabled',
-      reason: 'REACTIVE_SITE_URL is not set: there is no site to deliver to.',
+      reason: 'REACTIVE_SITE_URL is not set: there is no site to ask for pages.',
     };
   }
   if (!URL.canParse(site)) {
-    return { kind: 'disabled', reason: `${site} is not a URL to deliver to.` };
+    return { kind: 'disabled', reason: `${site} is not a URL of a site.` };
   }
   const credential = setting(env.REACTIVE_ENGINE_TOKEN);
   if (credential === undefined) {
     return {
       kind: 'disabled',
-      reason: 'REACTIVE_ENGINE_TOKEN is not set: the site takes no change without it.',
+      reason: 'REACTIVE_ENGINE_TOKEN is not set: the object asks its site for nothing without it.',
     };
   }
   const header = setting(env.REACTIVE_ACCESS_BYPASS_HEADER);

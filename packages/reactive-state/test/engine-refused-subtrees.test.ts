@@ -1,6 +1,5 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { Engine } from '../src/authority/index.ts';
 import {
   type ComponentProgram,
   componentRef,
@@ -8,7 +7,8 @@ import {
   type View,
 } from '../src/program.ts';
 import { clientOf, clientsIn } from './support/frames.ts';
-import { application, BUILD } from './support/program.ts';
+import { opened } from './support/todo-app/engine.ts';
+import { application, BUILD } from './support/todo-app/programs.ts';
 
 /** Refusing a subtree discards its client instances from the frame and signed baseline. */
 const PARENT = 'test/refused-subtree-parent';
@@ -93,13 +93,7 @@ function named(subscription: string): View {
 }
 
 async function open(fails: boolean, wrapped = false) {
-  const engine = new Engine({
-    ...application,
-    programs: [...application.programs, parent, child, wrapper],
-  });
-  onTestFinished(async () => {
-    await engine.close();
-  });
+  const engine = await opened({ programs: [...application.programs, parent, child, wrapper] });
   const { sessionId } = await engine.login('alice');
   const first = await engine.render(sessionId, {
     build: BUILD,

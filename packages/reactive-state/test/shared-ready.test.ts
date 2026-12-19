@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { AuthorityEngine, createAuthorityServer } from '../src/authority/index.ts';
@@ -5,10 +6,13 @@ import { nodeSql } from '../src/authority/node-sql.ts';
 import { signView } from '../src/authority/view-tokens.ts';
 import { type ComponentProgram, INTERNAL_HEADER, PROTOCOL_VERSION } from '../src/program.ts';
 import { GENERATION_HEADER, type RouteRegistration } from '../src/routing.ts';
-import { db } from './support/app/db.ts';
 import { readEvents } from './support/event-stream.ts';
-import { application, BUILD } from './support/program.ts';
 import { refusedSharedView, sharedReadyCases } from './support/shared-ready.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
+import { fresh } from './support/todo-app/database.ts';
+import { orm } from './support/todo-app/db.ts';
+import { application, BUILD } from './support/todo-app/programs.ts';
+import { counters } from './support/todo-app/schema.ts';
 
 const INTERNAL_TOKEN = 'ready-internal';
 const ROUTE: RouteRegistration = {
@@ -28,14 +32,25 @@ const ready: ComponentProgram = {
   protocolVersion: PROTOCOL_VERSION,
   updaters: {},
   writable: [],
-  evaluate: async (_props, $) => $.h('p', null, String((await db.counters.get('main'))?.count)),
+  evaluate: async (_props, $) => {
+    const [counter] = await orm
+      .select({ count: counters.count })
+      .from(counters)
+      .where(eq(counters.id, 'main'));
+    return $.h('p', null, String(counter?.count));
+  },
 };
 
-/** A real HTTP authority with a published counter generation and its signed current token. */
+/**
+ * A real HTTP authority of the test application, over a database made anew whose log it read once,
+ * with a published counter generation and its signed current token.
+ */
 async function published() {
+  await fresh();
   const sql = nodeSql(':memory:');
   const engine = new AuthorityEngine({
     ...application,
+    externalPollMs: IDLE_POLL_MS,
     sql,
     programs: [...application.programs, ready],
     routes: [ROUTE],
@@ -43,15 +58,14 @@ async function published() {
       ...application.operations,
       'test/ready': {
         async increment() {
-          await db.transaction(async () => {
-            await db.counters.update('main', { count: 1 });
-          });
+          await orm.update(counters).set({ count: 1 }).where(eq(counters.id, 'main'));
         },
       },
     },
   });
   const authority = await createAuthorityServer({ engine, internalToken: INTERNAL_TOKEN });
   onTestFinished(authority.close);
+  await engine.poke();
   engine.site(async (_path, headers) => {
     const shown = await engine.renderShared(null, {
       ...MAIN,

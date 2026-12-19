@@ -11,8 +11,9 @@ import {
   type RenderScope,
   type StateInputs,
 } from '../program.ts';
-import { carried, isCarriedJson, isJson } from './canonical.ts';
-import { counted, member, method } from './steps.ts';
+import { type Apart, carried, isCarriedJson, type Unsent, unsentIn } from './canonical.ts';
+import { counted, isProxy, member, method } from './steps.ts';
+import { whatNoJson } from './unsent-words.ts';
 
 /**
  * What a component's program renders with (`$`), and what it makes: the elements of its JSX, as
@@ -104,6 +105,13 @@ const NODES = new WeakSet();
 const DESCRIPTORS = new WeakSet();
 
 /**
+ * What a client part's props hold that its page would be sent otherwise than they are — a Proxy, an
+ * array of another prototype (`unsentIn`) — by the part: `client` cannot name the component it is of,
+ * and `sentProps` refuses it where the part is rendered, naming both.
+ */
+const UNSENT_PARTS = new WeakMap<WeakKey, Unsent>();
+
+/**
  * What no JSON a prop holds may be shaped as: what the host reads a prop's object as — an element,
  * an action — would be read in its place.
  */
@@ -111,14 +119,27 @@ const RENDERED_KINDS: ReadonlySet<string> = new Set([
   'action',
   'client',
   'client-part',
+  'deferred',
   'element',
   'fragment',
   'instance',
   'module',
+  'shared',
 ]);
 
 export function isNode(value: unknown): value is Node {
   return typeof value === 'object' && value !== null && NODES.has(value);
+}
+
+/**
+ * What an object the authority sends is, that a page would be sent otherwise than it is
+ * (`unsentIn`): a Proxy — asked of the engine, which runs none of its traps — or a node.
+ */
+function apartOf(value: WeakKey): Apart | undefined {
+  if (isProxy(value)) {
+    return 'proxy';
+  }
+  return NODES.has(value) ? 'node' : undefined;
 }
 
 export function isDescriptor(value: unknown): value is ClientDescriptor {
@@ -430,6 +451,49 @@ function propsOf(given: Readonly<Record<string, unknown>>): {
 }
 
 /**
+ * Why a state's start is refused (`unsentIn`): what no page could be sent, and what a page would be
+ * sent otherwise than the code made it — a Proxy, an array of another prototype, an element.
+ */
+const UNSENT_STATE: Readonly<Record<Unsent, string>> = {
+  array:
+    'an array of another prototype than `Array.prototype`, or a value that holds one — of a class that extends `Array`, or given another prototype — which a page would be sent as a plain array, without its getters and methods: start it from a plain array.',
+  json: 'a value that is not JSON, which no page could be sent.',
+  node: 'an element, or a value that holds one, which a page would be sent as data rather than render: start it from the data the element shows, and render the element of the state.',
+  proxy:
+    'a `Proxy`, or a value that holds one, which a page would be sent a plain copy of, not what its traps answer: start it from the plain value.',
+};
+
+/**
+ * `value`, the start of the state `key` of `component` the authority evaluated, where a page is sent
+ * it as it is: JSON, and nothing in it a page would get otherwise than the code made it — no Proxy,
+ * no array of another prototype, no element (`unsentIn`). Else a fault, in words that say what was
+ * found, and what to do or, of what no JSON holds, where it is (`whatNoJson`).
+ */
+export function sentStart(component: string, key: string, value: unknown): Json {
+  const unsent = unsentIn(value, apartOf);
+  if (unsent !== undefined) {
+    const found = unsent === 'json' ? whatNoJson(value) : '';
+    throw new TypeError(
+      `The state \`${key}\` of ${component} starts from ${UNSENT_STATE[unsent]}${found}`,
+    );
+  }
+  return value as Json;
+}
+
+/**
+ * Why a reactive component's prop is refused (`unsentIn`): what is no JSON, and what it would be
+ * handed a copy of that is not what the code made — a node never, which it is handed as a node.
+ */
+const UNSENT_PROP: Readonly<Record<Unsent, string>> = {
+  array:
+    'is an array of another prototype than `Array.prototype`, or holds one — of a class that extends `Array`, or given another prototype — which the component would be handed as a plain array, without its getters and methods: hand it a plain array.',
+  json: 'is not JSON: a reactive component is rendered with JSON props, and with nodes, alone.',
+  node: 'is not JSON: a reactive component is rendered with JSON props, and with nodes, alone.',
+  proxy:
+    'is a `Proxy`, or holds one, which the component would be handed a plain copy of, not what its traps answer: hand it the plain value.',
+};
+
+/**
  * A reactive component's props: JSON, which it is rendered and keyed by, and apart from it the
  * props it is handed nodes by, but `children` — a node, or a list of what a child is — which it
  * renders where it puts them, and is keyed by too.
@@ -455,10 +519,10 @@ function instancePropsOf(
         `The prop \`${name}\` of ${component} holds a reference, which is no JSON: hand it the record's id, and let it take a field's reference from \`db\` itself.`,
       );
     }
-    if (!isJson(value)) {
-      throw new TypeError(
-        `The prop \`${name}\` of ${component} is not JSON: a reactive component is rendered with JSON props, and with nodes, alone.`,
-      );
+    const unsent = unsentIn(value, apartOf);
+    if (unsent !== undefined) {
+      const found = unsent === 'json' ? whatNoJson(value) : '';
+      throw new TypeError(`The prop \`${name}\` of ${component} ${UNSENT_PROP[unsent]}${found}`);
     }
     Object.defineProperty(props, name, { enumerable: true, value });
   }
@@ -544,10 +608,12 @@ function client<S extends StateInputs>(part: {
 }): ClientDescriptor<S> {
   const { props, slots, states } = part;
   const sites = part.sites ?? {};
+  // One walk of the props for what no JSON holds, a node among it, and for what the page would be sent
+  // otherwise than it is, which `sentProps` refuses.
+  const unsent = isObject(props) ? unsentIn(props, apartOf) : 'json';
   if (
-    !isObject(props) ||
-    !isJson(props) ||
-    holdsNode(props) ||
+    unsent === 'json' ||
+    unsent === 'node' ||
     !isObject(states) ||
     !isObject(slots) ||
     !isObject(sites) ||
@@ -565,7 +631,29 @@ function client<S extends StateInputs>(part: {
     states,
   });
   DESCRIPTORS.add(descriptor);
+  if (unsent !== undefined) {
+    UNSENT_PARTS.set(descriptor, unsent);
+  }
   return descriptor;
+}
+
+/**
+ * The props of `part`, the client part of `component`, where its page is sent them as they are: else
+ * a fault that names the prop holding a Proxy or an array of another prototype (`client`), found
+ * again of each prop alone, on that refusal only.
+ */
+export function sentProps(component: string, part: ClientDescriptor): ClientDescriptor['props'] {
+  const unsent = UNSENT_PARTS.get(part);
+  if (unsent === undefined) {
+    return part.props;
+  }
+  const name = Object.keys(part.props).find((key) => {
+    const value = part.props[key];
+    return value !== undefined && unsentIn(value, apartOf) !== undefined;
+  });
+  throw new TypeError(
+    `The prop \`${name ?? ''}\` of ${component}, as its server part leaves it, ${UNSENT_PROP[unsent]}`,
+  );
 }
 
 /** What every program renders with: one scope, which holds nothing of any one component. */

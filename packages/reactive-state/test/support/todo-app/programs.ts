@@ -25,8 +25,8 @@ import { counterRow, membershipRow, todoRow } from './rows.ts';
 import { panelsPrograms, workspacePrograms } from './workspace.ts';
 
 /**
- * The test application's programs, of its Drizzle in D1, as `test/support/program.ts` writes them
- * of the tables the authority keeps — by hand, under the same build and updater ids: the project
+ * The test application's programs, of its Drizzle in D1, as the old test application wrote them of
+ * the tables the authority kept — by hand, under the same build and updater ids: the project
  * fixture's components and a counter. A read is a statement of the application's Drizzle, which the
  * authority notes the rows of; a state binds a row's column (`rows.ts`); the project's two totals
  * are one statement, as a render reads no snapshot across two.
@@ -251,7 +251,7 @@ const memberEditorProgram = program(
 );
 
 /** A counter anyone signed in may count. */
-const counterProgram = program(
+export const counterProgram = program(
   'components/counter',
   async (props, $) => {
     const id = textOf(props, 'id');

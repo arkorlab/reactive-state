@@ -57,6 +57,8 @@ const PAST_THE_MEMO_MS = 31_000;
 const PROBE = 'EXPLAIN SELECT 1';
 /** What a D1 that refuses an `EXPLAIN` runs in its place: a statement of a table there is not. */
 const REFUSED = 'SELECT * FROM "refused EXPLAIN"';
+/** What a session's render of such a statement is timed by: its kind, and nothing of its text. */
+const UNPLANNED = 'a statement of no plan whose words do not say it reads followed tables alone';
 
 /** Which statements D1 refuses: every `EXPLAIN`, or those of plans, `EXPLAIN SELECT 1` answered. */
 type Refused = 'every-explain' | 'plans' | 'none';
@@ -711,5 +713,32 @@ describe('a shared route over a D1 that answers no plan, of what its words show 
     const rendered = await ofSession();
 
     expect(textOf(rendered.tree)).toBe('First N1');
+  });
+
+  it('times a session’s read of a table nothing follows of no plan, by no text of it', async () => {
+    quiet();
+    const { engine, ofSession } = await opened('every-explain', { also: 'note' });
+    await ofSession();
+
+    const { timed } = (await engine.stats()).follow;
+
+    expect(timed).toStrictEqual({ [COMPONENT]: { [UNPLANNED]: 1 } });
+    expect(JSON.stringify(timed)).not.toContain('notes');
+  });
+
+  it('times no session’s render of statements whose words say they read followed tables alone', async () => {
+    quiet();
+    const { engine, ofSession } = await opened('every-explain');
+    await ofSession();
+
+    expect((await engine.stats()).follow.timed).toStrictEqual({});
+  });
+
+  it('times a session’s render that reads the clock itself, of no plan', async () => {
+    quiet();
+    const { engine, ofSession } = await opened('every-explain', { clocked: true });
+    await ofSession();
+
+    expect((await engine.stats()).follow.timed).toStrictEqual({ [COMPONENT]: { 'Date.now()': 1 } });
   });
 });

@@ -1,11 +1,10 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 
-import { Database } from '../src/authority/database.ts';
 import { reporterOf } from '../src/authority/error-hook.ts';
 import { Call } from '../src/authority/evaluation.ts';
 import { Memo } from '../src/authority/memo.ts';
-import { nodeSql } from '../src/authority/node-sql.ts';
-import { type Renderer, renderRoot } from '../src/authority/render.ts';
+import { renderRoot } from '../src/authority/render.ts';
+import type { Renderer } from '../src/authority/renderer.ts';
 import { Tables } from '../src/authority/tables.ts';
 import {
   type ComponentProgram,
@@ -68,12 +67,10 @@ const PROGRAMS = [
 
 /** A render of one call of Alice's, with `memo`: a database of no table it reads nothing of. */
 function rendererOf(memo: Memo): Renderer {
-  const definition = { seed: [], tables: new Map() };
-  const sql = nodeSql(':memory:');
+  const definition = { tables: new Map() };
   const call = new Call('A render', 5000);
   onTestFinished(() => {
     call.close();
-    sql.close();
   });
   return {
     buildId: BUILD,
@@ -86,7 +83,7 @@ function rendererOf(memo: Memo): Renderer {
     programs: new Map(PROGRAMS.map((each) => [each.component, each])),
     scope: {
       call,
-      tables: new Tables(new Database(sql), definition),
+      tables: new Tables(definition),
       user: () => ({ id: 'alice' }),
     },
     userId: 'alice',

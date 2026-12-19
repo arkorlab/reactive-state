@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Engine } from '../src/authority/index.ts';
@@ -13,31 +16,53 @@ import {
   type MiddlewareProgram,
   type RouteRegistration,
 } from '../src/routing.ts';
-import { currentUser, database, forbidden, table, text } from '../src/server/index.ts';
+import { currentUser, forbidden } from '../src/server/index.ts';
+import { followDrizzle, followedDb } from '../src/sql/index.ts';
+import type { D1Binding } from '../src/sql/sqlite/client.ts';
 import { nextPageParam } from './support/next-page.ts';
+import { ownD1 } from './support/own-d1.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
 
 /**
  * A published view withdrawn — refused, answered by its guard in its place, found to be the
  * request's, or revoked after a commit and an evaluation that faulted — keeps none of its
  * artifacts: the store lets go of them in the transaction that keeps the view so, rather than
  * holding the withdrawn page until the view publishes again or is let go of. Against an
- * application of its own, whose note's mode says how its view is decided, over a file.
+ * application of its own, whose note's mode says how its view is decided, over a file: its note a
+ * row of Drizzle's in a D1 of the test's own, which the authority follows.
  */
 
 const BUILD = 'b_withdrawn';
 const ROUTE = '/notes/[id]';
 
-const db = database(
-  { notes: table({ body: text({ maxLength: 200 }), mode: text({ maxLength: 16 }) }) },
-  { seed: { notes: { n1: { body: 'hello', mode: 'shown' } } } },
-);
+const notesTable = sqliteTable('notes', {
+  id: text().primaryKey(),
+  body: text().notNull(),
+  mode: text().notNull(),
+});
+
+/** The D1 the note is read and written through: the test's own, while it runs. */
+const connection: { binding?: D1Binding | undefined } = {};
+const follow = followDrizzle({ notes: notesTable }, { store: 'notes' });
+const orm = drizzle(follow.client(() => connection.binding) as never, {
+  schema: { notes: notesTable },
+});
+const db = followedDb(follow);
+
+/** The note `id`, as its root and its guard read it; none of no such note. */
+async function noteOf(
+  id: string,
+): Promise<{ readonly body: string; readonly mode: string } | undefined> {
+  const [found] = await orm.select().from(notesTable).where(eq(notesTable.id, id));
+  return found;
+}
 
 /** The note, for every visitor: refused while hidden, the request's while secret, faulting while broken. */
 const note: ComponentProgram = {
   buildId: BUILD,
   component: 'components/note',
   evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-    const found = await db.notes.get(String(props['id']));
+    const found = await noteOf(String(props['id']));
     if (found?.mode === 'hidden') {
       forbidden();
     }
@@ -58,7 +83,7 @@ const note: ComponentProgram = {
 const moved: MiddlewareProgram = {
   buildId: BUILD,
   guard: async ({ params }) => {
-    const found = await db.notes.get(params['id'] ?? '');
+    const found = await noteOf(params['id'] ?? '');
     return found?.mode === 'moved'
       ? { body: '', headers: [['location', '/notes']], status: 307 }
       : undefined;
@@ -96,23 +121,31 @@ function artifactsIn(filename: string): number {
 
 /**
  * The application over `filename`, its site rendering the note's page as its root entry does; what
- * asks its gate for the note `n1`, and what sets the note's mode, as Alice.
+ * asks its gate for the note `n1`, and what sets the note's mode, as Alice: over a D1 of the note
+ * made anew, whose log the authority read once.
  */
 async function notes(filename: string): Promise<{
   readonly ask: () => Promise<GateAnswer>;
   readonly setMode: (mode: string) => Promise<void>;
 }> {
+  connection.binding = await ownD1(
+    follow,
+    [notesTable],
+    ["INSERT INTO notes VALUES ('n1', 'hello', 'shown')"],
+  );
   const engine = new Engine({
     buildId: BUILD,
     database: db,
+    externalPollMs: IDLE_POLL_MS,
     filename,
     middleware: { moved },
     operations: {
       'actions/notes': {
         async setMode(id: unknown, mode: unknown): Promise<void> {
-          await db.transaction(async () => {
-            await db.notes.update(String(id), { mode: String(mode) });
-          });
+          await orm
+            .update(notesTable)
+            .set({ mode: String(mode) })
+            .where(eq(notesTable.id, String(id)));
         },
       },
     },
@@ -133,6 +166,7 @@ async function notes(filename: string): Promise<{
       headers: { 'content-type': headers['rsc'] === '1' ? 'text/x-component' : 'text/html' },
     });
   });
+  await engine.poke();
   const { sessionId } = await engine.login('alice');
   let made = 0;
   return {

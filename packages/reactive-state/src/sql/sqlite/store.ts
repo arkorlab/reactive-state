@@ -4,6 +4,7 @@ import {
   type ExternalStore,
   TAIL,
 } from '../../authority/external.ts';
+import { NOW_MS } from './capture.ts';
 import type { D1Binding } from './client.ts';
 import { type FollowedInstall, type Installed, installedOf } from './installed.ts';
 import type { SqliteKeyColumn } from './keys.ts';
@@ -21,7 +22,9 @@ import type { SqliteKeyColumn } from './keys.ts';
  * table's triggers are not those `captureSql()` makes, the schema is read once a second, and each
  * read of it is of another epoch: whatever read the store's tables renders again each time. Its
  * records are read by the application's own SQL, whose plan says what a render read (`client.ts`);
- * `db.<table>` reads none of them.
+ * `db.<table>` reads none of them. A page tells the log's own clock as it was read, and each entry
+ * of a row or of a table when its trigger wrote it, by the same clock: what an authority that starts
+ * again tells an entry written again under its place by (`ExternalFollower`).
  */
 
 /**
@@ -49,12 +52,13 @@ const FOLD = { turns: 10 } as const;
 const HEX_RADIX = 16;
 
 /**
- * The page of the log after `?1`, `?2` entries at most, with its head, floor and epoch. Where the
- * head is more than `?3` entries past `?1` — more than a turn of the authority's reads reaches —
- * the page is of the tables those entries changed instead, an entry of no row of each at its last;
- * of more than `?4` entries, or more tables than a page holds, the floor is past the head.
+ * The page of the log after `?1`, `?2` entries at most, with its head, floor and epoch, the
+ * database's clock as it is read, and each entry's stamp. Where the head is more than `?3` entries
+ * past `?1` — more than a turn of the authority's reads reaches — the page is of the tables those
+ * entries changed instead, an entry of no row of each at its last, of no stamp; of more than `?4`
+ * entries, or more tables than a page holds, the floor is past the head.
  */
-const PAGE_SQL = `WITH h AS (SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = '${LOG}'), 0) AS head), f AS (SELECT (SELECT head FROM h) - ?1 > ?3 AS far, (SELECT head FROM h) - ?1 > ?4 AS farther), r AS (SELECT seq, tbl, id, before, after FROM ${LOG} WHERE seq > ?1 AND NOT (SELECT far FROM f) ORDER BY seq LIMIT ?2), d AS (SELECT max(seq) AS seq, tbl, '' AS id, NULL AS before, NULL AS after FROM ${LOG} WHERE seq > ?1 AND (SELECT far FROM f) AND NOT (SELECT farther FROM f) GROUP BY tbl), o AS (SELECT (SELECT farther FROM f) OR (SELECT count(*) FROM d) > ?2 AS over), m AS (SELECT head, CASE WHEN (SELECT over FROM o) THEN head + 1 ELSE coalesce((SELECT min(seq) FROM ${LOG}), CASE WHEN head = 0 THEN 0 ELSE head + 1 END) END AS floor, (SELECT value FROM ${META} WHERE key = 'epoch') AS epoch FROM h), c AS (SELECT * FROM r UNION ALL SELECT * FROM d WHERE NOT (SELECT over FROM o)) SELECT c.seq, c.tbl, c.id, c.before, c.after, m.head, m.floor, m.epoch FROM m LEFT JOIN c ON 1 ORDER BY c.seq`;
+const PAGE_SQL = `WITH h AS (SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = '${LOG}'), 0) AS head), f AS (SELECT (SELECT head FROM h) - ?1 > ?3 AS far, (SELECT head FROM h) - ?1 > ?4 AS farther), r AS (SELECT seq, tbl, id, before, after, at FROM ${LOG} WHERE seq > ?1 AND NOT (SELECT far FROM f) ORDER BY seq LIMIT ?2), d AS (SELECT max(seq) AS seq, tbl, '' AS id, NULL AS before, NULL AS after, NULL AS at FROM ${LOG} WHERE seq > ?1 AND (SELECT far FROM f) AND NOT (SELECT farther FROM f) GROUP BY tbl), o AS (SELECT (SELECT farther FROM f) OR (SELECT count(*) FROM d) > ?2 AS over), m AS (SELECT head, CASE WHEN (SELECT over FROM o) THEN head + 1 ELSE coalesce((SELECT min(seq) FROM ${LOG}), CASE WHEN head = 0 THEN 0 ELSE head + 1 END) END AS floor, (SELECT value FROM ${META} WHERE key = 'epoch') AS epoch, ${NOW_MS} AS now FROM h), c AS (SELECT * FROM r UNION ALL SELECT * FROM d WHERE NOT (SELECT over FROM o)) SELECT c.seq, c.tbl, c.id, c.before, c.after, c.at, m.head, m.floor, m.epoch, m.now FROM m LEFT JOIN c ON 1 ORDER BY c.seq`;
 /**
  * The schema, whose digest the epoch holds, and whose indexes say which tables are unique: the whole
  * of it, as a plan of the followed tables may stand on a table nothing follows — SQLite leaves out
@@ -69,6 +73,17 @@ function logNumber(value: unknown, what: string): number {
     throw new TypeError(`The D1 change log's ${what} is not a whole number.`);
   }
   return number;
+}
+
+/**
+ * What a page or an entry tells of the log's clock, `at`, as a property of its own under `name`:
+ * none where it tells none — an entry folded into its table's last — or what it holds is no whole
+ * number of milliseconds, which no trigger of the log's wrote. A read of the log fails of no stamp.
+ */
+function clocked<N extends 'at' | 'now'>(name: N, at: unknown): Partial<Record<N, number>> {
+  const clock = typeof at === 'bigint' ? Number(at) : at;
+  if (typeof clock !== 'number' || !Number.isSafeInteger(clock) || clock < 0) return {};
+  return { [name]: clock } as Partial<Record<N, number>>;
 }
 
 /** The rows of a batch's result. */
@@ -115,7 +130,8 @@ function changeOf(
   const seq = logNumber(row['seq'], 'entry');
   const table = String(row['tbl']);
   const keys = followed.keysByTable.get(table);
-  const whole = { id: '', seq, table };
+  const stamp = clocked('at', row['at']);
+  const whole = { id: '', seq, table, ...stamp };
   if (keys === undefined || row['id'] !== ROW) return whole;
   // An insert or an update of a table a `REPLACE` may delete other rows of, by a unique index the
   // triggers read not, or an update of one SQLite reads again after an application's trigger
@@ -127,7 +143,7 @@ function changeOf(
   const after = imageOf(row['after'], keys);
   return before === undefined || after === undefined
     ? whole
-    : { after, before, id: ROW, seq, table };
+    : { after, before, id: ROW, seq, table, ...stamp };
 }
 
 /** The SHA-256 of `text`, in hex. */
@@ -209,6 +225,7 @@ export function sqliteStore(binding: D1Binding, followed: FollowedSqliteStore): 
         epoch: `${epoch}:${schema?.digest ?? ''}${untriggered}`,
         floor: logNumber(first?.['floor'] ?? 0, 'floor'),
         head: logNumber(first?.['head'] ?? 0, 'head'),
+        ...clocked('now', first?.['now']),
       };
     },
   };

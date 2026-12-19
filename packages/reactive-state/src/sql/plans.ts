@@ -67,7 +67,33 @@ export interface PlanReads {
   readonly scans: readonly Scan[];
   readonly writes: boolean;
   readonly locks: boolean;
+  /**
+   * The expressions its nodes write, as PostgreSQL writes them back (`now()`, `CURRENT_DATE`): of
+   * what a statement computes and filters by, a view's and an inlined function's too — but a
+   * `LIMIT`'s, an `OFFSET`'s and a `VALUES` list's, which no node of the plan writes.
+   */
+  readonly expressions: readonly string[];
+  /** Whether a node of it samples its table (`TABLESAMPLE`): its `Sampling Method`. */
+  readonly samples: boolean;
 }
+
+/** The fields of a node that name what it reads, or how, not an expression it computes. */
+const NAMES: ReadonlySet<string> = new Set([
+  'Alias',
+  'CTE Name',
+  'Function Name',
+  'Index Name',
+  'Join Type',
+  'Node Type',
+  'Parent Relationship',
+  'Partial Mode',
+  'Relation Name',
+  'Sampling Method',
+  'Scan Direction',
+  'Schema',
+  'Strategy',
+  'Subplan Name',
+]);
 
 /** The scans whose conditions are their `Filter`, `Index Cond` and `Recheck Cond` alone. */
 const CONDITIONED = new Set(['Bitmap Heap Scan', 'Index Only Scan', 'Index Scan', 'Seq Scan']);
@@ -100,18 +126,35 @@ export function planReads(answer: unknown): PlanReads {
   const scans: Scan[] = [];
   let writes = false;
   let locks = false;
+  let samples = false;
+  const expressions: string[] = [];
   const pending: PlanNode[] = [rootOf(answer)];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     writes ||= node['Node Type'] === 'ModifyTable';
     locks ||= node['Node Type'] === 'LockRows';
+    samples ||= node['Sampling Method'] !== undefined;
     const relation = relationOf(node);
     if (relation !== undefined) {
       found.set(relationKey(relation), relation);
       scans.push(scanOf(node, relation));
     }
+    expressions.push(...expressionsOf(node));
     pending.push(...childrenOf(node));
   }
-  return { locks, relations: [...found.values()], scans, writes };
+  return { expressions, locks, relations: [...found.values()], samples, scans, writes };
+}
+
+/** The expressions a node of a plan writes: each text of its fields but its names, of a list too. */
+function expressionsOf(node: PlanNode): readonly string[] {
+  const expressions: string[] = [];
+  for (const [field, value] of Object.entries(node)) {
+    if (NAMES.has(field)) continue;
+    const values: readonly unknown[] = Array.isArray(value) ? value : [value];
+    for (const each of values) {
+      if (typeof each === 'string') expressions.push(each);
+    }
+  }
+  return expressions;
 }
 
 /** The table a node of a plan scans, but a catalog's; none for a node of no scan. */

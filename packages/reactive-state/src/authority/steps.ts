@@ -323,6 +323,14 @@ function isLeaving(next: Pending): next is { readonly leaving: unknown } {
   return INTRINSIC.hasOwn(next, 'leaving');
 }
 
+/**
+ * Whether `value` is a Proxy, asked of the engine itself — in Node and in a Durable Object — which
+ * runs none of its traps (`INTRINSIC`): what the authority sends refuses one (`tree.ts`'s `apartOf`).
+ */
+export function isProxy(value: unknown): boolean {
+  return INTRINSIC.isProxy(value);
+}
+
 /** A Proxy cannot be inspected for size without executing otherwise unused application traps. */
 function refuseProxy(value: unknown): void {
   if (INTRINSIC.isProxy(value)) {

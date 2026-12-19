@@ -37,11 +37,16 @@ export class ArtifactAsks {
     this.#asked.delete(token);
   }
 
+  /** Whether `token` is the very token of a request under way. */
+  underWay(token: string): boolean {
+    return this.#asked.has(token);
+  }
+
   /**
    * Whether `token` lets a request of the view `view` through as a generation's: signed by the
    * authority, unexpired at `now`, of that view, and the very token of a request under way.
    */
   passes(token: string, view: string, now: number): boolean {
-    return generationOf(this.#secret, token, now)?.view === view && this.#asked.has(token);
+    return generationOf(this.#secret, token, now)?.view === view && this.underWay(token);
   }
 }

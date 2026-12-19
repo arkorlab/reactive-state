@@ -185,6 +185,26 @@ async function opened(options: Options = {}) {
   };
 }
 
+type Opened = Awaited<ReturnType<typeof opened>>;
+
+/** How many entries the change log holds. */
+async function loggedIn({ owner }: Pick<Opened, 'owner'>): Promise<number> {
+  const { rows } = await owner.query<{ n: number }>(
+    'SELECT count(*)::int AS n FROM reactive_state.changes',
+  );
+  return rows[0]?.n ?? 0;
+}
+
+/** What became of `sending`, a write: that it wrote, or what it was refused with. */
+async function outcomeOf(sending: Promise<unknown>): Promise<unknown> {
+  try {
+    await sending;
+    return 'written';
+  } catch (error) {
+    return error;
+  }
+}
+
 describe.skipIf(SERVER_URL === undefined)('a state bound to a row, through a pool', () => {
   it(
     'reads and writes a column of each type',
@@ -347,13 +367,13 @@ describe.skipIf(SERVER_URL === undefined)('a state bound to a row, through a poo
       };
       await setup.other.query('BEGIN');
       await setup.other.query("UPDATE tasks SET estimate = 10 WHERE id = 't1'");
-      const sending = setup.engine.update(setup.session, sent);
+      const sending = outcomeOf(setup.engine.update(setup.session, sent));
       await sleep(LANDED_MS);
 
       await setup.other.query('COMMIT');
 
       // The serialization failure, not any other, which the resend then recovers from.
-      await expect(sending).rejects.toMatchObject({ code: '40001' });
+      await expect(sending).resolves.toMatchObject({ code: '40001' });
 
       await setup.engine.update(setup.session, sent);
 
@@ -486,6 +506,191 @@ describe.skipIf(SERVER_URL === undefined)('a state bound to a row, through a poo
       await setup.engine.update(setup.session, sent);
 
       await expect(setup.row()).resolves.toMatchObject({ estimate: 12 });
+    },
+    SERVER_TIMEOUT_MS,
+  );
+
+  it(
+    'commits a `set` of the value the row holds once, and logs nothing',
+    async () => {
+      const setup = await opened();
+      await setup.rendered();
+      const logged = await loggedIn(setup);
+      let commits = 0;
+      setup.engine.onCommit(() => {
+        commits += 1;
+      });
+
+      await setup.write('title', 'setTitle', { value: 'Write docs' });
+      await setup.write('slug', 'setSlug', { value: 'one' });
+      await setup.write('owner', 'setOwner', { value: OWNER });
+      await setup.engine.poke();
+
+      // Each of its own commit alone: the log tells of no change, as the row took none.
+      expect({ commits, logged: (await loggedIn(setup)) - logged }).toStrictEqual({
+        commits: 3,
+        logged: 0,
+      });
+      await expect(setup.fields()).resolves.toMatchObject({
+        owner: OWNER,
+        slug: 'one',
+        title: 'Write docs',
+      });
+    },
+    SERVER_TIMEOUT_MS,
+  );
+
+  it(
+    'waits for no lock of a row that holds the value, and another’s change lands after it',
+    async () => {
+      const setup = await opened({ timeoutMs: CALL_MS });
+      const binding = await setup.bindingOf('title');
+      await setup.other.query('BEGIN');
+      await setup.other.query("UPDATE tasks SET title = 'Held' WHERE id = 't1'");
+
+      await expect(
+        setup.engine.update(setup.session, {
+          binding,
+          operationId: 'unheld',
+          updaterId: 'setTitle',
+          value: 'Write docs',
+        }),
+      ).resolves.toMatchObject({ deduplicated: false });
+
+      await setup.other.query('COMMIT');
+
+      await expect(setup.row()).resolves.toMatchObject({ title: 'Held' });
+    },
+    SERVER_TIMEOUT_MS,
+  );
+
+  it(
+    'leaves the row as the transaction it waited on wrote it, of the value it was to write',
+    async () => {
+      const setup = await opened();
+      const binding = await setup.bindingOf('title');
+      // What one update of one row logs.
+      const alone = await loggedIn(setup);
+      await setup.owner.query("UPDATE tasks SET title = 'Other' WHERE id = 't2'");
+      const one = (await loggedIn(setup)) - alone;
+      const logged = await loggedIn(setup);
+      await setup.other.query('BEGIN');
+      await setup.other.query("UPDATE tasks SET title = 'Agreed' WHERE id = 't1'");
+      const sending = setup.engine.update(setup.session, {
+        binding,
+        operationId: 'agreed',
+        updaterId: 'setTitle',
+        value: 'Agreed',
+      });
+      await sleep(LANDED_MS);
+
+      await setup.other.query('COMMIT');
+
+      await expect(sending).resolves.toMatchObject({ deduplicated: false });
+      await expect(setup.row()).resolves.toMatchObject({ title: 'Agreed' });
+      // The other transaction's update alone.
+      expect((await loggedIn(setup)) - logged).toBe(one);
+    },
+    SERVER_TIMEOUT_MS,
+  );
+
+  it(
+    'finds no row of one a policy keeps from an update and shows a read, but of the value it holds',
+    async () => {
+      const setup = await opened({
+        pool: { user: 'reactive_writer' },
+        setup: `${ROLES}
+          ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
+          CREATE POLICY seen ON tasks FOR SELECT USING (true);
+          CREATE POLICY kept ON tasks FOR UPDATE USING (id <> 't1');
+        `,
+      });
+
+      await expect(setup.fields()).resolves.toMatchObject({ title: 'Write docs' });
+      await expect(setup.write('title', 'setTitle', { value: 'Mine' })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+      // Of the value it holds, no update of the row is asked for: it is left as it is.
+      await expect(
+        setup.write('title', 'setTitle', { value: 'Write docs' }),
+      ).resolves.toMatchObject({ deduplicated: false });
+      await expect(setup.row()).resolves.toMatchObject({ title: 'Write docs' });
+    },
+    SERVER_TIMEOUT_MS,
+  );
+
+  it(
+    'finds no row of one a trigger keeps from the update, as before, and runs the trigger once',
+    async () => {
+      const setup = await opened({
+        setup: `
+          CREATE TABLE tried (title text NOT NULL);
+          CREATE FUNCTION kept_title() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              INSERT INTO tried VALUES (NEW.title);
+              RETURN NULL;
+            END
+          $$;
+          CREATE TRIGGER tasks_kept_title BEFORE UPDATE OF title ON tasks
+            FOR EACH ROW EXECUTE FUNCTION kept_title();
+        `,
+      });
+
+      await expect(setup.write('title', 'setTitle', { value: 'Mine' })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+
+      // What the trigger does beside keeping the row is done once: nothing is written again.
+      await expect(setup.owner.query('SELECT title FROM tried')).resolves.toMatchObject({
+        rows: [{ title: 'Mine' }],
+      });
+      await expect(setup.row()).resolves.toMatchObject({ title: 'Write docs' });
+    },
+    SERVER_TIMEOUT_MS,
+  );
+
+  it(
+    'finds no row of one the transaction it waited on deleted',
+    async () => {
+      const setup = await opened();
+      const binding = await setup.bindingOf('title');
+      await setup.other.query('BEGIN');
+      await setup.other.query("DELETE FROM tasks WHERE id = 't1'");
+      // Its outcome is the test's to read, once the other transaction has ended.
+      const outcome = outcomeOf(
+        setup.engine.update(setup.session, {
+          binding,
+          operationId: 'deleted',
+          updaterId: 'setTitle',
+          value: 'Mine',
+        }),
+      );
+      await sleep(LANDED_MS);
+
+      await setup.other.query('COMMIT');
+
+      await expect(outcome).resolves.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+      await expect(setup.row()).resolves.toBeUndefined();
+    },
+    SERVER_TIMEOUT_MS,
+  );
+
+  it(
+    'holds an apply to the label it read, of an enum an application’s cast writes otherwise',
+    async () => {
+      const setup = await opened({
+        setup: `
+          CREATE FUNCTION status_text(s status) RETURNS text LANGUAGE sql IMMUTABLE
+            AS $$ SELECT upper(format('%s', s)) $$;
+          CREATE CAST (status AS text) WITH FUNCTION status_text(status);
+        `,
+      });
+
+      await setup.write('status', 'flip', {});
+
+      await expect(setup.row()).resolves.toMatchObject({ status: 'closed' });
     },
     SERVER_TIMEOUT_MS,
   );

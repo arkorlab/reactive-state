@@ -37,6 +37,7 @@ const SCRIPTS: ReadonlyMap<string, readonly string[]> = new Map([
   ['.mjs', ['.mts']],
 ]);
 const TSCONFIG = 'tsconfig.json';
+const DECLARATION = '.d.ts';
 const PACKAGE_JSON = 'package.json';
 const WHITE_SPACE = /\s/u;
 
@@ -57,6 +58,13 @@ interface ConfigurationFile {
   readonly file: string;
   readonly text: string;
 }
+
+/** The original choice for an `extends`, including one that currently names no file. */
+export type RecordExtended = (
+  importer: string,
+  specifier: string,
+  file: string | undefined,
+) => void;
 
 /** The aliases a `tsconfig.json` declares, and its `baseUrl`, as `resolveAlias` reads them. */
 export interface Aliases {
@@ -153,6 +161,7 @@ function split(pattern: string): Pattern {
  * value would.
  */
 interface Declared {
+  readonly jsxImportSource?: string;
   /** `paths`, and the directory of the configuration that declared it. */
   readonly paths?:
     | {
@@ -168,6 +177,7 @@ interface Declared {
 interface ConfigJson {
   readonly extends?: string | readonly string[];
   readonly compilerOptions?: {
+    readonly jsxImportSource?: string;
     readonly baseUrl?: string | null;
     readonly paths?: Readonly<Record<string, unknown>> | null;
   };
@@ -230,7 +240,7 @@ function namedConfiguration(packageDir: string): string | undefined {
  * through its `exports` or as it lies, with or without its `.json` — and never its JavaScript. None
  * where it names none.
  */
-function extendedFile(extended: string, directory: string): string | undefined {
+export function extendedFile(extended: string, directory: string): string | undefined {
   if (extended.startsWith('.') || path.isAbsolute(extended)) {
     return withJson(path.resolve(directory, extended));
   }
@@ -266,27 +276,30 @@ function declaredBy(
   tsconfig: string,
   configDir: string,
   seen: ReadonlySet<string>,
-  read: ConfigurationFile[],
+  read: { readonly files: ConfigurationFile[]; readonly resolved: RecordExtended | undefined },
 ): Declared {
   if (seen.has(tsconfig)) {
     return {};
   }
   const raw = readFileSync(tsconfig, 'utf8');
-  read.push({ file: tsconfig, text: raw });
+  read.files.push({ file: tsconfig, text: raw });
   // A byte-order mark, as some editors write one, is no JSON; TypeScript and Next.js skip it.
   const config = JSON.parse(withoutComments(withoutMark(raw))) as ConfigJson;
   const directory = path.dirname(tsconfig);
   let declared: Declared = {};
   for (const extended of [config.extends ?? []].flat()) {
-    const file = typeof extended === 'string' ? extendedFile(extended, directory) : undefined;
+    if (typeof extended !== 'string') continue;
+    const file = extendedFile(extended, directory);
+    read.resolved?.(tsconfig, extended, file);
     if (file !== undefined) {
       const inherited = declaredBy(file, configDir, new Set([...seen, tsconfig]), read);
       declared = { ...declared, ...inherited };
     }
   }
-  const { baseUrl, paths } = config.compilerOptions ?? {};
+  const { baseUrl, jsxImportSource, paths } = config.compilerOptions ?? {};
   return {
     ...declared,
+    ...(typeof jsxImportSource === 'string' && { jsxImportSource }),
     ...(baseUrl !== undefined && {
       baseUrl:
         typeof baseUrl === 'string'
@@ -305,6 +318,27 @@ function declaredBy(
   };
 }
 
+/** The JSX runtime selected through the project's config chain, with every input kept for the build digest. */
+export function usesReactJsx(
+  config: string,
+  reads: Map<string, string>,
+  resolved?: RecordExtended,
+): boolean {
+  const files: ConfigurationFile[] = [];
+  try {
+    const { jsxImportSource } = declaredBy(config, path.dirname(config), new Set(), {
+      files,
+      resolved,
+    });
+    return jsxImportSource === undefined || jsxImportSource === 'react';
+  } catch {
+    // A config we cannot interpret provides no evidence for moving JSX onto the server.
+    return false;
+  } finally {
+    for (const { file, text } of files) reads.set(file, text);
+  }
+}
+
 /**
  * The aliases `tsconfig` declares — its own `compilerOptions.paths`, or those it inherits — its
  * targets made absolute as TypeScript makes them: from `baseUrl` where one is in force — deprecated
@@ -312,10 +346,10 @@ function declaredBy(
  * the directory of the configuration that declared them; `${configDir}` as the directory of
  * `tsconfig` itself.
  */
-export function aliasesOf(tsconfig: string): Aliases {
+export function aliasesOf(tsconfig: string, resolved?: RecordExtended): Aliases {
   const configDir = path.dirname(tsconfig);
   const files: ConfigurationFile[] = [];
-  const { baseUrl, paths } = declaredBy(tsconfig, configDir, new Set(), files);
+  const { baseUrl, paths } = declaredBy(tsconfig, configDir, new Set(), { files, resolved });
   const from = baseUrl ?? paths?.from ?? configDir;
   const absolute = (target: string): string => {
     return path.resolve(
@@ -376,6 +410,27 @@ export function isFile(file: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Each file `candidate` may name, in the order the compile tries them (`typescriptFor`, `fileFor`):
+ * the TypeScript a path to JavaScript stands for, itself, with an extension, its directory's
+ * `package.json` and its index — where a module not written yet would be.
+ */
+export function fileCandidates(candidate: string): readonly string[] {
+  const typed: string[] = [];
+  for (const [script, extensions] of SCRIPTS) {
+    if (!candidate.endsWith(script)) continue;
+    const stem = candidate.slice(0, -script.length);
+    typed.push(...extensions.map((extension) => `${stem}${extension}`));
+  }
+  return [
+    ...typed,
+    candidate,
+    ...EXTENSIONS.map((extension) => `${candidate}${extension}`),
+    path.join(candidate, PACKAGE_JSON),
+    ...INDEXES.map((index) => path.join(candidate, index)),
+  ];
 }
 
 /** The file `candidate` names as a file: itself, or with an extension. */
@@ -462,6 +517,61 @@ function aliasFor(aliases: readonly Alias[], specifier: string): Alias | undefin
   return best;
 }
 
+/** Whether a bare specifier can resolve through the config, even to a declaration-only file. */
+export function mayAlias(aliases: Aliases, specifier: string): boolean {
+  return aliases.baseUrl !== undefined || aliasFor(aliases.paths, specifier) !== undefined;
+}
+
+/** Virtual directory roots and module suffixes can select a different browser module. */
+export function ordinaryHookLookup(aliases: Aliases): boolean {
+  for (const { text } of aliases.files) {
+    const { compilerOptions } = JSON.parse(withoutComments(withoutMark(text))) as ConfigJson;
+    if (
+      compilerOptions &&
+      (Object.hasOwn(compilerOptions, 'moduleSuffixes') ||
+        Object.hasOwn(compilerOptions, 'rootDirs'))
+    )
+      return false;
+  }
+  return true;
+}
+
+/** JSX must retain React's normal access to the component and its named properties. */
+export function ordinaryPropertyJsx(aliases: Aliases): boolean {
+  const runtime = [
+    'react',
+    'react/jsx-runtime',
+    'react/jsx-dev-runtime',
+    '@arkorlab/reactive-state/next/generated-elements',
+    // What a root of a build that runs no authority selects its clients' props with.
+    '@arkorlab/reactive-state/no-authority',
+  ];
+  if (runtime.some((name) => mayAlias(aliases, name))) return false;
+  return aliases.files.every(({ text }) => {
+    const { compilerOptions } = JSON.parse(withoutComments(withoutMark(text))) as ConfigJson;
+    return (
+      !compilerOptions ||
+      (!Object.hasOwn(compilerOptions, 'jsxFactory') &&
+        !Object.hasOwn(compilerOptions, 'jsxFragmentFactory'))
+    );
+  });
+}
+
+/** A direct alias to the helper file, with one possible target and ordinary extension lookup. */
+export function singleHookAlias(aliases: Aliases, specifier: string, file: string): boolean {
+  // Even without a custom config, Next may rewrite an import that names a package.
+  if (!specifier.startsWith('@/')) return false;
+  const alias = aliasFor(aliases.paths, specifier);
+  const target = alias?.targets[0];
+  if (target === undefined || aliases.baseUrl !== undefined || alias?.targets.length !== 1)
+    return false;
+  const matched = alias.wildcard
+    ? specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length)
+    : undefined;
+  const named = pathOf(target, matched);
+  return named === file || named === file.slice(0, -path.extname(file).length);
+}
+
 /**
  * A target's path: its `*` standing for what the key's stood for — `matched` — or, under a key
  * without one, where nothing was, a `*` as written.
@@ -479,9 +589,10 @@ function fileOf(candidate: string): string | undefined {
  * The path `specifier` names through the alias TypeScript takes for it: the first of its targets
  * that names a file, the `*` of each standing for what the key's stood for; or, for a bare
  * specifier no key matches, the path it names under `baseUrl`. Nothing where it names no file — a
- * key's targets that name no file are not followed by another key, as TypeScript follows none.
+ * key's targets that name no file are not followed by another key, as TypeScript follows none. A
+ * target that is a declaration is passed over (`resolveAlias`) but of a reader of types (`ofTypes`).
  */
-function aliasTarget(aliases: Aliases, specifier: string): string | undefined {
+function aliasTarget(aliases: Aliases, specifier: string, ofTypes = false): string | undefined {
   const alias = aliasFor(aliases.paths, specifier);
   if (alias === undefined) {
     const under = aliases.baseUrl === undefined ? undefined : path.join(aliases.baseUrl, specifier);
@@ -492,15 +603,36 @@ function aliasTarget(aliases: Aliases, specifier: string): string | undefined {
   const matched = alias.wildcard
     ? specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length)
     : undefined;
+  const isPassed = (candidate: string): boolean =>
+    !ofTypes && candidate.endsWith(DECLARATION) && !specifier.endsWith(DECLARATION);
   return alias.targets
     .map((target) => pathOf(target, matched))
-    .find((candidate) => fileOf(candidate) !== undefined);
+    .find((candidate) => !isPassed(candidate) && fileOf(candidate) !== undefined);
 }
 
-/** The file `specifier` names through the alias TypeScript takes for it (`aliasTarget`). */
+/**
+ * The file `specifier` loads through the alias TypeScript takes for it: the first of its targets
+ * that names a file and is no declaration. An application gives a package that has none its types by
+ * an alias to one, `"untyped-clock": ["./types/untyped-clock.d.ts"]`, and what loads the module passes
+ * over such a target, as both of Next.js's bundlers do (`JsConfigPathsPlugin`; Turbopack's
+ * `tsconfig_resolve_options`): to the next, or else to the package. None is passed over of a
+ * specifier that names a declaration itself, `@/types/globals.d.ts`, as no package is named so.
+ */
 export function resolveAlias(aliases: Aliases, specifier: string): string | undefined {
   const target = aliasTarget(aliases, specifier);
   return target === undefined ? undefined : fileOf(target);
+}
+
+/** The file TypeScript reads the types of `specifier` of, through its alias: a declaration among them. */
+export function resolveTypesAlias(aliases: Aliases, specifier: string): string | undefined {
+  const target = aliasTarget(aliases, specifier, true);
+  return target === undefined ? undefined : fileOf(target);
+}
+
+/** Whether a target of the alias TypeScript takes for `specifier` is a declaration, written or not. */
+export function aliasesTypes(aliases: Aliases, specifier: string): boolean {
+  const targets = aliasFor(aliases.paths, specifier)?.targets ?? [];
+  return targets.some((target) => (target.suffix || target.prefix).endsWith(DECLARATION));
 }
 
 /**

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import type { OperationCall, RenderScope } from '../src/program.ts';
 import { prepared } from '../src/server/index.ts';
-import { database, table, text as field } from '../src/server/schema.ts';
 import {
   inPglite,
   inPool,
@@ -15,13 +14,11 @@ import {
   settled,
 } from './support/apart.ts';
 import { engineOf } from './support/drizzle.ts';
-import { followInternals } from './support/follow-store.ts';
 
 /**
  * A server operation of an application whose every table is external runs apart from the
  * authority's queue: a page's render is answered while the operation awaits the application's own
- * database, and a resend of its id waits for it. An application that declares a table the
- * authority holds keeps the operation in the queue.
+ * database, and a resend of its id waits for it.
  */
 
 const BUILD = 'b_drizzle';
@@ -379,44 +376,6 @@ describe.each([
 
       expect(early).toBe(WAITING);
       await expect(settled(shown)).resolves.toBe('a,b');
-    },
-  );
-});
-
-/**
- * The database of the followed tables and a table the authority holds, which no public form mixes:
- * declared of the follow's tables, and given its store (`databaseFor`).
- */
-function held(setup: Setup) {
-  const notes = table({ body: field({ maxLength: 64 }) });
-  return database({ ...followInternals(setup.follow).tables, notes });
-}
-
-describe('an application that declares a table the authority holds', () => {
-  it(
-    'keeps the operation in the queue: a render waits for it',
-    { timeout: TEST_TIMEOUT_MS },
-    async () => {
-      const setup = await inPglite();
-      const started = Promise.withResolvers<undefined>();
-      const gate = Promise.withResolvers<undefined>();
-      const { engine, render, session } = await engineOf(
-        setup,
-        (_props, $: RenderScope) => $.h('p', null, 'shown'),
-        { [MODULE]: { slow: awaiting(setup, started, gate.promise) } },
-        { database: held(setup) },
-      );
-      openedAtEnd(gate);
-      const running = engine.operate(session, callOf('slow'));
-      await settled(started.promise);
-
-      const shown = render();
-      const early = await within(shown, WAIT.blockedMs);
-      gate.resolve(undefined);
-      await settled(running);
-
-      expect(early).toBe(WAITING);
-      await expect(settled(shown)).resolves.toBe('shown');
     },
   );
 });

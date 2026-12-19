@@ -1,8 +1,9 @@
-import { inThisContext, tableReads, usedConnection } from '../server/context.ts';
+import { clientsOwn, inThisContext, tableReads, usedConnection } from '../server/context.ts';
 import {
   callbackOf,
   facadeOf,
   guardedObjects,
+  overAtAnswer,
   refusalOf,
   retainedReceiver,
   underwayQuery,
@@ -10,6 +11,7 @@ import {
 import {
   answerOf,
   called,
+  calledForRender,
   codeOf,
   type Connection,
   OWN,
@@ -21,7 +23,8 @@ import {
 import {
   answersRollback,
   endsTransaction,
-  rollsBackAlone,
+  refusedByPostgres,
+  transactionEnd,
   sendingTo,
   sentToPostgres,
   textOf,
@@ -63,13 +66,8 @@ import { CALLS_ANY, volatileOf } from './volatility.ts';
  * leaves them unwritten.
  */
 
-/** What opens a checked-out connection's transaction, and ends it, in the forms Drizzle writes. */
+/** What opens a checked-out connection's transaction in the forms Drizzle writes. */
 const BEGIN = /^\s*begin(?:\s+[a-z]+)*\s*(?:;\s*)?$/iu;
-const COMMIT = /^\s*commit\s*$/iu;
-const ROLLBACK = /^\s*rollback\s*$/iu;
-/** What a checked-out connection's transaction runs of its own: what opens and ends it, too. */
-const TRANSACTION: readonly RegExp[] = [...OWN, BEGIN, COMMIT, ROLLBACK];
-
 /**
  * The classes of SQLSTATE a check answers only of a text PostgreSQL took as one statement: of what
  * it reads of the statement, and what a plan of nulls may be refused. Any other — a connection lost,
@@ -116,6 +114,26 @@ function statementOf(first: unknown, rest: readonly unknown[]): Statement | unde
   return { rebound, run: [{ ...config, text, values }], text, values };
 }
 
+type TransactionEnd = ReturnType<typeof transactionEnd>;
+
+/** The checkout's transaction control, including the commands that keep its current write group. */
+function controlOf(
+  statement: Statement | undefined,
+  checkedOut: boolean,
+): { readonly statement: Statement; readonly end: TransactionEnd } | undefined {
+  if (checkedOut && statement !== undefined) {
+    const end = transactionEnd(statement.text);
+    if (
+      end !== undefined ||
+      BEGIN.test(statement.text) ||
+      OWN.some((form) => form.test(statement.text))
+    ) {
+      return { end, statement };
+    }
+  }
+  return undefined;
+}
+
 /** Why a pool runs no text that changes one connection of many, or leaves a transaction open on one. */
 const POOL_REFUSALS = {
   session:
@@ -154,6 +172,13 @@ function inTransaction(connection: PoolConnection): boolean {
   return statusOf(connection) !== IDLE;
 }
 
+/** PostgreSQL can report a deferred constraint or transaction rollback before ReadyForQuery. */
+function refusedCommit(error: unknown, idle: boolean): boolean {
+  if (!refusedByPostgres(error)) return false;
+  const code = codeOf(error);
+  return idle || (typeof code === 'string' && (code.startsWith('23') || code.startsWith('40')));
+}
+
 /** Whether `connection` is in a transaction by its state: open (`T`) or failed (`E`). */
 function transacting(connection: PoolConnection): boolean {
   const status = statusOf(connection);
@@ -165,11 +190,6 @@ function transacting(connection: PoolConnection): boolean {
  * no listener `pg` would throw it at the process, the authority's. The pool listens of an idle one.
  */
 function heard(): void {
-  // Nothing more to tell.
-}
-
-/** What a promise nobody awaits is left to do of its failure: nothing, which the caller hears. */
-function ignored(): void {
   // Nothing more to tell.
 }
 
@@ -197,7 +217,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
   if (checkedOut) used();
   /** What an operation's statements wrote in the transaction this connection opened, if one is open. */
   let writes: TransactionWrites | undefined;
-  /** Whether a statement of this checked-out connection changed its settings beyond a transaction. */
+  /** Whether this checkout's settings changed beyond a transaction or its last server state is unknown. */
   let changed = false;
   /**
    * Whether it holds a setting for its transaction, which a statement set and none has ended. A
@@ -205,8 +225,8 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
    * text stops at an error, and the transaction goes on holding what it held.
    */
   let scoped = false;
-  /** How many statements went through `marking`: which of them is the last. */
-  let sends = 0;
+  /** The last statement sent that may set a transaction-local setting. */
+  let setters = 0;
   /** How many of them are not answered yet, which the state of the connection cannot tell of. */
   let pending = 0;
   /**
@@ -230,7 +250,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
       if (unplanned()) throw settingsError();
       const nulls = Array.isArray(values) ? values.map(() => null) : [];
       try {
-        await called(connection, 'query', [
+        await calledForRender(connection, 'query', [
           { queryMode: 'extended', text: explain, values: nulls },
         ]);
       } catch (error) {
@@ -245,7 +265,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     plan: async (explain, catalog) => {
       if (unplanned()) throw settingsError();
       const text = catalog === undefined ? explain : `${catalog}; ${explain}`;
-      const answered: unknown = await called(connection, 'query', [text]);
+      const answered: unknown = await calledForRender(connection, 'query', [text]);
       return answerOf(Array.isArray(answered) ? answered : [answered], catalog);
     },
   };
@@ -253,42 +273,55 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
    * Sends `text`, a statement outside a render, as `send` does, noting what a checked-out
    * connection's does of its settings. A connection idle holds no setting of a transaction — a
    * `SET LOCAL` outside one set none — and the text that ends one lets go of it where it ran to its
-   * end (`scopedAfter`): where the answer is a promise and no statement went after it.
+   * end (`scopedAfter`) and no newer statement may set a local setting.
    */
-  const marking = (text: unknown, send: () => unknown): unknown => {
-    if (!checkedOut || typeof text !== 'string') return send();
+  const marking = (
+    text: unknown,
+    args: readonly unknown[],
+    send: (args: readonly unknown[]) => unknown,
+  ): unknown => {
+    if (!checkedOut || typeof text !== 'string') return send(args);
     idled();
     if (plans.leavesSession(text)) changed = true;
-    const { ran, sent } = plans.scopedAfter(text, scoped);
+    const effects = plans.scopedAfter(text, false);
+    if (effects.sent) setters += 1;
+    // A statement that sets nothing may still release its predecessor's settings on success.
+    const { ran, sent } = scoped ? plans.scopedAfter(text, true) : effects;
     scoped = sent;
-    sends += 1;
-    const mine = sends;
+    const latest = setters;
     pending += 1;
+    let settled = false;
+    const finished = (error?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      pending -= 1;
+      // pg's query_timeout notifies the caller before the server is ready, without an SQLSTATE.
+      // Its last reported transaction status cannot establish what this checkout will run next.
+      if (
+        error instanceof Error &&
+        error.message === 'Query read timeout' &&
+        codeOf(error) === undefined
+      ) {
+        changed = true;
+      }
+      if (latest !== setters || (error !== undefined && error !== null)) return;
+      // A successful idle answer also discards SET LOCAL before a queued BEGIN is answered.
+      if (!ran || !inTransaction(connection)) scoped = false;
+    };
     let answered: unknown;
     try {
-      answered = send();
+      answered = send(overAtAnswer(args, finished) ?? args);
     } catch (error) {
-      pending -= 1;
+      finished(error);
       throw error;
     }
-    if (ran !== sent && answered instanceof Promise) {
-      const ended = (): void => {
-        if (sends === mine) scoped = ran;
-      };
-      // Ahead of the caller's reaction, which must see it; a failure leaves the marker, which the
-      // connection's own state lets go of once it is idle.
-      // eslint-disable-next-line unicorn/prefer-then-catch -- the caller must see it at once
-      void answered.then(ended, ignored);
-    }
     if (answered instanceof Promise) {
-      const left = (): void => {
-        pending -= 1;
+      const succeeded = (): void => {
+        finished();
       };
-      // eslint-disable-next-line unicorn/prefer-then-catch -- the caller must see it at once
-      void answered.then(left, left);
+      // eslint-disable-next-line unicorn/prefer-then-catch -- settle before the caller's first reaction
+      void answered.then(succeeded, finished);
     }
-    // Of no promise — a callback, a submittable — it is left counted: its end is not told, and the
-    // state of the connection is not to be trusted for the rest of the checkout.
     return answered;
   };
   const sending = sendingTo(checkedOut ? CALLS_ANY : volatileOf(plans, connection));
@@ -322,7 +355,7 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     // A statement of the connection's own may have set one while the plan was asked: the reads
     // noted are those of a plan of the pool's, which this statement would not run under.
     if (unplanned()) await noted(() => settingsRefused());
-    return called(connection, 'query', run);
+    return calledForRender(connection, 'query', run);
   };
   /**
    * `statement`, one of the transaction's own, run: what opens one opens what its statements write,
@@ -330,39 +363,60 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
    * that sends no more refuses, and which the code then rolls back. A `COMMIT` of a transaction this
    * did not see open — of a form Drizzle does not write — is told to the operation as a write.
    */
-  const transacted = (statement: Statement): unknown => {
+  const transacted = (statement: Statement, end: TransactionEnd): unknown => {
     const run = () => called(connection, 'query', statement.run);
-    // A `BEGIN` sent in a transaction that may be open is a warning of PostgreSQL's, which keeps the
-    // transaction: its writes stay together. One after an end that went unseen (`END`, `COMMIT AND
-    // CHAIN`) opens another, and what the first wrote may have landed.
-    if (BEGIN.test(statement.text) && writes?.open !== true) {
-      writes?.ended('unknown');
-      writes = new TransactionWrites();
+    // No transaction command takes bind values. A rejected bind leaves the current group intact.
+    const { values } = statement;
+    if (values !== null && values !== undefined && !(Array.isArray(values) && values.length === 0))
+      return run();
+    if (end === undefined) {
+      if (BEGIN.test(statement.text) && writes?.open !== true) {
+        writes?.ended('unknown');
+        writes = new TransactionWrites();
+      }
+      return run();
     }
-    if (ROLLBACK.test(statement.text) || rollsBackAlone(statement.text)) {
-      writes?.undone();
-      writes = undefined;
-    }
-    if (!COMMIT.test(statement.text)) return run();
     const held = writes;
-    if (held === undefined) return sentToPostgres('query', statement.run, run);
-    try {
-      held.committing();
-    } catch (error) {
-      const refused: Error = error as Error;
-      return Promise.reject(refused);
+    if (held === undefined) {
+      return end.rollback ? run() : sentToPostgres('query', statement.run, run);
     }
-    writes = undefined;
-    return held.through(run(), () => false, answersRollback);
+    if (!end.rollback) {
+      try {
+        held.committing();
+      } catch (error) {
+        const refused: Error = error as Error;
+        return Promise.reject(refused);
+      }
+    }
+    const result = run();
+    // pg dispatches queries in submission order: a queued write belongs to the following group.
+    const next = end.chain ? new TransactionWrites() : undefined;
+    writes = next;
+    return held.through(
+      result,
+      (error) => {
+        next?.endedUnseen();
+        const idle = !inTransaction(connection);
+        const rolledBack = !end.rollback && refusedCommit(error, idle);
+        if (next !== undefined && writes === next && (idle || rolledBack)) {
+          // Statements queued behind the failed chain may already have autocommitted.
+          next.ended('unknown');
+          writes = undefined;
+        }
+        // A deferred constraint may reject COMMIT and roll back the transaction. A failed
+        // boundary in an open transaction (e.g. a prepared-name conflict) confirms no rollback.
+        return rolledBack;
+      },
+      (answer) => end.rollback || answersRollback(answer),
+    );
   };
   const queried = (first: unknown, ...rest: unknown[]): unknown => {
     const statement = statementOf(first, rest);
-    if (
-      checkedOut &&
-      statement !== undefined &&
-      (TRANSACTION.some((form) => form.test(statement.text)) || rollsBackAlone(statement.text))
-    ) {
-      return marking(statement.text, () => transacted(statement));
+    const control = controlOf(statement, checkedOut);
+    if (control !== undefined) {
+      return marking(control.statement.text, control.statement.run, () =>
+        transacted(control.statement, control.end),
+      );
     }
     let noted: ReturnType<typeof tableReads>;
     try {
@@ -386,14 +440,20 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     }
     const args = [first, ...rest];
     if (checkedOut && typeof text === 'string' && endsTransaction(text)) writes?.endedUnseen();
-    return marking(text, () => sending('query', args, () => outside('query', args), writes));
+    return marking(text, args, (sent) =>
+      sending('query', sent, () => outside('query', sent), writes),
+    );
   };
   const query = (first: unknown, ...rest: unknown[]): unknown => {
     if (checkedOut) used();
     return underwayQuery([first, ...rest], ([text, ...more]) => queried(text, ...more));
   };
-  const checkOut = async (args: readonly unknown[]): Promise<PoolConnection> =>
-    tracked((await called(connection, 'connect', args)) as PoolConnection, plans, true);
+  // A connection the pool makes as it checks one out, or as it is given one back, signs in as the
+  // client's own (`clientsOwn`): what `pg` reads of chance for it is noted by no render.
+  const checkOut = async (args: readonly unknown[]): Promise<PoolConnection> => {
+    const held = await clientsOwn(() => called(connection, 'connect', args));
+    return tracked(held as PoolConnection, plans, true);
+  };
   const connect = (...args: unknown[]): unknown => {
     const [callback] = args;
     if (typeof callback !== 'function') return checkOut(args);
@@ -432,7 +492,8 @@ function tracked<C extends PoolConnection>(connection: C, plans: Plans, checkedO
     else writes?.ended('unknown');
     writes = undefined;
     unregister?.();
-    return called(connection, 'release', inTransaction(connection) ? [true] : args);
+    const closing = inTransaction(connection) ? [true] : args;
+    return clientsOwn(() => called(connection, 'release', closing));
   };
   if (checkedOut) called(connection, 'on', ['error', heard]);
   const guarded = guardedObjects((name) => refusedCall(name));

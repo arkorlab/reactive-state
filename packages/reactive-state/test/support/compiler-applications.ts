@@ -8,7 +8,6 @@ const CLEANUP = { batch: 4 } as const;
 
 /** Each suite opens its compiler once and removes every application after its tests finish. */
 export function compilerApplications(): {
-  readonly api: API;
   readonly apps: Application[];
   readonly compile: (app: Application) => ReturnType<typeof compiledApp>;
 } {
@@ -29,9 +28,6 @@ export function compilerApplications(): {
   });
 
   return {
-    get api() {
-      return api;
-    },
     apps,
     compile: (app) => compiledApp(app, api),
   };
@@ -44,7 +40,7 @@ function stateSource(name: string, expression: string, style: StateFixtureStyle)
   if (style === 'compact' || style === 'parenthesized') {
     const discarded = style === 'parenthesized' ? `(${expression})` : expression;
     return [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       `export default function ${name}({projectId,first}:{projectId:string;first:string}){`,
       `const [selected,setSelected]=useReactiveState<string>(first===''?(${discarded},'ok'):first);`,
@@ -57,7 +53,7 @@ function stateSource(name: string, expression: string, style: StateFixtureStyle)
   const answer = style === 'spaced' || style === 'indented' ? 'first' : "'ok'";
   const commands = '<TodoCommands projectId={projectId}';
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     "import TodoCommands from '@/components/todo-commands.reactive';",
     `export default function ${name}({projectId, first}: {projectId: string; first: string}) {`,
     `${indent}const [${value}, ${setter}] = useReactiveState<string>(first === '' ? (${expression}, ${answer}) : first);`,

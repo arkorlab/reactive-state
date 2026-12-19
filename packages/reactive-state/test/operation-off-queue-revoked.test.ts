@@ -23,10 +23,11 @@ import { databaseFor, engineOf } from './support/drizzle.ts';
  * expires is no end: a call that began while it lasted runs on.
  */
 
+const DAY_MS = 86_400_000;
 const BUILD = 'b_drizzle';
 const MODULE = 'actions/revoked';
 const TEST_TIMEOUT_MS = 20_000;
-/** The clock of an asserted test, and how far its assertions reach and the clock moves. */
+/** The clock of a session test, and how far its assertions reach and the clock moves. */
 const CLOCK = { assertedMs: 60_000, movedMs: 10_000, shortMs: 5000, start: 1_000_000 } as const;
 
 /** The call of `name`, under an operation id of its own. */
@@ -59,8 +60,12 @@ function assertion(expires: number) {
   return { expires, id: 'key', user: 'alice' };
 }
 
-/** An engine of the application's sessions, of a clock the test moves, with `operations`. */
-function assertedEngine(setup: Setup, operations: Readonly<Record<string, unknown>>) {
+/** An engine with a clock the test moves between admission and the next write. */
+function timedEngine(
+  setup: Setup,
+  operations: Readonly<Record<string, unknown>>,
+  sessions: 'asserted' | 'demo' = 'asserted',
+) {
   const now = { value: CLOCK.start };
   const engine = new Engine({
     buildId: BUILD,
@@ -78,7 +83,7 @@ function assertedEngine(setup: Setup, operations: Readonly<Record<string, unknow
         writable: [],
       },
     ],
-    sessions: 'asserted',
+    sessions,
   });
   onTestFinished(async () => {
     await engine.close();
@@ -131,6 +136,41 @@ describe('a demo session that ends while the code of an operation apart from the
   );
 
   it(
+    'refuses a pending write once a later login removes the expired demo session',
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const setup = await inPglite();
+      const gate = Promise.withResolvers<undefined>();
+      const started = Promise.withResolvers<undefined>();
+      const { engine, now } = timedEngine(
+        setup,
+        {
+          late: async () => {
+            started.resolve(undefined);
+            await gate.promise;
+            await setup.orm.insert(tasks).values({ id: 'late', title: 'written' });
+          },
+        },
+        'demo',
+      );
+      openedAtEnd(gate);
+      const { sessionId } = await engine.login('alice');
+      const running = outcome(engine.operate(sessionId, callOf('late')));
+      await settled(started.promise);
+
+      now.value += DAY_MS;
+      await engine.login('bob');
+      gate.resolve(undefined);
+
+      await expect(settled(running)).resolves.toMatchObject({
+        code: 'UNAUTHENTICATED',
+        status: 401,
+      });
+      await expect(heldIds(setup)).resolves.toStrictEqual(['a']);
+    },
+  );
+
+  it(
     'lets a write it sent before the end land, and answers what it returned',
     { timeout: TEST_TIMEOUT_MS },
     async () => {
@@ -175,7 +215,7 @@ describe('an asserted session apart from the queue', () => {
       const setup = await inPglite();
       const gate = Promise.withResolvers<undefined>();
       const started = Promise.withResolvers<undefined>();
-      const { engine, now } = assertedEngine(setup, {
+      const { engine, now } = timedEngine(setup, {
         late: async (): Promise<string> => {
           started.resolve(undefined);
           await gate.promise;
@@ -203,7 +243,7 @@ describe('an asserted session apart from the queue', () => {
       const setup = await inPglite();
       const gate = Promise.withResolvers<undefined>();
       const started = Promise.withResolvers<undefined>();
-      const { engine, now } = assertedEngine(setup, {
+      const { engine, now } = timedEngine(setup, {
         late: async (): Promise<string> => {
           started.resolve(undefined);
           await gate.promise;

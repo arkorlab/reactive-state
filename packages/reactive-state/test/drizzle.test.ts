@@ -140,10 +140,12 @@ describe('tables of a Drizzle schema in PostgreSQL', { timeout: TEST_TIMEOUT_MS 
 
     const read = await store.changes(head, 10);
 
-    // Each row's key values — `id`, the primary key, alone — and the truncation, of the table alone.
+    // Each row's key values — `id`, the primary key, alone — and the truncation, of the table alone:
+    // each with when the log wrote it.
     expect(read.changes).toStrictEqual([
       {
         after: { k_id: keyDigest('t2') },
+        at: expect.any(Number),
         before: null,
         id: 'row',
         seq: head + 1,
@@ -151,12 +153,13 @@ describe('tables of a Drizzle schema in PostgreSQL', { timeout: TEST_TIMEOUT_MS 
       },
       {
         after: { k_id: keyDigest('t3') },
+        at: expect.any(Number),
         before: null,
         id: 'row',
         seq: head + 2,
         table: 'tasks',
       },
-      { id: '', seq: head + 3, table: 'tasks' },
+      { at: expect.any(Number), id: '', seq: head + 3, table: 'tasks' },
     ]);
     expect(read.head).toBe(head + 3);
   });
@@ -227,8 +230,8 @@ describe('tables of a Drizzle schema in PostgreSQL', { timeout: TEST_TIMEOUT_MS 
     const again = await store.changes(0, 10);
 
     // The statements change nothing of the schema a plan reads: the log, its entries, its head and
-    // its epoch are kept.
-    expect(again).toStrictEqual(before);
+    // its epoch are kept. The page is read by a later clock.
+    expect(again).toStrictEqual({ ...before, now: expect.any(Number) });
 
     await setup.follow.prune(setup.pg, Date.now() + IDLE_POLL_MS);
 
@@ -236,6 +239,7 @@ describe('tables of a Drizzle schema in PostgreSQL', { timeout: TEST_TIMEOUT_MS 
       ...again,
       changes: [],
       floor: again.head + 1,
+      now: expect.any(Number),
     });
   });
 
@@ -735,6 +739,7 @@ describe('tables of a Drizzle schema in PostgreSQL', { timeout: TEST_TIMEOUT_MS 
       expect(read.changes).toStrictEqual([
         {
           after: { k_id: keyDigest('t2') },
+          at: expect.any(Number),
           before: null,
           id: 'row',
           seq: head + 1,

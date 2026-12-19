@@ -3,8 +3,9 @@ import { pgTable, text } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { OperationCall } from '../src/program.ts';
+import { evaluate } from '../src/server/context.ts';
 import { templateText } from '../src/sql/client-writes.ts';
-import { engineOf, openedWith } from './support/drizzle.ts';
+import { engineOf, openedFromTemplate } from './support/drizzle.ts';
 
 /**
  * What a server operation is told of the statements a PGlite runs through its `sql` template
@@ -93,7 +94,7 @@ describe('an operation whose PGlite transaction ran a `COMMIT` or a `ROLLBACK` t
   it.each([['COMMIT'], ['END'], ['commit;'], ['/* said */ COMMIT']])(
     'answers a failure, not a refusal, where `%s` committed what it wrote and the callback threw',
     async (ending) => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -125,7 +126,7 @@ describe('an operation whose PGlite transaction ran a `COMMIT` or a `ROLLBACK` t
   it(
     'answers the refusal of what it wrote before a `ROLLBACK` of its own, where nothing follows',
     async () => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -154,7 +155,7 @@ describe('an operation whose PGlite transaction ran a `COMMIT` or a `ROLLBACK` t
   it(
     'answers a failure of a write after a `ROLLBACK` of its own, which no transaction holds',
     async () => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -186,7 +187,7 @@ describe('an operation whose `sql` template holds a nested fragment of PGlite’
   it(
     'answers a failure of a write the fragment makes in a statement that reads, where the callback throws',
     async () => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -216,7 +217,7 @@ describe('an operation whose `sql` template holds a nested fragment of PGlite’
   it(
     'answers a failure where a `raw` part is the `COMMIT` that ended its transaction',
     async () => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -244,11 +245,11 @@ describe('an operation whose `sql` template holds a nested fragment of PGlite’
   );
 });
 
-describe('an operation whose `sql` template binds a value in a comment of a rollback', () => {
-  it(
-    'answers a failure of what it wrote, where PostgreSQL refused the text and the code recovered at a savepoint',
-    async () => {
-      const setup = await openedWith(schema, DDL);
+describe('an operation that binds a value to a rollback', () => {
+  it.each(['query', 'sql'] as const)(
+    'tracks committed writes after PostgreSQL refuses a bound rollback sent with %s',
+    async (method) => {
+      const setup = await openedFromTemplate(schema, DDL);
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -258,12 +259,13 @@ describe('an operation whose `sql` template binds a value in a comment of a roll
               await setup.orm.$client.transaction(async (tx) => {
                 await tx.sql(template("INSERT INTO tasks VALUES ('t2', 'Kept')"));
                 await tx.sql(template('SAVEPOINT sp'));
-                try {
-                  // It binds a parameter a statement that ends a transaction does not take.
-                  await tx.sql(template2('ROLLBACK /* ', ' */'), 'said');
-                } catch {
-                  // PostgreSQL refused it: nothing was rolled back, and the transaction is aborted.
-                }
+                const rollback =
+                  method === 'query'
+                    ? tx.query('ROLLBACK', ['said'])
+                    : tx.sql(template2('ROLLBACK /* ', ' */'), 'said');
+
+                await expect(rollback).rejects.toThrow(/parameter/iu);
+
                 await tx.sql(template('ROLLBACK TO SAVEPOINT sp'));
               });
               throw new Error('after the commit');
@@ -284,9 +286,50 @@ describe('an operation whose `sql` template binds a value in a comment of a roll
 
 describe('an operation that reads through the `sql` template on a catalog that is warm', () => {
   it(
+    'records a direct call of a volatile display function before PGlite runs the template',
+    async () => {
+      const setup = await openedFromTemplate(
+        schema,
+        `${DDL}
+          CREATE TYPE task_status AS ENUM ('in_progress', 'done');
+          CREATE FUNCTION status_text(task_status) RETURNS text LANGUAGE SQL IMMUTABLE STRICT AS $$
+            SELECT CASE $1 WHEN 'in_progress' THEN 'In progress' ELSE 'Done' END
+          $$;
+          CREATE CAST (task_status AS text) WITH FUNCTION status_text(task_status);
+          CREATE FUNCTION display_status(task_status) RETURNS text LANGUAGE SQL VOLATILE AS $$
+            SELECT $1::text
+          $$;
+        `,
+      );
+      const client = setup.orm.$client;
+      const externalWrite = vi.fn(() => vi.fn());
+      const evaluation = { externalWrite, optionalUser: vi.fn(), user: vi.fn() };
+
+      await evaluate(evaluation, async () => {
+        await vi.waitFor(async () => {
+          externalWrite.mockClear();
+          await client.sql`SELECT count(*) FROM tasks`;
+
+          expect(externalWrite).not.toHaveBeenCalled();
+        });
+        const sent = vi.spyOn(setup.pg, 'sql');
+        const result =
+          await client.sql`SELECT display_status(${'in_progress'}::task_status) AS label`;
+
+        expect(externalWrite).toHaveBeenCalledExactlyOnceWith(
+          'SELECT display_status($1::task_status) AS label',
+        );
+        expect(externalWrite).toHaveBeenCalledBefore(sent);
+        expect(result.rows).toStrictEqual([{ label: 'In progress' }]);
+      });
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     'is told of its reads as reads once the functions are known: a read moves no generation',
     async () => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),
@@ -321,7 +364,7 @@ describe('an operation that reads through the `sql` template', () => {
   it(
     'answers the refusal where its code throws after a read, as it does for `query`',
     async () => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const { engine, session } = await engineOf(
         setup,
         (_props, $) => $.h('p', null, 'shown'),

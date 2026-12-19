@@ -1,7 +1,7 @@
 import type { GateRequest } from '../routing.ts';
 import { PASS } from './gate-answers.ts';
 import type { Wait } from './shared-entry.ts';
-import type { StoredArtifact } from './shared-store.ts';
+import type { ArtifactStamp } from './shared-store.ts';
 
 /**
  * Which deployment of the site an artifact answers: the one that made it, alone. An artifact is a
@@ -37,7 +37,7 @@ export type ArtifactFit = 'answer' | 'make' | 'pass' | 'remake';
  * an edge older than this — is let through to its page, as nothing says which deployment it is of.
  */
 export function fitOf(
-  artifact: StoredArtifact | undefined,
+  artifact: ArtifactStamp | undefined,
   request: GateRequest,
   now: number,
 ): ArtifactFit {
@@ -48,7 +48,8 @@ export function fitOf(
   if (artifact.deployment === asked) {
     return 'answer';
   }
-  if (asked === '' || now - artifact.created < DEPLOYMENT_HOLD_MS) {
+  // A clock gone back since the artifact was made counts as the hold gone by.
+  if (asked === '' || (now >= artifact.created && now - artifact.created < DEPLOYMENT_HOLD_MS)) {
     return 'pass';
   }
   return 'remake';

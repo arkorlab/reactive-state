@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { handleShared } from '../src/authority/http-shared.ts';
@@ -13,7 +14,9 @@ import {
   GENERATION_HEADER,
   type RouteRegistration,
 } from '../src/routing.ts';
-import { database, table, text } from '../src/server/index.ts';
+import { followDrizzle, followedDb } from '../src/sql/index.ts';
+import { ownD1 } from './support/own-d1.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
 
 /**
  * The URL a gate's question names — the path and the query a visitor asked for — read as a server
@@ -29,7 +32,10 @@ const BOARD = '/boards/[projectId]';
 /** The header the edge's gate tells the authority the visitor's URL in. */
 const GATE_URL_HEADER = 'x-upwind-gate-url';
 
-const db = database({ notes: table({ title: text() }) });
+/** A table the board reads nothing of, in a D1 of the test's own, which the authority follows. */
+const notes = sqliteTable('notes', { id: text().primaryKey(), title: text().notNull() });
+const follow = followDrizzle({ notes }, { store: 'notes' });
+const db = followedDb(follow);
 
 /** A board's page, which every visitor is shown alike: its project's id. */
 const board: ComponentProgram = {
@@ -54,11 +60,19 @@ const route: RouteRegistration = {
 };
 
 /**
- * The board's authority, and its site, which renders a board's page as its root entry does: the
- * route's root, of the last segment of the path it is asked for, with the generation's token.
+ * The board's authority, over a D1 made anew whose log it read once, and its site, which renders a
+ * board's page as its root entry does: the route's root, of the last segment of the path it is
+ * asked for, with the generation's token.
  */
-function authorityOf(): Engine {
-  const engine = new Engine({ buildId: BUILD, database: db, programs: [board], routes: [route] });
+async function authorityOf(): Promise<Engine> {
+  follow.client(await ownD1(follow, [notes]));
+  const engine = new Engine({
+    buildId: BUILD,
+    database: db,
+    externalPollMs: IDLE_POLL_MS,
+    programs: [board],
+    routes: [route],
+  });
   onTestFinished(async () => {
     await engine.close();
   });
@@ -72,6 +86,7 @@ function authorityOf(): Engine {
     const type = headers['rsc'] === '1' ? 'text/x-component' : 'text/html; charset=utf-8';
     return Response.json(answer.result.tree, { headers: { 'content-type': type } });
   });
+  await engine.poke();
   return engine;
 }
 
@@ -111,7 +126,7 @@ describe('the URL a gate’s question names, as the gate reads it', () => {
   it.each(['//x/boards/p1', String.raw`/\x/boards/p1`, '//x/boards/p1?tab=open'])(
     'passes %s, a path of no route, to the site',
     async (url) => {
-      const engine = authorityOf();
+      const engine = await authorityOf();
 
       const answer = await gated(engine, url);
       const { sharedViews } = await engine.stats();
@@ -123,7 +138,7 @@ describe('the URL a gate’s question names, as the gate reads it', () => {
   );
 
   it('passes the edge’s question of a visitor’s URL whose path begins with two slashes', async () => {
-    const engine = authorityOf();
+    const engine = await authorityOf();
 
     const written = await forwarded(engine, 'https://site.test//x/boards/p1');
 
@@ -131,7 +146,7 @@ describe('the URL a gate’s question names, as the gate reads it', () => {
   });
 
   it('answers the route’s own path, and its query, with its view’s page', async () => {
-    const engine = authorityOf();
+    const engine = await authorityOf();
 
     const answer = await gated(engine, '/boards/p1?tab=open');
 

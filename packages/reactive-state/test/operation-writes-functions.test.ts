@@ -7,6 +7,7 @@ import { Client, Pool } from 'pg';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { OperationCall } from '../src/program.ts';
+import { forbidden } from '../src/server/index.ts';
 import { followDrizzle } from '../src/sql/index.ts';
 import { engineOf, openedWith } from './support/drizzle.ts';
 
@@ -331,6 +332,7 @@ describe.each(WAYS)('an operation that reads through a function that writes, thr
 const READING = {
   aggregate: 'select count(*) from tasks',
   builtin: 'select lower(title) from tasks',
+  joined: 'with r as (select id from tasks) select * from r join tasks on (tasks.id = r.id)',
   random: 'select gen_random_uuid()',
   stable: 'select shown()',
   values: "values (1, lower('A'))",
@@ -416,7 +418,7 @@ describe.each(WAYS)(
       "select id from tasks where id = any (array['a'])",
       "select id from tasks where exists (select 1 from tasks where id = 'a')",
       "select coalesce(title, 'none') from tasks",
-      'with r as (select id from tasks) select * from r join tasks on (tasks.id = r.id)',
+      'with r as (select id from tasks) select * from r join tasks using (id)',
     ])(
       'answers a refusal where its code throws after it, not a failure: `%s`',
       async (statement) => {
@@ -477,6 +479,42 @@ describe.each(WAYS)(
 describe.each(WAYS)(
   'an operation whose transaction calls a function before the functions are asked, through %s',
   (way) => {
+    it(
+      'keeps the refusal after a timestamp read and reports a possible write after a committed function call',
+      async () => {
+        const setup = await opened(way);
+        async function refuseAfterCommit(statement: SQL): Promise<void> {
+          await setup.orm.transaction((tx) => tx.execute(statement));
+          forbidden();
+        }
+        const { engine, session } = await engineSure(
+          setup,
+          (_props, $) => $.h('p', null, 'shown'),
+          {
+            [MODULE]: {
+              aggregate: () => refuseAfterCommit(raw`select count(*) from tasks`),
+              clock: () => refuseAfterCommit(raw`select now()`),
+              timestamp: () => refuseAfterCommit(raw`select current_timestamp`),
+            },
+          },
+          { timeoutMs: PATIENT_MS },
+        );
+
+        for (const name of ['aggregate', 'clock']) {
+          await expect(engine.operate(session, callOf(name))).rejects.toMatchObject({
+            code: 'OPERATION_FAILED',
+            status: 500,
+          });
+        }
+
+        await expect(engine.operate(session, callOf('timestamp'))).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          status: 403,
+        });
+      },
+      TEST_TIMEOUT_MS,
+    );
+
     it(
       'sends the statement at once, and is answered as a write where its code throws after it',
       async () => {

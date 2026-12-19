@@ -1,12 +1,12 @@
 import { EventEmitter } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, connect } from 'node:net';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { AuthorityEngine } from '../src/authority/engine.ts';
 import { handleShared } from '../src/authority/http-shared.ts';
-import { type Authority, startAuthority } from '../src/authority/index.ts';
+import type { Authority } from '../src/authority/index.ts';
 import { sharedEventText } from '../src/authority/shared-events.ts';
 import {
   type ComponentProgram,
@@ -17,26 +17,34 @@ import {
 import {
   GATE_DEPLOYMENT_HEADER,
   GATE_ROUTE_HEADER,
+  GATE_SCOPE_DOCUMENTS,
+  GATE_SCOPE_HEADER,
+  type GateAnswer,
   GENERATION_HEADER,
   type MiddlewareProgram,
   type SharedEvent,
   type SiteShape,
 } from '../src/routing.ts';
 import { nextPageParam } from './support/next-page.ts';
-import { application, BUILD as APP_BUILD } from './support/program.ts';
 import { open, viewTokenOf } from './support/shared-fixture.ts';
+import { started } from './support/todo-app/engine.ts';
+import { application, BUILD as APP_BUILD } from './support/todo-app/programs.ts';
 
 /**
  * A shared view's routes on the Node authority (`http-shared.ts`): asked directly of a request and
  * a response that stand in for a client's, against the engine-only application of
  * `support/shared-fixture.ts`; and over HTTP, as the edge's route gate asks them, of the test
- * application with a route of its own.
+ * application of Drizzle in D1 with a route of its own.
  */
 
 /** The header the edge's gate tells the authority the visitor's URL in. */
 const GATE_URL_HEADER = 'x-upwind-gate-url';
 /** How often the Node authority's shared stream says it is alive while it says nothing else. */
 const HEARTBEAT_MS = 15_000;
+/** How long a question waits its turn in the engine's queue, here. */
+const QUEUED_MS = 20;
+/** How long the first of two pipelined questions waits its turn, and the second. */
+const PIPELINED = { first: 80, second: 20 } as const;
 
 /**
  * Each field a shared cache reads in place of `Cache-Control`, as each one's documentation writes it:
@@ -148,8 +156,7 @@ async function helloAuthority(deployment?: string): Promise<{
   readonly asked: readonly string[];
   readonly ask: (url: string, headers?: Readonly<Record<string, string>>) => Promise<Response>;
 }> {
-  const authority = await startAuthority({
-    ...application,
+  const authority = await started({
     programs: [...application.programs, hello],
     routes: [
       {
@@ -164,7 +171,6 @@ async function helloAuthority(deployment?: string): Promise<{
       },
     ],
   });
-  onTestFinished(authority.close);
   const asked: string[] = [];
   const site = createServer((request, response) => {
     asked.push(request.url ?? '');
@@ -238,6 +244,100 @@ class Side extends EventEmitter {
 }
 
 describe('a shared view’s routes on the Node authority', () => {
+  it('tells a gate’s question and a resume, their bodies read, that their client still waits', async () => {
+    // An engine that answers by whether the route says the client still waits, a turn on: as the
+    // question waits its turn in the queue.
+    const waits = async (
+      alive?: () => boolean,
+    ): Promise<{ readonly waits: boolean | undefined }> => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, QUEUED_MS);
+      });
+      return { waits: alive?.() };
+    };
+    const engine = {
+      gate: async (_request: unknown, _session: unknown, alive?: () => boolean) => waits(alive),
+      shellResume: async (_session: unknown, _request: unknown, alive?: () => boolean) =>
+        waits(alive),
+    } as unknown as AuthorityEngine;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://authority.test');
+      const method = req.method ?? 'GET';
+      void handleShared({ engine, method, req, res, streams: new Set(), url }).catch(() => {
+        res.writeHead(500).end();
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    onTestFinished(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    const posted = async (path: string): Promise<unknown> => {
+      const answer = await fetch(`${base}${path}`, { body: '{}', method: 'POST' });
+      return answer.json();
+    };
+
+    // Each twice: a connection kept for the next request reads as any other.
+    for (const path of ['/api/shell/resume', '/api/gate', '/api/shell/resume', '/api/gate']) {
+      await expect(posted(path)).resolves.toStrictEqual({ waits: true });
+    }
+  });
+
+  it('tells a gate’s question pipelined behind another that its client still waits', async () => {
+    const waits: boolean[] = [];
+    // The first question waits its turn longer than the second: the second asks while the first's
+    // response is still to come.
+    const turns = [PIPELINED.first, PIPELINED.second];
+    const engine = {
+      gate: async (_request: unknown, _session: unknown, alive?: () => boolean) => {
+        const turn = turns.shift() ?? 0;
+        await new Promise((resolve) => {
+          setTimeout(resolve, turn);
+        });
+        waits[turn === PIPELINED.first ? 0 : 1] = alive?.() === true;
+        return { kind: 'pass' };
+      },
+    } as unknown as AuthorityEngine;
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://authority.test');
+      const method = req.method ?? 'GET';
+      void handleShared({ engine, method, req, res, streams: new Set(), url }).catch(() => {
+        res.writeHead(500).end();
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    onTestFinished(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const socket = connect((server.address() as AddressInfo).port, '127.0.0.1');
+    onTestFinished(() => {
+      socket.destroy();
+    });
+    const answered = new Promise<void>((resolve) => {
+      let text = '';
+      socket.on('data', (chunk: Buffer) => {
+        text += chunk.toString();
+        if (text.split('HTTP/1.1 204').length > 2) {
+          resolve();
+        }
+      });
+    });
+
+    // Two questions in one write: the second's response has no socket of its own until the first's
+    // is done, as HTTP/1.1 pipelines them.
+    const question = 'GET /internal/gate HTTP/1.1\r\nHost: authority.test\r\n\r\n';
+    socket.write(`${question}${question}`);
+    await answered;
+
+    expect(waits).toStrictEqual([true, true]);
+  });
+
   it('opens no event stream for a client that left while its following was looked up', async () => {
     const { engine } = await open();
     const token = await viewTokenOf(engine, 'p1');
@@ -328,9 +428,40 @@ describe('a shared view’s routes on the Node authority', () => {
     expect(res.written.slice(3)).toStrictEqual([': heartbeat\n\n']);
   });
 
+  it.each([
+    { answer: { documents: true, kind: 'pass' }, scope: GATE_SCOPE_DOCUMENTS },
+    { answer: { kind: 'pass' }, scope: null },
+  ] satisfies { answer: GateAnswer; scope: string | null }[])(
+    'says beside a pass $answer what of its route the gate decides: $scope',
+    async ({ answer, scope }) => {
+      const engine = { gate: () => Promise.resolve(answer) } as unknown as AuthorityEngine;
+      const authority = createServer((req, res) => {
+        const url = new URL(req.url ?? '/', 'http://authority.test');
+        const method = req.method ?? 'GET';
+        void handleShared({ engine, method, req, res, streams: new Set(), url }).catch(() => {
+          res.writeHead(500).end();
+        });
+      });
+      await new Promise<void>((resolve) => {
+        authority.listen(0, '127.0.0.1', resolve);
+      });
+      onTestFinished(() => {
+        authority.closeAllConnections();
+        authority.close();
+      });
+      const { port } = authority.address() as AddressInfo;
+
+      const passed = await fetch(`http://127.0.0.1:${String(port)}/internal/gate`, {
+        headers: { [GATE_ROUTE_HEADER]: '/hubs/[projectId]' },
+      });
+
+      expect(passed.status).toBe(204);
+      expect(passed.headers.get(GATE_SCOPE_HEADER)).toBe(scope);
+    },
+  );
+
   it('answers the edge’s gate with each header a guard repeats, and no lifetime but its own', async () => {
-    const authority = await startAuthority({
-      ...application,
+    const authority = await started({
       middleware: { 'turned-away': turnedAway },
       programs: [...application.programs, unreached],
       routes: [
@@ -347,7 +478,6 @@ describe('a shared view’s routes on the Node authority', () => {
         },
       ],
     });
-    onTestFinished(authority.close);
 
     const answer = await fetch(`${authority.url}/internal/gate`, {
       headers: {
