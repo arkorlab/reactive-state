@@ -18,6 +18,7 @@ import {
   isParenthesizedExpression,
   isReturnStatement,
   isSatisfiesExpression,
+  isTypeAssertion,
   isVariableStatement,
   type Node,
   type ParameterDeclaration,
@@ -29,6 +30,7 @@ import {
 
 import { type Fail, failIn } from './errors.ts';
 import { readImports } from './imports.ts';
+import { checkImportEvaluation } from './middleware-import-evaluation.ts';
 import { assembleParts, type MiddlewareParts } from './middleware-parts.ts';
 import {
   contextOf,
@@ -36,11 +38,13 @@ import {
   middlewareNames,
   readsOf,
   type StatementReads,
-  unionOf,
 } from './middleware-reads.ts';
 import { checkContextElision, checkMiddlewareScope } from './middleware-scope.ts';
 import { checkSharedImports } from './middleware-shared-imports.ts';
+import { FRAMEWORK } from './module-names.ts';
 import type { Modules } from './modules.ts';
+import { unionOf } from './name-unions.ts';
+import type { Readings } from './readings.ts';
 import { isConstant } from './statements.ts';
 
 /**
@@ -95,8 +99,25 @@ const NEXT_ONCE =
 
 const AFTER_RETURN = 'Nothing follows `return next()`: it is the last statement of the middleware.';
 
+const ANGLE_BRACKETS =
+  'A route middleware asserts a type by `as`, never in angle brackets: Node strips none of a guard. Write `value as T`.';
+
 const EXPRESSION_BODY =
   'An arrow middleware of one expression answers `next()` and does nothing more: write a guard, or what it does to the response, in a body of statements.';
+
+/**
+ * Refuses an assertion in angle brackets anywhere in the file, in what the host runs too: Node, which
+ * runs the guard's part as it is written, strips none.
+ */
+function checkAssertions(sourceFile: SourceFile, fail: Fail): void {
+  const visit = (node: Node): void => {
+    if (isTypeAssertion(node)) {
+      fail(ANGLE_BRACKETS, node);
+    }
+    node.forEachChild(visit);
+  };
+  visit(sourceFile);
+}
 
 /** `expression` without the parentheses, and the `satisfies` and `as` around it; the type it is said to be. */
 function unwrappedFunction(expression: Expression): {
@@ -311,14 +332,20 @@ export interface MiddlewareReading {
   readonly modules: Modules;
   readonly file: string;
   readonly id: string;
+  /**
+   * What answers what a statement reads that nothing tracks (`Readings.sharing.untrackedOf`): the
+   * loader's (`Modules.readings`) where none is given.
+   */
+  readonly sharing?: Readings['sharing'] | undefined;
 }
 
 /** The middleware at `file`, read and split; refused where it cannot be. */
 export function readMiddleware(reading: MiddlewareReading): MiddlewareSplit {
-  const { file, id, modules } = reading;
+  const { file, id, modules, sharing = modules.readings.sharing } = reading;
   const parsed = modules.parse(file, true);
   const { sourceFile } = parsed;
   const fail = failIn(sourceFile, parsed.name);
+  checkAssertions(sourceFile, fail);
   const { fn, imports, satisfied } = functionOf(sourceFile, fail);
   const { context, next } = parametersOf(fn, fail);
   const read = readImports(
@@ -338,7 +365,7 @@ export function readMiddleware(reading: MiddlewareReading): MiddlewareSplit {
   }
   if (read.intrinsic !== undefined) {
     fail(
-      "A route middleware declares no state: `framework/react` is a component's.",
+      `A route middleware declares no state: \`${FRAMEWORK}\` is a component's.`,
       read.intrinsic,
     );
   }
@@ -355,8 +382,10 @@ export function readMiddleware(reading: MiddlewareReading): MiddlewareSplit {
     context: contextOf(context.name, fail),
     fail,
     next,
+    readings: modules.readings.middleware,
     sourceFile,
     statements,
+    untracked: (node) => sharing.untrackedOf(node),
   });
   checkMiddlewareScope(context.name, body, names, isArrowFunction(fn) ? undefined : fn.name?.text);
   const reads = statements.map((statement) => readsOf(statement, names));
@@ -366,11 +395,13 @@ export function readMiddleware(reading: MiddlewareReading): MiddlewareSplit {
     ? splitOf(statements, reads, { fn, names })
     : { index: -1, response: undefined };
   const parts = assembleParts({ names, reads, split, statements });
-  checkSharedImports(parts, names, modules);
   checkContextElision(names, unionOf(parts.guard?.context, parts.before?.context));
+  const contextType = contextTypeOf(satisfied, context, names);
+  checkSharedImports(parts, names, { contextTypes: contextType?.reads, modules });
+  checkImportEvaluation(parts, names, contextType?.reads);
   return {
     ...parts,
-    contextType: contextTypeOf(satisfied, context, names),
+    contextType,
     file,
     fileName: parsed.name,
     id,

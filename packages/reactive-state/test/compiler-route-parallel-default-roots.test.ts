@@ -4,29 +4,26 @@ import path from 'node:path';
 
 import { describe, expect, it, onTestFinished } from 'vitest';
 
-import { scanApp } from '../src/compiler/route-scan.ts';
+import { middlewareFilesOf, scanApp } from '../src/compiler/route-scan.ts';
 import { application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
 /** Parallel slot defaults retain the existing middleware association without registering slot routes. */
 const ROOT_SOURCE =
-  "import {useReactiveState} from 'framework/react';export default function SlotStatus({projectId}:{projectId:string}){const [value,setValue]=useReactiveState<string>(projectId);return <section><button onClick={()=>setValue('next')}>{value}</button></section>;}\n";
+  "import {useReactiveState} from '@arkorlab/reactive-state';export default function SlotStatus({projectId}:{projectId:string}){const [value,setValue]=useReactiveState<string>(projectId);return <section><button onClick={()=>setValue('next')}>{value}</button></section>;}\n";
 const CASES = [
   {
-    id: 'guarded-slot-default-root',
+    id: 'orphan-slot-default-under-middleware-refused',
     files: {
-      'app/boards/[projectId]/page.tsx': 'export default function Page(){return <p>plain</p>;}\n',
-      'app/boards/page.tsx': 'export default function Page(){return <p>plain</p>;}\n',
-      'app/boards/layout.tsx':
-        "import type {ReactNode} from 'react';export default function Layout({children,panel}:{children:ReactNode;panel:ReactNode}){return <section>{children}{panel}</section>;}\n",
-      'app/boards/@panel/default.tsx':
-        'import SlotStatus from \'@/components/slot-status.reactive\';export default function Default(){return <SlotStatus projectId="p1"/>;}\n',
-      'app/boards/middleware.ts':
-        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';export default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+      'app/unused/@aside/default.tsx': 'export default function Default(){return null;}\n',
+      'app/unused/middleware.ts':
+        "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';export default(async(_context,next)=>await next())satisfies RouteMiddleware;\n",
     },
     refused: true,
-    expectedFile: 'app/boards/@panel/default.tsx',
+    expectedFile: 'app/unused/@aside/default.tsx',
+    conservativeUnsupportedSlotPolicy: true,
   },
+
   {
     id: 'guarded-slot-default-wrapper',
     files: {
@@ -226,4 +223,48 @@ describe('parallel slot default scan', () => {
       route: entry?.route,
     }).toStrictEqual({ found: true, served: undefined, route: undefined });
   });
+
+  it.each(['default.tsx', 'default.jsx'])(
+    'leaves a middleware above an orphan %s out of writer roots',
+    async (name) => {
+      const appDir = await mkdtemp(path.join(tmpdir(), 'orphan-slot-middleware-'));
+      onTestFinished(async () => {
+        await rm(appDir, { force: true, recursive: true });
+      });
+      const segment = path.join(appDir, 'unused');
+      const slot = path.join(segment, '@panel');
+      await mkdir(slot, { recursive: true });
+      await writeFile(path.join(slot, name), 'export default function Default(){return null;}');
+      await writeFile(
+        path.join(segment, 'middleware.ts'),
+        'export default function Middleware(){}',
+      );
+      const layout = scanApp(appDir, path.join(appDir, '.out'));
+
+      expect(middlewareFilesOf(layout)).toStrictEqual([]);
+    },
+  );
+
+  it.each(['page.tsx', 'route.ts'])(
+    'retains middleware around an actual %s beside a slot default',
+    async (name) => {
+      const appDir = await mkdtemp(path.join(tmpdir(), 'active-slot-middleware-'));
+      onTestFinished(async () => {
+        await rm(appDir, { force: true, recursive: true });
+      });
+      const segment = path.join(appDir, 'active');
+      const slot = path.join(segment, '@panel');
+      await mkdir(slot, { recursive: true });
+      await writeFile(
+        path.join(slot, 'default.tsx'),
+        'export default function Default(){return null;}',
+      );
+      await writeFile(path.join(segment, name), 'export default function Entry(){return null;}');
+      const middleware = path.join(segment, 'middleware.ts');
+      await writeFile(middleware, 'export default function Middleware(){}');
+      const layout = scanApp(appDir, path.join(appDir, '.out'));
+
+      expect(middlewareFilesOf(layout)).toStrictEqual([middleware]);
+    },
+  );
 });

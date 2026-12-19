@@ -6,13 +6,19 @@ import { type Application, checkOf, cleanUp } from './support/shared-imports.ts'
  * A module a file loads as it runs with CommonJS's `require('./state')` is as much a module of the
  * part that reaches the file as one it imports at the top, or loads with `import('./state')`: both
  * parts of a split middleware that reach one are refused, as they are for a static import
- * (`checkSharedImports`). A module loaded under a name the file computes — `require(name)`,
- * `require(require.resolve('./state'))` — stands for one module the same wherever it is written.
+ * (`checkSharedImports`). A module loaded under a name the file computes — `require(name)` — stands
+ * for one module the same wherever it is written. A file that reads `require` otherwise than to call
+ * it — another name of it, `require.call`, `require.resolve` — may load any, and is refused in either
+ * part.
  */
 
 const STATE =
   'let count = 0;\nexport function bump(): number { return ++count; }\nexport function current(): number { return count; }\n';
-const REFUSED = 'is read by both the guard and the envelope';
+const REFUSED = 'evaluated by both the guard and the envelope';
+/** An envelope’s helper that imports the state. */
+const STATIC =
+  "import { current } from './state';\nexport function seen(): number { return current(); }\n";
+const HELD = 'reads `require` otherwise than to call it, so it may load any module';
 
 /** The helper `lib/<file>.ts`, which exports `name`, with `body` as the text of the file. */
 const MIDDLEWARE = [
@@ -173,16 +179,6 @@ describe('the modules a split middleware loads with require', () => {
       },
     },
     {
-      id: 'a path that `require.resolve` answers and nothing is loaded by',
-      files: {
-        'lib/a.ts':
-          "const path = require.resolve('./state');\nexport function counted(): number { return path.length; }\n",
-        'lib/b.ts':
-          "const path = require.resolve('./state');\nexport function seen(): number { return path.length; }\n",
-        'lib/state.ts': STATE,
-      },
-    },
-    {
       id: 'a module required under a name only the guard’s helper computes',
       files: {
         'lib/a.ts':
@@ -203,6 +199,20 @@ describe('the modules a split middleware loads with require', () => {
     },
   ])('takes $id', ({ files }) => {
     expect(checkOf(application(files))).toBe('taken');
+  });
+
+  it.each([
+    { id: 'past a cast, of a name each computes', load: '(require as any)(name)' },
+    { id: 'past a comma, of a name each computes', load: '(0, require)(name)' },
+    { id: 'the module’s own past a cast', load: "(module as any).require('./state')" },
+  ])('refuses a call of `require` in each part, whatever wraps it: $id', ({ load }) => {
+    const files = {
+      'lib/a.ts': `const name = './state';\nexport function counted(): number { return ${load}.bump(); }\n`,
+      'lib/b.ts': `const name = './state';\nexport function seen(): number { return ${load}.current(); }\n`,
+      'lib/state.ts': STATE,
+    };
+
+    expect(checkOf(application(files))).toContain(REFUSED);
   });
 
   /**
@@ -248,19 +258,81 @@ describe('the modules a split middleware loads with require', () => {
     expect(checkOf(application(files))).toContain(REFUSED);
   });
 
+  it.each([
+    {
+      id: 'another name of it, in the guard’s',
+      a: "const load = require;\nexport function counted(): number { return load('./state').bump(); }\n",
+    },
+    {
+      id: 'its `call`, in the guard’s',
+      a: loading('counted', "require.call(null, './state')", 'bump'),
+    },
+    {
+      id: 'another name of it, in the envelope’s',
+      a: "import { bump } from './state';\nexport function counted(): number { return bump(); }\n",
+      b: "const load = require;\nexport function seen(): number { return load('./state').current(); }\n",
+    },
+    {
+      id: 'it as the program’s first module holds it',
+      a: "const loaded = require.main.require('./other');\nexport function counted(): number { return loaded.length; }\n",
+    },
+    {
+      id: 'another name of it, in a module the guard’s helper imports',
+      a: "import { bump } from './deep';\nexport function counted(): number { return bump(); }\n",
+    },
+  ])(
+    'refuses a module that reads `require` otherwise than to call it: $id',
+    ({ a, b = STATIC }) => {
+      const files = {
+        'lib/a.ts': a,
+        'lib/b.ts': b,
+        'lib/deep.ts':
+          "const load = require;\nexport function bump(): number { return load('./state').bump(); }\n",
+        'lib/state.ts': STATE,
+      };
+
+      expect(checkOf(application(files))).toContain(REFUSED);
+      expect(checkOf(application(files))).toContain(HELD);
+    },
+  );
+
+  it.each([
+    {
+      id: 'a test of what `require` is, and its type',
+      a: "let load: typeof require | undefined;\nexport function counted(): number { return typeof require === 'function' && load === undefined ? 1 : 0; }\n",
+    },
+    {
+      id: 'another name of a `require` the file declares',
+      a: 'const require = (name: string) => name.length;\nconst load = require;\nexport function counted(): number { return load("x"); }\n',
+    },
+    {
+      id: 'a path `require.resolve` answers, as nothing is loaded by it',
+      a: "const path = require.resolve('./other');\nexport function counted(): number { return path.length; }\n",
+    },
+    {
+      id: 'a test of the program’s first module',
+      a: 'if (require.main === module) void 0;\nexport function counted(): number { return 1; }\n',
+    },
+  ])('takes $id', ({ a }) => {
+    const files = {
+      'lib/a.ts': a,
+      'lib/b.ts':
+        "import { current } from './state';\nexport function seen(): number { return current(); }\n",
+      'lib/state.ts': STATE,
+    };
+
+    expect(checkOf(application(files))).toBe('taken');
+  });
+
   /**
    * The stated limits: loads the walk does not read, taken, and the reason for each in the standing
-   * decisions of the pull request. A specifier a constant of the file gives, a `require` bound to
-   * another name, and `createRequire(…)` called as it is made, are loads the compile does not name.
+   * decisions of the pull request. A specifier a constant of the file gives, and `createRequire(…)`
+   * called as it is made, are loads the compile does not name.
    */
   it.each([
     {
       id: 'a specifier a constant of the file gives',
       a: "const name = './state';\nexport async function counted(): Promise<number> { const { bump } = await import(name); return bump(); }\n",
-    },
-    {
-      id: 'a `require` bound to another name',
-      a: "const load = require;\nexport function counted(): number { return load('./state').bump(); }\n",
     },
     {
       id: 'the `require` `createRequire` makes, called as it is made',

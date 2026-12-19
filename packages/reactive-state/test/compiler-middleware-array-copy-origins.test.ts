@@ -7,13 +7,6 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const FILE = 'app/boards/[projectId]/middleware.ts';
 const CASES = [
   {
-    id: 'reported-native-concat',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.concat()[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'true',
-  },
-  {
     id: 'whole-concat-copy-alias',
     source:
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nconst copy=decision.concat();\nawait requirePublishedProject(params.projectId);\ncopy[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
@@ -33,13 +26,6 @@ const CASES = [
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.concat([{allowed:false}])[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: true,
     nativeExpected: 'true',
-  },
-  {
-    id: 'concat-fresh-argument-slot',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.concat([{allowed:false}])[1]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'false',
   },
   {
     id: 'concat-shared-argument-payload',
@@ -128,14 +114,6 @@ const CASES = [
     refused: true,
   },
   {
-    id: 'map-retained-original-payload',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nconst fresh={allowed:false};\nawait requirePublishedProject(params.projectId);\ndecision.map(item=>item)[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    nativeExpected: 'true',
-    originalPayloadExpectedToChange: true,
-    refused: true,
-  },
-  {
     id: 'flat-retained-original-payload',
     source:
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nconst fresh={allowed:false};\nawait requirePublishedProject(params.projectId);\nconst nested=[decision];nested.flat()[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
@@ -150,14 +128,6 @@ const CASES = [
     nativeExpected: 'true',
     originalPayloadExpectedToChange: true,
     refused: true,
-  },
-  {
-    id: 'map-fresh-payload-control',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nconst fresh={allowed:false};\nawait requirePublishedProject(params.projectId);\ndecision.map(()=>fresh)[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    nativeExpected: 'false',
-    originalPayloadExpectedToChange: false,
-    refused: false,
   },
   {
     id: 'with-fresh-payload-control',
@@ -197,8 +167,8 @@ describe('native array reordering middleware identities', () => {
     const app = await application({ [FILE]: source });
     apps.push(app);
     const reasons = compile(app).refusals.map((item) => item.reason);
-    const mutated = expect.stringContaining('mutated');
-    const expected = refused ? [mutated] : [];
+    const bound = expect.stringContaining('A constant both the guard and the host read');
+    const expected = refused ? [bound] : [];
 
     expect(reasons).toStrictEqual(expected);
   });

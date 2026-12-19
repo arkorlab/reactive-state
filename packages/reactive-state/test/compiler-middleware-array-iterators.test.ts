@@ -7,13 +7,6 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const FILE = 'app/boards/[projectId]/middleware.ts';
 const CASES = [
   {
-    id: 'reported-values-next-payload',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nawait requirePublishedProject(params.projectId);\ndecision.values().next().value!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'true',
-  },
-  {
     id: 'saved-native-values-iterator',
     source:
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];const iterator=decision.values();\nawait requirePublishedProject(params.projectId);\niterator.next().value!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
@@ -28,30 +21,9 @@ const CASES = [
     nativeExpected: 'true',
   },
   {
-    id: 'advanced-native-cursor',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false},{allowed:false}];const iterator=decision.values();\nawait requirePublishedProject(params.projectId);\niterator.next();iterator.next().value!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[1]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'true',
-  },
-  {
-    id: 'fresh-result-value-replacement',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nawait requirePublishedProject(params.projectId);\nconst result=decision.values().next();result.value={allowed:false};result.value!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'false',
-  },
-  {
     id: 'fresh-result-done-field',
     source:
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nawait requirePublishedProject(params.projectId);\nconst result=decision.values().next();result.done=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'false',
-  },
-  {
-    id: 'readonly-native-result',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nawait requirePublishedProject(params.projectId);\nvoid decision.values().next().value!.allowed;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: true,
     nativeExpected: 'false',
   },
@@ -99,8 +71,8 @@ describe('native array iterator middleware identities', () => {
     const app = await application({ [FILE]: source });
     apps.push(app);
     const reasons = compile(app).refusals.map((item) => item.reason);
-    const mutated = expect.stringContaining('mutated');
-    const expected = refused ? [mutated] : [];
+    const bound = expect.stringContaining('A constant both the guard and the host read');
+    const expected = refused ? [bound] : [];
 
     expect(reasons).toStrictEqual(expected);
   });

@@ -22,7 +22,7 @@ describe('initial imports beside derived declarations', () => {
         '}',
       ].join('\n'),
       'hooks/use-initial-import.ts': [
-        "import {useReactiveState} from 'framework/react';",
+        "import {useReactiveState} from '@arkorlab/reactive-state';",
         "import type {TodoFilter} from '@/navigation';",
         "import {normalize as helper} from '@/domain/initial-import';",
         'export function useFilter(initial:TodoFilter){',

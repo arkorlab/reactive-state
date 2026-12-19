@@ -4,6 +4,7 @@ import { type API, ScriptKind } from 'typescript/sync';
 import { describe, expect, it } from 'vitest';
 
 import { runtimeModuleSpecifiers } from '../src/compiler/middleware-runtime-imports.ts';
+import { moduleSummary } from '../src/compiler/module-summary.ts';
 import { openTypeScript } from '../src/compiler/typescript.ts';
 import * as entry from '../src/outcome.ts';
 
@@ -25,7 +26,7 @@ async function sourceOf(file: string): Promise<string> {
 /** The runtime module references in `source`, including side-effect imports and load calls. */
 function referencesOf(api: API, file: string, source: string): readonly string[] {
   using parsed = api.createSourceFile(file, source, { scriptKind: ScriptKind.TS });
-  return runtimeModuleSpecifiers(parsed.sourceFile);
+  return runtimeModuleSpecifiers(parsed.sourceFile, moduleSummary(parsed.sourceFile));
 }
 
 describe('the outcome entry', () => {

@@ -25,8 +25,8 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { isFunctionLike } from './called-functions.ts';
 import type { Fail } from './errors.ts';
-import { isFunctionLike } from './reach.ts';
 import { asStatus, madeStatus, type StatusGlobal } from './response-status.ts';
 import { literal, unusedName } from './splice.ts';
 

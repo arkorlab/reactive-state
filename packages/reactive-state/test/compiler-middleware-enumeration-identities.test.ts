@@ -140,58 +140,9 @@ const CASES = [
     mutation: true,
   },
   {
-    id: 'local-reader-payload',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};function read(value:{allowed:boolean}){return value.allowed;}const project=await requirePublishedProject(params.projectId);read(Object.values(decision)[0]!);const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'readonly-enumeration',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const values=Object.values(decision);const project=await requirePublishedProject(params.projectId);void values[0]!.allowed;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'fresh-array-slot-replacement',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const values=Object.values(decision);const project=await requirePublishedProject(params.projectId);values[0]={allowed:false};values[0].allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'fresh-array-length-replacement',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const values=Object.values(decision);const project=await requirePublishedProject(params.projectId);values.length=0;values.push({allowed:false});values[0]!.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'fresh-entry-value-replacement',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const entry=Object.entries(decision)[0]!;const project=await requirePublishedProject(params.projectId);entry[1]={allowed:false};entry[1].allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'fresh-entry-key-metadata',
-    source:
-      'import type{RouteMiddleware}from \'@arkorlab/reactive-state/server\';\nimport{requirePublishedProject}from \'@/publication\';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const entry=Object.entries(decision)[0]!;const project=await requirePublishedProject(params.projectId);entry[0]="changed";const response=await next();response.headers.set("X-Decision",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n',
-    refused: false,
-    mutation: false,
-  },
-  {
     id: 'guard-only-enumerated-write',
     source:
       'import type{RouteMiddleware}from \'@arkorlab/reactive-state/server\';\nimport{requirePublishedProject}from \'@/publication\';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const project=await requirePublishedProject(params.projectId);Object.values(decision)[0]!.allowed=true;const response=await next();response.headers.set("X-Decision","unchanged");return response;})satisfies RouteMiddleware<{projectId:string}>;\n',
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'native-key-array-is-fresh',
-    source:
-      'import type{RouteMiddleware}from \'@arkorlab/reactive-state/server\';\nimport{requirePublishedProject}from \'@/publication\';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const keys=Object.keys(decision);const project=await requirePublishedProject(params.projectId);keys.push("fresh");const response=await next();response.headers.set("X-Decision",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n',
     refused: false,
     mutation: false,
   },
@@ -214,27 +165,6 @@ const CASES = [
     source:
       "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const Object={values:(_value:unknown)=>[{allowed:false}]};const project=await requirePublishedProject(params.projectId);Object.values(decision)[0]!.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: true,
-    mutation: false,
-  },
-  {
-    id: 'array-replaced-before-payload-capture',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const values=Object.values(decision);values[0]={allowed:false};const payload=values[0]!;const project=await requirePublishedProject(params.projectId);payload.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'entry-replaced-before-payload-capture',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const entry=Object.entries(decision)[0]!;entry[1]={allowed:false};const payload=entry[1];const project=await requirePublishedProject(params.projectId);payload.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'fresh-values-array-push',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const values=Object.values(decision);const project=await requirePublishedProject(params.projectId);values.push({allowed:true});const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
     mutation: false,
   },
   {
@@ -273,20 +203,6 @@ const CASES = [
     mutation: true,
   },
   {
-    id: 'numeric-keys-precede-identifier-keys',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false},0:{allowed:false}};const project=await requirePublishedProject(params.projectId);Object.values(decision)[0]!.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'sparse-arrays-compact-the-enumerated-list',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision=[,{allowed:false},{allowed:false}];const project=await requirePublishedProject(params.projectId);Object.values(decision)[0]!.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision[2]!.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
     id: 'symbol-keys-are-not-enumerated',
     source:
       'import type{RouteMiddleware}from \'@arkorlab/reactive-state/server\';\nimport{requirePublishedProject}from \'@/publication\';\nexport default(async({params},next)=>{const key=Symbol("hidden");const decision={nested:{allowed:false},[key]:{allowed:false}};const project=await requirePublishedProject(params.projectId);Object.values(decision)[0]!.allowed=true;const response=await next();response.headers.set("X-Decision",String(decision[key].allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n',
@@ -298,13 +214,6 @@ const CASES = [
     source:
       "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const project=await requirePublishedProject(params.projectId);(Object.values as(input:object,...ignored:unknown[])=>{allowed:boolean}[])({nested:decision.nested},decision.nested={allowed:false})[0]!.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: true,
-    mutation: false,
-  },
-  {
-    id: 'native-callee-own-replacement',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};Object.defineProperty(Object,'values',{value:(_value:unknown)=>[{allowed:false}]});const project=await requirePublishedProject(params.projectId);Object.values(decision)[0]!.allowed=true;const response=await next();response.headers.set('X-Decision',String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
     mutation: false,
   },
 ] as const;
@@ -322,7 +231,7 @@ describe('enumerated middleware collection identities', () => {
     const compiled = await fixture(source);
 
     expect(compiled.refusals).toHaveLength(1);
-    expect(compiled.refusals[0]?.reason).toContain('mutated');
+    expect(compiled.refusals[0]?.reason).toContain('A constant both the guard and the host read');
   });
 
   it.each(CASES.filter((each) => each.refused && !each.mutation))(

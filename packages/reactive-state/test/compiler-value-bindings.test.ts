@@ -73,7 +73,7 @@ function hooked(shape: 'array' | 'object', kept: boolean): Readonly<Record<strin
   const handler = kept ? `<button onClick={() => ${setter}('next')}>next</button>` : '';
   return {
     'hooks/use-location.ts': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       'export function useLocation(first: string) {',
       '  const [location, setLocation] = useReactiveState(first);',
       "  const shown = location + '!';",
@@ -97,7 +97,7 @@ function extracted(member: string, call: string): Readonly<Record<string, string
     'domain/formatter.ts':
       'export function makeFormatter(value: string) { return { format() { return this === undefined ? value : "bound"; } }; }\n',
     'components/extracted.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import { makeFormatter } from '@/domain/formatter';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function Extracted({ projectId }: { projectId: string }) {',

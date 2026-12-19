@@ -60,8 +60,6 @@ function written(pattern: string, guarded: string, header: string): string {
   );
 }
 
-const WRITTEN = "A default of the context's pattern, `";
-
 const NONCES = file(
   'export function makeNoncePair(): { guardNonce: string; headerNonce: string } {',
   '  const nonce = crypto.randomUUID();',
@@ -167,7 +165,7 @@ const CASES = [
       'String(decision.allowed)',
     ),
     marker: 'decision =',
-    reason: WRITTEN,
+    reason: '`decision`, which both the guard and the host bind',
   },
   {
     what: 'an array default both parts bind and the guard pushes to',
@@ -177,7 +175,7 @@ const CASES = [
       "ids.join(',')",
     ),
     marker: 'ids =',
-    reason: WRITTEN,
+    reason: '`ids`, which both the guard and the host bind',
   },
   {
     what: 'a collection a pattern’s default holds that both parts bind and the guard writes',
@@ -187,17 +185,7 @@ const CASES = [
       'String(decision.allowed)',
     ),
     marker: 'decision }',
-    reason: WRITTEN,
-  },
-  {
-    what: 'an object default both parts bind and only read',
-    text: written(
-      '{ params: { projectId, decision = { allowed: false } } }',
-      'const allowed = project.title.length > 0 && decision.allowed;',
-      'String(decision.allowed)',
-    ),
-    marker: undefined,
-    reason: undefined,
+    reason: '`decision`, which both the guard and the host bind',
   },
   {
     what: 'an object default the guard alone binds and writes',

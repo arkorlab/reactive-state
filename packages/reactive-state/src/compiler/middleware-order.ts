@@ -8,6 +8,7 @@ import {
 
 import type { Fail } from './errors.ts';
 import { boundBeforeNext } from './middleware-bound-defaults.ts';
+import { placeOf, readsAnyOf, type StatementReads } from './middleware-reads.ts';
 import type { CompiledMiddleware } from './routes.ts';
 
 /**
@@ -48,6 +49,25 @@ export function checkResources(
     context.fail(
       `\`${excerpt(held, context.sourceFile)}\` holds a resource until the middleware returns, after the route has run: the guard it would be written into returns before the route starts, and the part the host runs before \`next\` returns ahead of it, so the resource would be disposed early. Declare it within a block that ends before \`next\`, or release it where it is no longer needed.`,
       held,
+    );
+  }
+}
+
+/**
+ * Refuses a statement the host runs before `next`, by what it reads (`reads`), that reads a name the
+ * guard declares (`guard`): one declared below it — a function, or what a function written above it
+ * reads once it is called — as a constant that reads one declared above it is the guard's itself.
+ */
+export function checkDeclaredBelow(
+  reads: StatementReads,
+  guard: ReadonlySet<string>,
+  fail: Fail,
+): void {
+  const name = readsAnyOf(reads, guard);
+  if (name !== undefined) {
+    fail(
+      `What the host runs of the middleware before \`next\` reads \`${name}\`, which the guard — what the authority runs — declares below it, and which the host does not have: import what computes it from a module, or compute it of the request and the params alone.`,
+      placeOf(reads, name),
     );
   }
 }

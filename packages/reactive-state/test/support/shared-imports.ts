@@ -59,18 +59,16 @@ export function checkOf({ envelope, files, guard, middleware }: Application): st
       fail,
     );
     const bindings = imported.flatMap((module) => module.bindings);
+    const part = (names: readonly string[]): never =>
+      ({ context: [], types: new Set(), values: new Set(names) }) as never;
     checkSharedImports(
-      {
-        after: { values: new Set(envelope) },
-        before: undefined,
-        guard: { values: new Set(guard) },
-      },
+      { after: part(envelope), before: undefined, guard: part(guard) },
       {
         fail,
         imports: new Map(bindings.map((binding) => [binding.name.text, binding])),
         sourceFile: parsed.sourceFile,
       } as never,
-      modules,
+      { contextTypes: undefined, modules },
     );
     return 'taken';
   } catch (error) {

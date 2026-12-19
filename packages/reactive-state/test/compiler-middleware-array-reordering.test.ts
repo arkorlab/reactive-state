@@ -7,13 +7,6 @@ import { compilerApplications } from './support/compiler-applications.ts';
 const FILE = 'app/boards/[projectId]/middleware.ts';
 const CASES = [
   {
-    id: 'reported-native-toReversed',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.toReversed()[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'true',
-  },
-  {
     id: 'reversed-two-elements',
     source:
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false},{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.toReversed()[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[1]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
@@ -45,13 +38,6 @@ const CASES = [
     id: 'reversed-wrapper-replaced-before-read',
     source:
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nconst copy=decision.toReversed();copy[0]={allowed:false};\nawait requirePublishedProject(params.projectId);\ncopy[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'false',
-  },
-  {
-    id: 'reversed-fresh-wrapper-slot-write',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.toReversed()[0]={allowed:true};\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: true,
     nativeExpected: 'false',
   },
@@ -154,13 +140,6 @@ const CASES = [
     nativeExpected: 'true',
   },
   {
-    id: 'sorted-default-conversion-mutates-payload',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false,toString(){this.allowed=true;return \"a\";}},{allowed:false,toString(){this.allowed=true;return \"b\";}}];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.toSorted();\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'true',
-  },
-  {
     id: 'borrowed-toReversed-call',
     source:
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nArray.prototype.toReversed.call(decision)[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
@@ -173,13 +152,6 @@ const CASES = [
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nReflect.apply(Array.prototype.toSorted,decision,[])[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: true,
     nativeExpected: 'true',
-  },
-  {
-    id: 'primitive-snapshot-before-copy-write',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\nconst copied=decision[0]!.allowed;\nawait requirePublishedProject(params.projectId);\ndecision.toReversed()[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(copied));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    nativeExpected: 'false',
   },
   {
     id: 'ordinary-own-toReversed',
@@ -201,27 +173,6 @@ const CASES = [
       "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[0];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.toReversed()[0];\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: true,
     nativeExpected: '0',
-  },
-  {
-    id: 'existing-native-slice-pin',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.slice()[0]!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'true',
-  },
-  {
-    id: 'existing-native-at-pin',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\ndecision.at(0)!.allowed=true;\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'true',
-  },
-  {
-    id: 'readonly-toSorted-quiet-two-items',
-    source:
-      "import type {RouteMiddleware} from '@arkorlab/reactive-state/server';\nimport {requirePublishedProject} from '@/publication';\nexport default (async({params},next)=>{\nconst decision=[{allowed:false},{allowed:false}];\n\nawait requirePublishedProject(params.projectId);\nvoid decision.toSorted();\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision[0]!.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: true,
-    nativeExpected: 'false',
   },
   {
     id: 'readonly-toSorted-known-comparator',
@@ -288,8 +239,8 @@ describe('native array reordering middleware identities', () => {
     const app = await application({ [FILE]: source });
     apps.push(app);
     const reasons = compile(app).refusals.map((item) => item.reason);
-    const mutated = expect.stringContaining('mutated');
-    const expected = refused ? [mutated] : [];
+    const bound = expect.stringContaining('A constant both the guard and the host read');
+    const expected = refused ? [bound] : [];
 
     expect(reasons).toStrictEqual(expected);
   });

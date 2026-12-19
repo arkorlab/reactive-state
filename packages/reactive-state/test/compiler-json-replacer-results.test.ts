@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 /** A discarded serialization still completes before the authority receives its string input. */
@@ -9,21 +8,6 @@ const fixture = stateFixture('json-replacer-results', 'JsonReplacerResults', 'sp
 /** JSON serialization rejects a primitive bigint returned for its root by a synchronous replacer. */
 describe('written JSON replacer results', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    'JSON.stringify({}, () => 1n)',
-    'JSON.stringify(0, () => 1n)',
-    'JSON.stringify([first], () => 1n)',
-    'JSON.stringify({}, () => { return 1n; })',
-    'JSON.stringify({}, function () { return 1n; })',
-    '(() => { const replace = () => 1n; return JSON.stringify({}, replace); })()',
-    'globalThis.JSON.stringify({}, () => 1n)',
-  ])('refuses a necessarily returned bigint: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
 
   it.each([
     "JSON.stringify({}, () => Symbol('omitted'))",

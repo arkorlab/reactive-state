@@ -14,7 +14,7 @@ describe('native array iterator ignored object input', () => {
     apps.push(app);
 
     expect(compile(app).refusals.map((x) => x.reason)).toStrictEqual([
-      expect.stringContaining('mutated'),
+      expect.stringContaining('A constant both the guard and the host read'),
     ]);
   });
 });

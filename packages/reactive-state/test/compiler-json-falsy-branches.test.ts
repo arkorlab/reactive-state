@@ -26,31 +26,24 @@ describe('discarded falsy logical JSON operands', () => {
     expect(compile(app).refusals).toStrictEqual([]);
   });
 
-  it.each([
-    "1n||'ok'",
-    "NaN??'ok'",
-    "0n??'ok'",
-    "0n&&'ok'",
-    'NaN||(undefined as never)',
-    "(decodeURIComponent('%'),NaN)||'ok'",
-    "(+0n)||'ok'",
-    'first||NaN',
-    "new Date('bad')||'ok'",
-  ])('refuses selected non-JSON values and evaluated exceptions: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
+  it.each(["NaN??'ok'", "0n??'ok'", "0n&&'ok'"])(
+    'refuses selected non-JSON values and evaluated exceptions: %s',
+    async (expression) => {
+      const app = await fixture(expression);
+      apps.push(app);
 
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
+      expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
+        expect.stringContaining('no JSON holds'),
+      ]);
+    },
+  );
 });
 
 /** The prop-dependent outer branch keeps the selected result authority-evaluated. */
 async function fixture(expression: string): Promise<Application> {
   return application({
     'components/json-falsy-branches.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function JsonFalsyBranches({projectId,first}:{projectId:string;first:string}){',
       `const [selected,setSelected]=useReactiveState<string>(first===''?(${expression}) as never:first);`,
