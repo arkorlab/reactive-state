@@ -40,6 +40,7 @@
     "./store": "./src/runtime/store.ts"
   },
   "scripts": {
+    "build": "tsc --noEmit && tsc --noEmit -p src/cloudflare && tsc --noEmit -p test/cloudflare",
     "test": "vitest run",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/cloudflare && tsc --noEmit -p test/cloudflare"
   },
@@ -47,10 +48,15 @@
     "typescript": "catalog:typescript-api"
   },
   "devDependencies": {
+    "@babel/core": "catalog:",
+    "@babel/plugin-syntax-typescript": "catalog:",
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@electric-sql/pglite": "catalog:",
     "@electric-sql/pglite-socket": "catalog:",
+    "@radix-ui/react-slot": "catalog:",
+    "@rspack/core": "catalog:",
+    "@stayingupwind/adapter": "catalog:",
     "@testing-library/dom": "catalog:",
     "@testing-library/react": "catalog:",
     "@types/node": "catalog:",
@@ -58,12 +64,22 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
+    "babel-plugin-react-compiler": "catalog:",
+    "class-variance-authority": "catalog:",
+    "client-only": "catalog:",
+    "clsx": "catalog:",
+    "cn": "catalog:",
     "drizzle-orm": "catalog:",
     "jsdom": "catalog:",
+    "lucide-react": "catalog:",
     "next": "catalog:",
     "pg": "catalog:",
+    "radix-ui": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
+    "rolldown": "catalog:",
+    "tailwind-merge": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   },
   "peerDependencies": {
@@ -71,7 +87,8 @@
     "drizzle-orm": "catalog:",
     "next": "catalog:",
     "pg": "catalog:",
-    "react": "catalog:"
+    "react": "catalog:",
+    "vite": "catalog:"
   },
   "peerDependenciesMeta": {
     "@electric-sql/pglite": {
@@ -81,6 +98,9 @@
       "optional": true
     },
     "pg": {
+      "optional": true
+    },
+    "vite": {
       "optional": true
     }
   },

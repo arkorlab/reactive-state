@@ -34,6 +34,9 @@ const RUNTIME_NEUTRAL_FILES = [
   // What an application's server runs to render its reactive components and reach the authority:
   // a deployment's Function, on Web APIs alone (`withReactiveState` is the build's, below).
   'packages/reactive-state/src/next/{authority,chain,deliver,index,operate,render,route,shared-root,site}.ts',
+  // The fixture's own modules its components' scopes import (`@/db`, `@/auth`, `@/permissions`,
+  // `@/schema`), which the authority runs: in Node, or bundled into its Durable Object.
+  'fixtures/next-reactive-state/{auth,db,permissions,schema}.ts',
 ];
 const NODE_ONLY_FILES = [
   'tools/**/*.ts',
@@ -46,17 +49,20 @@ const NODE_ONLY_FILES = [
   // that build and serve the examples that use them. The browser's half of the package
   // (`src/runtime`, `src/react`) and what it shares with it (`src/program.ts`) are not Node's.
   'packages/reactive-state/src/{authority,bridge,compiler}/**/*.ts',
-  'packages/reactive-state/src/next/{adapter,compile-on-build,config}.ts',
+  'packages/reactive-state/src/next/{adapter,compile-lock,compile-on-build,config}.ts',
   'examples/*/scripts/**/*.mts',
 ];
 const TEST_FILES = ['**/*.test.{ts,tsx}', '**/test/**/*.{ts,tsx}'];
 const NEXT_CONVENTION_FILES = [
   'examples/*/{app,src/app}/**/{page,layout,route,not-found,error}.{ts,tsx}',
+  'fixtures/*/{app,src/app}/**/{page,layout,route,not-found,error}.{ts,tsx}',
   // Every file under `pages/` is a Next.js convention file: the page, its API route, `_app`,
   // `_document` and the error documents are all named by their default export.
   'examples/*/pages/**/*.{ts,tsx}',
   'examples/*/proxy.ts',
   'examples/*/instrumentation.ts',
+  'fixtures/*/proxy.ts',
+  'fixtures/*/instrumentation.ts',
   // A reactive component is the compiler's input, which names it by its default export; React
   // never imports one.
   '**/*.reactive.tsx',
@@ -102,14 +108,19 @@ export default defineConfig([
     '**/out/**',
     '**/.wrangler/**',
     '**/dist/**',
+    // Where the vinext fixture's build for Workers writes (its own `.gitignore` names it).
+    '**/dist-workers/**',
     '**/coverage/**',
     '**/next-env.d.ts',
     // Drizzle Kit's migrations, as it writes them.
     'examples/*/drizzle/**',
+    'fixtures/*/drizzle/**',
     // What the compiler writes from an application's components, and the route it writes into the
     // application; their type check still reads them.
     'examples/*/.reactive/**',
     'examples/*/{app,src/app}/api/reactive-state/**',
+    'fixtures/*/.reactive/**',
+    'fixtures/*/{app,src/app}/api/reactive-state/**',
     // The application the package's tests compile, kept byte for byte, since that it compiles as
     // written is the point.
     'fixtures/next-project-todo/**',
@@ -117,6 +128,10 @@ export default defineConfig([
     // frame — pages, scripts — is linted as usual.
     'examples/drizzle/src/{actions,reactive}/**',
     'examples/drizzle/src/{db,permissions,schema}.ts',
+    // The same, in the fixtures that are an application of Drizzle's (`fixtures/next-reactive-drizzle`,
+    // and its D1 twin).
+    'fixtures/{next-reactive-drizzle,next-reactive-d1}/src/{actions,reactive}/**',
+    'fixtures/{next-reactive-drizzle,next-reactive-d1}/src/{db,permissions,schema}.ts',
   ]),
 
   // 1. Base JavaScript rules: everything on, then a short, justified opt-out list.
@@ -433,6 +448,29 @@ export default defineConfig([
     },
   },
   {
+    // TypeScript 7.1's `isTypeNode` (the RC's, and 7.1.2's) leaves out the expression with type
+    // arguments, which the compiler's walks were written to see there
+    // (`src/compiler/type-nodes.ts`). A rule of its own, so that it adds to `no-restricted-imports`
+    // where that is set.
+    files: ['packages/reactive-state/{src,test}/**/*.{ts,tsx,mts}'],
+    ignores: ['packages/reactive-state/src/compiler/type-nodes.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'typescript/ast',
+              importNames: ['isTypeNode'],
+              message:
+                'Import `isTypeNode` from `src/compiler/type-nodes.ts`, which counts an expression with type arguments as type syntax, as the compiler reads it.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // The browser's half of the package: what the authority keeps, and what an application's
     // modules read inside it, never reach a page.
     files: ['packages/reactive-state/src/{react,runtime}/**/*.{ts,tsx}'],
@@ -461,7 +499,7 @@ export default defineConfig([
     // The authority's engine, which a Durable Object runs as well as Node does: the Object has
     // `nodejs_compat`, so `node:crypto` is there, and no other built-in may be reached.
     files: [
-      'packages/reactive-state/src/authority/{assemble,bindings,canonical,database,dependencies,engine,errors,evaluation,fields,frames,gate-answers,guards,materialize,memo,model,operations,programs,public,query,records,render,replay,requests,route-guards,route-registry,rows,schema,seed,shared-entry,shared-events,shared-generate,shared-jobs,shared-render,shared-requests,shared-store,shared-views,skeleton,sql,tables,transaction,tree,view-tokens,views}.ts',
+      'packages/reactive-state/src/authority/{assemble,bindings,canonical,child-store,database,dependencies,engine,errors,evaluation,fields,frames,gate-answers,guards,materialize,memo,model,operations,programs,public,query,records,render,renderer,replay,requests,route-guards,route-registry,rows,schema,seed,shared-entry,shared-events,shared-generate,shared-jobs,shared-render,shared-requests,shared-store,shared-views,skeleton,sql,tables,transaction,tree,view-tokens,views}.ts',
     ],
     rules: {
       'no-restricted-imports': [
@@ -493,7 +531,7 @@ export default defineConfig([
       'tools/**/*.ts',
       'tools/**/*.mts',
       'packages/reactive-state/src/{authority,compiler}/**/*.ts',
-      'packages/reactive-state/src/next/{adapter,authority-module,compile-on-build,config,write-whole}.ts',
+      'packages/reactive-state/src/next/{adapter,authority-module,compile-lock,compile-on-build,config,write-whole}.ts',
       'packages/reactive-state/src/cli/**/*.ts',
       'packages/reactive-state/src/sql/db.ts',
       'packages/reactive-state/src/sql/sqlite/{host,local-d1}.ts',
@@ -525,6 +563,26 @@ export default defineConfig([
     // to decide.
     files: ['**/*.reactive.tsx'],
     rules: { '@typescript-eslint/explicit-module-boundary-types': 'off' },
+  },
+  {
+    // A component as a user wrote it, kept byte for byte, since that it compiles as written is the
+    // point: it writes its props without `readonly` and a handler as an arrow that returns its
+    // setter's call, as most React code does.
+    files: ['fixtures/next-reactive-state/reactive/todo-editor.reactive.tsx'],
+    rules: {
+      'sonarjs/prefer-read-only-props': 'off',
+      '@typescript-eslint/no-confusing-void-expression': 'off',
+    },
+  },
+  {
+    // rshono loads a page by its default export, which `src/routes.ts` names.
+    files: ['fixtures/rshono-reactive-state/src/pages/*.tsx'],
+    rules: { 'import-x/no-default-export': 'off' },
+  },
+  {
+    // Waku's router loads a page by its file's default export.
+    files: ['fixtures/waku-reactive-state/src/pages/*.tsx'],
+    rules: { 'import-x/no-default-export': 'off' },
   },
 
   // 5. Node-only files (tooling, config, build-time code).
