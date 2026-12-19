@@ -2,7 +2,7 @@
   "name": "@arkorlab/reactive-state",
   "version": "0.1.0",
   "private": true,
-  "description": "Server-owned React state: a compiler, on TypeScript 7.1's API, that splits a `.reactive.tsx` component into the authorization it replays — the application's own code — the updates it registers and a Client Component; the optimistic store that component reads; and the authority that owns the application's declared tables — a local SQLite process, or a Durable Object on Cloudflare.",
+  "description": "Server-owned React state: a compiler, on TypeScript 7.1's API, that splits a `.reactive.tsx` component into the authorization it replays — the application's own code — the updates it registers and a Client Component; the optimistic store that component reads; and the authority that follows the application's Drizzle tables — a local SQLite process, or a Durable Object on Cloudflare.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -14,8 +14,8 @@
   },
   "type": "module",
   "exports": {
+    ".": "./src/framework/react.ts",
     "./authority": "./src/authority/index.ts",
-    "./bridge": "./src/bridge/index.ts",
     "./client": "./src/client/index.ts",
     "./cloudflare": "./src/cloudflare/index.ts",
     "./compiler": "./src/compiler/index.ts",
@@ -25,19 +25,24 @@
       "default": "./src/sql/db.ts"
     },
     "./drizzle": "./src/sql/index.ts",
-    "./framework/react": "./src/framework/react.ts",
     "./next": "./src/next/index.ts",
     "./next/adapter": "./src/next/adapter.ts",
     "./next/compile-on-build": "./src/next/compile-on-build.ts",
     "./next/config": "./src/next/config.ts",
+    "./next/generated-elements": "./src/next/generated-elements.ts",
+    "./next/no-authority": "./src/next/no-authority.ts",
     "./next/route": "./src/next/route.ts",
+    "./no-authority": "./src/next/no-authority.ts",
+    "./no-authority/client": "./src/react/no-authority.ts",
     "./outcome": "./src/outcome.ts",
     "./own-changes": "./src/own-changes.ts",
     "./program": "./src/program.ts",
     "./react": "./src/react/index.tsx",
     "./routing": "./src/routing.ts",
+    "./rspack": "./src/rspack/rules.ts",
     "./server": "./src/server/index.ts",
-    "./store": "./src/runtime/store.ts"
+    "./store": "./src/runtime/store.ts",
+    "./vite": "./src/vite/plugin.ts"
   },
   "scripts": {
     "build": "tsc --noEmit && tsc --noEmit -p src/cloudflare && tsc --noEmit -p test/cloudflare",
