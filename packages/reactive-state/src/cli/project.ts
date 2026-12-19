@@ -16,12 +16,14 @@ const DEVELOPMENT = 'phase-development-server';
 /** What a config holds of the rule for the components' sources, as Next.js filled it in. */
 interface LoadedConfig {
   readonly turbopack?: { readonly rules?: Readonly<Record<string, unknown>> };
+  readonly typescript?: { readonly tsconfigPath?: string };
 }
 
 /** What the process answers. */
 export interface ProjectRead {
   /** What the compile is given, as the application's config says. */
   readonly project: ProjectOptions;
+  readonly tsconfigPath?: string | undefined;
   /** What the application's `.env` files add, which the authority's process is given. */
   readonly env: Readonly<Record<string, string>>;
 }
@@ -54,6 +56,7 @@ async function read(projectDir: string, args: readonly string[]): Promise<Projec
   return {
     env: added(before),
     project: loader === undefined ? { projectDir } : projectOfLoader(loader),
+    tsconfigPath: config.typescript?.tsconfigPath,
   };
 }
 

@@ -17,7 +17,7 @@ const TRANSIENT: ReadonlySet<number> = new Set([HTTP_REQUEST_TIMEOUT, HTTP_TOO_M
  * Whether a refusal is of the binding rather than of one operation: the session may no longer write
  * through it (403), the target is gone (404) or is no longer what the binding names (409
  * `TARGET_CHANGED`). Every operation of the binding would be refused alike; any other conflict — a
- * `unique` group another record holds — is the one operation's.
+ * unique key another row holds — is the one operation's.
  */
 export function refusesBinding(failure: {
   readonly status: number;

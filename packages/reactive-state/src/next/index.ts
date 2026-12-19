@@ -1,9 +1,10 @@
 import { createElement, type ReactNode, type ReactPortal } from 'react';
 
-import { AUTHORITY_UNAVAILABLE, type PublicView, type SessionId } from '../client/index.ts';
+import { AUTHORITY_UNAVAILABLE, type SessionId } from '../client/index.ts';
 import {
   type FieldOperation,
   type FieldReceipt,
+  type Frame,
   type Json,
   type RenderResult,
   REQUEST_LIMITS,
@@ -16,14 +17,16 @@ import {
 import { LiveRoot } from '../react/live-root.tsx';
 import { toJsonRecord } from '../runtime/json.ts';
 import type { ViewAnswer as RootAnswer } from '../runtime/view.ts';
-import { sitePathOf } from '../site-paths.ts';
 import { HTTP_BAD_REQUEST } from '../status.ts';
 import { authority, refused, requestSession, type SessionSource } from './authority.ts';
-import { sessionName } from './kept.ts';
+import { completedBy } from './deferred-part.ts';
+import { projectionOf } from './generated-elements.ts';
+import { isAsserted, sessionName } from './kept.ts';
 import { refusedRender } from './refusals.ts';
-import { type Elements, renderTree } from './render.ts';
+import { type DeferredParts, type Elements, renderTree } from './render.ts';
 import { renderRouteRoot } from './shared-root.ts';
-import { siteShape } from './site.ts';
+import { renderShellRoot } from './shell-root.ts';
+import { eventsUrl } from './site.ts';
 
 /**
  * Reactive state in a Next.js application's server: what the files a compile writes call. A page
@@ -54,18 +57,16 @@ export {
 } from './operate.ts';
 export { type OperationRefusal, operationRefusal } from '../runtime/outcome.ts';
 export type { Elements } from './render.ts';
+export { renderSharedChild } from './render.ts';
 
-/** Where a root's event stream is read from: the route a compile writes (`./next/route`). */
-export const EVENTS_PATH = '/api/reactive-state/events';
-
-/**
- * Where the browser asks for a root's event stream: `EVENTS_PATH` where the site serves it, under
- * the build's base path and in its trailing-slash form — an `EventSource` is given no base path, as
- * Next.js's own links are, and a path in any other form is redirected first, or not served.
- */
-function eventsUrl(): string {
-  return sitePathOf(siteShape(), EVENTS_PATH);
-}
+export { EVENTS_PATH } from './site.ts';
+export {
+  renderShellOuter,
+  type ShellCounts,
+  shellCounts,
+  type ShellOuterRendering,
+} from './shell-root.ts';
+export type { ShellOuterProps } from './render.ts';
 
 export interface RenderRootOptions {
   /** The root's component id: its path in the application, without `.reactive.tsx`. */
@@ -87,16 +88,20 @@ export interface RenderRootOptions {
    * rendered as the route's shared view where the authority finds it one.
    */
   readonly route?: string | undefined;
+  /** The generated entry's proof that its registered route is unshared. */
+  readonly sharedRoute?: boolean | undefined;
   /**
    * Whether the entry renders the root inside a private cache (`'use cache: private'`), for a link's
    * prefetch to carry it, or the deployment's (`'use cache: remote'`): its page shows the frame it
-   * holds at once, and follows it from there (`LiveRoot`).
+   * holds at once, and follows it from there (`LiveRoot`). Its render defers nothing, so that the
+   * cached answer is whole.
    */
   readonly prefetchable?: boolean | undefined;
   /**
    * The session the root is rendered for, where its entry read it (`requestSession`) — `null` for a
-   * request of none: the root then reads no cookie, as nothing inside `'use cache: remote'` may. Left
-   * out, the root reads the request's own.
+   * request of none: the root then reads no cookie, as nothing inside `'use cache: remote'` may,
+   * and no session source again — a kept root's entry, which read it inside its private cache,
+   * hands it whether it keeps the root or not. Left out, the root reads the request's own.
    */
   readonly session?: SessionId | undefined;
   /**
@@ -105,6 +110,21 @@ export interface RenderRootOptions {
    * the session's kept roots expired and the route rendered again in its answer.
    */
   readonly expire?: (() => Promise<unknown>) | undefined;
+  /**
+   * The compile's `forget` Server Function, of a build of `prefetchCache: 'remote'`, whatever roots
+   * it keeps, as `expire` is: the root's `LiveRoot` hands it to the page, which calls it once a
+   * notice of a view of the user's that changed tells of a root the page does not show — the
+   * session's kept roots expired, and what the browser prefetched let go of.
+   */
+  readonly forget?: (() => Promise<unknown>) | undefined;
+  /**
+   * The fence of the user's kept views, of a root the deployment's cache keeps: what the entry read
+   * of that cache (`keptFence`), by the session's user alone and tagged by the user's bucket
+   * (`keptUserTag`), the same for every session of the user, made anew where that tag was expired.
+   * Sent with the ask (`KeptFence`): the authority answers a view it keeps to the same fence alone. Left out — a root kept private, whose entry reads no fence — the ask is
+   * `kept: true`, answered of a view thirty seconds old at most.
+   */
+  readonly fence?: string | undefined;
 }
 
 /**
@@ -150,25 +170,42 @@ const UNCONFIRMED = 'Whether the change was saved cannot be confirmed yet.';
 /** Why a page is not brought up to date yet, as it asks again. */
 const UNREFRESHED = 'The page could not be brought up to date yet.';
 
+/** The parts a render deferred, which come after it on the same call, and the frame they complete. */
+function deferredOf(result: RenderResult): {
+  readonly completed: Promise<Frame | null> | undefined;
+  readonly parts: DeferredParts | undefined;
+} {
+  const { parts } = result;
+  return parts === undefined
+    ? { completed: undefined, parts: undefined }
+    : { completed: completedBy(parts), parts: { answer: parts } };
+}
+
 /**
  * A root, as the session the request names sees it — or the session its entry read and hands it:
  * the authority renders it — and each reactive component it renders — at one revision, and the tree
  * is rendered inside a `LiveRoot` with the frame it was rendered at. A root the session may not see
  * renders nothing inside its `LiveRoot`, which keeps following it, to render it once the session
- * may. An authority that does not answer is thrown for, as is a refusal to render the root at all,
- * for the route's error boundary to show.
+ * may. A registered root proved unshared stays empty when its client answers `503
+ * AUTHORITY_UNAVAILABLE`. Other failures are thrown for, as is a refusal to render the root at all,
+ * for the route's error boundary to show. A session's render may defer the parts inside a
+ * `<Suspense>` it is not ready with: the rest is rendered at once, and the parts — asked for as soon
+ * as it answers — stream in after it.
  */
 export async function renderRoot(options: RenderRootOptions): Promise<ReactNode> {
-  const { component, elements, expire, route, update, view } = options;
+  const { component, elements, expire, forget, route, update, view } = options;
   const prefetchable = options.prefetchable === true;
   const props = toJsonRecord(options.props, `The props ${component} is rendered with`);
   const live = async (result: RenderResult, session: SessionId): Promise<ReactNode> => {
     const { frame, status, tree } = result;
+    const { completed, parts } = deferredOf(result);
     return createElement(
       LiveRoot,
       {
+        completed,
         events: eventsUrl(),
         ...(expire !== undefined && { expire }),
+        ...(forget !== undefined && { forget }),
         frame,
         ...(prefetchable && { prefetchable }),
         session: await sessionName(session),
@@ -176,19 +213,28 @@ export async function renderRoot(options: RenderRootOptions): Promise<ReactNode>
         update,
         view,
       },
-      status === 'rendered' ? renderTree(tree, elements) : null,
+      status === 'rendered' ? renderTree(tree, elements, parts) : null,
     );
   };
+  if (route !== undefined && elements.shellOuter !== undefined) {
+    // A shell route's root, as the platform's capture of its shell or a visitor's resume of it
+    // renders it; any other request of it renders it as any route's root.
+    const shelled = renderShellRoot({ elements, props, route });
+    if (shelled !== undefined) {
+      return shelled;
+    }
+  }
   if (route !== undefined) {
     const routed = await renderRouteRoot({
       component,
       elements,
       events: eventsUrl(),
       live,
-      prefetchable,
       props,
       route,
       session: options.session,
+      ...(options.sharedRoute !== undefined && { sharedRoute: options.sharedRoute }),
+      prefetchable,
     });
     if (routed !== undefined) {
       return routed;
@@ -198,10 +244,19 @@ export async function renderRoot(options: RenderRootOptions): Promise<ReactNode>
   // root to the request — where the entry read it already, it reads nothing of the request.
   const session =
     options.session === undefined ? await requestSession(elements.session) : options.session;
+  // What the authority keeps of the user's view may answer a root the deployment's cache keeps, of
+  // the application's own session, whose page can call for the expiry.
+  const kept = prefetchable && expire !== undefined && isAsserted(session);
   const result = await authority().render(session, {
     build: elements.build,
     component,
     props,
+    // A direct anonymous render returns an empty, unauthenticated tree.
+    ...(session !== null && projectionOf(elements)),
+    // A session's render may defer what it is not ready with; one of no session defers nothing,
+    // nor one a private cache keeps, which keeps its answer whole.
+    ...(session !== null && !prefetchable && { defer: true }),
+    ...(kept && { kept: options.fence === undefined ? true : { fence: options.fence } }),
   });
   if (!result.ok) {
     throw refusedRender(
@@ -222,7 +277,7 @@ function isRecord(value: Json): value is Readonly<Record<string, Json>> {
  * by (`VIEW_LIMITS`). Anyone can post to a Server Function, so what it is sent is checked, not
  * trusted.
  */
-function viewRequestOf(input: unknown): ViewRequest | undefined {
+function viewRequestOf(input: unknown, elements: Elements): ViewRequest | undefined {
   if (typeof input !== 'object' || input === null) {
     return undefined;
   }
@@ -256,7 +311,7 @@ function viewRequestOf(input: unknown): ViewRequest | undefined {
       return undefined;
     }
   }
-  return { subscription, view: copied as View };
+  return { subscription, view: copied as View, ...projectionOf(elements) };
 }
 
 /**
@@ -268,7 +323,7 @@ function viewRequestOf(input: unknown): ViewRequest | undefined {
  * the answer is the root's, and the page shows it in its place.
  */
 export async function viewRoot(input: unknown, elements: Elements): Promise<Result<ViewAnswer>> {
-  const request = viewRequestOf(input);
+  const request = viewRequestOf(input, elements);
   if (request === undefined) {
     return refused(HTTP_BAD_REQUEST, 'INVALID_VIEW', 'The view is not valid.');
   }
@@ -347,18 +402,4 @@ export async function updateField(
   return result.ok || result.code !== AUTHORITY_UNAVAILABLE
     ? result
     : { ...result, message: UNCONFIRMED };
-}
-
-/**
- * A record's public fields, as anyone may see them, for a page rendered without a session. Thrown
- * for rather than answered: what such a page renders is kept, and served to everybody.
- */
-export async function publicView(table: string, id: string): Promise<PublicView> {
-  const view = await authority().publicView(table, id);
-  if (!view.ok) {
-    throw new Error(
-      `The authority answered the public view of ${table}:${id} with ${String(view.status)} ${view.code}: ${view.message}`,
-    );
-  }
-  return view.value;
 }

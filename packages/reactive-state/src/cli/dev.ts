@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { readDigest } from '../next/compile-digest-record.ts';
+import { CompileFailureError } from '../next/compile-failure.ts';
 import {
   ADAPTER,
   compileProject,
@@ -73,10 +75,15 @@ function recordOf(project: ProjectOptions): string {
   return JSON.stringify({ outputs, reads });
 }
 
-/** The modules the last compile read that no watch of the application's folders reaches. */
-function outsideReadsOf(project: ProjectOptions): string[] {
-  const { reads } = digestOf(project);
-  return outsideOf(layoutOf(project), Object.keys(reads as Readonly<Record<string, string>>));
+/**
+ * The modules no watch of the application's folders reaches: of those the last compile read, and of
+ * `refused`, the paths an attempt the compiler refused since read — a module it came to read, which
+ * the edit that repairs it may be of. A record that is not there, or of no compile's shape, holds none.
+ */
+function outsideReadsOf(project: ProjectOptions, refused: readonly string[] = []): string[] {
+  const layout = layoutOf(project);
+  const { reads = {} } = readDigest(path.join(layout.outDir, DIGEST_FILE)) ?? {};
+  return [...new Set(outsideOf(layout, [...Object.keys(reads), ...refused]))];
 }
 
 /**
@@ -102,7 +109,7 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
     process.off('SIGINT', early);
     process.off('SIGTERM', early);
   }
-  await compileProject(read.project);
+  await compileProject(read.project, { projectDir, tsconfigPath: read.tsconfigPath });
   // What the two processes find each other by: `.env`'s, or made, read once, for both. An empty
   // value is one left to be filled in.
   const given = (name: string): string | undefined =>
@@ -157,10 +164,11 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
    * Follows the modules the last compile read outside the folders `followChanges` watches, a
    * workspace's package or a folder of the root: they change of an edit that touches no source of
    * the application's. What it follows is what that compile read, so a module it came to read is
-   * followed from then on.
+   * followed from then on; and, of `refused`, what an attempt the compiler refused read, until a
+   * compile is accepted: a module that attempt came to read is where its repair may be.
    */
-  const following = (told: (change: Change) => void): void => {
-    const files = outsideReadsOf(running.read.project);
+  const following = (told: (change: Change) => void, refused: readonly string[] = []): void => {
+    const files = outsideReadsOf(running.read.project, refused);
     const key = files.join('\n');
     if (key === running.outside.files) return;
     running.outside.unfollow();
@@ -191,7 +199,11 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
         running.unfollow();
         running.unfollow = followChanges(layoutOf(running.read.project), told, say);
       }
-      await compileProject(running.read.project);
+      await compileProject(running.read.project, {
+        projectDir,
+        refusalInputs: true,
+        tsconfigPath: running.read.tsconfigPath,
+      });
       // A stop that came as it compiled has ended the watches: none is made after it.
       if (authority.stopped()) return;
       const record = recordOf(running.read.project);
@@ -205,6 +217,7 @@ export async function dev(projectDir: string, args: readonly string[] = []): Pro
       // What it was to start again of still stands, though the sources may come back as they were.
       running.again ||= again;
       say(`[compile] ${error instanceof Error ? error.message : String(error)}`);
+      if (error instanceof CompileFailureError) following(told, error.inputs.reads);
     }
   };
 

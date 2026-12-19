@@ -1,9 +1,10 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { onTestFinished } from 'vitest';
+import { onTestFinished, vi } from 'vitest';
 
+import { Committer } from '../../src/authority/commits.ts';
 import type { AuthorityEngine } from '../../src/authority/engine.ts';
-import type { AuthorityClient } from '../../src/client/contract.ts';
+import type { AuthorityRpc } from '../../src/client/contract.ts';
 import type { AuthorityObject, AuthorityStats } from '../../src/cloudflare/index.ts';
 import type {
   FieldReceipt,
@@ -17,25 +18,26 @@ import type {
 } from '../../src/program.ts';
 import { type EventReader, readEvents } from '../support/event-stream.ts';
 import { clientOf } from '../support/frames.ts';
-import { BUILD, INCREMENT, SET_TITLE } from '../support/program.ts';
+import { connect } from '../support/todo-app/db.ts';
+import { BUILD, INCREMENT, SET_TITLE } from '../support/todo-app/programs.ts';
+import { fresh } from './todo-app-database.ts';
 
 /**
  * The object's stub, its RPC methods typed as the contract types them, in place of workerd's own
  * types for them: those type each answer again as what an RPC can carry, and a rendered tree — a
  * type made of itself — is deeper than the checker follows.
  */
-export type AuthorityStub = AuthorityClient & {
+export type AuthorityStub = AuthorityRpc & {
+  readonly poke: () => Promise<Result<null>>;
   readonly stats: () => Promise<AuthorityStats>;
 } & DurableObjectStub;
 
-/** The counter `main`, which anyone signed in may count, and which the public page shows. */
+/** The counter `main`, which anyone signed in may count. */
 export const COUNTER: RootRequest = {
   build: BUILD,
   component: 'components/counter',
   props: { id: 'main' },
 };
-/** The counter `other`, which no public page shows. */
-export const OTHER: RootRequest = { ...COUNTER, props: { id: 'other' } };
 /**
  * The page of the project `p1`, with `t1` of its todos selected: Alice owns the project, and Bob is
  * a member who may edit it.
@@ -49,21 +51,46 @@ export const PROJECT: RootRequest = {
 export const EDITOR = 'components/todo-editor';
 
 /**
- * An object of its own, as an application's server reaches it: by a name no other test's object
- * has, since storage outlives a test within its file. The alarm it arms is deleted when the test
- * finishes, so that none fires on its own while another test runs.
+ * An object of `namespace`'s own, as an application's server reaches it: by a name no other test's
+ * object has, since storage outlives a test within its file. The alarm it arms is deleted when the
+ * test finishes, so that none fires on its own while another test runs; and then no D1 is left
+ * connected — an object of the test application connects one as it starts, which the deletion
+ * itself starts of an object no call did — so that the test after it makes its own.
  */
-export function authority(): AuthorityStub {
-  // Every RPC method of the object is one of the contract's (`AuthorityClient`), or `stats`.
-  const stub = env.AUTHORITY.getByName(
-    `authority-${crypto.randomUUID()}`,
-  ) as unknown as AuthorityStub;
+function ownObject(namespace: DurableObjectNamespace): AuthorityStub {
+  // Every RPC method of the object is one of the contract's (`AuthorityRpc`), `stats` or `poke`.
+  const stub = namespace.getByName(`authority-${crypto.randomUUID()}`) as unknown as AuthorityStub;
   onTestFinished(async () => {
     await runInDurableObject(stub, async (_instance, state) => {
       await state.storage.deleteAlarm();
     });
+    connect(undefined);
   });
   return stub;
+}
+
+/**
+ * An object of the test application of its own, as an application's server reaches it —
+ * `namespace`'s, the Worker's `AUTHORITY` unless given — of the suite's D1 made anew for the test
+ * before the object is handed out (`fresh`), which it connects as it starts. As an authority of
+ * Node's (`started()`), it has read the log once before it is handed out: the first read of an
+ * object that kept no place in the log is a commit of every table. One D1 a test: a second object
+ * of it is reached by a name of its own of the same namespace.
+ */
+export async function opened(namespace = env.AUTHORITY): Promise<AuthorityStub> {
+  await fresh();
+  const stub = ownObject(namespace);
+  valueOf(await stub.poke());
+  return stub;
+}
+
+/**
+ * An object of the test application of its own, for its storage alone, which a suite runs code of
+ * its own over (`runInDurableObject`): no D1 is made for it, and none of its RPC methods is typed —
+ * an object to call is `opened()`'s.
+ */
+export function authority(): DurableObjectStub {
+  return ownObject(env.AUTHORITY);
 }
 
 /**
@@ -215,36 +242,19 @@ export async function subscribe(
   return events;
 }
 
-/** What the object keeps about its delivery: its alarm, the site's cursor, and its own entries. */
-export interface DeliveryState {
-  readonly alarm: number | null;
-  readonly cursor: number;
-  readonly meta: Readonly<Record<string, string>>;
-}
-
-export async function deliveryState(stub: AuthorityStub): Promise<DeliveryState> {
-  return runInDurableObject(stub, async (_instance, state) => {
-    const { sql } = state.storage;
-    // The engine's own entries are left out: its revision, its schema, and its binding secret.
-    const meta = sql
-      .exec<{ key: string; value: string }>(
-        "SELECT key, value FROM meta WHERE key NOT IN ('binding_secret', 'revision', 'schema')",
-      )
-      .toArray();
-    const [cursor] = sql
-      .exec<{ revision: number }>("SELECT revision FROM deliveries WHERE consumer = 'site'")
-      .toArray();
-    return {
-      alarm: await state.storage.getAlarm(),
-      cursor: cursor?.revision ?? 0,
-      meta: Object.fromEntries(meta.map((row) => [row.key, row.value])),
-    };
+/**
+ * What each commit made from now on names, as its listeners hear it (`CommitEvent.changed`): the
+ * records it wrote, by `table:id`, and none of a change of a table whole. Of every engine of this
+ * isolate, the objects' among them, until the test finishes.
+ */
+export function commitsHeard(): () => readonly (readonly string[])[] {
+  const commit = vi.spyOn(Committer.prototype, 'commit');
+  onTestFinished(() => {
+    commit.mockRestore();
   });
-}
-
-/** Takes the floor a failure's backoff set away, as if its time had come. */
-export async function expireBackoff(stub: AuthorityStub): Promise<void> {
-  await runInDurableObject(stub, (_instance, state) => {
-    state.storage.sql.exec("UPDATE meta SET value = '0' WHERE key = 'delivery_retry_at'");
-  });
+  return () => {
+    return commit.mock.results.flatMap((result) =>
+      result.type === 'return' ? [result.value.changed] : [],
+    );
+  };
 }

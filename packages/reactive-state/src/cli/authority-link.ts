@@ -5,7 +5,7 @@ import { readSiteShape } from '../site-paths.ts';
 /**
  * What the authority's process and the one that started it say to each other, where that one holds
  * a channel to it (`child_process`'s `ipc`). `reactive dev` holds none, and its authority is told
- * nothing. A process that starts a stack around the authority, as a test harness does, does: the
+ * nothing. A process that starts a stack around the authority does: the
  * stack is given the authority's address, so it starts after it, and only then is there a site to
  * tell the authority of, which a host that runs the authority in its own process tells it by a call
  * (`Authority.site`).
@@ -39,7 +39,10 @@ function toldOf({
   }
   const read = shape === undefined ? undefined : readSiteShape(shape);
   if (shape !== undefined && read === undefined) {
-    return { refused: 'Its shape says no `basePath` and `trailingSlash`.' };
+    return {
+      refused:
+        'Its shape says no `basePath` and `trailingSlash` of a site: a base path is empty, or begins with a slash and ends with none, and `skipTrailingSlashRedirect` is a boolean where it is given.',
+    };
   }
   return { told: { origin: site ?? undefined, shape: read } };
 }

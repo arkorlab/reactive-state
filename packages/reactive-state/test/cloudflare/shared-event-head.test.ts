@@ -2,12 +2,12 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { signView } from '../../src/authority/view-tokens.ts';
 import { bindingClient } from '../../src/client/index.ts';
-import { BUILD } from '../support/program.ts';
-import { authority, inObject, valueOf } from './helpers.ts';
+import { BUILD } from '../support/todo-app/build.ts';
+import { type AuthorityStub, inObject, opened, valueOf } from './helpers.ts';
 
 /** A signed cold token, made without creating a view or following one in the object. */
 async function coldToken(
-  stub: ReturnType<typeof authority>,
+  stub: AuthorityStub,
   fields: { readonly build?: string; readonly route?: string } = {},
 ): Promise<string> {
   await stub.stats();
@@ -26,7 +26,7 @@ async function coldToken(
 }
 
 /** Each rejected case retains the authority's real signing boundary. */
-async function refusedToken(stub: ReturnType<typeof authority>, kind: string): Promise<string> {
+async function refusedToken(stub: AuthorityStub, kind: string): Promise<string> {
   if (kind === 'wrong build') return coldToken(stub, { build: 'another-build' });
   if (kind === 'unknown route') return coldToken(stub, { route: '/unknown/[id]' });
   const token = await coldToken(stub);
@@ -35,7 +35,7 @@ async function refusedToken(stub: ReturnType<typeof authority>, kind: string): P
 
 describe('the shared-stream HEAD mode over the Durable Object binding', () => {
   it('authenticates a cold token without a view, following, evaluation or heartbeat', async () => {
-    const stub = authority();
+    const stub = await opened();
     const token = await coldToken(stub);
     const client = bindingClient({ getByName: () => stub });
     const intervals = vi.spyOn(globalThis, 'setInterval');
@@ -65,7 +65,7 @@ describe('the shared-stream HEAD mode over the Durable Object binding', () => {
     { kind: 'wrong build', status: 409 },
     { kind: 'unknown route', status: 404 },
   ])('refuses a $kind token before retaining any following', async ({ kind, status }) => {
-    const stub = authority();
+    const stub = await opened();
     const token = await refusedToken(stub, kind);
 
     await expect(stub.sharedEvents(token, true)).resolves.toMatchObject({ ok: false, status });

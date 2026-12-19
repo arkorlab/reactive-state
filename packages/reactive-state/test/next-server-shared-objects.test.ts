@@ -23,8 +23,10 @@ import { BUILD, frameAt } from './support/page.ts';
  * each other many times over, which a Server Function's decoder hands them of a small request as
  * the caller built it: refused once it is counted past what a request carries — before it is
  * copied, before the request's session is read, and before the authority is asked — and a small
- * value that holds an object in several places answered as it was. The request's cookie, the
- * authority and Next.js's `refresh` are stood in for.
+ * value that holds an object in several places answered as it was. A view's inputs, an update's
+ * captures and an operation's arguments were held to a count of values already
+ * (`next-bounded-input.test.ts`), which they keep; a root's props and an operation's forms were
+ * held to nothing. The request's cookie, the authority and Next.js's `refresh` are stood in for.
  */
 
 const hoisted = vi.hoisted(() => {
@@ -315,6 +317,7 @@ describe('a value of objects that hold each other many times over', () => {
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith('session-a', {
         build: BUILD,
         component: 'components/project',
+        defer: true,
         props: { owner: { id: 'u1' }, reviewers: [{ id: 'u1' }, { id: 'u1' }] },
       });
     });

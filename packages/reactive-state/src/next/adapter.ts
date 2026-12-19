@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import type { NextAdapter, NextConfig } from 'next';
 
+import { requestRouteLines } from '../compiler/request-routes.ts';
 import {
   DELIVER_PATH,
   DELIVERY_KEY_ENV,
@@ -14,11 +15,11 @@ import {
   dynamicSegmentOf,
   GATE_NAME,
   isPlainRoute,
-  type PlainRouteRegistration,
   type RegisteredRoute,
-  type RouteRegistration,
   routeKeyOf,
 } from '../routing.ts';
+import { readManifest, registeredRoutes } from './adapter-manifest.ts';
+import { ordinaryBrowserBuild } from './browser-imports.ts';
 import {
   compileProject,
   DEFAULT_OUT,
@@ -42,6 +43,8 @@ import {
   withPackage,
   withRule,
 } from './config.ts';
+import { developmentRules, noAuthorityBuild } from './no-authority-adapter.ts';
+import { definePropertyBuild, type PropertyBuild, propertyBuild } from './property-build-config.ts';
 import { deliveredBuildOf, rewritesOnto } from './rewrites-onto.ts';
 import { refuseCaseShadows } from './route-case-shadows.ts';
 
@@ -76,12 +79,19 @@ import { refuseCaseShadows } from './route-case-shadows.ts';
  *    where the platform's command says its edge binds the gate (`EDGE_GATE_ENV`). An application
  *    with a proxy has none: the compile registers every route of it as the request's, as the proxy
  *    runs ahead of every request and may change any response;
+ * 6. says, of a production build, which of the registered routes the server renders for each
+ *    request, and why (`requestRouteLines`);
  *
  * and then hands the config to the platform's adapter, as Next.js would have. Everything else of
  * the config stays as the application wrote it. As the build of an application with routes under
  * middleware completes, the adapter refuses it where a rewrite of the application's own may send a
  * request to one of them (`rewritesOnto`): Next.js serves the page a rewrite names as soon as it
  * matches, past the rewrite that delivers the route through its middleware.
+ *
+ * Of an application that runs no authority (`authority: false` of `withReactiveState`), it does none
+ * of that but compile it, as a bundler's plugin does, and add this package to those Next.js
+ * compiles: Next.js renders it alone (`./no-authority-adapter.ts`). Of a production build, it checks
+ * what the roots may hand their clients against the config, as of any build (`definePropertyBuild`).
  */
 
 type ModifyConfig = NonNullable<NextAdapter['modifyConfig']>;
@@ -104,6 +114,13 @@ type Rewrite = Extract<Rewrites, readonly unknown[]>[number];
 /** The variable the platform's adapter reads the routes' gates from: a JSON object, by route. */
 export const ROUTE_GATES_ENV = 'UPWIND_ROUTE_GATES';
 
+/**
+ * The variable a build leaves in its environment once it has said its routes (`sayRoutes`): the
+ * build reads its config more than once, in another process of its own too, and hands it to the
+ * adapter each time.
+ */
+export const ROUTES_SAID_ENV = 'REACTIVE_STATE_ROUTES_SAID';
+
 const NAME = 'reactive-state';
 /** The route the compile writes into the application (`<app>/api/reactive-state/[...path]`). */
 const ROUTE_PATH = '/api/reactive-state';
@@ -113,74 +130,12 @@ const COMPILING_PHASES: ReadonlySet<string> = new Set([
   'phase-production-build',
 ]);
 const BUILD_PHASE = 'phase-production-build';
+const DEV_PHASE = 'phase-development-server';
 
 /** The project Next.js builds: the directory it says, or the one it runs in where it says none. */
 function projectDirOf(context: ModifyContext): string {
   const said: unknown = context.projectDir;
   return typeof said === 'string' && said !== '' ? said : process.cwd();
-}
-
-function isCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code;
-}
-
-function isStrings(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-/** Whether `value` is what each registered route is: its route, its params, its middleware. */
-function isNamedRoute(
-  value: unknown,
-): value is Pick<RegisteredRoute, 'middleware' | 'params' | 'route'> {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const route = value as Partial<Record<keyof RegisteredRoute, unknown>>;
-  return typeof route.route === 'string' && isStrings(route.params) && isStrings(route.middleware);
-}
-
-function isRoute(value: unknown): value is RegisteredRoute {
-  if (!isNamedRoute(value)) {
-    return false;
-  }
-  if ('plain' in value) {
-    const plain = value as Partial<Record<keyof PlainRouteRegistration, unknown>>;
-    return (plain.plain === 'page' || plain.plain === 'handler') && typeof plain.file === 'string';
-  }
-  const route = value as Partial<Record<keyof RouteRegistration, unknown>>;
-  return (
-    typeof route.page === 'string' &&
-    typeof route.root === 'string' &&
-    typeof route.blocking === 'boolean' &&
-    typeof route.shared === 'boolean'
-  );
-}
-
-/**
- * The routes the compile registered (`<out>/manifest.json`): none where it registered none, or
- * where it has written nothing yet.
- */
-function registeredRoutes(outDir: string): readonly RegisteredRoute[] {
-  const file = path.join(outDir, 'manifest.json');
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(readFileSync(file, 'utf8'));
-  } catch (error) {
-    if (isCode(error, 'ENOENT')) {
-      return [];
-    }
-    throw error;
-  }
-  const routes = (manifest as { readonly routes?: unknown } | null)?.routes;
-  if (routes === undefined) {
-    return [];
-  }
-  if (!Array.isArray(routes) || !routes.every(isRoute)) {
-    throw new Error(
-      `${file} registers routes this adapter cannot read: it was written by another @arkorlab/reactive-state than the one that builds.`,
-    );
-  }
-  return routes;
 }
 
 /** Why a config that turns `option` off is refused. */
@@ -532,19 +487,24 @@ function gatesOf(value: string | undefined): Record<string, string> {
 }
 
 /**
- * Declares this package's gate for each route whose document may be one artifact for every visitor
- * and that no middleware is around — a route with middleware is delivered by the compile's route,
- * which asks the gate itself — beside the gates the environment declares already. A route the
- * environment has another gate answer is refused: the two cannot both answer it.
+ * Declares this package's gate for each route whose document may be one artifact for every visitor,
+ * or a shell every visitor its guards admit is answered with (`ShellRegistration`), and that no
+ * middleware is around — a route with middleware is delivered by the compile's route, which asks
+ * the gate itself — beside the gates the environment declares already. A route the environment has
+ * another gate answer is refused: the two cannot both answer it.
  *
  * None where the platform's command did not say its edge binds the gate (`EDGE_GATE_ENV`); nor in
  * an application with a proxy, of which the compile registers no route shared (`proxyOf`): the
  * edge would answer a gated route before the proxy ran.
  */
 function declareGates(routes: readonly RegisteredRoute[]): void {
-  const gated = routes.filter(
-    (route) => !isPlainRoute(route) && route.shared && route.middleware.length === 0,
-  );
+  const gated = routes.filter((route) => {
+    return (
+      !isPlainRoute(route) &&
+      (route.shared || route.shell !== undefined) &&
+      route.middleware.length === 0
+    );
+  });
   if (gated.length === 0 || process.env[EDGE_GATE_ENV] !== '1') {
     return;
   }
@@ -580,6 +540,18 @@ function deliveryKey(): string {
   return made;
 }
 
+/**
+ * Says which of `routes` the server renders for each request, and why, once a build: on standard
+ * error, as the compile's command does, where no reader of what a command answers finds it.
+ */
+function sayRoutes(routes: readonly RegisteredRoute[]): void {
+  const lines = process.env[ROUTES_SAID_ENV] === undefined ? requestRouteLines(routes) : [];
+  process.env[ROUTES_SAID_ENV] = '1';
+  if (lines.length > 0) {
+    process.stderr.write(`${lines.join('\n')}\n`);
+  }
+}
+
 /** The options of the rule for the components' sources the config has already, if any. */
 function configuredLoader(rules: TurbopackRules | undefined): LoaderOptions | undefined {
   const rule = rules?.[REACTIVE_SOURCES];
@@ -602,22 +574,64 @@ function configuredLoader(rules: TurbopackRules | undefined): LoaderOptions | un
 async function reactiveConfig(
   config: BuildConfig,
   context: ModifyContext,
-): Promise<{ readonly config: BuildConfig; readonly delivering: Delivering | undefined }> {
+  changesConfig: boolean,
+): Promise<{
+  readonly config: BuildConfig;
+  readonly delivering: Delivering | undefined;
+  readonly properties?: PropertyBuild;
+}> {
   const projectDir = projectDirOf(context);
   // Typed as Next.js has filled in every option; one the application left out is still unset.
   const rules = (config.turbopack as NextConfig['turbopack'])?.rules;
   const configured = configuredLoader(rules);
   const loader = configured ?? { out: DEFAULT_OUT, root: projectDir, src: DEFAULT_SRC };
+  const project = projectOfLoader(loader);
+  if (project.authority === false) {
+    // Nothing of the authority's: what the roots may hand their clients, of a production build.
+    const tsconfigPath = (config.typescript as NextConfig['typescript'])?.tsconfigPath;
+    const properties = await noAuthorityBuild({
+      building: context.phase === BUILD_PHASE,
+      compiling: COMPILING_PHASES.has(context.phase),
+      loader,
+      projectDir,
+      tsconfigPath,
+    });
+    // Of `next dev`, the loader compiles again as Turbopack reloads a component whose sources changed.
+    if (configured !== undefined && context.phase === DEV_PHASE) {
+      const root = (config.turbopack as NextConfig['turbopack'])?.root;
+      const next = { projectDir, root, tsconfigPath };
+      config.turbopack = { ...config.turbopack, rules: developmentRules(rules, configured, next) };
+    }
+    config.transpilePackages = withPackage(config.transpilePackages);
+    return { config, delivering: undefined, ...(properties !== undefined && { properties }) };
+  }
   // Next.js's own unless the application said others: it fills its default in.
   requirePageExtensions(config.pageExtensions, config.configFileName);
   requireCacheComponents(config);
   requirePrefetchLife(loader.prefetch, config, 'The reactive-state adapter');
-  const project = projectOfLoader(loader);
+  const tsconfigPath = (config.typescript as NextConfig['typescript'])?.tsconfigPath;
   if (COMPILING_PHASES.has(context.phase)) {
-    await compileProject(project);
+    await compileProject(project, {
+      projectDir,
+      tsconfigPath,
+      ...((changesConfig || !ordinaryBrowserBuild(config, configured)) && {
+        customBrowserImports: true,
+      }),
+    });
   }
   const layout = layoutOf(project);
-  const routes = registeredRoutes(layout.outDir);
+  const manifestFile = path.join(layout.outDir, 'manifest.json');
+  const manifest = readManifest(manifestFile);
+  const routes = registeredRoutes(manifest, manifestFile);
+  const properties =
+    context.phase === BUILD_PHASE
+      ? propertyBuild(
+          manifest,
+          loader,
+          projectDir,
+          path.resolve(projectDir, tsconfigPath ?? 'tsconfig.json'),
+        )
+      : undefined;
   config.transpilePackages = withPackage(config.transpilePackages);
   config.turbopack = {
     ...config.turbopack,
@@ -635,19 +649,19 @@ async function reactiveConfig(
     const sensitive =
       (config.experimental as NextConfig['experimental'])?.caseSensitiveRoutes === true;
     const ours = deliveriesOf(delivered, key, projectDir, sensitive);
-    if (!sensitive)
-      refuseCaseShadows(
-        delivered.map((route) => route.route),
-        ours,
-        layout,
-      );
+    refuseCaseShadows(
+      delivered.map((route) => route.route),
+      ours,
+      layout,
+    );
     config.rewrites = withRewrites(config.rewrites, ours);
     delivering = { key, routes: delivered.map((route) => route.route) };
   }
   if (context.phase === BUILD_PHASE) {
     declareGates(routes);
+    sayRoutes(routes);
   }
-  return { config, delivering };
+  return { config, delivering, ...(properties !== undefined && { properties }) };
 }
 
 /**
@@ -671,6 +685,10 @@ function refuseRewritesOnto(context: BuildComplete, delivering: Delivering): voi
  * Its `onBuildComplete` checks the application's rewrites first (`refuseRewritesOnto`), where the
  * config it made delivers routes through their middleware: one that delivers none — of no route
  * middleware — and deploys nowhere has none, and Next.js prepares no outputs for it.
+ *
+ * What the platform's adapter answers `getCapabilities` it answers through this one: Next.js asks
+ * only the adapter it loads, and one that answers nothing has every prerender's bypass kept as
+ * written (`build/adapter/build-complete.ts`).
  */
 export function createReactiveAdapter(inner?: NextAdapter): NextAdapter {
   let delivering: Delivering | undefined;
@@ -680,15 +698,21 @@ export function createReactiveAdapter(inner?: NextAdapter): NextAdapter {
     }
     await inner?.onBuildComplete?.(context);
   };
+  const capabilities = inner?.getCapabilities;
   const adapter: NextAdapter = {
     name: inner === undefined ? NAME : `${NAME}, ${inner.name}`,
+    ...(capabilities !== undefined && {
+      getCapabilities: (context) => capabilities.call(inner, context),
+    }),
     async modifyConfig(config, context) {
-      const made = await reactiveConfig(config, context);
+      const made = await reactiveConfig(config, context, inner?.modifyConfig !== undefined);
       ({ delivering } = made);
       if (delivering !== undefined) {
         adapter.onBuildComplete = complete;
       }
-      return (await inner?.modifyConfig?.(made.config, context)) ?? made.config;
+      const final = (await inner?.modifyConfig?.(made.config, context)) ?? made.config;
+      if (context.phase === BUILD_PHASE) definePropertyBuild(final, made.properties);
+      return final;
     },
   };
   if (inner?.onBuildComplete !== undefined) {

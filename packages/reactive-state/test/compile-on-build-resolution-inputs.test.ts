@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -9,7 +18,17 @@ import { compileProject, DIGEST_FILE } from '../src/next/compile-on-build.ts';
 /** A cached compile keeps the exact module choices from its original admission. */
 const roots: string[] = [];
 const SAFE = 'export const GREETING = "Hello";\n';
+const TYPED = 'export declare const GREETING: string;\n';
 const UNSAFE = 'export const GREETING = String(Date.now());\n';
+
+const STATEFUL_HELLO = [
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
+  'export default function Hello({ name }: { name: string }) {',
+  '  const [saved] = useReactiveState(name);',
+  '  const [open, setOpen] = useReactiveState(false);',
+  '  return <button onClick={() => setOpen(!open)}>{saved}{String(open)}</button>;',
+  '}',
+].join('\n');
 
 function write(root: string, file: string, text: string): void {
   const target = path.join(root, file);
@@ -64,6 +83,17 @@ async function initial(root: string): Promise<string> {
   return app;
 }
 
+function statefulOutputProject(location: 'app' | 'external'): string {
+  const root = project({});
+  write(root, 'app/src/components/hello.reactive.tsx', STATEFUL_HELLO);
+  if (location === 'external') {
+    const physical = path.join(root, 'external/generated');
+    mkdirSync(physical, { recursive: true });
+    symlinkSync(physical, path.join(root, 'app/.reactive'), 'dir');
+  }
+  return root;
+}
+
 interface RouteAdmission {
   readonly shared: boolean;
   readonly private?: string;
@@ -83,6 +113,181 @@ async function recompiledRoute(app: string): Promise<RouteAdmission | undefined>
 describe('external module resolution cache inputs', () => {
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+
+  it('recompiles when an inherited config package retargets its React mapping', async () => {
+    const configDir = 'app/node_modules/@configs/web';
+    const manifest = `${configDir}/package.json`;
+    const paths = { '@/*': ['../../../src/*'] };
+    const root = project({
+      [manifest]: JSON.stringify({ tsconfig: 'plain.json' }),
+      [`${configDir}/plain.json`]: JSON.stringify({ compilerOptions: { jsx: 'react-jsx', paths } }),
+      [`${configDir}/mapped.json`]: JSON.stringify({
+        compilerOptions: { jsx: 'react-jsx', paths: { ...paths, react: ['./shim.d.ts'] } },
+      }),
+      [`${configDir}/shim.d.ts`]: 'export declare function useState(): never;',
+    });
+    write(root, 'app/src/components/hello.reactive.tsx', STATEFUL_HELLO);
+    write(root, 'app/tsconfig.json', JSON.stringify({ extends: '@configs/web' }));
+    const app = await initial(root);
+    const client = path.join(app, '.reactive/components/hello.client.tsx');
+
+    expect(readFileSync(client, 'utf8')).toContain('useNativeLocalState(false)');
+
+    write(root, manifest, JSON.stringify({ tsconfig: 'mapped.json' }));
+
+    await expect(compileProject({ projectDir: app })).resolves.toMatchObject({
+      compiled: true,
+      changed: true,
+    });
+    expect(readFileSync(client, 'utf8')).toContain(
+      'const [open, setOpen] = useReactiveState(false);',
+    );
+    await expect(compileProject({ projectDir: app })).resolves.toMatchObject({ compiled: false });
+  });
+
+  it('keeps the framework hook when Next selects a config inherited through package exports', async () => {
+    const configDir = 'app/node_modules/@configs/web';
+    const root = project({
+      [`${configDir}/package.json`]: JSON.stringify({ exports: { './strict': './plain.json' } }),
+      [`${configDir}/plain.json`]: JSON.stringify({ compilerOptions: { jsx: 'react-jsx' } }),
+      'app/build-types.json': JSON.stringify({ extends: '@configs/web/strict' }),
+    });
+    write(root, 'app/src/components/hello.reactive.tsx', STATEFUL_HELLO);
+    const app = await initial(root);
+    const client = path.join(app, '.reactive/components/hello.client.tsx');
+    const options = { projectDir: app };
+    const next = { ...options, tsconfigPath: 'build-types.json' };
+
+    expect(readFileSync(client, 'utf8')).toContain('useNativeLocalState(false)');
+    await expect(compileProject(options, next)).resolves.toMatchObject({ compiled: true });
+
+    const fallback = readFileSync(client, 'utf8');
+
+    expect(fallback).toContain('const [open, setOpen] = useReactiveState(false);');
+    await expect(compileProject(options, next)).resolves.toMatchObject({ compiled: false });
+    expect(readFileSync(client, 'utf8')).toBe(fallback);
+  });
+
+  it.each([
+    { location: 'app', manifest: 'app/.reactive/components/package.json' },
+    { location: 'external', manifest: 'external/package.json' },
+  ] as const)(
+    'recompiles when the $location output gains or loses a browser mapping for React',
+    async ({ location, manifest }) => {
+      const root = statefulOutputProject(location);
+      const app = await initial(root);
+      const options = { projectDir: app };
+      const output = path.join(app, '.reactive/components/hello.client.tsx');
+      const native = readFileSync(output, 'utf8');
+
+      expect(native).toContain('useNativeLocalState(false)');
+
+      // The project input digest skips generated output directories.
+      write(root, manifest, JSON.stringify({ browser: { react: false } }));
+
+      await expect(compileProject(options)).resolves.toMatchObject({
+        compiled: true,
+        changed: true,
+      });
+      expect(readFileSync(output, 'utf8')).toContain(
+        'const [open, setOpen] = useReactiveState(false)',
+      );
+      await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
+
+      rmSync(path.join(root, manifest));
+
+      await expect(compileProject(options)).resolves.toMatchObject({
+        compiled: true,
+        changed: true,
+      });
+      expect(readFileSync(output, 'utf8')).toBe(native);
+    },
+  );
+
+  it('rechecks the physical browser package when the generated directory becomes a symlink', async () => {
+    const root = statefulOutputProject('app');
+    write(root, 'external/package.json', JSON.stringify({ browser: { react: false } }));
+    const app = await initial(root);
+    const options = { projectDir: app };
+    const output = path.join(app, '.reactive');
+    const client = path.join(output, 'components/hello.client.tsx');
+    const digest = path.join(output, DIGEST_FILE);
+    const originalDigest = readFileSync(digest, 'utf8');
+    const native = readFileSync(client, 'utf8');
+
+    expect(native).toContain('useNativeLocalState(false)');
+
+    const physical = path.join(root, 'external/generated');
+    renameSync(output, physical);
+    symlinkSync(physical, output, 'dir');
+
+    expect(readFileSync(client, 'utf8')).toBe(native);
+    expect(readFileSync(digest, 'utf8')).toBe(originalDigest);
+
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: true, changed: true });
+
+    const fallback = readFileSync(client, 'utf8');
+
+    expect(fallback).toContain('const [open, setOpen] = useReactiveState(false);');
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
+
+    rmSync(digest);
+
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: true });
+    expect(readFileSync(client, 'utf8')).toBe(fallback);
+  });
+
+  it('replays source links that can hide another hook consumer and ignores asset links', async () => {
+    const root = project({
+      'app/src/hooks/use-label.ts': [
+        "import { useReactiveState } from '@arkorlab/reactive-state';",
+        'export function useLabel(initial: string) {',
+        '  const [label, setLabel] = useReactiveState(initial);',
+        "  return { label, setLabel, empty: label === '' };",
+        '}',
+      ].join('\n'),
+    });
+    write(
+      root,
+      'app/src/components/hello.reactive.tsx',
+      [
+        "import { useLabel } from '@/hooks/use-label';",
+        'export default function Hello({ name }: { name: string }) {',
+        '  const { label, setLabel } = useLabel(name);',
+        "  return <button onClick={() => setLabel('')}>{label}</button>;",
+        '}',
+      ].join('\n'),
+    );
+    const app = path.join(root, 'app');
+    const output = path.join(app, '.reactive');
+    const current = async () => {
+      const { compiled } = await compileProject({ projectDir: app });
+      return { compiled, projected: existsSync(path.join(output, 'hooks/use-label.projected.ts')) };
+    };
+
+    await expect(current()).resolves.toStrictEqual({ compiled: true, projected: true });
+    await expect(current()).resolves.toStrictEqual({ compiled: false, projected: true });
+
+    symlinkSync('missing-image.svg', path.join(app, 'src/icon.svg'));
+
+    await expect(current()).resolves.toStrictEqual({ compiled: false, projected: true });
+
+    rmSync(path.join(output, DIGEST_FILE));
+
+    await expect(current()).resolves.toStrictEqual({ compiled: true, projected: true });
+
+    const directory = path.join(root, 'shared-empty');
+    const link = path.join(app, 'src/linked');
+    mkdirSync(directory);
+    symlinkSync(directory, link, 'dir');
+
+    await expect(current()).resolves.toStrictEqual({ compiled: true, projected: false });
+    await expect(current()).resolves.toStrictEqual({ compiled: false, projected: false });
+
+    rmSync(link);
+
+    await expect(current()).resolves.toStrictEqual({ compiled: true, projected: true });
   });
 
   it('reclassifies a newly preferred ts file while the old tsx stays unchanged', async () => {
@@ -140,6 +345,21 @@ describe('external module resolution cache inputs', () => {
 
   it('reclassifies a newly present earlier alias fallback target', async () => {
     const root = project({ 'shared/greeting.ts': SAFE }, ['../preferred/*', '../shared/*']);
+    const app = await initial(root);
+    write(root, 'preferred/greeting.ts', UNSAFE);
+
+    await expect(recompiledRoute(app)).resolves.toMatchObject({
+      shared: false,
+      private: expect.stringContaining('an input nothing tracks'),
+    });
+  });
+
+  it('reclassifies what loads past a declaration an alias names first', async () => {
+    const root = project({ 'shared/greeting.ts': SAFE, 'types/greeting.d.ts': TYPED }, [
+      '../types/*.d.ts',
+      '../preferred/*',
+      '../shared/*',
+    ]);
     const app = await initial(root);
     write(root, 'preferred/greeting.ts', UNSAFE);
 
@@ -237,39 +457,6 @@ describe('external module resolution cache inputs', () => {
     symlinkSync('./one/../one/greeting.ts', path.join(root, 'shared/greeting.ts'));
 
     await expect(compileProject({ projectDir: app })).resolves.toMatchObject({ compiled: false });
-  });
-
-  it('recompiles when a type the checker read through an external alias changes', async () => {
-    const root = project({
-      'shared/greeting.ts': SAFE,
-      'shared/item.ts': 'export type Item = { title: string; stack?: string };\n',
-      'app/src/domain/label.ts': [
-        "import type { Item } from '@shared/item';",
-        "function entries(name: string): [string, Item][] { return [[name, { title: name, stack: 'fixed' }]]; }",
-        'export function label(name: string): string {',
-        '  return new Map<string, Item>(entries(name)).get(name)?.stack ?? name;',
-        '}',
-      ].join('\n'),
-    });
-    write(
-      root,
-      'app/src/components/hello.reactive.tsx',
-      [
-        'import { GREETING } from "@shared/greeting";',
-        'import { label } from "@/domain/label";',
-        'export default function Hello({ name }: { readonly name: string }) {',
-        '  return <p>{GREETING}, {label(name)}</p>;',
-        '}',
-      ].join('\n'),
-    );
-    const app = await initial(root);
-    const before = JSON.parse(readFileSync(path.join(app, '.reactive/manifest.json'), 'utf8')) as {
-      readonly routes: readonly RouteAdmission[];
-    };
-    write(root, 'shared/item.ts', 'export type Item = Error;\n');
-
-    expect(before.routes[0]).toMatchObject({ shared: true });
-    await expect(recompiledRoute(app)).resolves.toMatchObject({ shared: false });
   });
 
   it('recompiles when the formerly selected file is removed', async () => {

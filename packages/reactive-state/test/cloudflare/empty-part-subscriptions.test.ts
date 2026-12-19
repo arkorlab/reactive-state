@@ -1,28 +1,18 @@
-import { runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
-import { AuthorityEngine } from '../../src/authority/engine.ts';
-import { durableObjectSql } from '../../src/cloudflare/sql.ts';
 import {
   emptyPartApplication,
   emptyPartCases,
   emptyPartRoundtrip,
 } from '../support/empty-part-subscriptions.ts';
 import { authority } from './helpers.ts';
+import { withEngine } from './todo-app-database.ts';
 
 describe('explicit empty parts retained by subscriptions', () => {
   it.each(emptyPartCases)('preserves $name across event-driven renders', async (test) => {
-    const result = await runInDurableObject(authority(), async (_instance, state) => {
-      const engine = new AuthorityEngine({
-        ...emptyPartApplication,
-        sql: durableObjectSql(state.storage),
-      });
-      try {
-        return await emptyPartRoundtrip(engine, test);
-      } finally {
-        await engine.close();
-      }
-    });
+    const result = await withEngine(authority(), emptyPartApplication, async (engine) =>
+      emptyPartRoundtrip(engine, test),
+    );
 
     expect(result.shown).toMatchObject({
       childSites: test.childSites,

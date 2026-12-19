@@ -13,8 +13,19 @@ import { type Json, moduleRef, type Rendered } from '../src/program.ts';
  * here passed before it was written down.
  */
 
-/** The kinds the host reads a prop's object as something rendered by, or as an action. */
-const HOST_KINDS = ['action', 'client', 'element', 'fragment', 'module'] as const;
+/**
+ * The kinds the host reads a prop's object as something rendered by (`NODE_KINDS`), or as an
+ * action: a part the render deferred and a shared child among them.
+ */
+const HOST_KINDS = [
+  'action',
+  'client',
+  'deferred',
+  'element',
+  'fragment',
+  'module',
+  'shared',
+] as const;
 
 /** Where a prop holds an object of a kind. */
 const HELD = [

@@ -3,9 +3,16 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   type AuthorityClient,
   type AuthorityNamespace,
+  type AuthorityStub,
   bindingClient,
 } from '../src/client/index.ts';
-import type { OperationCall, RenderResult, Result, RootRequest } from '../src/program.ts';
+import type {
+  OperationCall,
+  PartsAnswer,
+  RenderResult,
+  Result,
+  RootRequest,
+} from '../src/program.ts';
 import type { GateRequest, GuardRequest, SharedRenderRequest } from '../src/routing.ts';
 import { frameOf } from './support/frames.ts';
 
@@ -43,16 +50,17 @@ function notImplemented(): never {
 }
 
 /** A stub that answers what `methods` answer, and throws for anything else. */
-function stubOf(methods: Partial<AuthorityClient>): AuthorityClient {
+function stubOf(methods: Partial<AuthorityStub>): AuthorityStub {
   return {
     endSession: notImplemented,
     events: notImplemented,
+    expireKept: notImplemented,
     gate: notImplemented,
     guardRoute: notImplemented,
     login: notImplemented,
     logout: notImplemented,
     operate: notImplemented,
-    publicView: notImplemented,
+    shellResume: notImplemented,
     render: notImplemented,
     renderShared: notImplemented,
     sharedEvents: notImplemented,
@@ -63,7 +71,7 @@ function stubOf(methods: Partial<AuthorityClient>): AuthorityClient {
 }
 
 /** A namespace holding one object, and the names it was asked for. */
-function namespaceOf(stub: AuthorityClient): {
+function namespaceOf(stub: AuthorityStub): {
   readonly namespace: AuthorityNamespace;
   readonly names: string[];
 } {
@@ -93,6 +101,16 @@ function fakeTimers(): void {
   });
 }
 
+/** A stream of `text`, as the object's RPC hands one over. */
+function streamOf(text: string): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+}
+
 describe('bindingClient', () => {
   it('asks the one object named `authority`, and answers what it answered', async () => {
     const refusal = {
@@ -101,36 +119,50 @@ describe('bindingClient', () => {
       ok: false,
       status: 401,
     } as const;
-    const view = {
-      id: 'main',
-      resultVersion: 'r',
-      revision: 3,
-      table: 'counters',
-      values: { count: 1 },
-    };
-    const publicView = vi
-      .fn<AuthorityClient['publicView']>()
-      .mockResolvedValue({ ok: true, value: view });
     const { namespace, names } = namespaceOf(
       stubOf({
         login: vi
           .fn<AuthorityClient['login']>()
           .mockResolvedValue({ ok: true, value: { sessionId: 's1', userId: 'alice' } }),
         logout: vi.fn<AuthorityClient['logout']>().mockResolvedValue(refusal),
-        publicView,
       }),
     );
     const client = bindingClient(namespace);
 
     const login = await client.login('alice');
     const logout = await client.logout('s1');
-    const shown = await client.publicView('counters', 'main');
 
     expect(login).toStrictEqual({ ok: true, value: { sessionId: 's1', userId: 'alice' } });
     expect(logout).toStrictEqual(refusal);
-    expect(shown).toStrictEqual({ ok: true, value: view });
-    expect(publicView).toHaveBeenCalledExactlyOnceWith('counters', 'main');
-    expect(names).toStrictEqual(['authority', 'authority', 'authority']);
+    expect(names).toStrictEqual(['authority', 'authority']);
+  });
+
+  it('reads the parts a render deferred off the stream the object answers them on, after the render, for a page’s render and a route’s', async () => {
+    const parts: Result<PartsAnswer> = {
+      ok: true,
+      value: { frame: frameOf(3, 1), parts: { part1: 'mine' } },
+    };
+    const line = `${JSON.stringify(parts)}\n`;
+    const render = vi
+      .fn<AuthorityStub['render']>()
+      .mockResolvedValue({ ok: true, value: { ...RENDERED, partsStream: streamOf(line) } });
+    const renderShared = vi.fn<AuthorityStub['renderShared']>().mockResolvedValue({
+      ok: true,
+      value: { kind: 'session', result: { ...RENDERED, partsStream: streamOf(line) } },
+    });
+    const client = bindingClient(namespaceOf(stubOf({ render, renderShared })).namespace);
+
+    const page = await client.render('s1', { ...PAGE, defer: true });
+    const route = await client.renderShared('s1', {
+      build: 'b_test',
+      defer: true,
+      props: { id: 'main' },
+      route: '/counters/[id]',
+    });
+
+    expect(page.ok && Object.keys(page.value)).not.toContain('partsStream');
+    await expect(page.ok ? page.value.parts : undefined).resolves.toStrictEqual(parts);
+    await expect(route.ok ? route.value.result.parts : undefined).resolves.toStrictEqual(parts);
   });
 
   it('asks for the object where a hint places it, and for it alone where none does', async () => {
@@ -162,26 +194,6 @@ describe('bindingClient', () => {
     expect(logout.mock.calls).toStrictEqual([[session], [null]]);
   });
 
-  it('names the deployment asking in every render, unless the caller names its own', async () => {
-    const render = vi
-      .fn<AuthorityClient['render']>()
-      .mockResolvedValue({ ok: true, value: RENDERED });
-    const { namespace } = namespaceOf(stubOf({ render }));
-
-    const answered = await bindingClient(namespace, { deployment: 'dpl_a' }).render('s1', COUNTER);
-    await bindingClient(namespace, { deployment: 'dpl_a' }).render('s1', COUNTER, {
-      deployment: 'dpl_b',
-    });
-    await bindingClient(namespace).render(null, PAGE);
-
-    expect(answered).toStrictEqual({ ok: true, value: RENDERED });
-    expect(render.mock.calls).toStrictEqual([
-      ['s1', COUNTER, { deployment: 'dpl_a' }],
-      ['s1', COUNTER, { deployment: 'dpl_b' }],
-      [null, PAGE, {}],
-    ]);
-  });
-
   it('sends a root, a view, a write and an operation with their own fields alone', async () => {
     const refused = { code: 'FORBIDDEN', message: 'No.', ok: false, status: 403 } as const;
     const update = vi.fn<AuthorityClient['update']>().mockResolvedValue(refused);
@@ -210,10 +222,8 @@ describe('bindingClient', () => {
       ['s1', { binding: 'b', operationId: 'op', updaterId: 'u' }],
     ]);
     expect(operate.mock.calls).toStrictEqual([['s1', CALL]]);
-    expect(render.mock.calls).toStrictEqual([['s1', PAGE, { deployment: 'dpl_a' }]]);
-    expect(view.mock.calls).toStrictEqual([
-      ['s1', { subscription: 'subscription', view: shown }, { deployment: 'dpl_a' }],
-    ]);
+    expect(render.mock.calls).toStrictEqual([['s1', PAGE]]);
+    expect(view.mock.calls).toStrictEqual([['s1', { subscription: 'subscription', view: shown }]]);
     expect(events.mock.calls).toStrictEqual([['s1', 'subscription']]);
   });
 
@@ -285,34 +295,9 @@ describe('bindingClient', () => {
 
       await client.renderShared(null, { ...request, extra: 'x' } as SharedRenderRequest);
 
-      expect(renderShared.mock.calls).toStrictEqual([[null, request, {}]]);
+      expect(renderShared.mock.calls).toStrictEqual([[null, request]]);
     },
   );
-
-  it('names the deployment asking in every shared render, unless the caller names its own', async () => {
-    const renderShared = vi.fn<AuthorityClient['renderShared']>().mockResolvedValue({
-      code: 'UNKNOWN_ROUTE',
-      message: 'There is no such route.',
-      ok: false,
-      status: 404,
-    });
-    const { namespace } = namespaceOf(stubOf({ renderShared }));
-    const request: SharedRenderRequest = {
-      build: 'b_test',
-      props: { projectId: 'p1' },
-      route: '/boards/[projectId]',
-    };
-
-    await bindingClient(namespace, { deployment: 'dpl_a' }).renderShared(null, request);
-    await bindingClient(namespace, { deployment: 'dpl_a' }).renderShared(null, request, {
-      deployment: 'dpl_b',
-    });
-
-    expect(renderShared.mock.calls).toStrictEqual([
-      [null, request, { deployment: 'dpl_a' }],
-      [null, request, { deployment: 'dpl_b' }],
-    ]);
-  });
 
   it('sends a gate’s question with where its site serves its routes, by its own fields alone', async () => {
     const gate = vi
@@ -377,6 +362,64 @@ describe('bindingClient', () => {
     ]);
   });
 
+  it('sends a render’s ask to be answered of the view the authority keeps, and none where it asks none', async () => {
+    const render = vi
+      .fn<AuthorityStub['render']>()
+      .mockResolvedValue({ ok: true, value: RENDERED });
+    const client = bindingClient(namespaceOf(stubOf({ render })).namespace);
+
+    await client.render('s1', { ...PAGE, kept: true });
+    await client.render('s1', { ...PAGE, kept: { fence: 'fence-one' } });
+    await client.render('s1', PAGE);
+
+    expect(render.mock.calls.map(([, root]) => root)).toStrictEqual([
+      { ...PAGE, kept: true },
+      { ...PAGE, kept: { fence: 'fence-one' } },
+      PAGE,
+    ]);
+  });
+
+  it('asks the object to expire a reader’s kept views by its session or its user, and nothing else of it', async () => {
+    const expireKept = vi
+      .fn<AuthorityStub['expireKept']>()
+      .mockResolvedValue({ ok: true, value: null });
+    const client = bindingClient(namespaceOf(stubOf({ expireKept })).namespace);
+    const asserted = { expires: 1_900_000_000_000, id: 'k1', user: 'alice' };
+
+    await expect(
+      client.expireKept({ session: { ...asserted, extra: 'not sent' } as typeof asserted }),
+    ).resolves.toStrictEqual({ ok: true, value: null });
+
+    await client.expireKept({ extra: 'not sent', user: 'alice' } as { user: string });
+
+    expect(expireKept.mock.calls).toStrictEqual([[{ session: asserted }], [{ user: 'alice' }]]);
+  });
+
+  it('answers 404 of an object of an older build, which knows no expiry of kept views', async () => {
+    // What workerd throws of a method the object's class does not have.
+    const expireKept = vi
+      .fn<AuthorityStub['expireKept']>()
+      .mockRejectedValue(new TypeError('The RPC receiver does not implement "expireKept".'));
+    const broken = vi
+      .fn<AuthorityStub['expireKept']>()
+      .mockRejectedValue(new TypeError('Network connection lost.'));
+
+    const older = bindingClient(namespaceOf(stubOf({ expireKept })).namespace);
+    const unreached = bindingClient(namespaceOf(stubOf({ expireKept: broken })).namespace);
+
+    await expect(older.expireKept({ user: 'alice' })).resolves.toMatchObject({
+      code: 'NOT_FOUND',
+      ok: false,
+      status: 404,
+    });
+    // Any other throw is no answer of the object's: the authority could not be reached.
+    await expect(unreached.expireKept({ user: 'alice' })).resolves.toMatchObject({
+      code: 'AUTHORITY_UNAVAILABLE',
+      ok: false,
+      status: 503,
+    });
+  });
+
   it('answers 503 for a call that takes longer than 15 s', async () => {
     fakeTimers();
     const { namespace } = namespaceOf(stubOf({ render: never }));
@@ -389,6 +432,54 @@ describe('bindingClient', () => {
 
     expect(early).toBe('pending');
     await expect(answer).resolves.toStrictEqual(TOO_SLOW);
+  });
+
+  it('gives the parts a render deferred what is left of its call’s time, and no time of their own, for a page’s render and a route’s', async () => {
+    fakeTimers();
+    // Answered 10 s on, of the 15 s a call is given, with parts that never come.
+    const later = async <T>(value: T): Promise<T> => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10_000);
+      });
+      return value;
+    };
+    const render = vi.fn<AuthorityStub['render']>(async () =>
+      later({ ok: true, value: { ...RENDERED, partsStream: new ReadableStream<Uint8Array>() } }),
+    );
+    const renderShared = vi.fn<AuthorityStub['renderShared']>(async () => {
+      return later({
+        ok: true,
+        value: { kind: 'session', result: { ...RENDERED, partsStream: new ReadableStream() } },
+      });
+    });
+    const client = bindingClient(namespaceOf(stubOf({ render, renderShared })).namespace);
+
+    const page = client.render('s1', { ...PAGE, defer: true });
+    const route = client.renderShared('s1', {
+      build: 'b_test',
+      defer: true,
+      props: { id: 'main' },
+      route: '/counters/[id]',
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const [paged, routed] = await Promise.all([page, route]);
+    const parts = [
+      paged.ok ? paged.value.parts : undefined,
+      routed.ok ? routed.value.result.parts : undefined,
+    ];
+    // Parts already given up on win the race; parts still awaited lose it to the marker.
+    const settled = async (): Promise<unknown[]> => {
+      const marked = parts.map(async (awaited) =>
+        Promise.race([awaited, Promise.resolve('pending')]),
+      );
+      return Promise.all(marked);
+    };
+    await vi.advanceTimersByTimeAsync(4999);
+    const early = await settled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(early).toStrictEqual(['pending', 'pending']);
+    await expect(settled()).resolves.toStrictEqual([TOO_SLOW, TOO_SLOW]);
   });
 
   it('answers 503 for a call that fails, or that answers something other than a result', async () => {

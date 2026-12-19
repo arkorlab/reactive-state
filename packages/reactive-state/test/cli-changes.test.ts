@@ -17,12 +17,16 @@ interface Watched {
 }
 
 /** An application's root, of `src` and what `made` names under it, and what follows it. */
-function followed({ app = 'src/app', made = [] }: { app?: string; made?: readonly string[] } = {}) {
+function followed({
+  app = 'src/app',
+  made = [],
+  src = 'src',
+}: { app?: string; made?: readonly string[]; src?: string } = {}) {
   const projectDir = mkdtempSync(path.join(tmpdir(), 'reactive-changes-'));
   onTestFinished(() => {
     rmSync(projectDir, { force: true, recursive: true });
   });
-  for (const directory of ['src', ...made]) mkdirSync(path.join(projectDir, directory));
+  for (const directory of [src, ...made]) mkdirSync(path.join(projectDir, directory));
   const watched = new Map<string, Watched>();
   const refused = new Set<string>();
   const changes: Change[] = [];
@@ -31,7 +35,7 @@ function followed({ app = 'src/app', made = [] }: { app?: string; made?: readonl
     appDir: path.join(projectDir, app),
     outDir: path.join(projectDir, '.reactive'),
     projectDir,
-    srcDir: path.join(projectDir, 'src'),
+    srcDir: path.join(projectDir, src),
   };
   const start = () => {
     return followChanges(
@@ -80,6 +84,17 @@ describe('what `reactive dev` follows', () => {
     expect(changes).toStrictEqual(['compile', 'start']);
   });
 
+  it.each(['app', 'pages'])(
+    'follows the whole %s route tree when it is also the source directory',
+    (src) => {
+      const { at, changes, start, watched } = followed({ app: 'app', src });
+      start();
+      watched.get(at(src))?.listener('change', 'node_modules/page.tsx');
+
+      expect(changes).toStrictEqual(['compile']);
+    },
+  );
+
   it('watches no folder of the application twice, but follows one outside the components', () => {
     const inside = followed();
     inside.start();
@@ -111,6 +126,22 @@ describe('what `reactive dev` follows', () => {
 
     expect(watched.get(projectDir)?.recursive).toBe(false);
     expect(changes).toStrictEqual(['start']);
+  });
+
+  it('reattaches the configured watches after an unnamed root rename', () => {
+    const { at, changes, projectDir, start, watched } = followed({ made: ['drizzle'] });
+    start();
+    const src = watched.get(at('src'));
+    const migrations = watched.get(at('drizzle'));
+    rmSync(at('src'), { recursive: true });
+    mkdirSync(at('src'));
+
+    watched.get(projectDir)?.listener('rename', null);
+    watched.get(at('src'))?.listener('change', 'component.tsx');
+
+    expect(src?.close).toHaveBeenCalledWith();
+    expect(migrations?.close).toHaveBeenCalledWith();
+    expect(changes).toStrictEqual(['start', 'compile']);
   });
 
   it('starts again of a migration', () => {

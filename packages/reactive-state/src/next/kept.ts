@@ -1,8 +1,12 @@
 import { revalidateTag, updateTag } from 'next/cache';
 
 import type { AssertedSession } from '../asserted.ts';
+import type { KeptReader } from '../client/contract.ts';
 import type { SessionId } from '../client/index.ts';
-import { requestSession, type SessionSource } from './authority.ts';
+import { type Failure, HTTP_SERVICE_UNAVAILABLE, unavailable } from '../client/results.ts';
+import type { Result } from '../program.ts';
+import { HTTP_INTERNAL_ERROR, HTTP_NOT_FOUND } from '../status.ts';
+import { authority, requestSession, type SessionSource } from './authority.ts';
 
 /**
  * What names a session on the application's server beyond the session itself: the digest a page is
@@ -65,11 +69,11 @@ function bucketOf(digest: string): string {
  * its key and its user — never the key, which the cache holds as it is — and the same whenever the
  * session expires, so that one expiry reaches every root kept for it. 23 characters.
  *
- * A bucket, and no tag of each session's: a deployment's cache scope keeps a row for good of every
+ * A bucket, and no tag of each session's: the platform's cache scope keeps a row for good of every
  * tag an invalidation names, under a quota of 100,000 a deployment, past which an invalidation that
  * names a new tag is refused whole — the application's own `updateTag` and `revalidatePath` too —
  * which a tag of each session's would reach once as many sessions had each run an operation or
- * signed out. The buckets of both kinds are 2,048 tags
+ * signed out (`upwind/packages/cache/src/scope/tags.ts`). The buckets of both kinds are 2,048 tags
  * at most, about 2% of it. The cache's key, which holds the session, keeps each session's render
  * its own; an expiry reaches the kept renders of the bucket's other sessions too, about one in
  * 1,024, whose next request asks the authority: a cost, never data stale.
@@ -91,8 +95,117 @@ export async function keptUserTag(user: string): Promise<string> {
   return `${KEPT_USER_TAG}${bucketOf(digest)}`;
 }
 
+/**
+ * How the authority is asked to mark the reader's views dirty again where it failed: three times
+ * in all, 100 ms and then 300 ms apart, within 2 s of the first — the most an action's answer waits
+ * already for its tags' invalidation to be recorded (`INVALIDATIONS_RECORDED_WITHIN_MS`, upwind's
+ * runtime), so that an authority that is starting again, or a connection that broke once, is told
+ * within what the answer bears. A call still under way at the end is taken as failed.
+ */
+const ASKING = { attempts: 3, firstPauseMs: 100, secondPauseMs: 300, withinMs: 2000 } as const;
+/** The waits before the second ask and the third. */
+const PAUSES_MS: readonly number[] = [ASKING.firstPauseMs, ASKING.secondPauseMs];
+
+/** Waits `ms`. */
+async function paused(ms: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, Math.max(ms, 0));
+  });
+}
+
+/** Waits `ms`, or answers what `pending` answers first. */
+async function within<T>(pending: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(
+      () => {
+        resolve(undefined);
+      },
+      Math.max(ms, 0),
+    );
+  });
+  try {
+    return await Promise.race([pending, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether the authority answered that it keeps no views to mark: none is configured
+ * (`AUTHORITY_NOT_CONFIGURED`, of `absent()`), or it is of an older build, which knows no such call
+ * — the binding's object, whose class has no such method, and the Node authority's routes, of no
+ * such path, are answered 404 `NOT_FOUND` — and which reads no `kept` of a render either
+ * (`rootOf`), so that nothing is kept there.
+ */
+function keepsNone(answer: Failure): boolean {
+  return (
+    (answer.status === HTTP_SERVICE_UNAVAILABLE && answer.code === 'AUTHORITY_NOT_CONFIGURED') ||
+    (answer.status === HTTP_NOT_FOUND && answer.code === 'NOT_FOUND')
+  );
+}
+
+/** One ask of the authority, of what is left of the asking's time: its failure, or none. */
+async function askedOnce(reader: KeptReader, leftMs: number): Promise<Failure | undefined> {
+  let answer: Result<null> | undefined;
+  try {
+    answer = await within(authority().expireKept(reader), leftMs);
+  } catch (error) {
+    return unavailable(describedOf(error));
+  }
+  if (answer === undefined) {
+    return unavailable('It did not answer in time.');
+  }
+  return answer.ok || keepsNone(answer) ? undefined : answer;
+}
+
+/** What a thrown value says, for the message of a failure. */
+function describedOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Has the authority mark the reader's kept views dirty (`expireKept`) before what the deployment's
+ * cache keeps of them is expired: an expiry first would let a request that came between the two
+ * reach the authority before the mark, and keep again a render of the view kept from before.
+ * Asked again where it fails as an authority may for a while — it could not be reached, or
+ * answered a fault (5xx) — within `ASKING`; at once of a refusal of the reader. What it answers:
+ * none where it was told, or keeps no views (`keepsNone`); the failure otherwise, which the caller
+ * expires the cache's tag all the same of, and then rejects with (`notTold`).
+ */
+async function expiredFirst(reader: KeptReader): Promise<Failure | undefined> {
+  const deadline = performance.now() + ASKING.withinMs;
+  let failure: Failure | undefined;
+  for (let attempt = 0; attempt < ASKING.attempts; attempt += 1) {
+    const pause = attempt === 0 ? 0 : (PAUSES_MS[attempt - 1] ?? 0);
+    if (pause > 0) {
+      await paused(Math.min(pause, deadline - performance.now()));
+    }
+    const left = deadline - performance.now();
+    if (left <= 0) break;
+    failure = await askedOnce(reader, left);
+    if (failure === undefined) return undefined;
+    if (failure.status < HTTP_INTERNAL_ERROR) break;
+  }
+  return failure ?? unavailable('It was not asked in time.');
+}
+
+/**
+ * What `expireKeptRoots` and `expireKeptRootsOfUser` reject with where the authority could not be
+ * told that what the reader may see changed: the deployment's cache was expired all the same, the
+ * user's tag with it, so the views the authority keeps of the user are answered no more once the
+ * cache serves the expiry — a kept root's render of any session of the user presents another
+ * fence (`keptFence`) — but to a root kept private, which presents none, for up to thirty seconds
+ * of their evaluation: what the application's server decides of (ask again, fail the action).
+ */
+function notTold(failure: Failure): Error {
+  return new Error(
+    `The authority could not be told that what the user may see changed (${failure.code}): ${failure.message} The deployment's cache was expired: the views the authority keeps of the user are answered no more once it serves the expiry — a kept root's render presents another fence — but to a root kept private, which presents none, for up to 30 s.`,
+  );
+}
+
 /** Whether `session` is one the deployment's cache may keep roots of: an application's own. */
-function isAsserted(session: SessionId): session is AssertedSession {
+export function isAsserted(session: SessionId): session is AssertedSession {
   return session !== null && typeof session !== 'string';
 }
 
@@ -109,8 +222,9 @@ function isAsserted(session: SessionId): session is AssertedSession {
  * private cache (`use-cache-wrapper.js`). The entry keeps the root of what this answers in
  * `'use cache: remote'`, called outside that private cache — Next.js refuses a private cache inside
  * a remote one, and its docs the other way round — and renders the root as it comes where this
- * answers none, as a request of no session. By the application's server's clock: an entry is never
- * served past its session's `expires`.
+ * answers none, for the session the private cache read, which it answers beside this: the session
+ * source is read there alone. By the application's server's clock: an entry is never served past
+ * its session's `expires`.
  */
 export function keptSessionOf(session: SessionId): AssertedSession | null {
   return isAsserted(session) && session.expires > Date.now() ? session : null;
@@ -122,6 +236,14 @@ export function keptSessionOf(session: SessionId): AssertedSession | null {
  * Action of the application's that changes what they read, so that the page it renders next is the
  * authority's again, and for its sign-out, before the session ends. Nothing for a request of no
  * session, nor of the demo's sessions, of which nothing is kept.
+ * First, the authority marks the views it keeps of the session's user dirty (`expiredFirst`), each
+ * evaluated as it is next rendered, and lets the memo go of the user's renderings: the fence of the
+ * user's kept views (`keptFence`) stays, and the kept roots of the user's other sessions are
+ * answered of the views as the write left them. Where it could not be told, the tag is expired all
+ * the same, and so is the user's (`keptUserTag`) — the fence is made anew for every session of the
+ * user, so that nothing the authority kept from before the write is answered to any of them, and
+ * the roots the cache keeps of the user's other sessions go too — and this rejects (`notTold`), for
+ * the application's server to decide what follows.
  * By `updateTag`, as the compile's `expire` does: the browser lets go of every page it prefetched
  * as well, which a change of the reader's access or data asks for. A Server Action's alone, as
  * `updateTag` is, which throws anywhere else.
@@ -129,7 +251,12 @@ export function keptSessionOf(session: SessionId): AssertedSession | null {
 export async function expireKeptRoots(source?: SessionSource): Promise<void> {
   const session = await requestSession(source);
   if (isAsserted(session)) {
+    const failed = await expiredFirst({ session });
     updateTag(await keptRootTag(session));
+    if (failed !== undefined) {
+      updateTag(await keptUserTag(session.user));
+      throw notTold(failed);
+    }
   }
 }
 
@@ -140,7 +267,8 @@ const AT_ONCE = { expire: 0 } as const;
  * Expires the roots the deployment's cache keeps for `session`, with those of its bucket's other
  * sessions (`keptRootTag`), as an operation of it that ran does (`operate`): before the application
  * applies the session change it asked for — which may throw, or redirect — and before its
- * `refresh()`. Next.js applies what a Server Action expired whether it answers or throws
+ * `refresh()`. It asks the authority nothing: what the operation committed marked what it changed
+ * in the commit. Next.js applies what a Server Action expired whether it answers or throws
  * (`executeActionAndPrepareForRender`, `action-handler.js`), and renders a redirect's target told
  * of it (`createRedirectRenderResult`) — but of an action it renders no page for
  * (`shouldSkipPageRendering`: one forwarded, or a fetch action on a fallback route), whose redirect
@@ -168,7 +296,7 @@ const AT_ONCE = { expire: 0 } as const;
  * keep no tag manifest of Next.js's and put an `expire` of 0 in force at once, as the cache's
  * authority records it, as it records `updateTag`'s; and this tag is only ever expired at once,
  * never with a window. As read of Next.js 16.4.5; 16.4.6 changes none of those files but the
- * version `use-cache-wrapper.js` writes into a cache's key.
+ * version `use-cache-wrapper.js` writes into a cache's key, and 16.5.0 none of what this rests on.
  *
  * Called where nothing may be expired — a render, another server function's code — it expires
  * nothing, and the operation ran all the same.
@@ -199,8 +327,14 @@ export async function expireKeptRootsOf(session: SessionId): Promise<void> {
  * Action of no `refresh()` after it, the answer renders the route again and says the static and the
  * dynamic were revalidated (`x-action-revalidated: 1`, of the `pathWasRevalidated` the expiry
  * sets), for which the acting browser lets go of the pages it prefetched, as an access that changed
- * asks for. It throws where `revalidateTag` does, during a render.
+ * asks for. First, the authority marks the views it keeps of the user dirty (`expiredFirst`), as
+ * `expireKeptRoots` has it mark a session's user's; where it could not be told, the tag is expired
+ * all the same, and this rejects (`notTold`): a revocation the application's server must know was
+ * not made whole. It throws where `revalidateTag` does, during a render — once the authority was
+ * asked.
  */
 export async function expireKeptRootsOfUser(user: string): Promise<void> {
+  const failed = await expiredFirst({ user });
   revalidateTag(await keptUserTag(user), AT_ONCE);
+  if (failed !== undefined) throw notTold(failed);
 }
