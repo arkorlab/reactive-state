@@ -9,10 +9,11 @@ import {
   isExpressionWithTypeArguments,
   isFunctionLikeDeclaration,
   isParameterDeclaration,
-  isTypeNode,
   type Node,
   SyntaxKind,
 } from 'typescript/ast';
+
+import { isTypeNode } from './type-nodes.ts';
 
 /** Reads of the surrounding middleware receiver, excluding receivers inner functions and classes own. */
 export function middlewareThisRead(node: Node): Node | undefined {
@@ -23,13 +24,20 @@ export function middlewareThisRead(node: Node): Node | undefined {
  * The first `this` or `super` of the code around `node` that `accepts` takes, excluding receivers
  * inner functions and classes own — but what their decorators, computed names and `extends` read.
  */
-export function receiverRead(node: Node, accepts: (read: Node) => boolean): Node | undefined {
+function receiverRead(node: Node, accepts: (read: Node) => boolean): Node | undefined {
+  for (const read of receiverKeywords(node)) {
+    if (accepts(read)) return read;
+  }
+  return undefined;
+}
+
+/** The `this` and `super` of the code around `node`, in the order `receiverRead` reads them. */
+function* receiverKeywords(node: Node): Generator<Node> {
   const pending = [node];
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
     if (isTypeNode(at) && !isExpressionWithTypeArguments(at)) continue;
     const { kind } = at;
-    if ((kind === SyntaxKind.ThisKeyword || kind === SyntaxKind.SuperKeyword) && accepts(at))
-      return at;
+    if (kind === SyntaxKind.ThisKeyword || kind === SyntaxKind.SuperKeyword) yield at;
     if (isClassDeclaration(at) || isClassExpression(at)) {
       pending.push(...definitionHeaders(at));
     } else if (isFunctionLikeDeclaration(at) && !isArrowFunction(at)) {
@@ -40,7 +48,6 @@ export function receiverRead(node: Node, accepts: (read: Node) => boolean): Node
       });
     }
   }
-  return undefined;
 }
 
 /** Decorators and computed names run outside a member's own receiver binding. */

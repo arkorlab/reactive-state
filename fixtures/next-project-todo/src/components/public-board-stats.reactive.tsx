@@ -1,10 +1,20 @@
-import { db } from '@/db';
+import { count, eq, sql } from 'drizzle-orm';
+import { orm } from '@/db';
+import { todos } from '@/schema';
 
 export default async function PublicBoardStats({ projectId }: {
   projectId: string;
 }) {
-  const total = await db.todos.count({ where: { projectId } });
-  const remaining = await db.todos.count({ where: { projectId, completed: false } });
+  // Both counts by one statement: a render reads no snapshot across two.
+  const [counts] = await orm
+    .select({
+      total: count(),
+      remaining: sql<number>`count(*) FILTER (WHERE ${todos.completed} = 0)`,
+    })
+    .from(todos)
+    .where(eq(todos.projectId, projectId));
+  const total = counts?.total ?? 0;
+  const remaining = counts?.remaining ?? 0;
 
   return (
     <section aria-label="公開された集計">

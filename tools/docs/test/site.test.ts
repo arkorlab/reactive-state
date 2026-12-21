@@ -82,10 +82,10 @@ describe('the components a page is written with', () => {
 
 describe('links', () => {
   it('leads from one page to another relatively', () => {
-    expect(resolveLink('guides/database.md', '../reference/api.md#db').href).toBe(
+    expect(resolveLink('guides/drizzle.md', '../reference/api.md#db').href).toBe(
       '../reference/api.html#db',
     );
-    expect(resolveLink('guides/database.md', '../README.md').href).toBe('../index.html');
+    expect(resolveLink('guides/drizzle.md', '../README.md').href).toBe('../index.html');
     expect(htmlPathOf('README.md')).toBe('index.html');
   });
 
@@ -225,7 +225,7 @@ describe('a build of broken documentation', () => {
     out = mkdtempSync(path.join(tmpdir(), 'docs-out-'));
     cpSync(DOCS, docs, { recursive: true });
     appendFileSync(
-      path.join(docs, 'guides/database.md'),
+      path.join(docs, 'guides/drizzle.md'),
       '\nSee [nothing](../nowhere.md) and [x](../concepts/state.md#nope).\n',
     );
     writeFileSync(path.join(docs, 'stray.md'), '# Stray\n');
@@ -241,9 +241,9 @@ describe('a build of broken documentation', () => {
     const build = (): unknown => buildSite({ docs, out });
 
     expect(build).toThrow('docs/stray.md is in no section of `nav.ts`.');
-    expect(build).toThrow('docs/guides/database.md: the link ../nowhere.html leads to no page.');
+    expect(build).toThrow('docs/guides/drizzle.md: the link ../nowhere.html leads to no page.');
     expect(build).toThrow(
-      'docs/guides/database.md: the link ../concepts/state.html#nope names no heading of docs/concepts/state.md.',
+      'docs/guides/drizzle.md: the link ../concepts/state.html#nope names no heading of docs/concepts/state.md.',
     );
     expect(existsSync(path.join(out, 'kept.txt'))).toBe(true);
   });

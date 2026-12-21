@@ -13,12 +13,24 @@ import { itemsReadThrough } from './support/followed-items.ts';
 
 /**
  * What following an external store's log keeps, and how long a read of the log may take: the
- * authority keeps nothing of an external record a change names — no version, which only a public
- * record's rendering is held to — and a read of the log that does not answer within the
- * authority's call timeout is a failed read, retried from where it was.
+ * authority keeps nothing of an external record a change names, in no table of its own, and a
+ * read of the log that does not answer within the authority's call timeout is a failed read,
+ * retried from where it was.
  */
 
 const BUILD = 'b_external_bounds';
+
+/** A read of each table of the authority's own, whole, by the table's name. */
+const WHOLE: Readonly<Record<string, string>> = {
+  artifacts: 'SELECT * FROM artifacts',
+  children: 'SELECT * FROM children',
+  ended: 'SELECT * FROM ended',
+  meta: 'SELECT * FROM meta',
+  operations: 'SELECT * FROM operations',
+  personal_views: 'SELECT * FROM personal_views',
+  sessions: 'SELECT * FROM sessions',
+  views: 'SELECT * FROM views',
+};
 
 /** A store of no records, whose log the test writes and whose next reads it may hold. */
 function remote() {
@@ -71,7 +83,7 @@ async function settledWithin(pending: Promise<unknown>): Promise<string> {
 }
 
 describe('following an external store', () => {
-  it('keeps no version of an external record a change names', async () => {
+  it('keeps nothing of an external record a change names', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'reactive-state-external-'));
     onTestFinished(async () => {
       await rm(dir, { force: true, recursive: true });
@@ -105,9 +117,22 @@ describe('following an external store', () => {
       kept.close();
     });
 
-    // The deletes were announced, and nothing of the records they named was kept.
+    // The deletes were announced, and nothing of the records they named was kept: the authority's
+    // tables are its own alone, and no row of them names one.
+    const tables = kept
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all()
+      .map((row) => String(row['name']));
+    const rows = Object.values(WHOLE).flatMap((whole) => {
+      return kept
+        .prepare(whole)
+        .all()
+        .map((row) => JSON.stringify(row));
+    });
+
     expect(revision).toBeGreaterThan(started);
-    expect(kept.prepare('SELECT COUNT(*) AS kept FROM versions').get()?.['kept']).toBe(0);
+    expect(tables).toStrictEqual(Object.keys(WHOLE));
+    expect(rows.filter((row) => row.includes('item-'))).toStrictEqual([]);
   });
 
   it('takes a read of the log that never answers for a failed one, and reads again', async () => {

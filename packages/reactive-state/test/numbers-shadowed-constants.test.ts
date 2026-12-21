@@ -2,7 +2,7 @@ import { type ElementAccessExpression, isElementAccessExpression, type Node } fr
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameMemberName } from '../src/compiler/framed-bindings.ts';
+import { constantMemberName } from '../src/compiler/nearest-declarations.ts';
 
 /**
  * A constant a block gives again, `{ const key = alias; … }`, is read as the constant it is where it
@@ -126,7 +126,7 @@ describe('the key a read of constants a block gives again is recorded as', () =>
     };
     find(parsed.sourceFile);
     if (element === undefined) throw new Error('No read is made.');
-    return frameMemberName(element);
+    return constantMemberName(element);
   }
 
   it.each(COMPUTED)('is the language’s or none: $given', ({ given, reads }) => {

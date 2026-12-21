@@ -1,18 +1,21 @@
 # Limits
 
 Every bound the framework holds, where it is checked, and what happens past it. A limit is checked on
-your Next.js server where it can be, before the authority is asked, and again by the authority.
+your Next.js server where it can be, before the authority is asked, and again by the authority. The
+package README lists them with the rest of what the package does not do:
+[Limits](../../packages/reactive-state/README.md#limits).
 
 ## Data
 
-| What                         | Limit                                                                                                                        | Past it                                                                                                                  |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| A `text` field               | `maxLength` UTF-16 units, at most 2,000 (`MAX_TEXT_LENGTH`); well-formed                                                     | the write is refused (`INVALID_VALUE`)                                                                                   |
-| An `integer` field           | a safe integer in `[min, max]`                                                                                               | the write is refused (`INVALID_VALUE`)                                                                                   |
-| A record's `id`              | 1 to 64 letters, digits, `_` or `-`                                                                                          | `get` answers `null`, `ref` throws `TypeError`; `publicView` is refused (`INVALID_ID`)                                   |
-| A table's or field's name    | a letter, then letters, digits or `_`; 64 characters at most; no field named `id`, no table named `session` or `transaction` | the declaration throws                                                                                                   |
-| A `unique` group             | no two records hold the same values                                                                                          | the write is refused (`UNIQUE_VIOLATION`)                                                                                |
-| A bound row's text (Drizzle) | 2,000 UTF-16 units, besides the database's own constraints                                                                   | refused (`INVALID_VALUE`); a computed update of a row that keeps changing is tried 3 times, then refused (`ROW_CHANGED`) |
+Your own database holds the constraints of your tables. The framework adds a few of its own to what a
+state bound to a column writes ([Binding a row](../../packages/reactive-state/README.md#binding-a-row)):
+
+| What                                    | Limit                                                                   | Past it                                                                                                   |
+| --------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| A bound column of text                  | 2,000 UTF-16 units, well-formed, besides the database's own constraints | the write is refused (`INVALID_VALUE`)                                                                    |
+| A bound column of a number              | a safe integer                                                          | the write is refused (`INVALID_VALUE`)                                                                    |
+| A computed update of a row that changes | tried 3 times                                                           | refused (`ROW_CHANGED`)                                                                                   |
+| A query a render reads                  | any SQL of your Drizzle                                                 | nothing is refused; a query whose rows no key condition names renders again for every change of its table |
 
 ## Renders
 
@@ -23,6 +26,8 @@ your Next.js server where it can be, before the authority is asked, and again by
 | How deeply JSON nests (a prop, a value)                                                      | 64 arrays and objects                                                              | refused                                                    |
 | A root's props, for a shared render                                                          | 32,768 characters of JSON                                                          | the route is not shared: the root renders for each session |
 | A root's props and a view's site inputs, as signed into the page's subscription and bindings | 4,096 characters of token (base64url of their JSON, with the token's other claims) | refused (`TOO_LARGE`)                                      |
+| What one call to the authority may take                                                      | 5 seconds (a server operation awaits outside this)                                 | the call faults                                            |
+| Renderings the authority remembers                                                           | 10,000, each for 30 seconds at most                                                | the expired, then the least recently used, are let go      |
 
 ## Dynamic sites (`VIEW_LIMITS`)
 
@@ -57,14 +62,15 @@ error boundary around it, and the rest of the root renders as ever.
 | A refusal's quoted message              | 500 characters                                                                            | cut                                                                                |
 | A request body to the authority         | 1 MiB                                                                                     | refused (`TOO_LARGE`)                                                              |
 | A route middleware's request body       | 4 MiB, read once for every envelope                                                       | refused (413)                                                                      |
+| Writes in flight for one page           | 1, with 64 waiting; while offline a `set` waits, the newest of each run of one field's    | a new write is refused in the page                                                 |
 
 ## Concurrency
 
-| What                                                                                                                   | Limit                          | Past it                                                                            |
-| ---------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------- |
-| Server operations running at once beside the write queue, where every table is a followed Drizzle table, per authority | 64                             | `TOO_MANY_OPERATIONS`; the server resends while an earlier attempt may hold the id |
-| Of those, per session                                                                                                  | 16                             | `TOO_MANY_OPERATIONS`                                                              |
-| Resends of an operation whose outcome is unknown                                                                       | 3, waiting 200 ms and doubling | the outcome is reported `unknown`                                                  |
+| What                                                                    | Limit                          | Past it                                                                            |
+| ----------------------------------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------- |
+| Server operations running at once beside the write queue, per authority | 64                             | `TOO_MANY_OPERATIONS`; the server resends while an earlier attempt may hold the id |
+| Of those, per session                                                   | 16                             | `TOO_MANY_OPERATIONS`                                                              |
+| Resends of an operation whose outcome is unknown                        | 3, waiting 200 ms and doubling | the outcome is reported `unknown`                                                  |
 
 ## Event streams
 
@@ -91,7 +97,6 @@ error boundary around it, and the rest of the root renders as ever.
 
 ## Delivery (Durable Object)
 
-| What                                     | Default | Option            |
-| ---------------------------------------- | ------- | ----------------- |
-| Delay before the change log goes out     | 1 s     | `deliveryDelayMs` |
-| How often a followed store's log is read | 1 s     | `externalPollMs`  |
+| What                                     | Default | Option           |
+| ---------------------------------------- | ------- | ---------------- |
+| How often a followed store's log is read | 1 s     | `externalPollMs` |

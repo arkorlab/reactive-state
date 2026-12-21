@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 // Of a static import alone: a bundle of no code splitting inlines an `import()`, and names its own
-// file of it, which a deployment's audit refuses as a module no runtime provides.
+// file of it, which the platform's audit refuses as a module no runtime provides.
 import { drizzle } from 'drizzle-orm/d1';
 
 import { type DatabaseHost, hostOf, LOG } from '../authority/database-host.ts';

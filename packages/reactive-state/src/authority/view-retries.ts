@@ -1,5 +1,27 @@
 import type { Entry } from './shared-entry.ts';
 
+export { pause } from './pause.ts';
+
+/**
+ * How long a followed view whose evaluation faulted — or the making of its pending generation's
+ * artifacts — waits before it is tried again, the first time, twice as long each time after, and
+ * the longest: a fault that passes republishes it on its own.
+ */
+const FAULT_RETRY_MS = 1000;
+const MAX_FAULT_RETRY_MS = 60_000;
+
+/**
+ * How often an artifact is asked for before the generation is given up, and the first wait between
+ * two attempts; none after the last.
+ */
+export const ATTEMPTS = 3;
+export const RETRY_MS = 200;
+
+/** How long a view waits after `faults` faults in a row before it is tried again (see above). */
+export function faultWait(faults: number): number {
+  return Math.min(FAULT_RETRY_MS * 2 ** (faults - 1), MAX_FAULT_RETRY_MS);
+}
+
 /** One view's retry: the view it is of, and its timer. */
 interface Retry {
   readonly entry: Entry;

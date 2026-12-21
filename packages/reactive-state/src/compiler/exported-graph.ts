@@ -34,7 +34,7 @@ interface TarjanState<T> {
 }
 
 export const NO_EXPORT: ExportLookup<never> = { kind: 'none' };
-export const CYCLE_EXPORT: ExportLookup<never> = { kind: 'cycle' };
+const CYCLE_EXPORT: ExportLookup<never> = { kind: 'cycle' };
 export const EXPORTED_UNKNOWN: ExportLookup<never> = { kind: 'exported', value: undefined };
 
 /** Builds a canonical lookup target for `name` exported by `file`. */

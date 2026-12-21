@@ -37,6 +37,12 @@ interface FollowInternals {
    * reads it through (`reactiveDb`).
    */
   readonly storeOf: (connection: unknown) => ExternalStore;
+  /**
+   * Whether the database `connection` reads holds the follow's log as its `captureSql()` makes it,
+   * of D1's follow, which a host asks before it makes the log (`sqlite/standing.ts`). A follow of
+   * PostgreSQL's has none: the statements of its `captureSql()` make only what stands not.
+   */
+  readonly logStands?: (connection: unknown) => Promise<boolean>;
 }
 
 /** Where they are kept, on `globalThis`: a follow may be of another copy of this module. */

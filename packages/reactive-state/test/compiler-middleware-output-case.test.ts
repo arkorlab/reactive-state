@@ -43,12 +43,6 @@ function keepsCase(): boolean {
 
 const KEEPS_CASE = keepsCase();
 
-const DATABASE = `import { boolean, database, table, text } from '@arkorlab/reactive-state/server';
-export const db = database({
-  todos: table({ projectId: text({ maxLength: 64 }), title: text({ maxLength: 200 }), completed: boolean() }),
-});
-`;
-
 /** A page of Next.js's own, of no state. */
 const PAGE = 'export default function Page() {\n  return <main>native</main>;\n}\n';
 
@@ -90,7 +84,7 @@ const ACTIONS = [
 /** A component that submits the `'use server'` module `specifier` names. */
 function submitting(specifier: string): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     `import { save } from '${specifier}';`,
     'export default function Board() {',
     '  const [count] = useReactiveState(0);',
@@ -118,7 +112,7 @@ function compiled(files: Readonly<Record<string, string>>): Compiled {
     JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['./src/*'] } } }),
   );
   const source = path.join(root, 'src');
-  const sources = Object.entries({ 'db.ts': DATABASE, ...files });
+  const sources = Object.entries(files);
   for (const [name, content] of sources) {
     mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
     writeFileSync(path.join(source, name), content);

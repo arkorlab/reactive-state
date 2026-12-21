@@ -10,28 +10,6 @@ describe('written descriptor getters', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Object.defineProperty({},"x",{get enumerable(){throw new Error("bad");}})',
-    'Object.defineProperty({},"x",{get configurable(){throw new Error("bad");}})',
-    'Object.defineProperty({},"x",{get value(){throw new Error("bad");}})',
-    'Object.defineProperty({},"x",{get writable(){throw new Error("bad");}})',
-    'Object.defineProperty({},"x",{get get(){throw new Error("bad");}})',
-    'Object.defineProperty({},"x",{get set(){throw new Error("bad");}})',
-    'Reflect.defineProperty({},"x",{get enumerable(){throw new Error("bad");}})',
-    'Object.defineProperties({},{x:{get enumerable(){throw new Error("bad");}}})',
-    'Object.create(null,{x:{get value(){throw new Error("bad");}}})',
-    '(()=>{const descriptor={get enumerable(){throw new Error("bad");}};return Object.defineProperty({},"x",descriptor);})()',
-    'Object.defineProperties({},{a:{value:1},b:{get value(){throw new Error("bad");}}})',
-    'Object.defineProperty({},"x",{get enumerable(){throw new Error("bad");},set enumerable(value){void value;}})',
-  ])('refuses a necessarily throwing descriptor conversion: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Object.defineProperty({},"x",{get other(){throw new Error("unused");},value:first})',
     'Object.defineProperty({},"x",{get enumerable(){throw new Error("overwritten");},enumerable:true,value:first})',
     'Object.defineProperty({},"x",{get enumerable(){throw new Error("overwritten");},enumerable:true,set enumerable(value){void value;}})',

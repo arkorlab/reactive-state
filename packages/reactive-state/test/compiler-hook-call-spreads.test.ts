@@ -37,7 +37,7 @@ const api = openTypeScript();
 const dirs: string[] = [];
 
 /** A hook of a state of its parameter `initial` (the second), of `mode`, which the first, `unused`, leaves out. */
-const THING = `import { useReactiveState } from 'framework/react';
+const THING = `import { useReactiveState } from '@arkorlab/reactive-state';
 export function useThing(initial: string, unused?: string, mode?: string) {
   const [value, setValue] = useReactiveState<string>(initial);
   const shown = mode ?? value;
@@ -46,7 +46,7 @@ export function useThing(initial: string, unused?: string, mode?: string) {
 `;
 
 /** A hook whose state is started of its second parameter, which a spread before it may displace. */
-const INNER = `import { useReactiveState } from 'framework/react';
+const INNER = `import { useReactiveState } from '@arkorlab/reactive-state';
 export function useInner(unused: string, initial: string) {
   const [value] = useReactiveState<string>(initial);
   return { value, unused };
@@ -55,7 +55,7 @@ export function useInner(unused: string, initial: string) {
 
 /** A hook that calls \`useThing\` with \`call\`'s arguments. */
 function outer(call: string): string {
-  return `import { useReactiveState } from 'framework/react';
+  return `import { useReactiveState } from '@arkorlab/reactive-state';
 import { useThing } from '@/hooks/useThing';
 export function useOuter(initial: string, mode: string, other: string) {
   const { shown, value } = useThing(${call});
@@ -67,7 +67,7 @@ export function useOuter(initial: string, mode: string, other: string) {
 
 /** A hook that calls \`useInner\` with \`call\`'s arguments, and starts a state of its own. */
 function nesting(call: string): string {
-  return `import { useReactiveState } from 'framework/react';
+  return `import { useReactiveState } from '@arkorlab/reactive-state';
 import { useInner } from '@/hooks/useInner';
 export function useNesting(initial: string, other: string) {
   const { value } = useInner(${call});
@@ -79,7 +79,7 @@ export function useNesting(initial: string, other: string) {
 
 /** A component of a state of its own, which calls `call` of the hooks above and reads `item` of it. */
 function component(imports: string, call: string, item: string): string {
-  return `import { useReactiveState } from 'framework/react';
+  return `import { useReactiveState } from '@arkorlab/reactive-state';
 ${imports}
 export default function Lab({ first, filter }: { first: string; filter: string }) {
   const [count, setCount] = useReactiveState(0);

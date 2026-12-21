@@ -41,9 +41,12 @@ function submittable(
  * It runs in the context it was wrapped in, the operation's: `pg` calls it from its connection's
  * socket, whose context is that of the run that opened the connection, not of this one.
  */
-function calling(callback: unknown, over: () => void): (...answer: unknown[]) => unknown {
+function calling(
+  callback: unknown,
+  over: (error?: unknown) => void,
+): (...answer: unknown[]) => unknown {
   return inThisContext(function calls(this: unknown, ...answer: unknown[]): unknown {
-    over();
+    over(answer[0]);
     return Reflect.apply(callback as (...all: unknown[]) => unknown, this, answer);
   });
 }
@@ -54,13 +57,19 @@ function calling(callback: unknown, over: () => void): (...answer: unknown[]) =>
  * none. A submittable's `end`, or its error as the emitter's monitor sees it, calls `over` instead,
  * whichever comes first.
  */
-function overAtAnswer(args: readonly unknown[], over: () => void): readonly unknown[] | undefined {
+export function overAtAnswer(
+  args: readonly unknown[],
+  over: (error?: unknown) => void,
+): readonly unknown[] | undefined {
   const [first, ...rest] = args;
   if (submittable(first)) {
     // First among the `end` listeners, the application's own, registered before this call, too.
     const prepend: unknown = Reflect.get(first, 'prependOnceListener');
-    if (typeof prepend === 'function') Reflect.apply(prepend, first, ['end', over]);
-    else first.once('end', over);
+    const ended = (): void => {
+      over();
+    };
+    if (typeof prepend === 'function') Reflect.apply(prepend, first, ['end', ended]);
+    else first.once('end', ended);
     // A statement with a callback of its own answers it, and on an error emits no `end`: pg reads
     // `callback` as it answers, so a wrapper in its place runs first, as the callback would.
     const own: unknown = Reflect.get(first, 'callback');
@@ -86,7 +95,7 @@ function overAtAnswer(args: readonly unknown[], over: () => void): readonly unkn
   const callback = callbackOf(first, rest);
   if (typeof callback !== 'function') return undefined;
   const wrapped = inThisContext((...answer: unknown[]): unknown => {
-    over();
+    over(answer[0]);
     return Reflect.apply(callback, undefined, answer);
   });
   if (rest.includes(callback))

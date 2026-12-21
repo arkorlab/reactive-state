@@ -28,9 +28,9 @@ import {
   isNonNullExpression,
   isParameterDeclaration,
   isParenthesizedExpression,
-  isPropertyAccessExpression,
   isSatisfiesExpression,
   isSourceFile,
+  isSpreadElement,
   isStringLiteral,
   isTypeAssertion,
   isVariableDeclaration,
@@ -44,10 +44,20 @@ import {
   type VariableStatement,
 } from 'typescript/ast';
 
+import { pathOf, type BindingPath } from './binding-origin.ts';
 import { unwrapped } from './bounded.ts';
 import { unshadowedReads } from './code-globals.ts';
 import { discardedRead } from './discarded-binding-read.ts';
+import {
+  reactHookName,
+  renderHookImports,
+  renderHookName,
+  type HookOrigin,
+  type ReactRenderHook,
+  type StateOrigin,
+} from './react-state-imports.ts';
 import { isTypeOnly, readsBinding } from './scope.ts';
+import { modulesForSource } from './source-modules.ts';
 
 /**
  * What of a Client Component's code runs in the browser alone, never as the server renders the
@@ -75,6 +85,7 @@ const EFFECTS: ReadonlySet<string> = new Set([
 
 /** React's hook that hands back the function it is given, to be called later. */
 const CALLBACKS: ReadonlySet<string> = new Set(['useCallback']);
+const MEMO: ReadonlySet<string> = new Set(['memo']);
 
 /** The name of a JSX attribute of an event, `on` then a capital, `onClick`; and of a ref. */
 const EVENT = /^on[A-Z]/u;
@@ -175,33 +186,57 @@ function reactNamesOf(sourceFile: SourceFile): ReactNames {
     for (const statement of sourceFile.statements) {
       readReact(statement, hooks, whole);
     }
-    names = { free: unshadowedReads(sourceFile), hooks, whole };
+    const free =
+      hooks.size === 0 && whole.size === 0 ? new Set<Identifier>() : unshadowedReads(sourceFile);
+    names = { free, hooks, whole };
     REACT_NAMES.set(sourceFile, names);
   }
   return names;
 }
 
-/**
- * Whether `callee` names one of React's own hooks of `names`, as the file imports it of `react` and
- * no scope around the read declares the name again: by name, `useEffect`, or another,
- * `onMount` of `{ useEffect as onMount }`; or a member of `react` imported whole, `React.useEffect`
- * — none of a function of the file's own, nor of another module's, of the name.
- */
-function namesHook(callee: Expression, names: ReadonlySet<string>): boolean {
-  const named = uncast(callee);
-  const react = reactNamesOf(named.getSourceFile());
-  if (isIdentifier(named)) {
-    return react.free.has(named) && names.has(react.hooks.get(named.text) ?? '');
-  }
-  const whole = isPropertyAccessExpression(named) ? uncast(named.expression) : undefined;
-  return (
-    whole !== undefined &&
-    isPropertyAccessExpression(named) &&
-    names.has(named.name.text) &&
-    isIdentifier(whole) &&
-    react.whole.has(whole.text) &&
-    react.free.has(whole)
-  );
+/** A named import from React or a member of its default/namespace import, respecting shadows. */
+function directReactName(name: Identifier, members: readonly string[]): string | undefined {
+  const react = reactNamesOf(name.getSourceFile());
+  if (!react.free.has(name)) return undefined;
+  if (members.length === 0) return react.hooks.get(name.text);
+  return members.length === 1 && react.whole.has(name.text) ? members[0] : undefined;
+}
+
+export function namesHook(callee: Expression, names: ReadonlySet<string>): boolean {
+  const { root, keys } = pathOf(callee);
+  return isIdentifier(root) && names.has(directReactName(root, keys) ?? '');
+}
+
+/** The hook's original React binding, even when application modules forward it under other names. */
+function hookOrigin({ root, keys }: BindingPath): HookOrigin {
+  if (!isIdentifier(root)) return 'other';
+  const direct = directReactName(root, keys);
+  if (direct !== undefined) return reactHookName(direct) ?? 'other';
+  const modules = modulesForSource(root.getSourceFile());
+  const read = modules === undefined ? undefined : renderHookImports.get(modules);
+  return read?.(root, keys) ?? 'other';
+}
+
+/** Hook order also matters for hooks with no special render-time analysis. */
+export function orderedReactHook(path: BindingPath): boolean {
+  return reactHookName(hookOrigin(path)) !== undefined;
+}
+
+/** React's render-time hook identity; ambiguous exports supply no callable binding. */
+export function reactRenderHook(callee: Expression): ReactRenderHook | undefined {
+  return renderHookName(hookOrigin(pathOf(callee)));
+}
+
+/** Whether the callee resolves to React's native state hook. */
+export function isReactUseState(callee: Expression): boolean {
+  return hookOrigin(pathOf(callee)) === 'useState';
+}
+
+/** Only an ambiguous export that could be React state requires the state declaration diagnostic. */
+export function reactStateOrigin(callee: Expression): StateOrigin {
+  const origin = hookOrigin(pathOf(callee));
+  if (origin === 'useState') return 'native';
+  return origin === 'ambiguous-state' ? 'ambiguous' : 'other';
 }
 
 /**
@@ -221,7 +256,7 @@ function ofPlatformElement(attribute: JsxAttribute): boolean {
 /**
  * Whether `node` — a function, or a name of one — is handed to the browser alone where it stands: a
  * JSX attribute's value of an event or of a ref of an element of the platform's
- * (`ofPlatformElement`), or what an effect is called with first.
+ * (`ofPlatformElement`), an effect callback, or the comparator used for updates of a memoized component.
  */
 function isHandedToBrowser(node: Node): boolean {
   const holder = holderOf(node);
@@ -234,12 +269,15 @@ function isHandedToBrowser(node: Node): boolean {
       ofPlatformElement(attribute)
     );
   }
-  const [first] = isCallExpression(holder) ? holder.arguments : [];
+  if (!isCallExpression(holder)) return false;
+  const [first, second] = holder.arguments;
+  if (first === undefined) return false;
+  if (uncast(first) === node) return namesHook(holder.expression, EFFECTS);
   return (
-    isCallExpression(holder) &&
-    first !== undefined &&
-    uncast(first) === node &&
-    namesHook(holder.expression, EFFECTS)
+    second !== undefined &&
+    !isSpreadElement(first) &&
+    uncast(second) === node &&
+    namesHook(holder.expression, MEMO)
   );
 }
 

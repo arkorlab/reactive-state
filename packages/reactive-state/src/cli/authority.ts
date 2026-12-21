@@ -12,9 +12,9 @@ import { STOP_MS } from './supervisor.ts';
  * The authority in a process of its own, in the application's root: what the compile wrote in the
  * directory it is given, the application's migrations and first records, then the authority.
  * `dev.ts` runs it for `reactive dev`, and runs it again once the components or the modules they
- * import change. A test harness runs it for each stack and each build, with what it says beside
- * (`authority-start.ts`), and tells it of the stack's site once that has started
- * (`authority-link.ts`). Each start is a process, so a database that serves one authority
+ * import change. A process that starts a stack or a build around the authority runs it for each,
+ * with what it says beside (`authority-start.ts`), and tells it of the stack's site once that has
+ * started (`authority-link.ts`). Each start is a process, so a database that serves one authority
  * (`reactiveDb`) is opened anew with each.
  */
 

@@ -11,7 +11,9 @@ import {
 } from '../src/client/index.ts';
 import type { Result } from '../src/program.ts';
 import type { RouteRegistration } from '../src/routing.ts';
-import { application, BUILD } from './support/program.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
+import { fresh } from './support/todo-app/database.ts';
+import { application, BUILD } from './support/todo-app/programs.ts';
 
 const ROUTE: RouteRegistration = {
   blocking: true,
@@ -24,16 +26,26 @@ const ROUTE: RouteRegistration = {
   shared: true,
 };
 
-/** A real authority whose signed cold view has never been admitted, evaluated or followed. */
+/**
+ * A real authority of the test application, over a database made anew whose log it read once,
+ * whose signed cold view has never been admitted, evaluated or followed.
+ */
 async function coldView(): Promise<{
   readonly authority: Awaited<ReturnType<typeof createAuthorityServer>>;
   readonly client: AuthorityClient;
   readonly token: (fields?: { readonly build?: string; readonly route?: string }) => string;
 }> {
+  await fresh();
   const sql = nodeSql(':memory:');
-  const engine = new AuthorityEngine({ ...application, routes: [ROUTE], sql });
+  const engine = new AuthorityEngine({
+    ...application,
+    externalPollMs: IDLE_POLL_MS,
+    routes: [ROUTE],
+    sql,
+  });
   const authority = await createAuthorityServer({ engine, internalToken: 'test-internal-token' });
   onTestFinished(authority.close);
+  await engine.poke();
   const secret = sql.get("SELECT value FROM meta WHERE key = 'binding_secret'")?.['value'];
   if (typeof secret !== 'string') throw new TypeError('The authority has no signing secret.');
   return {

@@ -61,12 +61,6 @@ function declared() {
   return followedDb(followDrizzle({ members, tasks }));
 }
 
-/** `ref` of a table whose type holds none, as a caller in JavaScript may call it. */
-function refOf(handle: unknown, id: string): unknown {
-  const ref = Reflect.get(handle as Record<string, unknown>, 'ref') as (given: string) => unknown;
-  return ref(id);
-}
-
 describe('db.<table>.where, of a schema of SQLite', () => {
   it('answers a reference of each column a state may bind of the row a condition names', () => {
     const row = declared().tasks.where(eq(tasks.id, 1));
@@ -142,9 +136,5 @@ describe('db.<table>.where, of a schema of SQLite', () => {
 
     expect(one.title.id).toBe(other.title.id);
     expect(db.tasks.where(eq(tasks.id, 2)).title.id).not.toBe(one.title.id);
-  });
-
-  it('points `ref` at `where`', () => {
-    expect(() => refOf(declared().tasks, '1')).toThrow('db.tasks.where');
   });
 });

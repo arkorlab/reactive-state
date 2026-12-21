@@ -9,7 +9,6 @@ import type { AddressInfo } from 'node:net';
 
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { startAuthority } from '../src/authority/index.ts';
 import { type AuthorityClient, httpClient } from '../src/client/index.ts';
 import type * as Authority from '../src/next/authority.ts';
 import { routeHandlers } from '../src/next/route.ts';
@@ -24,7 +23,8 @@ import {
 } from '../src/routing.ts';
 import { currentUser, forbidden, requireUser } from '../src/server/index.ts';
 import { textOf } from './support/frames.ts';
-import { application, BUILD } from './support/program.ts';
+import { started } from './support/todo-app/engine.ts';
+import { BUILD } from './support/todo-app/programs.ts';
 
 /** One delivered HTTP page and its root, speaking to the authority over its actual HTTP client. */
 const hoisted = vi.hoisted(() => {
@@ -166,8 +166,7 @@ const site = createServer((request, response) => {
 
 /** A fresh guard program, so each case measures exactly its own source executions. */
 async function opened(guard: MiddlewareProgram['guard']) {
-  const authority = await startAuthority({
-    ...application,
+  const authority = await started({
     middleware: { '': { buildId: BUILD, guard, id: '', protocolVersion: PROTOCOL_VERSION } },
     programs: [program],
     routes: [ROUTE],
@@ -178,13 +177,19 @@ async function opened(guard: MiddlewareProgram['guard']) {
   observed.pages.length = 0;
   observed.roots = 1;
   vi.stubEnv(DELIVERY_KEY_ENV, KEY);
-  onTestFinished(async () => {
-    await authority.close();
+  onTestFinished(() => {
     hoisted.client = undefined;
     vi.unstubAllEnvs();
   });
   const origin = `http://127.0.0.1:${String((site.address() as AddressInfo).port)}`;
   return { authority, origin };
+}
+
+/** The existing test client, with its original unavailable-client refusal. */
+function activeClient(): AuthorityClient {
+  const client = hoisted.client;
+  if (client === undefined) throw new Error('The test authority is not open.');
+  return client;
 }
 
 describe('one guard admission for a delivered HTTP page', () => {
@@ -280,21 +285,43 @@ describe('one guard admission for a delivered HTTP page', () => {
     const { origin } = await opened(() => {
       calls += 1;
     });
+    const client = activeClient();
+    const guardCalls = vi.spyOn(client, 'guardRoute');
+    const renderCalls = vi.spyOn(client, 'renderShared');
+    onTestFinished(() => {
+      guardCalls.mockRestore();
+      renderCalls.mockRestore();
+    });
     const first = await fetch(`${origin}/once/main`);
     const second = await fetch(`${origin}/once/main`);
 
     await expect(first.text()).resolves.toBe('<main>root:main</main>');
     await expect(second.text()).resolves.toBe('<main>root:main</main>');
     expect(calls).toBe(2);
+    expect({
+      guardCalls: guardCalls.mock.calls.length,
+      renderCalls: renderCalls.mock.calls.length,
+    }).toStrictEqual({ guardCalls: 2, renderCalls: 2 });
   });
 
   it('refuses before the page and every after part where its guard refuses', async () => {
     const { origin } = await opened(() => forbidden());
+    const client = activeClient();
+    const guardCalls = vi.spyOn(client, 'guardRoute');
+    const renderCalls = vi.spyOn(client, 'renderShared');
+    onTestFinished(() => {
+      guardCalls.mockRestore();
+      renderCalls.mockRestore();
+    });
     const response = await fetch(`${origin}/once/main`);
 
     expect(response.status).toBe(403);
     expect(observed.pages).toHaveLength(0);
     expect(observed.after).toBe(0);
+    expect({
+      guardCalls: guardCalls.mock.calls.length,
+      renderCalls: renderCalls.mock.calls.length,
+    }).toStrictEqual({ guardCalls: 1, renderCalls: 0 });
   });
 
   it('keeps a session-reading guard and the page in the same session', async () => {

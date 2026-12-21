@@ -7,9 +7,7 @@ import {
   isBinaryExpression,
   isBlock,
   isCallExpression,
-  isComputedPropertyName,
   isConstructorDeclaration,
-  isDecorator,
   isElementAccessExpression,
   isFunctionDeclaration,
   isFunctionExpression,
@@ -19,7 +17,6 @@ import {
   isNonNullExpression,
   isObjectLiteralExpression,
   isParenthesizedExpression,
-  isParameterDeclaration,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isPropertyDeclaration,
@@ -41,7 +38,7 @@ import { readsBinding } from './scope.ts';
 /** Whether code runs as a module loads, or anew each time a function of it is called or constructed. */
 
 /** Whether `node` runs anew for a call or instance: a function or an instance field's initializer. */
-export function isFunctionCode(node: Node): boolean {
+function isFunctionCode(node: Node): boolean {
   return (
     isArrowFunction(node) ||
     isFunctionExpression(node) ||
@@ -54,20 +51,15 @@ export function isFunctionCode(node: Node): boolean {
   );
 }
 
-/** Whether `child` runs in deferred code. Computed member names and decorators run at definition. */
-export function isCodeAt(node: Node, child: Node, grandchild: Node | undefined): boolean {
-  if (grandchild !== undefined && isParameterDeclaration(child) && isDecorator(grandchild)) {
-    return false;
-  }
+/** Whether `child` belongs to deferred code rather than the field's class-definition expressions. */
+function isCodeAt(node: Node, child: Node): boolean {
   return (
     isFunctionCode(node) &&
-    !isComputedPropertyName(child) &&
-    !isDecorator(child) &&
     (!isPropertyDeclaration(node) || (Object.is(node.initializer, child) && !startupField(node)))
   );
 }
 
-/** Parentheses, `as`, `satisfies` and `!` preserve the runtime expression they wrap. */
+/** Parentheses, type assertions and `!` preserve the runtime expression they wrap. */
 export function isTypeWrapper(node: Node): node is Node & { readonly expression: Expression } {
   return (
     isParenthesizedExpression(node) ||
@@ -86,7 +78,7 @@ export function isCalledInPlace(fn: Node): boolean {
 }
 
 /** An instance field's initializer runs at construction; its computed key runs at class definition. */
-export function isInstanceField(node: Node): node is PropertyDeclaration {
+function isInstanceField(node: Node): node is PropertyDeclaration {
   return (
     isPropertyDeclaration(node) &&
     node.initializer !== undefined &&
@@ -94,18 +86,47 @@ export function isInstanceField(node: Node): node is PropertyDeclaration {
   );
 }
 
+/** Results depend only on the immutable AST, never on a compile's analysis state. */
+const RUNS_PER_CALL = new WeakMap<Node, boolean>();
+
 /** Whether `node` runs each time a function the module declares is called, not once as it loads. */
 export function runsPerCall(node: Node): boolean {
-  let child = node;
-  let grandchild: Node | undefined;
-  for (let at = node.parent; !isSourceFile(at); at = at.parent) {
-    if (isCodeAt(at, child, grandchild) && !isCalledInPlace(at)) {
-      return true;
+  const known = RUNS_PER_CALL.get(node);
+  if (known !== undefined) return known;
+
+  const parent = node.parent;
+  if (isSourceFile(parent)) {
+    RUNS_PER_CALL.set(node, false);
+    return false;
+  }
+  if (isCodeAt(parent, node) && !isCalledInPlace(parent)) {
+    RUNS_PER_CALL.set(node, true);
+    return true;
+  }
+  const inherited = RUNS_PER_CALL.get(parent);
+  if (inherited !== undefined) {
+    RUNS_PER_CALL.set(node, inherited);
+    return inherited;
+  }
+
+  const nodes = [node, parent];
+  let child = parent;
+  let result = false;
+  for (let at = parent.parent; !isSourceFile(at); at = at.parent) {
+    if (isCodeAt(at, child) && !isCalledInPlace(at)) {
+      result = true;
+      break;
     }
-    grandchild = child;
+    const ancestorKnown = RUNS_PER_CALL.get(at);
+    if (ancestorKnown !== undefined) {
+      result = ancestorKnown;
+      break;
+    }
+    nodes.push(at);
     child = at;
   }
-  return false;
+  for (const each of nodes) RUNS_PER_CALL.set(each, result);
+  return result;
 }
 
 /** What `fn` answers: its arrow's expression, or what its own `return`s give — none of a function's within it. */

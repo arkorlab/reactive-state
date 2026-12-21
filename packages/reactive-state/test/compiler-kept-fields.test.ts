@@ -40,7 +40,7 @@ async function fixture(source: string): Promise<Application> {
   return application({
     'domain/kept-fields.ts': source,
     'components/kept-fields.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       "import { label } from '@/domain/kept-fields';",
       'export default function KeptFields({ projectId, first }: { projectId: string; first: string }) {',

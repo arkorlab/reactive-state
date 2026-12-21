@@ -182,10 +182,19 @@ describe('a state that moves between a field binding and a local value', () => {
   });
 });
 
-/** A local state the authority started, as a component that reads it alone shows it. */
-function ReadAlone({ part }: { readonly part: ClientPart<ReactNode> }): ReactNode {
-  const [value] = useReactiveState(localOf<Json>(part, 'selected'));
-  return <output data-testid="read">{JSON.stringify(value)}</output>;
+/** A site-free client receiving only the local states the authority started. */
+function LocalEditor(part: Pick<ClientPart, 'states'>): ReactNode {
+  const [value, setValue] = useReactiveState(localOf<Json>(part, 'selected'));
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        setValue(['edited']);
+      }}
+    >
+      {JSON.stringify(value)}
+    </button>
+  );
 }
 
 /** A local state the authority started, read alone, beside the page's own text typed into it. */
@@ -279,12 +288,18 @@ describe('a local state the authority started, until the page sets it', () => {
     expect(screen.getByTestId('value').textContent).toBe(String(later));
   });
 
-  it('follows the authority when the component reads the state alone', () => {
-    const { rerender } = render(<ReadAlone part={local(['one'])} />);
+  it('follows authority values until edited when the client receives only its states', () => {
+    const { rerender } = render(<LocalEditor states={local(['one']).states} />);
+    const edit = screen.getByRole('button', { name: '["one"]' });
 
-    rerender(<ReadAlone part={local(['one', 'two'])} />);
+    rerender(<LocalEditor states={local(['one', 'two']).states} />);
 
-    expect(screen.getByTestId('read').textContent).toBe('["one","two"]');
+    expect(edit.textContent).toBe('["one","two"]');
+
+    fireEvent.click(edit);
+    rerender(<LocalEditor states={local(['three']).states} />);
+
+    expect(edit.textContent).toBe('["edited"]');
   });
 
   it('updates the value it followed to, and keeps the update after', () => {

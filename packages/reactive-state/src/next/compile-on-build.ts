@@ -1,40 +1,46 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   type Dirent,
   existsSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
-  rmdirSync,
   rmSync,
   statSync,
-  unlinkSync,
-  writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { hostname } from 'node:os';
 import path from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
 
-import { GENERATED, isGeneratedFile, proxyOf } from '../compiler/app-route.ts';
-import { givenHost, type HostInput, hostDigest } from '../compiler/host.ts';
-import { compileApp } from '../compiler/index.ts';
-import {
-  isModuleResolutions,
-  type ModuleResolution,
-  moduleResolutionsHold,
-  moduleResolutionsOf,
-} from '../compiler/module-resolutions.ts';
+import { isFile } from '../authority/aliases.ts';
+import { GENERATED, instrumentationOf, isGeneratedFile, proxyOf } from '../compiler/app-route.ts';
+import { browserBuild, withBrowserImports } from '../compiler/browser-build.ts';
+import { givenHost, type HostInput, preparationDigest } from '../compiler/host-input.ts';
+import type { compileApp as compileApplication } from '../compiler/index.ts';
+import { buildReadEntries, moduleResolutionsOf } from '../compiler/module-resolutions.ts';
+import { realLocation } from '../compiler/operation-output-paths.ts';
 import { pagesDirOf } from '../compiler/pages-routes.ts';
+import type { JsxProject } from '../compiler/project-jsx.ts';
 import { byCodeUnits } from '../compiler/splice.ts';
+import { viewFilesOf } from '../compiler/view-files.ts';
 import { writeAuthorityModule } from './authority-module.ts';
-import { inputRoots, isWithin } from './input-roots.ts';
+import { refuseNoAuthority } from './authority-required.ts';
+import {
+  applicationChanged,
+  currentRecord,
+  DIGEST_FILE,
+  type DigestRecord,
+  digestsOf,
+  readDigest,
+  recordedPath,
+  sha256,
+  writeDigest,
+} from './compile-digest-record.ts';
+import { CompileFailureError, observedInputs } from './compile-failure.ts';
+import { beating, lock, LOCK_DIRECTORY, unlock } from './compile-lock.ts';
+import { removeEmpty, removeHollow } from './emptied-directories.ts';
+import { inputRoots, isWithin, NOT_SOURCES } from './input-roots.ts';
 import { writeCompiled } from './write-compiled.ts';
-import { writeWhole } from './write-whole.ts';
 
 /**
  * The compile a build runs before Next.js reads the application (`./adapter.ts`), and a platform's
@@ -85,12 +91,39 @@ export interface ProjectLayout {
   readonly appDir: string;
 }
 
-export interface ProjectCompile extends ProjectLayout {
+/**
+ * Where a compile of an application's outputs reads and writes (`compileOutputs`): as
+ * `ProjectLayout` says, of no `app` directory where its framework has no App Router.
+ */
+export interface OutputsLayout extends Omit<ProjectLayout, 'appDir'> {
+  readonly appDir: string | undefined;
+}
+
+/** What a compile of an application's outputs did. */
+export interface OutputsCompile {
   /** Whether this call compiled: false where the digest said what is on disk is current. */
   readonly compiled: boolean;
   /** Whether it changed anything on disk: a file written anew, or one taken away. */
   readonly changed: boolean;
 }
+
+export interface ProjectCompile extends OutputsCompile, ProjectLayout {}
+
+/**
+ * What a compile of an application's outputs is told beside its options: where it reads and writes
+ * — read again under the lock, as the sources are — what it takes away of what an earlier compile
+ * wrote beside its outputs, and what the walk of its inputs leaves out beside its own output.
+ */
+export interface OutputsScope<L extends OutputsLayout> {
+  readonly layout: () => L;
+  /** Takes away what an earlier compile wrote that no output holds: whether it took anything away. */
+  readonly settle: (layout: L) => boolean;
+  /** The directories, by their absolute paths, a bundler writes its own outputs into. */
+  readonly skipped: readonly string[];
+}
+
+/** The options of the application's that a compile of its outputs reads (`givenHost`). */
+type CompiledOptions = HostInput & { readonly database?: string | undefined };
 
 /** Where the compile writes, and where the components are, from the application's root. */
 export const DEFAULT_OUT = '.reactive';
@@ -103,7 +136,7 @@ export const DEFAULT_SRC = 'src';
  * command runs first, rather than in the adapter, which loads that adapter as it is imported.
  */
 export const ADAPTER = fileURLToPath(new URL('adapter.ts', import.meta.url));
-export const PLATFORM_ADAPTER_ENV = 'REACTIVE_STATE_PLATFORM_ADAPTER';
+export { PLATFORM_ADAPTER_ENV } from '../compiler/browser-build.ts';
 /**
  * The variable a platform's command sets to `1` where the edge it deploys to binds this package's
  * gate (`GATE_NAME`): only then does the adapter declare it for the routes it answers. A route a
@@ -112,18 +145,8 @@ export const PLATFORM_ADAPTER_ENV = 'REACTIVE_STATE_PLATFORM_ADAPTER';
  */
 export const EDGE_GATE_ENV = 'REACTIVE_STATE_EDGE_GATE';
 
-/** The file the digest is kept in, and the lock's directory, in the compile's output directory. */
-export const DIGEST_FILE = '.input-digest';
-export const LOCK_DIRECTORY = '.lock';
-/**
- * How long a lock goes unbeaten before its holder is taken to have died with it: many beats
- * (`LOCK_BEAT_MS`), which a holder makes however long its compile holds its process.
- */
-export const LOCK_STALE_MS = 120_000;
-/** How often a lock's holder beats it: touches it, for its age to say the holder is alive. */
-const LOCK_BEAT_MS = 10_000;
-/** How often a process waiting for the lock looks again. */
-const LOCK_POLL_MS = 50;
+export { DIGEST_FILE } from './compile-digest-record.ts';
+export { abandoned, beating, LOCK_DIRECTORY, LOCK_STALE_MS, reclaim } from './compile-lock.ts';
 
 /** The files a compile may read: code, and the JSON of a `tsconfig.json` or a `package.json`. */
 const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -139,38 +162,6 @@ const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
 ]);
 /** What Next.js writes into the application's root at each build: no source of the compile's. */
 const NEXT_WRITES: ReadonlySet<string> = new Set(['next-env.d.ts']);
-/**
- * A folder's name the walk of the inputs may leave out: the packages', or one of a leading dot,
- * the two forms the compiler's walk of the components leaves out as well (`componentFiles`). A name
- * of another form is none the list below may hold.
- */
-type Unread = 'node_modules' | `.${string}`;
-/**
- * The directories no source is read from, by name, wherever they stand: what installs, builds,
- * deployments, runs and tools write into an application — its packages (`node_modules`, pnpm's and
- * Yarn's stores), its history (`.git`), Next.js's build (`.next`), Turborepo's cache (`.turbo`),
- * Vercel's, upwind's and Wrangler's outputs and state, the database the fixtures' `serve` keeps
- * (`.state`) and the copies their variants are run in (`.variants`). Every other directory is read,
- * a hidden one among them (`src/.generated`): the compile reads a module wherever it is imported
- * from.
- *
- * Not inside a tree a walk of the compile's own reads whole, where none is left out by its name
- * (`Passed`). And each is a name the walk of the components leaves out itself (`Unread`), so that
- * none hides a component that walk would find.
- */
-export const NOT_SOURCES: ReadonlySet<string> = new Set<Unread>([
-  '.arkor',
-  '.git',
-  '.next',
-  '.pnpm-store',
-  '.state',
-  '.turbo',
-  '.variants',
-  '.vercel',
-  '.wrangler',
-  '.yarn',
-  'node_modules',
-]);
 /** The compiler's own sources: this package's `src`, which a change to compiles otherwise. */
 const PACKAGE_SOURCES = fileURLToPath(new URL('..', import.meta.url));
 
@@ -230,40 +221,6 @@ function appDirOf(projectDir: string): string {
   return srcHasIt ? nested : rooted;
 }
 
-/** Takes away `directory`, and each directory above it up to `top`, while each is empty. */
-function removeEmpty(directory: string, top: string): void {
-  for (let current = directory; ; current = path.dirname(current)) {
-    try {
-      rmdirSync(current);
-    } catch {
-      // Something is left in it, or it is gone already.
-      return;
-    }
-    if (current === top) {
-      return;
-    }
-  }
-}
-
-/**
- * Takes away the directories under `top`, and `top` with them, where no file is left under it: the
- * folders an application's pages left empty as they moved away. A link is no directory of its own.
- */
-function removeHollow(top: string): void {
-  try {
-    const entries = readdirSync(top, { recursive: true, withFileTypes: true });
-    if (entries.every((entry) => entry.isDirectory())) {
-      // Listed from the top down: taken away from the bottom up.
-      for (const entry of entries.toReversed()) {
-        rmdirSync(pathOf(entry));
-      }
-      rmdirSync(top);
-    }
-  } catch {
-    // Gone already, or something was put into one meanwhile: what is left stays.
-  }
-}
-
 /**
  * Takes away what a compile wrote into an `app` directory the compile no longer writes into — `app`
  * in the application's root, or `src/app`, whichever `layout`'s is not, as its pages moved from one
@@ -304,10 +261,6 @@ export function layoutOf(options: ProjectOptions): ProjectLayout {
   };
 }
 
-function sha256(data: string | Uint8Array): string {
-  return createHash('sha256').update(data).digest('hex');
-}
-
 /** What `entry` is, a link for what it links to; none where it links to nothing it can reach. */
 function followed(entry: Dirent, file: string): Pick<Dirent, 'isDirectory' | 'isFile'> | undefined {
   if (!entry.isSymbolicLink()) {
@@ -327,8 +280,9 @@ interface Passed {
   /**
    * The trees a walk of the compile's own reads whole, whatever a folder in them is named: the app
    * directory's (`scanApp`, which leaves out private folders alone) and the Pages Router's beside
-   * it (`pagesRoutesOf`). Inside one, no folder is left out by its name: a page added under
-   * `app/node_modules` is a route the compile registers, and its inputs hold it.
+   * it (`pagesRoutesOf`, and `pagesEntriesOf` of its own files). Inside one, no folder is left out
+   * by its name: a page added under `app/node_modules` is a route the compile registers, and its
+   * inputs hold it.
    */
   readonly whole: readonly string[];
 }
@@ -383,38 +337,62 @@ function compilerTypeScript(): string {
 /**
  * The digest of everything a compile of `layout` reads: the application's sources — under its
  * root, not only its components' directory, as they import its modules wherever they are — but
- * what the compile itself writes there; the components' directory and the app's, where either is
- * out of its root (`inputRoots`); this package's own, the compiler's; the TypeScript it reads them
- * with; and where it is told to read and write. Each file by its path from its root and the digest
- * of its bytes, in one order whatever the directory's.
+ * what the compile itself writes there; the components' directory, the app's and the Pages
+ * Router's beside it, where the walk of the root does not read one (`inputRoots`); this package's
+ * own, the compiler's; the TypeScript it reads them with; and where it is told to read and write.
+ * Each file by its path from its root and the digest of its bytes, in one order whatever the
+ * directory's. The application checkpoint covers everything up to the compiler source tree.
  */
-function inputDigest(layout: ProjectLayout, options: ProjectOptions): string {
+function inputDigest(
+  layout: OutputsLayout,
+  options: CompiledOptions,
+  { jsxConfig, ordinaryImports, propertyImports }: ReturnType<typeof browserBuild>,
+  skipped: readonly string[],
+): { readonly applicationInputs: string; readonly complete: () => string } {
   const hash = createHash('sha256');
   const add = (part: string): void => {
     hash.update(part).update('\0');
   };
-  // The application's proxy as the compile reads it, by its name alone: beside the app directory,
-  // wherever that is, a folder no walk below reads among them.
-  const proxy = proxyOf(layout.appDir);
+  // The application's proxy and its instrumentation as the compile reads them, each by its name
+  // alone: beside the app directory, wherever that is, a folder no walk below reads among them.
+  const { appDir } = layout;
+  const proxy = appDir === undefined ? undefined : proxyOf(appDir);
+  const instrumentation = appDir === undefined ? undefined : instrumentationOf(appDir);
   add(
     JSON.stringify({
-      app: path.relative(layout.projectDir, layout.appDir),
+      app: appDir === undefined ? null : path.relative(layout.projectDir, appDir),
+      // Where said alone: a build of the authority digests as it did before.
+      ...(options.authority === false && { authority: false }),
       database: options.database,
-      host: hostDigest(options, layout.outDir),
-      // Where said alone: a project that says nothing of it digests as it did before.
-      ...(options.prefetchCache !== undefined && { prefetchCache: options.prefetchCache }),
+      host: [
+        options.session,
+        options.prefetch,
+        options.share,
+        options.sessionChange,
+        options.prepareOperation,
+        // Where said alone: a project that says nothing of it digests as it did before.
+        ...(options.prefetchCache === undefined ? [] : [options.prefetchCache]),
+        // A preparation hook also depends on which sibling module names the output directory holds.
+        ...preparationDigest(options, layout.outDir),
+      ],
+      instrumentation: instrumentation === undefined ? null : path.basename(instrumentation),
       out: path.relative(layout.projectDir, layout.outDir),
+      // Operation imports are relative to the physical directory containing the registry.
+      registryDirectory: realLocation(layout.outDir),
       proxy: proxy === undefined ? null : path.basename(proxy),
       src: path.relative(layout.projectDir, layout.srcDir),
+      jsxConfig: path.relative(layout.projectDir, jsxConfig),
+      jsxConfigExists: isFile(jsxConfig),
+      ...(!ordinaryImports && { customBrowserImports: true }),
+      ...(!propertyImports && { propertyImports: false }),
       typescript: compilerTypeScript(),
     }),
   );
-  const roots = [...inputRoots(layout, NOT_SOURCES), { name: 'compiler', root: PACKAGE_SOURCES }];
   const passed: Passed = {
-    skipped: new Set([layout.outDir]),
-    whole: [layout.appDir, pagesDirOf(layout.appDir)],
+    skipped: new Set([layout.outDir, ...skipped]),
+    whole: appDir === undefined ? [] : [appDir, pagesDirOf(appDir)],
   };
-  for (const { name, root } of roots) {
+  const addRoot = (name: string, root: string): void => {
     const files = sourceFiles(root, passed)
       .map((file) => ({ file, relative: path.relative(root, file).split(path.sep).join('/') }))
       .toSorted((left, right) => byCodeUnits(left.relative, right.relative));
@@ -425,303 +403,113 @@ function inputDigest(layout: ProjectLayout, options: ProjectOptions): string {
         add(sha256(bytes));
       }
     }
-  }
-  return hash.digest('hex');
-}
-
-/**
- * What the digest file holds: the inputs' digest, each file written, and each file the compile
- * read, by its digest.
- */
-interface DigestRecord {
-  readonly inputs: string;
-  /** Each file the compile wrote, by its path from the application's root. */
-  readonly outputs: Readonly<Record<string, string>>;
-  /**
-   * Each file the compile read, by its path from the application's root — one outside it as well,
-   * where an alias leads, and the configurations of its aliases — with the digest of what it read.
-   */
-  readonly reads: Readonly<Record<string, string>>;
-  /** Original resolver decisions, with file paths relative to the project root. */
-  readonly resolutions: readonly ModuleResolution[];
-}
-
-/** Whether `value` is an object of digests, by path. */
-function isDigests(value: unknown): value is Readonly<Record<string, string>> {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    Object.values(value).every((digest) => typeof digest === 'string')
-  );
-}
-
-function isDigestRecord(value: unknown): value is DigestRecord {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  const { inputs, outputs, reads, resolutions } = value as Partial<Record<string, unknown>>;
-  return (
-    typeof inputs === 'string' &&
-    isDigests(outputs) &&
-    isDigests(reads) &&
-    isModuleResolutions(resolutions)
-  );
-}
-
-/** `file`'s path from the application's root, its parts joined by `/`, as the digest file names it. */
-function recordedPath(layout: ProjectLayout, file: string): string {
-  return path.relative(layout.projectDir, file).split(path.sep).join('/');
-}
-
-/**
- * `files`, each by its path from the application's root, with the digest of its text: the text a
- * compile wrote or read, not the file as it is now, so that one changed since holds no more.
- */
-function digestsOf(
-  layout: ProjectLayout,
-  files: ReadonlyMap<string, string>,
-): Record<string, string> {
-  return Object.fromEntries(
-    [...files].map(([file, text]) => [recordedPath(layout, file), sha256(text)]),
-  );
-}
-
-/**
- * Whether each of `digests`, by its path from the application's root, is still of its file: of its
- * text, as the compile reads it.
- */
-function holds(layout: ProjectLayout, digests: Readonly<Record<string, string>>): boolean {
-  return Object.entries(digests).every(([relative, digest]) => {
-    try {
-      return sha256(readFileSync(path.resolve(layout.projectDir, relative), 'utf8')) === digest;
-    } catch {
-      return false;
-    }
-  });
-}
-
-function readDigest(file: string): DigestRecord | undefined {
-  try {
-    const record: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    return isDigestRecord(record) ? record : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Whether what is on disk is what a compile of `inputs` wrote: the outputs each as written, and
- * each file the compile read — wherever it is — still as it read it.
- */
-function isCurrent(layout: ProjectLayout, inputs: string): boolean {
-  const record = readDigest(path.join(layout.outDir, DIGEST_FILE));
-  return (
-    record?.inputs === inputs &&
-    holds(layout, record.outputs) &&
-    holds(layout, record.reads) &&
-    moduleResolutionsHold(layout.projectDir, record.resolutions)
-  );
-}
-
-/** The code of a system error; none of anything else. */
-function codeOf(error: unknown): string {
-  return error instanceof Error && 'code' in error ? String(error.code) : '';
-}
-
-/** The holder a lock names, as `lock` writes one: its process, by its id, and its host. */
-interface Holder {
-  readonly pid: number;
-  readonly host: string;
-}
-
-/** The holder a lock's text names; none for a text `lock` did not write — an earlier version's. */
-function holderOf(text: string): Holder | undefined {
-  const [pid = '', host = ''] = text.split(' ', 2);
-  const id = Number(pid);
-  return host !== '' && Number.isSafeInteger(id) && id > 0 ? { host, pid: id } : undefined;
-}
-
-/** Whether the process `pid` of this host is gone: there is none to signal. */
-function isGone(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return false;
-  } catch (error) {
-    return codeOf(error) === 'ESRCH';
-  }
-}
-
-/**
- * Whether the holder's file at `file` was left by a process that died holding the lock: one of this
- * host whose process is gone, however fresh its file; any unbeaten for `LOCK_STALE_MS` — of a holder
- * of another host, whose process cannot be asked, of one whose process id another took since, or
- * one that never beat it.
- */
-function isStale(file: string): boolean {
-  try {
-    const holder = holderOf(readFileSync(file, 'utf8'));
-    if (holder?.host === hostname() && isGone(holder.pid)) {
-      return true;
-    }
-    return Date.now() - statSync(file).mtimeMs > LOCK_STALE_MS;
-  } catch {
-    // Taken away since it was there: the next attempt may take the lock.
-    return false;
-  }
-}
-
-/**
- * What a rename into the lock's place fails with where something is there: a lock's directory with
- * its holder's file in it, or a file — an earlier version's lock — and, on Windows, any directory.
- */
-const HELD_CODES: ReadonlySet<string> = new Set(['EEXIST', 'ENOTDIR', 'ENOTEMPTY', 'EPERM']);
-
-/**
- * Whether the lock at `directory` was taken for `holder`: a directory of its own, holding the
- * holder's file named `id`, renamed into its place whole — where nothing, or an empty directory, is
- * there. Never left behind.
- */
-function taken(directory: string, holder: string, id: string): boolean {
-  const made = `${directory}-${id}`;
-  mkdirSync(made);
-  try {
-    writeFileSync(path.join(made, id), holder);
-    renameSync(made, directory);
-    return true;
-  } catch (error) {
-    if (HELD_CODES.has(codeOf(error))) {
-      return false;
-    }
-    throw error;
-  } finally {
-    rmSync(made, { force: true, recursive: true });
-  }
-}
-
-/**
- * The files of the lock at `directory` whose holders left them behind as they died (`isStale`): its
- * holders' files, or the lock itself where it is a file, an earlier version's.
- */
-export function abandoned(directory: string): readonly string[] {
-  try {
-    return readdirSync(directory)
-      .map((name) => path.join(directory, name))
-      .filter((file) => isStale(file));
-  } catch (error) {
-    return codeOf(error) === 'ENOTDIR' && isStale(directory) ? [directory] : [];
-  }
-}
-
-/**
- * Takes away `files` of the lock at `directory` — what `abandoned` found of it — each by its own
- * name, which no other lock's file has: never a lock taken since, however long since they were found.
- * Then the directory, where nothing is left in it. Whether anything was taken away, for the lock to be
- * asked for again at once.
- */
-export function reclaim(directory: string, files: readonly string[]): boolean {
-  let removed = false;
-  for (const file of files) {
-    try {
-      // A file's name alone: a lock's directory, where the file was an earlier version's lock, is
-      // left as it is.
-      unlinkSync(file);
-      removed = true;
-    } catch {
-      // Taken away already, or a directory now.
-    }
-  }
-  try {
-    rmdirSync(directory);
-    return true;
-  } catch {
-    // Another holder's file in it, or gone.
-    return removed;
-  }
-}
-
-/** Takes the lock at `directory`, waiting while another process holds it: its holder's file. */
-async function lock(
-  directory: string,
-): Promise<{ readonly file: string; readonly holder: string }> {
-  mkdirSync(path.dirname(directory), { recursive: true });
-  const id = randomUUID();
-  const holder = `${String(process.pid)} ${hostname()} ${id}\n`;
-  while (!taken(directory, holder, id)) {
-    if (!reclaim(directory, abandoned(directory))) {
-      await sleep(LOCK_POLL_MS);
-    }
-  }
-  return { file: path.join(directory, id), holder };
-}
-
-/**
- * Lets the lock go whose holder's file is `file`: the file, by its own name — gone already where
- * the lock was taken over as stale — and its directory where nothing else is in it.
- */
-function unlock(file: string): void {
-  reclaim(path.dirname(file), [file]);
-}
-
-/** A lock's beat, on a thread of its own: its file touched, while it is still its holder's. */
-const BEAT = `
-const { readFileSync, utimesSync } = require('node:fs');
-const { workerData } = require('node:worker_threads');
-const { file, holder, everyMs } = workerData;
-setInterval(() => {
-  try {
-    if (readFileSync(file, 'utf8') === holder) {
-      const now = new Date();
-      utimesSync(file, now, now);
-    }
-  } catch {}
-}, everyMs);
-`;
-
-/**
- * Beats the lock at `file` every `everyMs` while `holder` holds it — from a thread of its own, which
- * a compile that holds the process's own for longer than `LOCK_STALE_MS` does not hold — until the
- * function it returns stops it.
- */
-export function beating(file: string, holder: string, everyMs = LOCK_BEAT_MS): () => Promise<void> {
-  const worker = new Worker(BEAT, { eval: true, workerData: { everyMs, file, holder } });
-  worker.unref();
-  return async () => {
-    await worker.terminate();
+  };
+  for (const { name, root } of inputRoots(layout, NOT_SOURCES)) addRoot(name, root);
+  return {
+    applicationInputs: hash.copy().digest('hex'),
+    complete() {
+      addRoot('compiler', PACKAGE_SOURCES);
+      return hash.digest('hex');
+    },
   };
 }
 
-function compileLocked(layout: ProjectLayout, options: ProjectOptions, inputs: string): boolean {
-  const compiled = compileApp({
-    appDir: layout.appDir,
-    outDir: layout.outDir,
-    srcDir: layout.srcDir,
-    ...givenHost(options),
-  });
+/** Check the application first, then read the latest record after completing the hash. */
+function buildIsCurrent(
+  layout: OutputsLayout,
+  options: CompiledOptions,
+  config: ReturnType<typeof browserBuild>,
+  skipped: readonly string[],
+): boolean {
+  const record = readDigest(path.join(layout.outDir, DIGEST_FILE));
+  if (record === undefined) return false;
+  const digest = inputDigest(layout, options, config, skipped);
+  return (
+    !applicationChanged(record, digest.applicationInputs) &&
+    currentRecord(layout, digest.complete()) !== undefined
+  );
+}
+
+/**
+ * What a compile under the lock is of: the digest of its inputs, the TypeScript config it reads,
+ * and whether a refusal carries what it read (`CompileCaller`).
+ */
+interface LockedCompile {
+  readonly applicationInputs: string;
+  readonly inputs: string;
+  readonly jsxConfig: string;
+  readonly ordinaryImports: boolean;
+  readonly propertyImports: boolean;
+  readonly refusalInputs: boolean;
+}
+
+/** What runs a compile under the lock: the compiler, and what takes away an earlier compile's. */
+interface LockedRun<L extends OutputsLayout> {
+  readonly compileApp: typeof compileApplication;
+  readonly settle: (layout: L) => boolean;
+}
+
+function compileLocked<L extends OutputsLayout>(
+  layout: L,
+  options: CompiledOptions,
+  locked: LockedCompile,
+  { compileApp, settle }: LockedRun<L>,
+): boolean {
+  const { applicationInputs, inputs, jsxConfig, refusalInputs } = locked;
+  const compiled = compileApp(
+    withBrowserImports(
+      {
+        appDir: layout.appDir,
+        outDir: layout.outDir,
+        srcDir: layout.srcDir,
+        ...givenHost(options),
+      },
+      locked,
+    ),
+    jsxConfig,
+  );
   if (compiled.refusals.length > 0) {
     const refusals = compiled.refusals.map((refusal) => refusal.message);
-    throw new Error(
-      `@arkorlab/reactive-state refused to compile the components under ${layout.srcDir}:\n${refusals.join('\n')}`,
-    );
+    const message = `@arkorlab/reactive-state refused to compile the components under ${layout.srcDir}:\n${refusals.join('\n')}`;
+    if (refusalInputs)
+      throw new CompileFailureError(message, { inputs: observedInputs(compiled.reads) });
+    throw new Error(message);
   }
   // Accepted: nothing a compile wrote is changed or taken away before this. First the route an
   // earlier compile wrote where the application's pages no longer are: Next.js would read that
-  // directory, and none of the pages.
-  const removed = removeStaleRoutes(layout);
+  // directory, and none of the pages (`removeStaleRoutes`).
+  const removed = settle(layout);
   const changed = writeCompiled(compiled.outputs, layout.outDir);
   const record: DigestRecord = {
+    applicationInputs,
     inputs,
     outputs: digestsOf(layout, compiled.outputs),
-    reads: digestsOf(layout, compiled.reads),
-    resolutions: moduleResolutionsOf(compiled.reads).map(({ importer, specifier, file }) => {
+    viewFiles: viewFilesOf(compiled.outputs),
+    reads: digestsOf(layout, buildReadEntries(compiled.reads)),
+    resolutions: moduleResolutionsOf(compiled.reads).map(({ importer, file, ...choice }) => {
       return {
         importer: recordedPath(layout, importer),
-        specifier,
+        ...choice,
         file: file === null ? null : recordedPath(layout, file),
       };
     }),
   };
-  writeWhole(path.join(layout.outDir, DIGEST_FILE), `${JSON.stringify(record, null, 2)}\n`);
+  writeDigest(path.join(layout.outDir, DIGEST_FILE), record);
   return changed || removed;
+}
+
+/**
+ * What the command that runs a compile says beside the application's options, which say none of
+ * it: the TypeScript config Next.js reads, and whether a refusal carries what the attempt read.
+ */
+interface CompileCaller extends JsxProject {
+  /** The actual build's browser imports may be transformed by its bundler or platform adapter. */
+  readonly customBrowserImports?: boolean;
+  /**
+   * Whether a refusal is a `CompileFailureError` of the paths the attempt read, which `reactive dev`
+   * follows for the edit that repairs it. Of none, it is an `Error`, whose name Next.js prints.
+   */
+  readonly refusalInputs?: boolean;
 }
 
 /**
@@ -731,24 +519,45 @@ function compileLocked(layout: ProjectLayout, options: ProjectOptions, inputs: s
  * route an earlier compile wrote where the application's pages no longer are, whatever the digest
  * says (`removeStaleRoutes`). Where a host says it imports the authority's object from a module of
  * its own choosing (`REACTIVE_AUTHORITY_MODULE`) that the compile does not write the object into,
- * it writes one there that re-exports it (`writeAuthorityModule`), whether it compiled or not.
+ * it writes one there that re-exports it (`writeAuthorityModule`), whether it compiled or not. An
+ * application that runs no authority (`authority: false`) is refused (`refuseNoAuthority`): the
+ * adapter compiles one with `compileNoAuthorityProject`, and `reactive dev` runs none.
  */
-export async function compileProject(options: ProjectOptions): Promise<ProjectCompile> {
-  const compiled = await compileOutputs(options);
+export async function compileProject(
+  options: ProjectOptions,
+  jsxProject: CompileCaller = options,
+): Promise<ProjectCompile> {
+  refuseNoAuthority(options);
+  const scope = { layout: () => layoutOf(options), settle: removeStaleRoutes, skipped: [] };
+  const compiled = await compileOutputs(options, jsxProject, scope);
   return writeAuthorityModule(compiled) ? { ...compiled, changed: true } : compiled;
 }
 
-/** The compile of `compileProject`, of the compile's own output and route. */
-async function compileOutputs(options: ProjectOptions): Promise<ProjectCompile> {
-  const layout = layoutOf(options);
+/**
+ * The compile of `compileProject` — and of a bundler's plugin, of a build that runs no authority
+ * (`compileNoAuthorityProject`) — of the outputs alone, read and written where `scope` says: where
+ * what it reads changed since it last wrote, under the lock, and refused where it refuses anything.
+ * Where it compiles nothing, it still takes away what `scope` settles.
+ */
+export async function compileOutputs<L extends OutputsLayout>(
+  options: CompiledOptions,
+  jsxProject: CompileCaller,
+  scope: OutputsScope<L>,
+): Promise<L & OutputsCompile> {
+  const { settle, skipped } = scope;
+  const layout = scope.layout();
   if (!existsSync(layout.srcDir)) {
     throw new Error(
-      `${layout.srcDir} does not exist: @arkorlab/reactive-state compiles the components under \`src\`, or under the \`src\` withReactiveState is given.`,
+      `${layout.srcDir} does not exist: @arkorlab/reactive-state compiles the components under \`src\`, or under the \`src\` its options name.`,
     );
   }
-  if (isCurrent(layout, inputDigest(layout, options))) {
-    return { ...layout, changed: removeStaleRoutes(layout), compiled: false };
+  const jsxConfig = browserBuild(jsxProject);
+  if (buildIsCurrent(layout, options, jsxConfig, skipped)) {
+    return { ...layout, changed: settle(layout), compiled: false };
   }
+  // A current build needs only the digest checks. Load the compiler before taking the lock so
+  // the final read of the inputs and the compile that uses them still run together.
+  const { compileApp } = await import('../compiler/index.ts');
   const held = await lock(path.join(layout.outDir, LOCK_DIRECTORY));
   let stop: (() => Promise<void>) | undefined;
   try {
@@ -758,12 +567,31 @@ async function compileOutputs(options: ProjectOptions): Promise<ProjectCompile> 
     stop = beating(held.file, held.holder);
     // Another process may have compiled while this one waited, or the sources changed meanwhile:
     // where the pages are among them, so the layout is read again as the sources are.
-    const now = layoutOf(options);
-    const inputs = inputDigest(now, options);
-    if (isCurrent(now, inputs)) {
-      return { ...now, changed: removeStaleRoutes(now), compiled: false };
+    const now = scope.layout();
+    const currentConfig = browserBuild(jsxProject);
+    const digest = inputDigest(now, options, currentConfig, skipped);
+    const inputs = digest.complete();
+    const current = currentRecord(now, inputs);
+    if (current !== undefined) {
+      const changed = settle(now);
+      if (applicationChanged(current, digest.applicationInputs)) {
+        // The full check verified this record under the lock. Repair its checkpoint for the next build.
+        writeDigest(path.join(now.outDir, DIGEST_FILE), {
+          ...current,
+          applicationInputs: digest.applicationInputs,
+        });
+      }
+      return { ...now, changed, compiled: false };
     }
-    return { ...now, changed: compileLocked(now, options, inputs), compiled: true };
+    const refusalInputs = jsxProject.refusalInputs === true;
+    const attempt = {
+      applicationInputs: digest.applicationInputs,
+      inputs,
+      ...currentConfig,
+      refusalInputs,
+    };
+    const changed = compileLocked(now, options, attempt, { compileApp, settle });
+    return { ...now, changed, compiled: true };
   } finally {
     try {
       await stop?.();

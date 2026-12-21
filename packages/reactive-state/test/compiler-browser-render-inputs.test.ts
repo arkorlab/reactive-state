@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
-import { firstIn, untrackedAt } from '../src/compiler/untracked-reads.ts';
 import { application, output } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
@@ -98,16 +96,6 @@ const CASES = [
     reader: false,
   },
 ];
-
-describe('browser environment render readers', () => {
-  it.each(CASES.filter(({ reader }) => reader))('$id', ({ source, input }) => {
-    using api = openTypeScript();
-    using parsed = parseModule(api, 'browser-render-inputs.tsx', `'use client';\n${source}`);
-    const read = firstIn([parsed.sourceFile], untrackedAt, () => false);
-
-    expect(read).toBe(input ?? undefined);
-  });
-});
 
 describe('browser environment route renders', () => {
   const { apps, compile } = compilerApplications();

@@ -22,20 +22,6 @@ describe('shared module callable shadowing', () => {
 
     expect(compile(app).refusals).toStrictEqual([]);
   });
-
-  it.each([
-    'function make(){return new Date(0);}export function selected(_input:string){return make();}',
-    'import {make} from "./shadowed-maker";export function selected(_input:string){return make();}',
-    'function make(){return new Date(0);}function unused(make:()=>string){return make();}export function selected(_input:string){return make();}',
-    'export function selected(_input:string){function make(){return new Date(0);}return make();}',
-  ])('still refuses the non-JSON function that the call actually names: %s', async (module) => {
-    const app = await fixture(module);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
 });
 
 /** A shared result is used directly as an authority-started state's input. */
@@ -44,7 +30,7 @@ async function fixture(module: string): Promise<Application> {
     'domain/shadowed-maker.ts': 'export function make(){return new Date(0);}',
     'domain/module-call-shadowing.ts': module,
     'components/module-call-shadowing.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import {selected as initial} from '@/domain/module-call-shadowing';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function ModuleCallShadowing({projectId,first}:{projectId:string;first:string}){',

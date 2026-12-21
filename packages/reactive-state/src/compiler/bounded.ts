@@ -2,9 +2,11 @@ import {
   type CallExpression,
   type ElementAccessExpression,
   type Expression,
+  type Identifier,
   isArrowFunction,
   isAsExpression,
   isElementAccessExpression,
+  isExpressionWithTypeArguments,
   isIdentifier,
   isImportDeclaration,
   isNamespaceImport,
@@ -17,7 +19,7 @@ import {
   isSatisfiesExpression,
   isSpreadElement,
   isStringLiteral,
-  type Identifier,
+  isTypeAssertion,
   type Node,
   type NoSubstitutionTemplateLiteral,
   type SourceFile,
@@ -62,7 +64,8 @@ export function globalOf(node: Node): string | undefined {
     declared = names;
     DECLARED.set(file, declared);
   }
-  return declared.has(node.text) ? undefined : node.text;
+  const { text } = node;
+  return declared.has(text) ? undefined : text;
 }
 
 /**
@@ -425,28 +428,12 @@ function isWritten(node: Expression): boolean {
 }
 
 /** Whether `node` is a number the code writes of its sign: `-1`, `+1`. */
-export function isSignedNumber(node: Expression): boolean {
+function isSignedNumber(node: Expression): boolean {
   return (
     isPrefixUnaryExpression(node) &&
     (node.operator === SyntaxKind.MinusToken || node.operator === SyntaxKind.PlusToken) &&
     isNumericLiteral(unwrapped(node.operand))
   );
-}
-
-/**
- * The method `callee` reads, by its name or by text in brackets — `headers.has`, `headers['has']` —
- * and what it reads it of; none of another callee, nor of a key the code computes.
- */
-export function calledMember(
-  callee: Expression,
-): { readonly name: string; readonly of: Expression } | undefined {
-  if (isPropertyAccessExpression(callee)) {
-    return { name: callee.name.text, of: callee.expression };
-  }
-  const name = isElementAccessExpression(callee) ? literalName(callee) : undefined;
-  return name === undefined || !isElementAccessExpression(callee)
-    ? undefined
-    : { name, of: callee.expression };
 }
 
 /** How a refusal names what `target` is: `.sort` of `items.sort`, anything else as it is written. */
@@ -472,6 +459,43 @@ export function unwrapped(node: Expression): Expression {
   return each;
 }
 
+/**
+ * `node` within what wraps it alike — parentheses, `as`, `satisfies`, `!`, an assertion in angle
+ * brackets — and the type arguments of an instantiation expression, `make<T>`.
+ */
+export function unwrapExpression(node: Node): Node {
+  let current = node;
+  while (
+    isParenthesizedExpression(current) ||
+    isAsExpression(current) ||
+    isSatisfiesExpression(current) ||
+    isNonNullExpression(current) ||
+    isTypeAssertion(current) ||
+    isExpressionWithTypeArguments(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+/**
+ * `node` within the parentheses, the casts — `as`, `satisfies` — and the `!` around it, the
+ * outermost of them: what the code holds of it where it runs, those erased. An angle-bracket
+ * assertion `<T>` stays, as `unwrapped` keeps it on the way in: a read the two walks disagree on
+ * would drop a write instead of leaving it unread.
+ */
+export function erasedOuter(node: Expression): Expression {
+  let at = node;
+  while (
+    isParenthesizedExpression(at.parent) ||
+    isAsExpression(at.parent) ||
+    isSatisfiesExpression(at.parent) ||
+    isNonNullExpression(at.parent)
+  )
+    at = at.parent;
+  return at;
+}
+
 /** The name an element access reads by, where it is written as text: `'sort'` of `items['sort']`. */
 export function literalName(node: ElementAccessExpression): string | undefined {
   const name = unwrapped(node.argumentExpression);
@@ -482,6 +506,14 @@ export function literalName(node: ElementAccessExpression): string | undefined {
 export function firstLine(node: Node): string {
   const [first = ''] = node.getText().split('\n', 1);
   return first.length > QUOTED ? `${first.slice(0, QUOTED)}…` : first;
+}
+
+/** The line of its source that `node` starts on, trimmed, as a refusal quotes where it reads. */
+export function lineOf(node: Node): string {
+  const sourceFile = node.getSourceFile();
+  const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+  const text = (sourceFile.text.split('\n', line + 1)[line] ?? '').trim();
+  return text.length > QUOTED ? `${text.slice(0, QUOTED)}…` : text;
 }
 
 /** The methods of an array that call the function they are given first on what they are given next. */

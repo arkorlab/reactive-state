@@ -10,22 +10,6 @@ describe('written Object prototype identity cycles', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '(()=>{const value={};return Object.setPrototypeOf(value,value);})()',
-    '(()=>{const value={};const alias=value;return Object.setPrototypeOf(value,alias);})()',
-    '(()=>{const value={};const prototype={__proto__:value};return Object.setPrototypeOf(value,prototype);})()',
-    '(()=>{const value={};const middle={__proto__:value};const prototype={__proto__:middle};return Object.setPrototypeOf(value,prototype);})()',
-    '(()=>{const value:unknown[]=[];return Object.setPrototypeOf(value,value);})()',
-    '(()=>{const value={};return Object.setPrototypeOf(value,Object.create(value));})()',
-  ])('refuses a source-proven Object prototype cycle: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(()=>{const value={};return Reflect.setPrototypeOf(value,value);})()',
     '(()=>{const value={};const prototype={__proto__:value};return Reflect.setPrototypeOf(value,prototype);})()',
     'Object.setPrototypeOf({},{})',

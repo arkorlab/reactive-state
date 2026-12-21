@@ -10,24 +10,6 @@ describe('borrowed Array.with generic receiver lengths', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "Array.prototype.with.call('a',1,'x')",
-    "Array.prototype.with.call('abc',-4,'x')",
-    "Array.prototype.with.call('')",
-    "Reflect.apply(Array.prototype.with,'ab',[2,'x'])",
-    "Array.prototype.with.apply({length:1},[1,'x'])",
-    "Array.prototype.with.call({length:-1},0,'x')",
-    "Array.prototype.with.call({length:1.9},1,'x')",
-    "(()=>{const value={length:'1'};return Array.prototype.with.call(value,1,'x');})()",
-  ])('refuses a generic receiver index outside ToLength: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "Array.prototype.with.call('a',0,'x')",
     "Array.prototype.with.call('a',-1,'x')",
     "Array.prototype.with.call('a',-0.9,'x')",

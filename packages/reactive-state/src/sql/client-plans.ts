@@ -1,6 +1,8 @@
-import { type TableRead } from '../server/context.ts';
+import { clientsOwn, inThisContext, type TableRead } from '../server/context.ts';
 import { type Relation, relationKey } from './capture.ts';
 import { type Catalog, catalogOf, catalogSql, NO_CONDITIONS } from './catalog.ts';
+import { boundClock, readsDatabaseClock } from './clock-plans.ts';
+import { noteClockRead } from './clock-reads.ts';
 import {
   changesContext,
   changesSession,
@@ -69,9 +71,17 @@ export const OWN: readonly RegExp[] = [
  */
 const LIMITS = { keptPlans: 1024, plans: 3, shownText: 80 } as const;
 
-/** The scans of a statement's plan, and whether the schema was the same as it was asked. */
-interface Planned {
+/**
+ * The scans of a statement's plan, and whether it reads the database's own clock or chance
+ * (`clock-plans.ts`): what a connection keeps of a text.
+ */
+interface Kept {
   readonly scans: readonly TableScan[];
+  readonly clock: boolean;
+}
+
+/** What a connection keeps of a statement's plan, and whether the schema was the same as it was asked. */
+interface Planned extends Kept {
   readonly current: boolean;
 }
 
@@ -89,7 +99,7 @@ export interface Connection {
 export class Plans {
   readonly #followed: Followed;
   readonly #bound: Bound;
-  readonly #kept = new Map<string, readonly TableScan[]>();
+  readonly #kept = new Map<string, Kept>();
   #catalog: Catalog | undefined;
   /** A catalog asked by each scheduler owner; a transaction never awaits the mutex it holds. */
   readonly #asking = new WeakMap<Connection, Promise<void>>();
@@ -210,7 +220,7 @@ export class Plans {
     if (kept !== undefined) {
       this.#kept.delete(sql);
       this.#kept.set(sql, kept);
-      return { current: true, scans: kept };
+      return { ...kept, current: true };
     }
     const explain = explainSql(sql);
     try {
@@ -244,13 +254,15 @@ export class Plans {
     // Admission metadata asked across a context change cannot establish a safe read.
     const current = this.#followed.schema.generation === generation;
     if (!current) return undefined;
-    const scans = this.#scansOfPlan(sql, planReads(answered.plan));
+    const read = planReads(answered.plan);
+    const scans = this.#scansOfPlan(sql, read);
+    const clock = readsDatabaseClock(sql, read, this.#catalog ?? NO_CONDITIONS);
     if (this.#kept.size >= LIMITS.keptPlans) {
       const [oldest] = this.#kept.keys();
       if (oldest !== undefined) this.#kept.delete(oldest);
     }
-    this.#kept.set(sql, scans);
-    return { current, scans };
+    this.#kept.set(sql, { clock, scans });
+    return { clock, current, scans };
   }
 
   /**
@@ -320,7 +332,9 @@ export class Plans {
   /**
    * What `sql`, run with `values`, reads of the followed tables: the records its scans name — of no
    * condition on its values where its options bind them otherwise than the plan types them
-   * (`rebound`), nor on one the connection sends as other text (`boundOf`).
+   * (`rebound`), nor on one the connection sends as other text (`boundOf`). Of a statement that
+   * reads the database's own clock or chance, each render that runs it, of a plan kept too, is
+   * noted of it (`noteClockRead`), and so is a run of it whose values do (`boundClock`).
    */
   async readsOf(
     sql: string,
@@ -328,7 +342,8 @@ export class Plans {
     planner: Planner,
     rebound: boolean,
   ): Promise<readonly TableRead[]> {
-    const { current, scans } = await this.#scansOf(sql, values, planner);
+    const { clock, current, scans } = await this.#scansOf(sql, values, planner);
+    if (clock || boundClock(values)) noteClockRead(sql);
     const catalog = current ? (this.#catalog ?? NO_CONDITIONS) : NO_CONDITIONS;
     // The schema's table too: a change of the schema renders the statement again, though its plan
     // folded every table away (`WHERE f()` of a function that answered `false`).
@@ -356,6 +371,71 @@ export function called(
   }
   const answered: unknown = Reflect.apply(found, connection, args);
   return answered;
+}
+
+/** Whether `value` is an object of options, of no class of its own: what `handedBack` looks into. */
+function isPlain(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * `value` bound to the context it is handed in, of a function, and a function it answers bound to
+ * that context too, as it answers it: `pg` calls a statement's `types.getTypeParser` once a field,
+ * then the parser it answered of each value, as the client's own. One level: a function such a
+ * function answers is what the client calls, not a maker of more. Anything else as it is.
+ */
+function boundHere(value: unknown): unknown {
+  if (typeof value !== 'function') return value;
+  const handed = value as (...args: unknown[]) => unknown;
+  return inThisContext(function answering(this: unknown, ...args: unknown[]): unknown {
+    const answered: unknown = Reflect.apply(handed, this, args);
+    return typeof answered === 'function'
+      ? inThisContext(answered as (...given: never[]) => unknown)
+      : answered;
+  });
+}
+
+/**
+ * `options`, its functions bound to the context it is handed in (`boundHere`) — of an object it
+ * holds too, `deeper` — or itself where it holds none: a copy of what it enumerates.
+ */
+function boundOptions(options: Readonly<Record<string, unknown>>, deeper: boolean): unknown {
+  const entries: (readonly [string, unknown])[] = [];
+  let bound = false;
+  for (const [key, value] of Object.entries(options)) {
+    const handed = deeper && isPlain(value) ? boundOptions(value, false) : boundHere(value);
+    if (handed !== value) bound = true;
+    entries.push([key, handed]);
+  }
+  return bound ? Object.fromEntries(entries) : options;
+}
+
+/**
+ * What a call of the framework's client hands the database client, of the render's own code bound to
+ * the render's context, where the client calls it as the render's: a function it is handed (a
+ * transaction's body), and the functions of an object of options and of each object it holds
+ * (PGlite's `onNotice`, a statement's `parsers` and `serializers`, `pg`'s `types`), and a function
+ * each of those answers (the parser of `types.getTypeParser`). Values, a statement's list of them
+ * among them, are handed as they are.
+ */
+function handedBack(args: readonly unknown[]): readonly unknown[] {
+  return args.map((arg) => (isPlain(arg) ? boundOptions(arg, true) : boundHere(arg)));
+}
+
+/**
+ * Calls `connection`'s method `name` for a render, as the framework's client's own (`clientsOwn`):
+ * what the database client reads as it runs the call is noted by no render, and what `args` hand
+ * it of the render's code is called as the render's (`handedBack`).
+ */
+export function calledForRender(
+  connection: Connection,
+  name: PropertyKey,
+  args: readonly unknown[],
+): unknown {
+  const handed = handedBack(args);
+  return clientsOwn(() => called(connection, name, handed));
 }
 
 /** Why a render may not call `name`: a statement whose reads no plan says. */

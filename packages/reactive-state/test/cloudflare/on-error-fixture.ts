@@ -4,7 +4,7 @@ import { hostDatabase, hostOf } from '../../src/authority/database-host.ts';
 import { reactiveDb } from '../../src/cloudflare/db.ts';
 import { authorityObject } from '../../src/cloudflare/object.ts';
 import { type ComponentProgram, PROTOCOL_VERSION } from '../../src/program.ts';
-import { database } from '../../src/server/schema.ts';
+import { db } from '../support/todo-app/db.ts';
 
 /** A component whose render throws, so that the object's `onError` is told of it. */
 export const failingProgram: ComponentProgram = {
@@ -21,11 +21,14 @@ export const failingProgram: ComponentProgram = {
 /** Where the hook notes what it was given: the Worker's D1, which the test reads. */
 export const REPORT_TABLE = 'on_error_reports';
 
-/** An object whose hook writes the kind of the event and a variable of its env to D1. */
+/**
+ * An object whose hook writes the kind of the event and a variable of its env to D1: of the test
+ * application's database, of which its one render reads nothing.
+ */
 export const ReportingAuthority = authorityObject(
   {
     buildId: failingProgram.buildId,
-    database: database({}),
+    database: db,
     programs: [failingProgram],
     sessions: 'asserted',
   },
@@ -41,7 +44,7 @@ export const ReportingAuthority = authorityObject(
 );
 
 /** The table of an application whose object prunes a log it cannot (`PruneReportingAuthority`). */
-export const pruneTasks = sqliteTable('prune_tasks', {
+const pruneTasks = sqliteTable('prune_tasks', {
   id: text().primaryKey(),
   title: text().notNull(),
 });
@@ -55,11 +58,11 @@ export const PRUNE_REPORT_TABLE = 'prune_reports';
 
 /** A database of `pruneTasks` hosted as its own host but for `prune`, which fails. */
 async function prunedOf(): Promise<Awaited<ReturnType<typeof reactiveDb>>['db']> {
-  const { db } = await reactiveDb({ pruneTasks });
-  const host = hostOf(db);
+  const { db: pruned } = await reactiveDb({ pruneTasks });
+  const host = hostOf(pruned);
   if (host === undefined) throw new Error('The database brings no host.');
-  hostDatabase(db, { ...host, prune: () => Promise.reject(new Error(PRUNE_FAULT)) });
-  return db;
+  hostDatabase(pruned, { ...host, prune: () => Promise.reject(new Error(PRUNE_FAULT)) });
+  return pruned;
 }
 
 const prunedDatabase = await prunedOf();

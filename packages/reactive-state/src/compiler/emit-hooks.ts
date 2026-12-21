@@ -1,21 +1,43 @@
+import path from 'node:path';
+
 import {
+  type Expression,
   type Identifier,
+  type ImportDeclaration,
+  isBlock,
   isCallExpression,
+  isExpression,
+  isExportDeclaration,
+  isImportDeclaration,
   isInterfaceDeclaration,
+  isStringLiteral,
   isTypeAliasDeclaration,
   isTypeReferenceNode,
   type Node,
   type ParameterDeclaration,
+  type SourceFile,
+  type Statement,
   type TypeNode,
 } from 'typescript/ast';
 
+import {
+  copiedHookExport,
+  copiedHookNamespace,
+  forbiddenHookSource,
+  runtimeImport,
+} from './compiled-hook-imports.ts';
+import { relativeSpecifier } from './emit-app.ts';
 import { header } from './emit-authority.ts';
-import { compiledCall, REACT } from './emit-client.ts';
+import { compiledCall, runtimeModuleOf } from './emit-client.ts';
 import type { HookModule } from './hooks.ts';
-import { importDeclarations, type ImportLine } from './imports.ts';
+import { importDeclarations, type ImportedModule, type ImportLine } from './imports.ts';
+import { isImport, literalSpecifierNode } from './load-specifiers.ts';
+import { directiveText } from './memo-directives.ts';
+import { typeOnlyDependency } from './module-dependencies.ts';
 import type { ModuleClass } from './modules.ts';
+import type { ProjectedHookBody } from './projected-hook-body.ts';
 import { type Space, walk } from './scope.ts';
-import { type Rewrite, spliced, splicedFrom } from './splice.ts';
+import { type Rewrite, spliced, splicedFrom, textOf } from './splice.ts';
 import type { ApplySite } from './updaters.ts';
 
 /**
@@ -26,10 +48,15 @@ import type { ApplySite } from './updaters.ts';
  * names its updater.
  */
 
-export interface HookCopyInput {
+interface HookCopyInput {
+  readonly projection?: ProjectedHookBody | undefined;
   readonly module: HookModule;
   /** Where the copy imports a module the compile writes a copy or a stub of; none for another. */
   readonly outputOf: (target: ModuleClass) => string | undefined;
+  /** Where the original relative module lives, as a specifier from the generated file. */
+  readonly sourceRelative: (specifier: string) => string;
+  /** The framework's browser half the copy imports, where not `REACT` (`ClientInput`). */
+  readonly runtimeModule?: string | undefined;
 }
 
 /** A parameter a state is declared with, as the copy types it: the input it takes, of `type`. */
@@ -64,7 +91,49 @@ function typedOf(module: HookModule): ReadonlyMap<Node, Typed> {
   return typed;
 }
 
-export function emitHookModule(input: HookCopyInput): string {
+/** The directives a copy keeps at its top, as its module's prologue holds them: none other. */
+const KEPT_DIRECTIVES: ReadonlySet<string> = new Set(['use client', 'use memo', 'use no memo']);
+
+/**
+ * The directives of the prologue of `sourceFile` that a copy writes at its top, in their order:
+ * `'use client'`, and the React Compiler's (`memo-directives.ts`), which act only there — each as it
+ * is written, as the analysis reads them. Any other string stays where it was, among the code.
+ */
+function keptDirectives(sourceFile: SourceFile): readonly Statement[] {
+  const kept: Statement[] = [];
+  for (const statement of sourceFile.statements) {
+    const text = directiveText(statement, sourceFile);
+    if (text === undefined) break;
+    if (KEPT_DIRECTIVES.has(text)) kept.push(statement);
+  }
+  return kept;
+}
+
+/** What a copy of a hook module is written with beside its module: its projection, its runtime. */
+interface HookCopyOptions {
+  /** The body a projected copy returns in place of the hook's (`emitProjectedHooks`). */
+  readonly projection?: ProjectedHookBody | undefined;
+  /** The framework's browser half the copy imports, where not `REACT` (`ClientInput`). */
+  readonly runtimeModule?: string | undefined;
+}
+
+export function emitHookFile(
+  module: HookModule,
+  file: string,
+  outputOf: HookCopyInput['outputOf'],
+  options: HookCopyOptions = {},
+): string {
+  return emitHookModule({
+    module,
+    outputOf,
+    projection: options.projection,
+    runtimeModule: options.runtimeModule,
+    sourceRelative: (specifier) =>
+      relativeSpecifier(file, path.resolve(path.dirname(module.file), specifier)),
+  });
+}
+
+function emitHookModule(input: HookCopyInput): string {
   const { module } = input;
   const { sourceFile } = module;
   const inputs = new Map<ParameterDeclaration, TypeNode>();
@@ -78,7 +147,25 @@ export function emitHookModule(input: HookCopyInput): string {
     }
   }
   const typed = typedOf(module);
+  const { projection } = input;
   const rewrite: Rewrite = (node) => {
+    if (node === projection?.returned.parent && isBlock(node)) {
+      const kept = node.statements
+        .filter((statement) => !projection.omitted.has(statement))
+        .map((statement) => {
+          if (statement === projection.returned) {
+            return (
+              sourceFile.text.slice(statement.pos, statement.getStart(sourceFile)) +
+              projection.result
+            );
+          }
+          return splicedFrom(statement, statement.pos, sourceFile, rewrite);
+        });
+      return `{${kept.join('')}${sourceFile.text.slice(projection.returned.end, node.end)}`;
+    }
+    if (isExpression(node) && isImport(node.parent) && node.parent.arguments[0] === node)
+      return dynamicHookArgument(node, input);
+    if (isStringLiteral(node)) return copiedHookExport(node, input.outputOf);
     const parameter = typed.get(node);
     if (parameter !== undefined) {
       return `${parameter.wrapper}<${spliced(parameter.type, sourceFile, rewrite)}>`;
@@ -103,21 +190,63 @@ export function emitHookModule(input: HookCopyInput): string {
     wrappers.add(wrapper);
   }
   refuseWrapperNames(module, wrappers);
-  const runtime = [
-    wrappers.has('LocalStateInput') ? 'type LocalStateInput' : undefined,
-    wrappers.has('StateInput') ? 'type StateInput' : undefined,
-    module.intrinsic === undefined ? undefined : 'useReactiveState',
-  ].filter((name) => name !== undefined);
-  const body = module.statements
-    .map((statement) => splicedFrom(statement, statement.pos, sourceFile, rewrite))
-    .join('')
-    .replace(/^\n+/u, '');
+  const framework = frameworkImport(module, wrappers, runtimeModuleOf(input));
+  return moduleText(module, framework, importsOf(input, skipped), rewrite);
+}
+
+function dynamicHookArgument(argument: Expression, input: HookCopyInput): string | undefined {
+  const literal = literalSpecifierNode(argument);
+  if (literal === undefined)
+    return input.module.fail(
+      'A dynamic import in a copied hook module must use a literal module specifier so its browser target can be verified.',
+      argument,
+    );
+  const from = copiedHookNamespace(literal, input.outputOf, input.sourceRelative);
+  if (from === undefined) return undefined;
+  return textOf(argument, argument.getSourceFile(), (node) =>
+    node === literal ? from : undefined,
+  );
+}
+
+function frameworkImport(
+  module: HookModule,
+  wrappers: ReadonlySet<string>,
+  runtime: string,
+): readonly string[] {
+  const types = ['LocalStateInput', 'StateInput'].filter((name) => wrappers.has(name));
+  if (module.intrinsic === undefined)
+    return types.length === 0 ? [] : [`import type { ${types.join(', ')} } from '${runtime}';`];
+  const names = [...types.map((name) => `type ${name}`), 'useReactiveState'];
+  return [`import { ${names.join(', ')} } from '${runtime}';`];
+}
+
+/** ESM evaluates imported and re-exported modules in their original source order. */
+function moduleText(
+  module: HookModule,
+  framework: readonly string[],
+  imports: ReadonlyMap<ImportDeclaration, readonly string[]>,
+  rewrite: Rewrite,
+): string {
+  const { sourceFile } = module;
+  const directives = keptDirectives(sourceFile);
+  const dependencies = module.intrinsic === undefined ? [...framework] : [];
+  const body: string[] = [];
+  for (const statement of sourceFile.statements) {
+    if (isImportDeclaration(statement)) {
+      dependencies.push(...(imports.get(statement) ?? framework));
+    } else if (!directives.includes(statement)) {
+      const text = splicedFrom(statement, statement.pos, sourceFile, rewrite);
+      if (isExportDeclaration(statement) && statement.moduleSpecifier !== undefined)
+        dependencies.push(text.trimStart());
+      else body.push(text);
+    }
+  }
   return [
     header(module.fileName, 'module'),
-    ...(runtime.length === 0 ? [] : [`import { ${runtime.join(', ')} } from '${REACT}';`]),
-    ...importDeclarations(importsOf(input, skipped)),
+    ...directives.map((directive) => directive.getText(sourceFile)),
+    ...dependencies,
     '',
-    body,
+    body.join('').replace(/^\n+/u, ''),
     '',
   ].join('\n');
 }
@@ -146,7 +275,10 @@ function refuseWrapperNames(module: HookModule, wrappers: ReadonlySet<string>): 
 }
 
 /** What the copy imports of the module's imports: what its code reads, and the types it names. */
-function importsOf(input: HookCopyInput, skipped: ReadonlySet<Node>): readonly ImportLine[] {
+function importsOf(
+  input: HookCopyInput,
+  skipped: ReadonlySet<Node>,
+): ReadonlyMap<ImportDeclaration, readonly string[]> {
   const { module } = input;
   const bindings = new Map(
     module.modules.flatMap((imported) =>
@@ -168,30 +300,60 @@ function importsOf(input: HookCopyInput, skipped: ReadonlySet<Node>): readonly I
       types.add(identifier.text);
       return;
     }
-    const { kind } = binding.module.target;
-    if (kind === 'server' || kind === 'component') {
-      module.fail(
-        `\`${identifier.text}\` is \`${binding.module.specifier}\`'s, ${kind === 'server' ? 'a module only the authority runs' : 'a reactive component'}, which the copy of the module — the browser's — cannot import.`,
-        identifier,
-      );
-    }
+    checkBrowserImport(input, binding.module, identifier);
     values.add(identifier.text);
   };
-  for (const statement of module.statements) {
-    walk(statement, { declared, declaring: new Set(), topLevel: declared }, { read }, module.fail);
+  const roots = input.projection?.importRoots ?? module.statements;
+  for (const root of roots) {
+    walk(root, { declared, declaring: new Set(), topLevel: declared }, { read }, module.fail);
   }
+  return new Map(
+    module.modules.map((imported) => {
+      const lines =
+        input.projection?.omittedImports.has(imported.declaration) === true
+          ? []
+          : hookImport(input, imported, values, types);
+      return [imported.declaration, lines];
+    }),
+  );
+}
+
+function hookImport(
+  input: HookCopyInput,
+  imported: ImportedModule,
+  values: ReadonlySet<string>,
+  types: ReadonlySet<string>,
+): readonly string[] {
+  const { kind } = imported.target;
   const lines: ImportLine[] = [];
-  for (const imported of module.modules) {
-    const output = input.outputOf(imported.target);
-    for (const binding of imported.bindings) {
-      const name = binding.name.text;
-      if (values.has(name)) {
-        lines.push({ binding, from: output ?? imported.written, typeOnly: false });
-      } else if (types.has(name)) {
-        const from = imported.target.kind === 'hooks' ? output : undefined;
-        lines.push({ binding, from: from ?? imported.written, typeOnly: true });
-      }
+  for (const binding of imported.bindings) {
+    const name = binding.name.text;
+    if (values.has(name)) {
+      lines.push(runtimeImport(binding, input.outputOf));
+    } else if (types.has(name)) {
+      const from = kind === 'hooks' ? input.outputOf(imported.target) : undefined;
+      lines.push({ binding, from: from ?? imported.written, typeOnly: true });
     }
   }
-  return lines;
+  const imports = importDeclarations(lines);
+  if (typeOnlyDependency(imported.declaration) || lines.some((line) => !line.typeOnly))
+    return imports;
+  const [binding] = imported.bindings;
+  if (binding === undefined)
+    return input.module.fail(
+      'A hook module imports at least one name from each module.',
+      imported.declaration,
+    );
+  checkBrowserImport(input, imported, binding.name);
+  const { from } = runtimeImport(binding, input.outputOf);
+  return [`import ${from};`, ...imports];
+}
+
+function checkBrowserImport(input: HookCopyInput, imported: ImportedModule, at: Identifier): void {
+  const restricted = forbiddenHookSource(imported.target.kind);
+  if (restricted !== undefined)
+    input.module.fail(
+      `\`${at.text}\` is \`${imported.specifier}\`'s, ${restricted}, which the copy of the module — the browser's — cannot import. Use \`import type\` for an erased dependency.`,
+      at,
+    );
 }

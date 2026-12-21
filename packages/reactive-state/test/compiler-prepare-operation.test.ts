@@ -166,8 +166,9 @@ describe('the preparation of an operation', () => {
 
     expect([generated.error, generated.status]).toStrictEqual([undefined, 0]);
 
-    // The explicit .mjs import leaves the similarly named action and .cjs module alone.
-    await expect(written(app)).resolves.toContain('import("./operation-preparation.mjs")');
+    // The action's name takes the stem of the first bridge, which the build holds one of alone, so
+    // the bridge moves on. The explicit .mjs import leaves the .cjs module alone.
+    await expect(written(app)).resolves.toContain('import("./operation-preparation$2.mjs")');
 
     const run = node(
       [

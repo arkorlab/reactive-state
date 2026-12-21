@@ -7,7 +7,6 @@ import {
   isParenthesizedExpression,
   isSatisfiesExpression,
   isTypeAssertion,
-  isTypeOfExpression,
   isVoidExpression,
   type Node,
   SyntaxKind,
@@ -38,8 +37,7 @@ export function discardedRead(node: Node): boolean {
       }
     }
     return (
-      (isVoidExpression(parent) || isTypeOfExpression(parent) || isExpressionStatement(parent)) &&
-      parent.expression === value
+      (isVoidExpression(parent) || isExpressionStatement(parent)) && parent.expression === value
     );
   }
 }

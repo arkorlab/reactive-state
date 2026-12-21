@@ -3,6 +3,7 @@ import { facadeOf, guardedObjects, refusalOf, retainedReceiver } from './client-
 import {
   answerOf,
   called,
+  calledForRender,
   codeOf,
   type Connection,
   OWN,
@@ -14,6 +15,7 @@ import {
 import { trackedPool } from './client-pool.ts';
 import {
   endsTransaction,
+  refusedByPostgres,
   rollsBack,
   rollsBackAlone,
   sendingTo,
@@ -34,7 +36,9 @@ import { CALLS_ANY, volatileOf } from './volatility.ts';
  * render would read could change without the log telling of it. So is any method of the
  * connection but `query` and `transaction`, which Drizzle runs a render's SQL through: `exec`,
  * `sql`, the raw protocol, `listen`, `describeQuery`, a `clone` — each runs SQL no plan is asked of,
- * or off the connection's turn. A `pg` pool is followed alike (`client-pool.ts`).
+ * or off the connection's turn. A `pg` pool is followed alike (`client-pool.ts`). What PGlite reads
+ * as it runs a render's statement, its plan or its transaction — its backend reads the clock of
+ * each statement — is the client's own, noted by no render (`calledForRender`).
  *
  * A server operation's statements that may write are told to it as they go (`client-writes.ts`):
  * outside a transaction each ends as it is answered; in one, all end as `transaction` does — as it
@@ -51,6 +55,12 @@ const STATEMENTS: ReadonlyMap<PropertyKey, string> = new Map([
   ['query', ''],
   ['unlisten', 'UNLISTEN '],
 ]);
+
+/** Whether PostgreSQL receives bind values with a query or a SQL template. */
+function hasBindings(name: PropertyKey, args: readonly unknown[]): boolean {
+  if (name === 'sql') return templateParameters(args) > 0;
+  return name === 'query' && Array.isArray(args[1]) && args[1].length > 0;
+}
 
 /**
  * Whether a query's options bind its values otherwise than PostgreSQL types them in the plan of no
@@ -96,9 +106,9 @@ function afterAnswer(answered: unknown, connection: Connection): unknown {
  */
 function tracked<C extends Connection>(connection: C, plans: Plans, writes?: TransactionWrites): C {
   const transaction = writes !== undefined;
+  let client = connection;
   /** What the transaction's statements are grouped with: none once a rollback of the code's own ended it. */
   let grouped = writes;
-  let client = connection;
   // What the run's own last statement left the session in: PGlite runs one statement at a time, and
   // another run's `transaction()` holds its lock, so a statement of this run completes only once
   // that transaction ended. The session's state read right after it is this run's own; read in the
@@ -110,7 +120,7 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
     check: async (explain, values) => {
       const nulls = Array.isArray(values) ? values.map(() => null) : [];
       try {
-        await called(connection, 'query', [explain, nulls]);
+        await calledForRender(connection, 'query', [explain, nulls]);
       } catch (error) {
         if (transaction || REFUSED.has(String(codeOf(error)))) {
           throw error;
@@ -121,7 +131,7 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
     // comment would else take in what came after it.
     plan: async (explain, catalog) => {
       const text = catalog === undefined ? explain : `${catalog}; ${explain}`;
-      return answerOf(await called(connection, 'exec', [text]), catalog);
+      return answerOf(await calledForRender(connection, 'exec', [text]), catalog);
     },
   };
   const sending = sendingTo(transaction ? CALLS_ANY : volatileOf(plans, connection));
@@ -155,15 +165,8 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
     // A transaction's `rollback` leaves nothing it wrote, whatever it answers, unless a text of the
     // code's own committed it before (`COMMIT`, `END`), which no throw of the callback undoes.
     if (name === 'rollback') grouped?.undone();
-    // A statement that ends a transaction takes no parameter: a template that binds one is refused by
-    // PostgreSQL, whatever its text reads as, and ends nothing.
-    if (
-      opening === '' &&
-      typeof sql === 'string' &&
-      !(name === 'sql' && templateParameters(args) > 0)
-    ) {
-      ending(sql);
-    }
+    // A transaction end with bind values fails before the server can execute it.
+    if (opening === '' && typeof sql === 'string' && !hasBindings(name, args)) ending(sql);
     const run = () => underway(() => leaving(sending(name, args, answered, grouped)));
     if (name === 'execProtocolRawSync') return plans.outsideContextNow(run);
     return raw || (text && plans.observesContext(`${opening}${sql}`))
@@ -197,7 +200,7 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
       }
       return noted === undefined
         ? outside('query', [sql, ...rest])
-        : called(connection, 'query', [sql, ...rest]);
+        : calledForRender(connection, 'query', [sql, ...rest]);
     },
     transaction: (body: unknown, ...rest: unknown[]) => {
       const held = new TransactionWrites();
@@ -218,15 +221,20 @@ function tracked<C extends Connection>(connection: C, plans: Plans, writes?: Tra
               }
             }
           : body;
-      const call = () => {
+      // Of a render, PGlite's own statements of it are the client's, and the body the render's.
+      const call = (send: typeof called) => {
         return held.through(
-          called(connection, 'transaction', [run, ...rest]),
-          (error) => thrown !== undefined && thrown.error === error,
+          send(connection, 'transaction', [run, ...rest]),
+          (error) => (thrown !== undefined && thrown.error === error) || refusedByPostgres(error),
         );
       };
-      return underway(() =>
-        leaving(tableReads() === undefined ? plans.outsideTransaction(call) : call()),
-      );
+      return underway(() => {
+        return leaving(
+          tableReads() === undefined
+            ? plans.outsideTransaction(() => call(called))
+            : call(calledForRender),
+        );
+      });
     },
   };
   const guarded = guardedObjects((name) => refusedCall(name));

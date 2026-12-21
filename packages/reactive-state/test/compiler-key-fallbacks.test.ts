@@ -49,7 +49,7 @@ describe('list key conjunction fallbacks', () => {
 async function fixture(row: { readonly gate: string; readonly key: string }): Promise<Application> {
   return application({
     'components/key-fallbacks.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       `export default function KeyFallbacks({projectId, first}: {projectId: string; first: readonly {gate: ${row.gate}; ready: boolean; id: string; todoId: string; bad: {value: string}}[]}) {`,
       'const [panels,setPanels]=useReactiveState(first);',

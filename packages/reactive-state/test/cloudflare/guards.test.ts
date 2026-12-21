@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { authority, signIn } from './helpers.ts';
+import { opened, signIn } from './helpers.ts';
 
 /**
  * A route's guards asked of over the Durable Object's RPC (`guardRoute`), as the delivery route asks
@@ -14,7 +14,7 @@ const ROUTE = '/counters/[id]';
 
 describe('a route’s guards in the Durable Object', () => {
   it('lets a request of a route no guard stops on, for a session or none', async () => {
-    const stub = authority();
+    const stub = await opened();
     const alice = await signIn(stub, 'alice');
 
     await expect(
@@ -26,7 +26,7 @@ describe('a route’s guards in the Durable Object', () => {
   });
 
   it('names over its RPC the guard that refused a shared view at the gate, and none of a view its root refused', async () => {
-    const stub = authority();
+    const stub = await opened();
     const ask = async (route: string, url: string): Promise<unknown> =>
       stub.gate({ headers: {}, method: 'GET', route, url });
 
@@ -42,7 +42,7 @@ describe('a route’s guards in the Durable Object', () => {
   });
 
   it('answers a route it does not know, and a URL not of the route, as refusals', async () => {
-    const stub = authority();
+    const stub = await opened();
 
     await expect(
       stub.guardRoute(null, { route: '/nowhere/[id]', url: '/nowhere/x' }),

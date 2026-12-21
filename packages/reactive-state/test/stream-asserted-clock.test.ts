@@ -1,13 +1,14 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import type { AssertedSession } from '../src/asserted.ts';
-import { Engine, startAuthority } from '../src/authority/index.ts';
 import { httpClient } from '../src/client/index.ts';
 import { EventStreams } from '../src/cloudflare/stream.ts';
 import type { RenderResult, Result, RootRequest } from '../src/program.ts';
 import { type EventReader, readEvents, type ServerEvent } from './support/event-stream.ts';
 import { clientOf } from './support/frames.ts';
-import { application, BUILD, SET_TITLE } from './support/program.ts';
+import { OPENING_MARK } from './support/notices.ts';
+import { opened, started } from './support/todo-app/engine.ts';
+import { BUILD, SET_TITLE } from './support/todo-app/programs.ts';
 
 /**
  * An authority judges whether a session has expired by its own clock, which `startAuthority` and the
@@ -68,10 +69,7 @@ function titleUpdate(rendered: RenderResult, title: string) {
 
 /** The Node authority, started as `startAuthority` does, and reached over HTTP. */
 async function overHttp(clock: () => number): Promise<Host> {
-  const authority = await startAuthority({ ...application, clock, sessions: 'asserted' });
-  onTestFinished(async () => {
-    await authority.close();
-  });
+  const authority = await started({ clock, sessions: 'asserted' });
   const client = httpClient({ token: authority.token, url: authority.url });
   return {
     end: async (key) => {
@@ -93,13 +91,10 @@ async function overHttp(clock: () => number): Promise<Host> {
 }
 
 /** The engine a Durable Object opens, and its streams (`EventStreams`). */
-function overEngine(clock: () => number): Promise<Host> {
-  const engine = new Engine({ ...application, clock, sessions: 'asserted' });
-  onTestFinished(async () => {
-    await engine.close();
-  });
+async function overEngine(clock: () => number): Promise<Host> {
+  const engine = await opened({ clock, sessions: 'asserted' });
   const streams = new EventStreams(engine);
-  return Promise.resolve({
+  return {
     end: async (key) => {
       await engine.endSession(key);
     },
@@ -115,7 +110,7 @@ function overEngine(clock: () => number): Promise<Host> {
     retitle: async (session, rendered, title) => {
       await engine.update(session, titleUpdate(rendered, title));
     },
-  });
+  };
 }
 
 /** Where the authority's clock starts, against `Date.now`. */
@@ -126,7 +121,11 @@ const CLOCKS: readonly (readonly [string, () => number])[] = [
 ];
 
 const EXPIRED = { data: {}, event: 'renew' };
-const ENDED = { data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' }, event: 'revoked' };
+/** `revoked` says the revision the authority refused the stream at, which a page tells its renders of the root by. */
+const ENDED = {
+  data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
+  event: 'revoked',
+};
 
 /** What a row works on: the authority, its clock, and the user's second session and its render. */
 interface Scene {
@@ -178,6 +177,10 @@ describe.each([
       // A second session of the user's, which stays: its write is the commit that wakes the stream.
       const second = asserted('k2', clock.now + 10 * HOUR);
       const events = await host.follow(first, await host.render(first));
+
+      // The user's mark, which an asserted session's stream says as it opens.
+      await expect(events.next()).resolves.toStrictEqual(OPENING_MARK);
+
       const rendered = await host.render(second);
 
       await refusedFor({ clock, host, rendered, second });

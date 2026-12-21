@@ -67,8 +67,9 @@ check and the tests — join this list as the code they check arrives.
 - **Refuse rather than guess.** Where the compiler cannot show that code is safe to take, it refuses
   it, with a message that says what it read and why. A refusal is a feature; taking code it cannot
   check is the bug.
-- [`AGENTS.md`](AGENTS.md) lists what the linters here refuse and where a change to the compiler
-  belongs.
+- [`AGENTS.md`](AGENTS.md) lists what the linters here refuse, where a change to the compiler belongs
+  and what its checks follow and what they do not; the
+  [package's `AGENTS.md`](packages/reactive-state/AGENTS.md) holds the rules in full.
 
 ## Pull request guidelines
 

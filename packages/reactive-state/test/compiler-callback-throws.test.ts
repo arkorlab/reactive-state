@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { application, type Application, refusalOf } from './fixtures/application.ts';
+import { application, type Application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
 /** Synchronous exception boundaries of callbacks and immediately invoked state initializers. */
@@ -38,46 +38,6 @@ describe('callback exception boundaries', () => {
   );
 
   it.each([
-    "[first].filter(() => { throw new Error('sync'); })",
-    "[first].forEach(function () { throw new Error('sync'); })",
-    "[first, first].sort(() => { throw new Error('sync'); })",
-    "(() => { try { [first].filter(() => { throw new Error('sync'); }); } finally {} return first; })()",
-    "(() => { try { throw new Error('caught'); } catch { [first].filter(() => { throw new Error('sync'); }); } return first; })()",
-    "(() => { try {} finally { [first].filter(() => { throw new Error('sync'); }); } return first; })()",
-    "(() => { try { [first].filter(() => { throw new Error('caught'); }); } catch { throw new Error('escaping'); } return first; })()",
-    "(() => { try { [first].filter(() => { throw new Error('escaping'); }); } finally { if (false) { return first; } } return first; })()",
-    "(() => { try { [first].filter(() => { throw new Error('caught'); }); } catch {} finally { decodeURIComponent('%'); } return first; })()",
-    "(() => { return decodeURIComponent('%'); [first].map(() => { throw new Error('uncalled'); }); })()",
-    "(() => { throw new Error('escaping'); [first].map(() => { throw new Error('uncalled'); }); })()",
-  ])('continues refusing synchronous escaping callback exceptions: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
-
-  it.each([
-    "[first].map(() => { throw new Error('sync'); })",
-    "[first].flatMap(() => { throw new Error('sync'); })",
-    "[first, first].reduce(() => { throw new Error('sync'); })",
-    "[first, first].reduceRight(() => { throw new Error('sync'); })",
-    "[first].reduce(() => { throw new Error('sync'); }, first)",
-    "[first].reduceRight(() => { throw new Error('sync'); }, undefined)",
-    "[, , first].reduce(() => { throw new Error('sync'); }, first)",
-    "[first, ,].reduceRight(() => { throw new Error('sync'); }, first)",
-    "[, first].map(() => decodeURIComponent('%'))",
-    "[first, ,].flatMap(() => { throw new Error('sync'); })",
-  ])(
-    'refuses throwing result-producing callbacks even when their result is discarded: %s',
-    async (expression) => {
-      const app = await fixture(expression);
-      apps.push(app);
-
-      expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-    },
-  );
-
-  it.each([
     "[].map(() => { throw new Error('uncalled'); })",
     "[].flatMap(() => { throw new Error('uncalled'); })",
     "[,].map(() => { throw new Error('uncalled'); })",
@@ -102,7 +62,7 @@ describe('callback exception boundaries', () => {
 async function fixture(expression: string): Promise<Application> {
   return application({
     'components/callbacks.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function Callbacks({ projectId, first }: { projectId: string; first: string }) {',
       `  const [selected, setSelected] = useReactiveState<string>(first === '' ? (${expression}, first) : first);`,

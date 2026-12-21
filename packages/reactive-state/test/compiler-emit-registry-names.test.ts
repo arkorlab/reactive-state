@@ -8,8 +8,9 @@ import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type AppInput, type CompiledComponent, emitRegistry } from '../src/compiler/emit-app.ts';
+import { NO_ROUTING } from '../src/compiler/no-routing.ts';
 import type { OperationModule } from '../src/compiler/operations.ts';
-import { NO_ROUTING, type Routing } from '../src/compiler/routes.ts';
+import type { Routing } from '../src/compiler/routes.ts';
 import { bindingIdentifiers } from '../src/compiler/scope.ts';
 import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 
@@ -76,6 +77,7 @@ function richInputOf(name: string): AppInput {
 function inputOf(name: string): AppInput {
   return {
     buildId: 'b',
+    children: new Map(),
     classes: new Map(),
     components: [],
     database: { name, specifier: '@/db' },

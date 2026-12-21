@@ -8,8 +8,6 @@
 export {
   AUTHORITY_OBJECT_NAME,
   type AuthorityClient,
-  type Caller,
-  type PublicView,
   type SessionId,
   type SignedIn,
 } from './contract.ts';

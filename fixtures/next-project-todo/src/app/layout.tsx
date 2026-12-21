@@ -9,8 +9,9 @@ export const metadata = {
 };
 
 /**
- * The fixture's frame around its pages: a way to its two projects, and the demo's sign-in as
- * Alice or Bob, which the pages take as given.
+ * The fixture's frame around the pages the specification gives (`spec/`): a way to its two
+ * projects, and the demo's sign-in as one of its users and sign-out, which the specification takes
+ * as given.
  */
 export default function RootLayout({ children }: { readonly children: ReactNode }): ReactNode {
   return (

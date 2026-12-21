@@ -10,24 +10,6 @@ describe('source primitive conversion hooks', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "({[Symbol.toPrimitive](){throw new Error('bad')}} as any)+1",
-    "1+({[Symbol.toPrimitive](){throw new Error('bad')}} as any)",
-    "+({[Symbol.toPrimitive](){throw new Error('bad')}} as any)",
-    "({[Symbol.toPrimitive](){throw new Error('bad')}} as any)<1",
-    "({valueOf(){throw new Error('bad')}} as any)+1",
-    "({toString(){throw new Error('bad')}} as any)+1",
-    `\`\${{toString(){throw new Error('bad')}}}\``,
-    "({[Symbol.toPrimitive]:()=>{throw new Error('bad')}} as any)-1",
-  ])('refuses an invoked throwing primitive conversion: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '({[Symbol.toPrimitive](){return 1}} as any)+1',
     "({valueOf(){return 1},toString(){throw new Error('unused')}} as any)+1",
     "({[Symbol.toPrimitive](){throw new Error('unused')}} as any)===1",

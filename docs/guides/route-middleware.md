@@ -3,26 +3,25 @@
 A route middleware guards every route under a directory of your app, and may add headers to its
 responses. It is a `middleware.ts` file in your app directory, beside the routes it covers.
 
-```ts title="src/app/projects/[projectId]/publication/middleware.ts"
+```ts title="src/app/projects/[projectId]/middleware.ts"
 import type { RouteMiddleware } from '@arkorlab/reactive-state/server';
 
-import { requireUser } from '@/auth';
-import { assertOwnsProject } from '@/permissions';
+import { requireRole } from '@/permissions';
 
 export default (async ({ params }, next) => {
-  const user = await requireUser();
-  await assertOwnsProject(user, params.projectId);
+  await requireRole(params.projectId, 'editor');
 
   const response = await next();
-  response.headers.append('X-Section', 'publication');
+  response.headers.set('X-Section', 'project');
   return response;
 }) satisfies RouteMiddleware<{ projectId: string }>;
 ```
 
-This is not Next.js's `proxy.ts` (formerly the root `middleware.ts`): a route middleware runs around
-every route under its directory (pages with or without a reactive root, and route handlers), and
-runs **wherever the route's rule must hold**, not only on the page request. It needs the
-[build adapter](deployment.md#building-the-nextjs-app).
+This is not Next.js's `proxy.ts`: a route middleware runs around every route under its directory
+that renders a reactive root (and a page or route handler of none), and runs **wherever the route's
+rule must hold**, not only on the page request. It needs the
+[build adapter](deployment.md#building-the-nextjs-app), which sends each such route through the
+compile's delivery route; a `middleware.ts` added while `next dev` runs takes a restart.
 
 ```prompt title="Guard a section of my app with a route middleware"
 You are working in my Next.js app that uses reactive-state. Add a route middleware that guards the
@@ -32,7 +31,8 @@ https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/guides/route
 Rules:
 - Ask me which directory to guard and what the rule is, unless I already said.
 - Write `middleware.ts` in that directory as `export default (async ({ params }, next) => { ... })
-  satisfies RouteMiddleware<...>`, with one `await next()`.
+  satisfies RouteMiddleware<...>`, with one `await next()`, and nothing in the file but its imports
+  and that export.
 - Before `next()`, read only the params, the session and the database; call my existing permission
   helpers, or `forbidden()`. Never read `request` there.
 - After `next()`, change only the response's headers.
@@ -52,7 +52,8 @@ The compiler splits the middleware at its one `await next()`:
 
 The guard runs again with the route's **params alone**, wherever the authority checks the route: a
 write that a page of the route sends is refused when the guard refuses, even though no page request
-is being made. That is why the guard may not read the request.
+is being made. That is why the guard may not read the request, and why what it reads of the database
+is followed like a root's: a change to it checks the guard again.
 
 ```ts title="src/app/middleware.ts"
 import type { RouteMiddleware } from '@arkorlab/reactive-state/server';
@@ -72,12 +73,17 @@ own before calling `next()`:
 
 ```ts title="src/app/boards/[projectId]/middleware.ts"
 import type { RouteMiddleware } from '@arkorlab/reactive-state/server';
+import { eq } from 'drizzle-orm';
 
-import { db } from '@/db';
+import { orm } from '@/db';
+import { projects } from '@/schema';
 
 export default (async ({ params }, next) => {
-  const project = await db.projects.get(params.projectId);
-  if (project === null || !project.published) {
+  const [project] = await orm
+    .select({ id: projects.id })
+    .from(projects)
+    .where(eq(projects.id, params.projectId));
+  if (project === undefined) {
     return new Response('Not found', { status: 404 });
   }
   return next();
@@ -85,7 +91,9 @@ export default (async ({ params }, next) => {
 ```
 
 `redirect()` and `notFound()` from Next.js are refused in a guard: the authority, where the guard
-runs, does not run React's or Next.js's code. Use `forbidden()`, or answer a `Response`.
+runs, does not run React's or Next.js's code. Use `forbidden()`, or answer a `Response`. A guard's
+response holds text or nothing, and it answers the route to every visitor, headers as the guard set
+them.
 
 ## Nesting
 
@@ -97,32 +105,46 @@ into the route.
 
 A guard that reads the session (`requireUser()`, `currentUser()`) makes every route under it render
 for the request. A guard that reads only the database and the params, as the board guard above does,
-leaves the route shared: see [Sharing and caching](../concepts/sharing-and-caching.md).
+leaves the route shared, and the delivery route asks the authority's gate for it: see
+[Sharing and caching](../concepts/sharing-and-caching.md). Whatever the route, a response that goes
+through the envelopes is `private`: a `public` or `s-maxage` directive an envelope sets makes no
+shared cache keep it.
 
 ## The rules the compiler holds you to
 
-The compiler refuses a middleware it cannot split so that the guard is never left out:
+The compiler refuses a middleware it cannot split so that the guard is never left out, and each
+refusal says where. The full rules are in the package README:
+[Route middleware](../../packages/reactive-state/README.md#route-middleware).
 
 - **Shape.** `export default (async (context, next) => { … }) satisfies RouteMiddleware<…>`, or
-  `export default async function (context, next) { … }`. It takes
-  its context and `next` by names of its own, with no defaults and nothing more; no type parameters;
-  no generator; `next()` called once, at the top level of the body. Nothing follows `return next()`.
-  An arrow of one expression that only answers `next()` does nothing and is refused: write a body.
+  `export default async function (context, next) { … }`, and nothing else in the file but imports:
+  declare what it uses in a module of your own, or inside the body. It takes its context and `next`
+  by names of its own, with no defaults and nothing more; no type parameters; no generator; `next()`
+  called once, at the top level of the body. Nothing follows `return next()`. An arrow of one
+  expression that only answers `next()` does nothing and is refused: write a body.
 - **The guard reads no request.** Read `request` only in a `const` of its own outside the guard,
-  and only `params` inside it.
+  and only `params` inside it. The guard reads nothing from React or Next.js (`redirect`, `notFound`,
+  `headers`).
 - **Parts do not share.** The guard may not read what the envelope computed from the request; the
-  part after `next()` may not read what the guard computed, nor anything of the response but its
-  headers. A runtime import read by both parts is refused: each part's module is evaluated
+  part after `next()` may not read what the guard computed or imported, nor anything of the response
+  but its headers (not its body). A runtime import read by both parts is refused: each part's module is evaluated
   separately, on the authority and on your server.
-- **No rendering code.** A middleware imports no component, Client Component or hook, and its guard
-  reads nothing from React or Next.js (`redirect`, `notFound`, `headers`). It imports nothing at run
-  time (`import()`), and does not read its own URL (`import.meta.url`).
+- **What both parts may read** is what no part can write into: the route's `params` (a member at a
+  time), and constants of text, numbers, booleans and `null`. A constant of an object or a list read
+  by both parts is refused, as each would hold a copy of its own; read a member at a time, or declare
+  a constant of each primitive. See
+  [What both parts of a route middleware may bind](../../packages/reactive-state/README.md#what-both-parts-of-a-route-middleware-may-bind).
+- **No rendering code.** A middleware imports no component, Client Component or hook, and uses no
+  `import()` or `import.meta`: import every module beside the others, at the top.
 - **A page renders one root, or none.** A page under a middleware that renders a reactive root must
   render exactly one on every path of its page (under no `&&`, in both branches of a `?:`, past no
   early `return`), given its params as they are. Otherwise the root's entry would name no route, and
-  the guard would be left out where the root renders.
+  the guard would be left out where the root renders. A root belongs to one route: one that two
+  routes render is refused. See
+  [What a compile registers](../../packages/reactive-state/README.md#what-a-compile-registers).
 - **Routes a rewrite can place.** A catch-all, a parallel route's slot or an intercepting route
-  under a middleware is refused.
+  under a middleware is refused, and so is a rewrite of your own that may send a request to a route
+  under one.
 
 ## Typing params
 

@@ -3,7 +3,8 @@ import type { Dependencies } from './dependencies.ts';
 import { isAuthorityError } from './errors.ts';
 import { renderEvaluation } from './evaluation.ts';
 import type { Core } from './model.ts';
-import { isForbidden, type Renderer } from './render.ts';
+import { isForbidden } from './render.ts';
+import type { Renderer } from './renderer.ts';
 
 /**
  * The guards of a route's middleware — what each reads of the database and the session before its
@@ -82,8 +83,9 @@ export function guardsOf(core: Core, chain: readonly string[]): readonly Middlew
 }
 
 /**
- * Runs `guards` in the renderer's call, outermost first, each read noted in `dependencies`: what
- * the first that does not let the route on answers, or `pass`.
+ * Runs `guards` in the renderer's call, outermost first, each read noted in `dependencies` and
+ * counted as the middleware's — and told to `onRead`, where the caller counts it too: what the first
+ * that does not let the route on answers, or `pass`.
  */
 export async function runGuards(
   core: Core,
@@ -92,6 +94,7 @@ export async function runGuards(
   context: {
     readonly params: RouteParams;
     readonly dependencies: Dependencies;
+    readonly onRead?: () => void;
     /** The route whose guards run: what a fault of one is told of. */
     readonly route: string;
   },
@@ -109,6 +112,7 @@ export async function runGuards(
     ...renderer.scope,
     onRead: () => {
       core.metrics.middlewareReads += 1;
+      context.onRead?.();
     },
   };
   for (const program of guards) {

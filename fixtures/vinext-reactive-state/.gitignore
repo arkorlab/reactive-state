@@ -1,0 +1,6 @@
+# What the package's Vite plugin compiles of `src`, and what vinext writes beside it: its cache, and
+# the Workers build (`dist`, `.next`, `.wrangler` and `next-env.d.ts`, the repository's ignores
+# already).
+/.reactive
+/.vinext
+/dist-workers

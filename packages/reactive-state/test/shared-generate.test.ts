@@ -11,6 +11,7 @@ import {
   type SiteFetch,
 } from '../src/authority/shared-generate.ts';
 import type { Profile } from '../src/authority/view-tokens.ts';
+import { CAPTURE_TYPE } from '../src/routing.ts';
 
 /**
  * A generation's artifact, as the authority asks its site for one: the page's answer taken for the
@@ -146,6 +147,65 @@ async function codedSite(
   };
   return { accepted, fetchSite };
 }
+
+/** The shell of a capture whose page answered `link`, asked of a site that captures it. */
+async function shellOf(link: string): Promise<unknown> {
+  const capture = {
+    cacheControl: { expire: null, revalidate: false },
+    headers: { 'content-type': 'text/html; charset=utf-8', link },
+    html: '<html><body>shell</body></html>',
+    postponed: 'state',
+    rsc: null,
+    segments: [],
+    status: 200,
+    v: 1,
+  };
+  return fetchArtifact(
+    () => Promise.resolve(Response.json(capture, { headers: { 'content-type': CAPTURE_TYPE } })),
+    { capture: 'capture', path: '/hubs/p1', profile: 'shell', token: 'token' },
+    new AbortController().signal,
+  );
+}
+
+describe('a shell asked of the site', () => {
+  /**
+   * The edge asks a gate that said it decides documents alone of a request that says it is to be
+   * captured only where it carries a cookie or an `Authorization` of the application's: one with
+   * neither goes on unasked, and the page answers it a document, no capture.
+   */
+  it('says it is to be captured with a credential beside it: its token, as an `Authorization`', async () => {
+    const asked: Readonly<Record<string, string>>[] = [];
+    const site: SiteFetch = (_path, headers) => {
+      asked.push(headers);
+      return Promise.resolve(new Response(null, { status: 500 }));
+    };
+
+    await expect(
+      fetchArtifact(
+        site,
+        { capture: 'capture', path: '/hubs/p1', profile: 'shell', token: 'signed' },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow('answered 500');
+    expect(asked).toStrictEqual([
+      {
+        'accept-encoding': 'identity',
+        authorization: 'Bearer signed',
+        'x-reactive-generation': 'signed',
+        'x-upwind-gate-capture': '1',
+      },
+    ]);
+  });
+
+  it('lets go of one of more headers than the edge reads of a gate’s answer, as no artifact', async () => {
+    await expect(shellOf('</a.css>; rel=preload; as=style')).resolves.toMatchObject({
+      profile: 'shell',
+    });
+    await expect(shellOf(`</a.css>; rel=preload; as=style, ${'x'.repeat(60_000)}`)).rejects.toThrow(
+      UnsharedPageError,
+    );
+  });
+});
 
 describe('the coding of an artifact asked of the site', () => {
   it.each([

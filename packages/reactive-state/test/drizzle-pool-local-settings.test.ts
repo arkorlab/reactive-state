@@ -79,6 +79,24 @@ async function held(setup: Awaited<ReturnType<typeof pooled>>) {
 }
 
 describe('a render through a connection whose transaction set a setting for itself', () => {
+  const setTimeoutSql = "set_config('statement_timeout', '5s', true)";
+
+  it.each([`BEGIN ATOMIC SELECT ${setTimeoutSql}; END`, `RETURN ${setTimeoutSql}`])(
+    'renders after declaring a SQL function that would set a timeout only when called: %s',
+    async (body) => {
+      const setup = await pooled();
+      const connection = await held(setup);
+      const ofHeld = await rendering(setup, connection);
+      await connection.query('BEGIN');
+      await connection.query(`CREATE FUNCTION set_timeout() RETURNS text LANGUAGE SQL ${body}`);
+
+      await expect(ofHeld()).resolves.toContain('a,b');
+
+      await connection.query('COMMIT');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   it.each([
     [['BEGIN', 'SET LOCAL search_path = other']],
     [['BEGIN', "SELECT set_config('search_path', 'other', true)"]],
@@ -320,6 +338,27 @@ describe('a render through a connection whose transaction may still hold what wa
 });
 
 describe('a render through a connection whose `DO` block set one for its transaction', () => {
+  it(
+    'allows a migration to store a timeout expression in a function on a pool or checkout',
+    async () => {
+      const setup = await pooled();
+      const connection = await held(setup);
+      const ofHeld = await rendering(setup, connection);
+      const migration = `DO $do$ BEGIN
+        CREATE OR REPLACE FUNCTION desired_timeout() RETURNS text LANGUAGE SQL
+          RETURN set_config('statement_timeout', '5s', false);
+      END $do$`;
+      await setup.tracked.query(migration);
+      await connection.query('BEGIN');
+      await connection.query(migration);
+
+      await expect(ofHeld()).resolves.toContain('a,b');
+
+      await connection.query('COMMIT');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   it.each([
     [['BEGIN', 'DO $$ BEGIN SET LOCAL search_path = other; END $$']],
     [['BEGIN', "DO $$ BEGIN PERFORM set_config('search_path', 'other', true); END $$"]],
@@ -378,6 +417,26 @@ describe('a render through a connection whose `DO` block set one for its transac
 
 describe('a render through a connection whose statements were queued by callback', () => {
   it(
+    'recovers the idle state after a callback read has answered',
+    async () => {
+      const setup = await pooled();
+      const connection = await held(setup);
+      const ofHeld = await rendering(setup, connection);
+      await new Promise<void>((resolve, reject) => {
+        connection.query('SELECT 1', (error: Error | undefined | null) => {
+          if (error instanceof Error) reject(error);
+          else resolve();
+        });
+      });
+      await connection.query('SET LOCAL statement_timeout = 5000');
+      await connection.query('BEGIN');
+
+      await expect(ofHeld()).resolves.toContain('a,b');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     'is refused after the transaction and its `SET LOCAL` were queued behind a slow statement',
     async () => {
       const setup = await pooled();
@@ -405,6 +464,49 @@ describe('a render through a connection whose statements were queued by callback
 });
 
 describe('a render through a connection whose statements were queued without awaiting each', () => {
+  it.each([
+    ['SELECT 1', { status: 'fulfilled', value: expect.stringContaining('a,b') }],
+    [
+      'SET LOCAL statement_timeout = 4000',
+      { reason: { message: expect.stringMatching(REFUSED) }, status: 'rejected' },
+    ],
+  ] as const)(
+    'clears an idle setting before a queued transaction unless its next statement sets its own: %s',
+    async (next, expected) => {
+      const setup = await pooled();
+      const connection = await held(setup);
+      const ofHeld = await rendering(setup, connection);
+      await Promise.all([
+        connection.query('SET LOCAL statement_timeout = 5000'),
+        connection.query('BEGIN'),
+        connection.query(next),
+      ]);
+
+      const [result] = await Promise.allSettled([ofHeld()]);
+
+      expect(result).toMatchObject(expected);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it.each([
+    ['COMMIT', 'BEGIN'],
+    ['COMMIT AND CHAIN', 'SELECT 1'],
+  ])(
+    'clears old settings when %s succeeds with %s already queued',
+    async (ending, next) => {
+      const setup = await pooled();
+      const connection = await held(setup);
+      const ofHeld = await rendering(setup, connection);
+      await connection.query('BEGIN');
+      await connection.query('SET LOCAL search_path = other');
+      await Promise.all([connection.query(ending), connection.query(next)]);
+
+      await expect(ofHeld()).resolves.toContain('a,b');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   it(
     'is refused after the transaction and its `SET LOCAL` were queued, as when each is awaited',
     async () => {

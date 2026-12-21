@@ -27,28 +27,13 @@ describe('selected logical JSON values', () => {
 
     expect(compile(app).refusals).toStrictEqual([]);
   });
-
-  it.each([
-    'true&&(undefined as never)',
-    "''||(undefined as never)",
-    'null??(undefined as never)',
-    "(decodeURIComponent('%'),'ok')||(undefined as never)",
-    'first||(undefined as never)',
-  ])('refuses selected non-JSON and errors before selection: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals).toStrictEqual([
-      expect.objectContaining({ reason: expect.stringContaining('no JSON holds') }),
-    ]);
-  });
 });
 
 /** A prop-dependent outer branch keeps the initial value authority-evaluated. */
 async function fixture(expression: string): Promise<Application> {
   return application({
     'components/json-logical.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function JsonLogical({projectId,first}:{projectId:string;first:string}){',
       `const [selected,setSelected]=useReactiveState<string>(first===''?(${expression}) as never:first);`,

@@ -1,26 +1,24 @@
 import { describe, expect, it } from 'vitest';
 
-import { Dependencies, type RowChange } from '../src/authority/dependencies.ts';
+import {
+  Dependencies,
+  type KeptDependencies,
+  type RowChange,
+} from '../src/authority/dependencies.ts';
 import { matches, type Where } from '../src/authority/query.ts';
-import { recordResource, type Value } from '../src/program.ts';
+import type { Value } from '../src/program.ts';
 
 /**
  * A commit's rows are held to what a render read as they were row by row: the rows gathered once —
- * the records, the tables, the fields by a value — answer as each row held to each query did.
+ * the tables, the fields by a value — answer as each row held to each query did.
  */
 
 /** What a commit changed of what was read, as each row was held to each query, one at a time. */
 function rowByRow(
-  read: {
-    readonly records: ReadonlySet<string>;
-    readonly recordTables: ReadonlySet<string>;
-    readonly queries: ReadonlyMap<string, readonly Where[]>;
-  },
+  read: { readonly queries: ReadonlyMap<string, readonly Where[]> },
   rows: readonly RowChange[],
 ): boolean {
   return rows.some((row) => {
-    if (row.unknown === 'table' && read.recordTables.has(row.table)) return true;
-    if (row.unknown !== 'table' && read.records.has(recordResource(row.table, row.id))) return true;
     const queries = read.queries.get(row.table);
     if (queries === undefined) return false;
     if (row.unknown !== undefined) return true;
@@ -40,7 +38,7 @@ const TABLES = ['a', 'b'] as const;
 const IDS = ['x', 'y', 'z'] as const;
 const FIELDS = ['f', 'g', 'id'] as const;
 const VALUES: readonly Value[] = ['1', 1, true, false, '', 0];
-const MOST = { queries: 4, records: 3, rows: 5 } as const;
+const MOST = { queries: 4, rows: 5 } as const;
 
 function generator(seed: number) {
   let state = seed;
@@ -79,19 +77,8 @@ describe("a commit's rows, held to what was read", () => {
   ])('answers as each row held to each query did, of rows $what', ({ frozen }) => {
     const random = generator(frozen ? 7 : 11);
     for (let at = 0; at < CASES; at += 1) {
-      const read = {
-        queries: new Map<string, Where[]>(),
-        recordTables: new Set<string>(),
-        records: new Set<string>(),
-      };
+      const read = { queries: new Map<string, Where[]>() };
       const dependencies = new Dependencies();
-      for (let count = random.next(MOST.records); count > 0; count -= 1) {
-        const table = random.pick(TABLES);
-        const id = random.pick(IDS);
-        dependencies.record(table, id);
-        read.records.add(recordResource(table, id));
-        read.recordTables.add(table);
-      }
       for (let count = random.next(MOST.queries); count > 0; count -= 1) {
         const table = random.pick(TABLES);
         const where = random.fields();
@@ -117,6 +104,20 @@ describe("a commit's rows, held to what was read", () => {
     expect(
       dependencies.changedBy(Object.freeze([{ after: null, before: null, id: 'x', table: 'a' }])),
     ).toBe(false);
+  });
+
+  it('reads what a store kept before schema 7 by its queries alone, the records it names left unread', () => {
+    // As a view's row of schema 6 keeps what it read: its queries, and the records it read by id.
+    const kept = { queries: [['a', [{ f: '1' }]]], records: ['a:x'] } as KeptDependencies;
+    const dependencies = Dependencies.of(kept);
+    const of = (row: RowChange): boolean => dependencies.changedBy(Object.freeze([row]));
+
+    // A change of the record it named by id, which no query names: nothing it reads.
+    expect(of({ after: { f: '2' }, before: null, id: 'x', table: 'a' })).toBe(false);
+    // A row its query names.
+    expect(of({ after: { f: '1' }, before: null, id: 'y', table: 'a' })).toBe(true);
+    // Kept again as a store keeps it now: its queries alone.
+    expect(dependencies.toJSON()).toStrictEqual({ queries: [['a', [{ f: '1' }]]] });
   });
 
   it('matches a field a row kept none of as `false`, and `id` by the record', () => {

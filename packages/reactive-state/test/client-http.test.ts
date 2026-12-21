@@ -3,12 +3,19 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { type Authority, startAuthority } from '../src/authority/index.ts';
+import type { Authority } from '../src/authority/index.ts';
 import { type AuthorityClient, httpClient } from '../src/client/index.ts';
-import type { RenderResult, Result, RootRequest, ViewRequest } from '../src/program.ts';
+import {
+  fieldKey,
+  type RenderResult,
+  type Result,
+  type RootRequest,
+  type ViewRequest,
+} from '../src/program.ts';
 import type { GateRequest, GuardRequest, SharedRenderRequest } from '../src/routing.ts';
 import { type EventReader, readEvents } from './support/event-stream.ts';
 import { clientOf } from './support/frames.ts';
+import { started } from './support/todo-app/engine.ts';
 import {
   application,
   BUILD,
@@ -16,7 +23,9 @@ import {
   SET_COMPLETED,
   SET_COUNT,
   SET_TITLE,
-} from './support/program.ts';
+} from './support/todo-app/programs.ts';
+import { counterRow, todoRow } from './support/todo-app/rows.ts';
+import { suspendedWorkspaceProgram } from './support/todo-app/workspace.ts';
 
 /** The fixture's project page, with its first item selected, and the counter `main`. */
 const PAGE: RootRequest = {
@@ -29,14 +38,13 @@ const COUNTER: RootRequest = {
   component: 'components/counter',
   props: { id: 'main' },
 };
+/** The keys a frame holds the first item's title and the counter's count under: each of its row. */
+const TITLE = fieldKey(todoRow('p1', 't1').title);
+const COUNT = fieldKey(counterRow('main').count);
 
 /** An authority in memory on a free loopback port, closed when the test finishes. */
 async function start(): Promise<Authority> {
-  const authority = await startAuthority(application);
-  onTestFinished(async () => {
-    await authority.close();
-  });
-  return authority;
+  return started();
 }
 
 /** The value of an answer the test expects to be one, and the test's failure otherwise. */
@@ -154,22 +162,58 @@ describe('httpClient', () => {
     const after = valueOf(await client.render(alice, PAGE));
 
     expect(rendered).toMatchObject({
-      frame: { fields: { 'todos:t1:title': '一覧を作る' } },
+      frame: { fields: { [TITLE]: '一覧を作る' } },
       status: 'rendered',
     });
     expect(receipt).toStrictEqual({
-      committedRevision: 1,
+      committedRevision: 2,
       deduplicated: false,
       operationId: 'client-http-op',
     });
     expect(operated).toStrictEqual({
-      committedRevision: 2,
+      committedRevision: null,
       deduplicated: false,
       operationId: 'client-http-operation',
       result: null,
     });
     expect(signedOut).toStrictEqual({ ok: true, value: null });
     expect(after.status).toBe('unauthenticated');
+  });
+
+  it('takes the parts a render deferred off the render’s own response, after its answer: one request', async () => {
+    const authority = await started({
+      programs: [...application.programs, suspendedWorkspaceProgram],
+    });
+    const client = httpClient({ token: authority.token, url: authority.url });
+    const alice = await signIn(client, 'alice');
+    const fetched = vi.spyOn(globalThis, 'fetch');
+    onTestFinished(() => {
+      fetched.mockRestore();
+    });
+
+    const rendered = valueOf(
+      await client.render(alice, {
+        build: BUILD,
+        component: suspendedWorkspaceProgram.component,
+        defer: true,
+        props: { projectId: 'p1' },
+      }),
+    );
+
+    expect(rendered.frame.deferred).toBe(true);
+
+    const { frame, parts } = valueOf(
+      (await rendered.parts) ?? { code: 'NONE', message: 'No parts.', ok: false, status: 0 },
+    );
+
+    expect(JSON.stringify(parts)).toContain('確定した集計');
+    expect(frame.revision).toBe(rendered.frame.revision);
+    expect(fetched).toHaveBeenCalledTimes(1);
+
+    // A render that deferred nothing is answered as one, with no parts to come.
+    const whole = valueOf(await client.render(alice, PAGE));
+
+    expect(whole.parts).toBeUndefined();
   });
 
   it('sends the preparation of an operation, which the operation reads', async () => {
@@ -223,7 +267,6 @@ describe('httpClient', () => {
       name: 'completeProject',
       operationId: 'o',
     });
-    const notPublic = await client.publicView('todos', 't1');
     const nobody = await client.logout(null);
 
     expect(stranger).toStrictEqual({
@@ -236,23 +279,7 @@ describe('httpClient', () => {
     expect(stale).toMatchObject({ code: 'BUILD_MISMATCH', ok: false, status: 409 });
     expect(forged).toMatchObject({ code: 'FORBIDDEN', ok: false, status: 403 });
     expect(anonymous).toMatchObject({ code: 'UNAUTHENTICATED', ok: false, status: 401 });
-    expect(notPublic).toMatchObject({ code: 'NOT_FOUND', ok: false, status: 404 });
     expect(nobody).toMatchObject({ code: 'UNAUTHENTICATED', ok: false, status: 401 });
-  });
-
-  it('reads a record as anyone may see it, and nothing of how the authority came by it', async () => {
-    const authority = await start();
-    const client = httpClient({ token: authority.token, url: authority.url });
-
-    const view = valueOf(await client.publicView('counters', 'main'));
-
-    expect(view).toStrictEqual({
-      id: 'main',
-      resultVersion: expect.any(String) as string,
-      revision: 0,
-      table: 'counters',
-      values: { count: 0 },
-    });
   });
 
   it('carries a `set`’s value as it is — `false`, `0` and empty text too — and an `apply`’s captures in its place', async () => {
@@ -301,10 +328,8 @@ describe('httpClient', () => {
       bodies.map((body) => (Object.hasOwn(body, 'value') ? body['value'] : 'none')),
     ).toStrictEqual([false, '', 0, 'none']);
     expect(bodies.at(-1)?.['captures']).toStrictEqual({ by: 2 });
-    expect(after.frame.fields['todos:t1:title']).toBe('');
-    expect(valueOf(await client.render(alice, COUNTER)).frame.fields['counters:main:count']).toBe(
-      2,
-    );
+    expect(after.frame.fields[TITLE]).toBe('');
+    expect(valueOf(await client.render(alice, COUNTER)).frame.fields[COUNT]).toBe(2);
   });
 
   it('sends the root, the write and the operation by their own fields alone', async () => {
@@ -336,8 +361,7 @@ describe('httpClient', () => {
   });
 
   it('opts into a guard admission over HTTP while preserving the legacy pass shape', async () => {
-    const authority = await startAuthority({
-      ...application,
+    const authority = await started({
       routes: [
         {
           blocking: true,
@@ -350,9 +374,6 @@ describe('httpClient', () => {
           shared: false,
         },
       ],
-    });
-    onTestFinished(async () => {
-      await authority.close();
     });
     const client = httpClient({ token: authority.token, url: authority.url });
     const sent = vi.spyOn(globalThis, 'fetch');
@@ -477,8 +498,10 @@ describe('httpClient', () => {
     await events.cancel();
 
     // An event says a newer render shows something else; the page renders it itself.
-    expect(next.data).toStrictEqual({ frame: { revision: committedRevision } });
-    expect(valueOf(await client.render(bob, PAGE)).frame.fields['todos:t1:title']).toBe('パン');
+    expect(next.data).toStrictEqual({
+      frame: { digest: expect.any(String), revision: committedRevision },
+    });
+    expect(valueOf(await client.render(bob, PAGE)).frame.fields[TITLE]).toBe('パン');
 
     await vi.waitFor(() => {
       expect(authority.streams()).toBe(0);
@@ -498,8 +521,9 @@ describe('httpClient', () => {
     valueOf(await client.logout(bob));
     const revoked = await events.until((event) => event.event !== 'frame');
 
+    // At the revision the session ended at, which a page holds a render of the root against.
     expect(revoked).toStrictEqual({
-      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.' },
+      data: { code: 'UNAUTHENTICATED', error: 'Sign in first.', revision: expect.any(Number) },
       event: 'revoked',
     });
     await expect(events.next()).rejects.toThrow('The event stream ended.');
@@ -534,7 +558,6 @@ describe('httpClient', () => {
     const results = await Promise.all([
       client.login('alice'),
       client.render('session', PAGE),
-      client.publicView('counters', 'main'),
       client.events('session', 'subscription'),
       client.update('session', { binding: 'b', operationId: 'o', updaterId: SET_TITLE, value: '' }),
       client.operate('session', {
@@ -548,7 +571,7 @@ describe('httpClient', () => {
 
     const unreachable = { ...UNAVAILABLE, message: 'The authority could not be reached.' };
 
-    expect(results).toStrictEqual(Array.from({ length: 6 }, () => unreachable));
+    expect(results).toStrictEqual(Array.from({ length: 5 }, () => unreachable));
   });
 
   it('waits, in development alone, for an authority starting on the port it refused', async () => {
@@ -561,10 +584,7 @@ describe('httpClient', () => {
     const client = httpClient({ token: 'token', url });
     const asked = client.login('alice');
     await sleep(RESTART_GAP_MS);
-    const authority = await startAuthority({ ...application, port, token: 'token' });
-    onTestFinished(async () => {
-      await authority.close();
-    });
+    await started({ port, token: 'token' });
 
     await expect(asked).resolves.toMatchObject({ ok: true });
   });
@@ -600,6 +620,8 @@ describe('httpClient', () => {
       (event) => event.event === 'frame' && revisionOf(event.data) >= committedRevision,
     );
 
-    expect(later.data).toStrictEqual({ frame: { revision: committedRevision } });
+    expect(later.data).toStrictEqual({
+      frame: { digest: expect.any(String), revision: committedRevision },
+    });
   });
 });

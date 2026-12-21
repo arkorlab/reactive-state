@@ -8,7 +8,7 @@ import {
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameDeclarationOf, frameMemberName } from '../src/compiler/framed-bindings.ts';
+import { nearestDeclarationOf, constantMemberName } from '../src/compiler/nearest-declarations.ts';
 
 /**
  * Within an enum's initializers a bare name is a member of that enum — of any declaration of it
@@ -247,7 +247,7 @@ describe('a read within an enum that has a member of the name', () => {
     readonly member: string | undefined;
   } {
     using parsed = api.createSourceFile(
-      'framed-bindings.ts',
+      'nearest-declarations.ts',
       `declare const kind: number; declare const value: unknown[]; const key = 1; ${source}`,
     );
     let read: ElementAccessExpression | undefined;
@@ -264,7 +264,7 @@ describe('a read within an enum that has a member of the name', () => {
     };
     named(read.argumentExpression);
     if (name === undefined) throw new Error(`No \`key\` is read in ${source}.`);
-    return { declared: frameDeclarationOf(name) !== undefined, member: frameMemberName(read) };
+    return { declared: nearestDeclarationOf(name) !== undefined, member: constantMemberName(read) };
   }
 
   it.each(CASES)('$what', ({ source }) => {

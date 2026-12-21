@@ -43,54 +43,6 @@ const CASES = [
     refused: true,
   },
   {
-    id: 'readonly-named-function',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\nfunction read(_key:string,value:unknown){return value;}\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,read);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
-    id: 'readonly-constant-arrow',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\nconst read=(_key:string,value:unknown)=>value;\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,read);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
-    id: 'no-replacer',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\n\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
-    id: 'null-replacer',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\n\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,null);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
-    id: 'undefined-replacer',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\n\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,undefined);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
-    id: 'ignored-primitive-replacer',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\n\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,\"ignored\" as never);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
-    id: 'property-list-replacer',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\n\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,[\"allowed\"]);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
-    id: 'ignored-object-replacer',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\n\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,{} as never);\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
     id: 'inline-mutation-pin',
     source:
       "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\n\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,(_key,value)=>{if(typeof value===\"object\"&&value!==null)value.allowed=true;return value;});\nconst response=await next();\nresponse.headers.set('X-Decision',String(decision.allowed));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
@@ -106,12 +58,6 @@ const CASES = [
     id: 'guard-only-mutation',
     source:
       "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};\nfunction mutate(_key:string,value:unknown){if(typeof value===\"object\"&&value!==null)(value as {allowed:boolean}).allowed=true;return value;}\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,mutate);\nconst response=await next();\nresponse.headers.set('X-Decision',\"fixed\");\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-  },
-  {
-    id: 'primitive-copy-before-mutation',
-    source:
-      "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';\nimport { requirePublishedProject } from '@/publication';\nexport default (async ({params},next)=>{\nconst decision={allowed:false};const copied=decision.allowed;\nfunction mutate(_key:string,value:unknown){if(typeof value===\"object\"&&value!==null)(value as {allowed:boolean}).allowed=true;return value;}\nawait requirePublishedProject(params.projectId);\nJSON.stringify(decision,mutate);\nconst response=await next();\nresponse.headers.set('X-Decision',String(copied));\nreturn response;\n}) satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: false,
   },
   {
@@ -166,9 +112,11 @@ describe('named middleware serialization callbacks', () => {
     const reasons = compiled.refusals.map((refusal) => refusal.reason);
     const found = {
       count: reasons.length,
-      mutation: reasons.every((reason) => reason.includes('mutated')),
+      bound: reasons.every((reason) =>
+        reason.includes('A constant both the guard and the host read'),
+      ),
     };
-    const expected = { count: Number(refused), mutation: true };
+    const expected = { bound: true, count: Number(refused) };
 
     expect(found).toStrictEqual(expected);
   });

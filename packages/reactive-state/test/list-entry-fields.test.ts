@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { Engine } from '../src/authority/index.ts';
 import { itemsWithin } from '../src/authority/items.ts';
 import { clientOf, textOf } from './support/frames.ts';
 import { ENTRY_COMPONENT, entryApplication, fieldCases } from './support/list-entry-fields.ts';
-import { BUILD } from './support/program.ts';
+import { BUILD } from './support/todo-app/build.ts';
+import { opened } from './support/todo-app/engine.ts';
 
 describe('own data fields of generated list entries', () => {
   it.each(fieldCases())('checks $name without accessor evaluation', ({ expected, make }) => {
@@ -22,20 +22,16 @@ describe('own data fields of generated list entries', () => {
 
   it('contains an invalid authority-initial list without losing the sibling', async () => {
     const fixture = entryApplication();
-    const engine = new Engine(fixture.options);
-    try {
-      const { sessionId } = await engine.login('alice');
-      const first = await engine.render(sessionId, {
-        build: BUILD,
-        component: ENTRY_COMPONENT,
-        props: {},
-      });
+    const engine = await opened(fixture.options);
+    const { sessionId } = await engine.login('alice');
+    const first = await engine.render(sessionId, {
+      build: BUILD,
+      component: ENTRY_COMPONENT,
+      props: {},
+    });
 
-      expect(clientOf(first.tree, ENTRY_COMPONENT).part.sites ?? {}).toStrictEqual({});
-      expect(textOf(first.tree)).toContain('kept sibling');
-      expect(fixture.calls).toStrictEqual([]);
-    } finally {
-      await engine.close();
-    }
+    expect(clientOf(first.tree, ENTRY_COMPONENT).part.sites ?? {}).toStrictEqual({});
+    expect(textOf(first.tree)).toContain('kept sibling');
+    expect(fixture.calls).toStrictEqual([]);
   });
 });

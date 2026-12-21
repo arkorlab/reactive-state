@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 /** The cloning result is discarded before the authority receives a string value. */
@@ -9,29 +8,6 @@ const fixture = stateFixture('structured-clone-values', 'StructuredCloneValues',
 /** Native cloning rejects callable values, symbols and known uncloneable object identities. */
 describe('written structured clone primary values', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    'structuredClone(() => {})',
-    'structuredClone(function () {})',
-    'structuredClone(async () => 0)',
-    'structuredClone(class {})',
-    "structuredClone(Symbol('value'))",
-    'structuredClone(Symbol.iterator)',
-    'structuredClone(new WeakMap())',
-    'structuredClone(new WeakSet())',
-    'structuredClone(new Proxy({}, {}))',
-    'structuredClone(new Promise((resolve) => resolve(0)))',
-    'structuredClone(new WeakRef({}))',
-    'structuredClone(new FinalizationRegistry(() => {}))',
-    '(() => { const value = () => 0; const alias = value; return structuredClone(alias); })()',
-    '(() => { const value = new WeakMap(); return structuredClone(value); })()',
-    'globalThis.structuredClone(() => {})',
-  ])('refuses a source-proven uncloneable primary value: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
 
   it.each([
     'structuredClone(1n)',

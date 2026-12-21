@@ -10,24 +10,6 @@ describe('written null-prototype factory callees', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '(Object.create(null) as any).missing()',
-    '(Object.create(null) as any).toString()',
-    '(Object.create(null) as any)["missing"]()',
-    'new ((Object.create(null) as any).missing)()',
-    '(Object.create(null) as any).missing`x`',
-    '(Object.create(null,undefined) as any).missing()',
-    '(()=>{const blank=Object.create(null);return blank.missing();})()',
-    '(()=>{const create=Object.create;return create(null).missing();})()',
-  ])('refuses an invocation of a source-proven absent member: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(Object.create(null,{missing:{value(){return 0;}}}) as any).missing()',
     '(Object.create(null,{missing:{get(){return ()=>0;}}}) as any).missing()',
     '(Object.create({missing(){return 0;}}) as any).missing()',

@@ -13,7 +13,8 @@ import {
 
 import { type Component, DOLLAR, type HookCall, type OwnedState } from './analyze.ts';
 import { Derivation } from './derive.ts';
-import { checkJson } from './json-values.ts';
+import { fileParts, type FileParts } from './file-parts.ts';
+import { checkJson } from './json-checks.ts';
 import { isIntrinsicTag } from './jsx.ts';
 import { holdsPageValue } from './locality.ts';
 import type { ModuleKind, Modules } from './modules.ts';
@@ -28,19 +29,26 @@ import {
   type Ref,
   type SideState,
 } from './reads.ts';
-import { bindingIdentifiers, type Names, type Space, type Visitor, walk } from './scope.ts';
-import { siteProxyOrigin } from './site-proxies.ts';
+import { directExit } from './render-flow.ts';
+import {
+  bindingIdentifiers,
+  type Names,
+  referenceOf,
+  type Space,
+  type Visitor,
+  walk,
+} from './scope.ts';
+import type { Initial, ServerInput, Subscription } from './server-inputs.ts';
 import {
   BROWSER_VALUES,
   checkSiteStates,
-  type Evaluated,
   functionValue,
   startOf,
   type Walking,
 } from './site-states.ts';
 import { readSites, type Site } from './sites.ts';
 import { findSlots, type Slot } from './slots.ts';
-import type { StateDeclaration } from './statements.ts';
+import type { ReactiveState, StateDeclaration } from './statements.ts';
 
 export { type Reads, type Ref } from './reads.ts';
 
@@ -73,13 +81,16 @@ interface Refs {
 }
 
 export interface Sides {
+  readonly file?: FileParts;
   /** What the authority's program reads. */
   readonly authority: Reads;
   /** What the Client Component reads. */
   readonly browser: Reads;
   readonly refs: Refs;
-  /** The states the authority evaluates, in the order they are declared. */
-  readonly evaluated: readonly Evaluated[];
+  /** Inputs in evaluation order, and their indexes for client planning. */
+  readonly evaluated: readonly ServerInput[];
+  readonly subscriptions: ReadonlySet<OwnedState>;
+  readonly initials: ReadonlyMap<StateDeclaration, Initial>;
   /** The states declared with `useReactiveState` that the browser starts. */
   readonly local: ReadonlySet<StateDeclaration>;
   /**
@@ -121,7 +132,14 @@ export function resolveSides(context: SideContext): Sides {
     file: context.file,
     libraries: new Set(),
     modules: context.modules,
-    serverFunctions: functionsOf(component.server),
+    serverFunctions: functionsOf(
+      component.fileDeclarations
+        ? [
+            ...component.server,
+            ...[...component.fileDeclarations.values()].map((entry) => entry.statement),
+          ]
+        : component.server,
+    ),
     siteElements: [],
     slots: [],
   };
@@ -138,7 +156,7 @@ export function resolveSides(context: SideContext): Sides {
     walking(statement, authorityVisitor(state, false));
   }
   const { evaluated, started } = statesOf({ state, walking });
-  const { returned } = component;
+  const returned = component.render && directExit(component.render);
   const derived = authorityVisitor(state, true);
   const derivation = new Derivation({
     authority: (identifier, space) => {
@@ -149,13 +167,6 @@ export function resolveSides(context: SideContext): Sides {
     walking,
   });
   const sites = returned === undefined ? [] : findSites(returned, { derivation, state, walking });
-  const proxy = siteProxyOrigin(sites, state);
-  if (proxy !== undefined) {
-    state.fail(
-      'A Proxy intermediate cannot be measured without invoking application traps; return an ordinary value from the shared helper.',
-      proxy,
-    );
-  }
   const promoted = checkSiteStates(sites, { evaluated, state, walking });
   const local = new Set<StateDeclaration>();
   for (const declared of started) {
@@ -168,15 +179,26 @@ export function resolveSides(context: SideContext): Sides {
     }
   }
   const dropped =
-    returned === undefined
+    component.render === undefined
       ? new Set<VariableStatement>()
-      : walkReturned(returned, sites, { derivation, state, walking });
+      : walkReturned(component.render.statements, sites, { derivation, state, walking });
+  state.browser.finishBrowser(component);
+  const inputs = component.states.flatMap((owned) => evaluated.get(owned) ?? []);
+  const subscriptions = new Set<OwnedState>();
+  const initials = new Map<StateDeclaration, Initial>();
+  for (const input of inputs) {
+    if (input.kind === 'subscription') subscriptions.add(input.state);
+    else initials.set(input.state, input);
+  }
   return {
+    ...(component.fileDeclarations && { file: fileParts(state, component.fileDeclarations) }),
+    subscriptions,
+    initials,
     authority: state.authority,
     browser: state.browser,
     derivation,
     dropped,
-    evaluated: component.states.flatMap((owned) => evaluated.get(owned) ?? []),
+    evaluated: inputs,
     local,
     refs: { actions: state.actions, components: state.components, modules: state.elements },
     sites,
@@ -190,16 +212,16 @@ export function resolveSides(context: SideContext): Sides {
  * the authority starts them after all.
  */
 function statesOf({ state, walking }: Walking): {
-  readonly evaluated: Map<OwnedState, readonly Evaluated[]>;
-  readonly started: readonly StateDeclaration[];
+  readonly evaluated: Map<OwnedState, readonly ServerInput[]>;
+  readonly started: readonly ReactiveState[];
 } {
-  const evaluated = new Map<OwnedState, readonly Evaluated[]>();
-  const started: StateDeclaration[] = [];
+  const evaluated = new Map<OwnedState, readonly ServerInput[]>();
+  const started: ReactiveState[] = [];
   for (const owned of state.component.states) {
     checkNodes(owned, { state, walking });
     if (owned.kind !== 'state') {
       evaluated.set(owned, hookCallSide(owned, { state, walking }));
-    } else if (evaluatedByAuthority(state, owned.input, walking)) {
+    } else if (owned.api === 'react' || evaluatedByAuthority(state, owned.input, walking)) {
       evaluated.set(owned, [stateSide(owned, { state, walking })]);
     } else {
       started.push(owned);
@@ -218,14 +240,15 @@ function statesOf({ state, walking }: Walking): {
  * `const again = () => setFilter(shown)`. Answers those left out.
  */
 function walkReturned(
-  returned: ReturnStatement,
+  returned: readonly Node[],
   sites: readonly Site[],
   { derivation, state, walking }: Walking & { readonly derivation: Derivation },
 ): ReadonlySet<VariableStatement> {
   for (const slot of state.slots) {
     walking(slot.unit, authorityVisitor(state, true));
   }
-  walking(returned, browserVisitor(state));
+  for (const effect of state.component.effects) walking(effect, browserVisitor(state));
+  for (const statement of returned) walking(statement, browserVisitor(state));
   // A list's key the browser computes too, beside its item, though it stand on the site's element.
   for (const { list } of sites) {
     if (list !== undefined) {
@@ -306,15 +329,31 @@ function findSites(
   return readSites(found.sites, { derivation, returned, state, walking });
 }
 
-/** A state declared with `useReactiveState` the authority evaluates: one that reads the server's. */
-function stateSide(declared: StateDeclaration, { state, walking }: Walking): Evaluated {
-  checkValue(state, declared.input);
-  walking(declared.input, authorityVisitor(state, false));
+/** A state that starts from a server value. A native call still runs in its client owner. */
+function stateSide(declared: StateDeclaration, { state, walking }: Walking): ServerInput {
+  const input = declared.input;
+  const key = declared.value.text;
+  if (declared.api === 'react') {
+    walking(declared.call.expression, browserVisitor(state));
+    walkTypes(declared.call, { state, walking }, declared.typeQueries);
+  }
+  checkValue(state, input);
+  walking(input, authorityVisitor(state, false));
+  if (declared.api === 'react') {
+    return {
+      input,
+      key,
+      state: declared,
+      kind: 'initial',
+      valueType: declared.call.typeArguments === undefined ? 'seed' : 'owner',
+    };
+  }
   return {
-    input: declared.input,
-    key: declared.value.text,
-    local: holdsPageValue(declared.input, { state, walking }),
+    input,
+    key,
     state: declared,
+    kind: 'subscription',
+    lookup: holdsPageValue(input, { state, walking }) ? 'local' : 'resolve',
   };
 }
 
@@ -322,7 +361,7 @@ function stateSide(declared: StateDeclaration, { state, walking }: Walking): Eva
  * A state the browser would start that a dynamic site reads, which the authority evaluates instead,
  * typed as its type argument types it: a local state, of what the browser has as well.
  */
-function promotedSide(declared: StateDeclaration, { state, walking }: Walking): Evaluated {
+function promotedSide(declared: ReactiveState, { state, walking }: Walking): ServerInput {
   checkJson(state, declared.input);
   walking(declared.input, authorityVisitor(state, false));
   const [type] = declared.call.typeArguments ?? [];
@@ -332,18 +371,33 @@ function promotedSide(declared: StateDeclaration, { state, walking }: Walking): 
   return {
     input: declared.input,
     key: declared.value.text,
-    local: true,
+    kind: 'subscription',
+    lookup: 'local',
     state: declared,
     ...(type !== undefined && { type: type.getText(state.component.sourceFile) }),
   };
 }
 
 /** Walks the type arguments of a call the Client Component makes as the component wrote it. */
-function walkTypes(call: CallExpression, { state, walking }: Walking): void {
+function walkTypes(
+  call: CallExpression,
+  { state, walking }: Walking,
+  replaced?: ReadonlyMap<Node, string>,
+): void {
   const types = call.typeArguments;
-  if (types !== undefined) {
-    for (const type of types) {
-      walking(type, browserVisitor(state));
+  if (types === undefined) return;
+  for (const type of types) {
+    const visitor = browserVisitor(state);
+    if (replaced === undefined || replaced.size === 0) {
+      walking(type, visitor);
+    } else {
+      const omitted = new Set([...replaced.keys()].map((query) => referenceOf(query)));
+      walking(type, {
+        ...visitor,
+        read: (name, space) => {
+          if (!omitted.has(name)) visitor.read(name, space);
+        },
+      });
     }
   }
 }
@@ -352,8 +406,8 @@ function walkTypes(call: CallExpression, { state, walking }: Walking): void {
  * A custom hook's call: each argument a state of the hook is declared with as it is, which the
  * authority evaluates, and the rest, which the browser passes.
  */
-function hookCallSide(call: HookCall, { state, walking }: Walking): readonly Evaluated[] {
-  const evaluated: Evaluated[] = [];
+function hookCallSide(call: HookCall, { state, walking }: Walking): readonly Subscription[] {
+  const evaluated: Subscription[] = [];
   for (const [index, argument] of call.call.arguments.entries()) {
     const fed = call.hook.feeds.get(index);
     if (isSpreadElement(argument)) {
@@ -366,7 +420,8 @@ function hookCallSide(call: HookCall, { state, walking }: Walking): readonly Eva
       walking(argument, browserVisitor(state));
       continue;
     }
-    const persistent = call.hook.fed.get(fed)?.persistent ?? false;
+    const parameter = call.hook.fed.get(fed);
+    const persistent = parameter?.persistent ?? false;
     if (persistent && !evaluatedByAuthority(state, argument, walking)) {
       state.fail(
         `\`${call.callee.text}\` declares a state with this argument as it is, which the authority evaluates for the browser: it is a value the server part has — a field of the database, a prop — and none of the browser's.`,
@@ -387,13 +442,13 @@ function hookCallSide(call: HookCall, { state, walking }: Walking): readonly Eva
     }
     checkValue(state, argument);
     walking(argument, authorityVisitor(state, false));
-    const type = persistent ? undefined : call.hook.fed.get(fed)?.type;
+
     evaluated.push({
       input: argument,
       key: `${call.prefix}${fed}`,
-      local: !persistent,
+      kind: 'subscription',
       state: call,
-      ...(type !== undefined && { type }),
+      ...(persistent ? { lookup: 'resolve' } : { lookup: 'local', type: parameter?.type }),
     });
   }
   walkTypes(call.call, { state, walking });
@@ -409,11 +464,16 @@ function hookCallSide(call: HookCall, { state, walking }: Walking): readonly Eva
  */
 function evaluatedByAuthority(state: SideState, input: Node, walking: Walking['walking']): boolean {
   const found = { browser: false, server: false };
+  const files = new Set<string>();
   const read = (identifier: Identifier, space: Space): void => {
     if (space !== 'value') {
       return;
     }
     const entry = entryOf(state, identifier);
+    if (entry.kind === 'file') {
+      files.add(identifier.text);
+      return;
+    }
     if (entry.kind === 'prop' || entry.kind === 'server') {
       found.server = true;
     } else if (entry.kind === 'import') {
@@ -425,6 +485,15 @@ function evaluatedByAuthority(state: SideState, input: Node, walking: Walking['w
     }
   };
   walking(input, { read });
+  // The initializer inherits the module dependencies of every file helper it calls.
+  for (const name of files) {
+    const entry = state.component.fileDeclarations?.get(name);
+    if (!entry) continue;
+    for (const dependency of entry.reads) {
+      const target = state.component.names.get(dependency.text);
+      if (target?.kind === 'file' || target?.kind === 'import') read(dependency, 'value');
+    }
+  }
   return found.server && !found.browser;
 }
 

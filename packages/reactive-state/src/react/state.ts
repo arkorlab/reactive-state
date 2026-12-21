@@ -38,6 +38,12 @@ export interface Live {
   readonly frame: Frame;
   /** The session the frame was rendered for, as `renderRoot` names it. */
   readonly session: string | undefined;
+  /**
+   * Whose the root's tree is, and the turn it is at (`RootState['owner']`), which a part of a
+   * session's own is keyed by (`PartFrame`) — on the server as in the browser, of the same props;
+   * none before a shell's first part, nor outside a `LiveRoot`.
+   */
+  readonly owner?: { readonly session: string; readonly turn: number } | undefined;
   /** The page's store; none on the server, where nothing is written. */
   readonly store: PageStore | null;
   /** The root's `update` Server Function. */
@@ -47,10 +53,20 @@ export interface Live {
    * on the server, where nothing is asked for.
    */
   readonly sites: ViewController<ReactNode> | null;
-  /** Accepts a root's complete frame where the provider supports deferred rendering. */
-  readonly complete?: ((frame: Frame) => void) | undefined;
-  /** Asks that provider to render the root again when a deferred part is missing. */
+  /**
+   * Of a root shown at a frame that says parts are still to come (`Frame['deferred']`): the frame a
+   * deferred part came with, the whole render's, which completes it (`PartFrame`) — and, of a shell's
+   * (`Frame['shell']`), the session the part was rendered for, which the shell's frame names none
+   * of; and that a part did not come, for the root to be rendered again (`PartResync`). None on the
+   * server, nor of a root of no session's.
+   */
+  readonly complete?: ((frame: Frame, session?: string) => void) | undefined;
   readonly resync?: (() => void) | undefined;
+  /**
+   * Of a shell's root: that the visitor may see it no more, as the resume of its parts said
+   * (`PartDenied`) — hidden at once, and the route rendered again for whoever the browser is now.
+   */
+  readonly deny?: (() => void) | undefined;
 }
 
 export const LiveContext = createContext<Live | null>(null);
@@ -92,10 +108,10 @@ export type LocalStateInput<T> = LocalInput & {
   readonly [LOCAL_STATE]: true;
 };
 
-/** The props of every compiled Client Component: what the authority made of its part. */
-export interface ClientPartProps {
-  readonly part: ClientPart<ReactNode>;
-}
+export { type ClientPartProps, slotOf } from './part.ts';
+
+/** A site-free client can supply just the states field of the authority's part. */
+type StatePart = Partial<ClientPart<ReactNode>> & Pick<ClientPart<ReactNode>, 'states'>;
 
 /**
  * A persistent setter, the same function on every render while it writes to the same field, as
@@ -128,7 +144,7 @@ interface Place {
 const PLACE_OF = new WeakMap<LocalInput, Place>();
 
 /** The input of the local state `key` of `part`, which the authority started of `value`. */
-function startedOf(part: ClientPart<ReactNode>, key: string, value: Json): LocalInput {
+function startedOf(part: StatePart, key: string, value: Json): LocalInput {
   const made: LocalInput = { [REACTIVE_LOCAL]: true, value };
   const local = Object.freeze(made);
   if (part.instance !== undefined) {
@@ -138,7 +154,7 @@ function startedOf(part: ClientPart<ReactNode>, key: string, value: Json): Local
 }
 
 /** What the authority made of the state `key` of `part`, as `useReactiveState` takes it. */
-export function stateOf<T = unknown>(part: ClientPart<ReactNode>, key: string): StateInput<T> {
+export function stateOf<T = unknown>(part: StatePart, key: string): StateInput<T> {
   const source = part.states[key];
   if (source === undefined) {
     throw new Error(
@@ -161,7 +177,7 @@ export function stateOf<T = unknown>(part: ClientPart<ReactNode>, key: string): 
  * What the authority made of the local state `key` of `part` — the value it starts from, which binds
  * no field — as `useReactiveState` takes it, whose setter is then React's own.
  */
-export function localOf<T = unknown>(part: ClientPart<ReactNode>, key: string): LocalStateInput<T> {
+export function localOf<T = unknown>(part: StatePart, key: string): LocalStateInput<T> {
   const source = part.states[key];
   if (source === undefined || !('value' in source)) {
     throw new Error(
@@ -169,16 +185,6 @@ export function localOf<T = unknown>(part: ClientPart<ReactNode>, key: string): 
     );
   }
   return startedOf(part, key, source.value) as LocalStateInput<T>;
-}
-
-/** What the authority rendered into the slot `key` of `part`: a reactive component the JSX renders. */
-export function slotOf(part: ClientPart<ReactNode>, key: string): ReactNode {
-  if (!Object.hasOwn(part.slots, key)) {
-    throw new Error(
-      `The authority rendered no slot "${key}" for this component: compile the application again.`,
-    );
-  }
-  return part.slots[key];
 }
 
 /**
@@ -429,7 +435,8 @@ const ALIKE_OF = new WeakMap<WeakKey, unknown>();
 /**
  * Whether a local state holding `value` takes what the authority renders of it now, `input`: one
  * the authority started, whose value the authority renders otherwise now — not another object
- * alike, which would render the page anew for nothing.
+ * alike, which would render the page anew for nothing. A value no copy compares (`sentOf`), past
+ * what one request carries, is taken: it may be another.
  */
 function follows<T>(input: InitialInput<T>, value: T): boolean {
   if (!isLocalInput(input) || Object.is(input.value, value)) {
@@ -439,7 +446,8 @@ function follows<T>(input: InitialInput<T>, value: T): boolean {
   if (isObject(rendered) && ALIKE_OF.has(rendered) && Object.is(ALIKE_OF.get(rendered), value)) {
     return false;
   }
-  const alike = sentOf(rendered) === sentOf(value);
+  const sent = sentOf(rendered);
+  const alike = sent !== undefined && sent === sentOf(value);
   if (alike && isObject(rendered)) {
     ALIKE_OF.set(rendered, value);
   }

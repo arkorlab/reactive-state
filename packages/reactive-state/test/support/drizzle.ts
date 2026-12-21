@@ -9,6 +9,7 @@ import type { AnyDatabase } from '../../src/server/schema.ts';
 import { type DrizzleFollow, followDrizzle, followedDb } from '../../src/sql/index.ts';
 import { followInternals, ownStore, readingThrough } from './follow-store.ts';
 import { textOf } from './frames.ts';
+import { isolatedPGlite } from './isolated-pglite.ts';
 
 /**
  * An application's tables in a PGlite of its own, followed by an engine of one component: what the
@@ -60,32 +61,39 @@ export type ProgramOptions = Partial<Pick<ComponentProgram, 'updaters' | 'writab
 /** The component's id, as a tree names it. */
 export const COMPONENT = 'components/drizzle';
 
-/**
- * A PGlite whose tables `ddl` makes — those of `schema`, which its Drizzle reads and writes — with
- * their change log, in `namespace` if given, and its Drizzle, through the client a render's
- * queries are followed by.
- */
-export async function openedWith<S extends Readonly<Record<string, unknown>>>(
-  schema: S,
-  ddl: string,
-  namespace?: string,
-): Promise<Opened<S>> {
-  // A schema of PostgreSQL's tables, which a type of no table yet says not.
-  const follow = (
-    namespace === undefined ? followDrizzle(schema) : followDrizzle(schema, { namespace })
-  ) as DrizzleFollow<S>;
+/** Build the application's Drizzle tables and change log in the database opened for this case. */
+function openTablesWith(openDatabase: () => Promise<PGlite>) {
+  return async function open<S extends Readonly<Record<string, unknown>>>(
+    schema: S,
+    ddl: string,
+    namespace?: string,
+  ): Promise<Opened<S>> {
+    // A schema of PostgreSQL's tables, which a type of no table yet says not.
+    const follow = (
+      namespace === undefined ? followDrizzle(schema) : followDrizzle(schema, { namespace })
+    ) as DrizzleFollow<S>;
+    const pg = await openDatabase();
+    await pg.exec(ddl);
+    for (const statement of follow.captureSql()) {
+      await pg.query(statement);
+    }
+    const client = follow.client(pg);
+    const orm = drizzle({ client, schema });
+    return { follow, orm, pg };
+  };
+}
+
+/** A new PGlite of the application's tables, closed when the test finishes. */
+export const openedWith = openTablesWith(async () => {
   const pg = await PGlite.create();
   onTestFinished(async () => {
     await pg.close();
   });
-  await pg.exec(ddl);
-  for (const statement of follow.captureSql()) {
-    await pg.query(statement);
-  }
-  const client = follow.client(pg);
-  const orm = drizzle({ client, schema });
-  return { follow, orm, pg };
-}
+  return pg;
+});
+
+/** A separate PGlite for each case, restored from the file's empty PostgreSQL data directory. */
+export const openedFromTemplate = openTablesWith(isolatedPGlite);
 
 /**
  * The database an engine of `setup` is given: the follow's own (`followedDb`), which brings the

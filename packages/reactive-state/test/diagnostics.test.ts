@@ -3,8 +3,13 @@ import { pgTable, text } from 'drizzle-orm/pg-core';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { Dependencies } from '../src/authority/dependencies.ts';
-import { Diagnostics, diagnosticsEveryOf } from '../src/authority/diagnostics.ts';
+import {
+  Diagnostics,
+  type DiagnosticsHost,
+  diagnosticsEveryOf,
+} from '../src/authority/diagnostics.ts';
 import { Engine } from '../src/authority/index.ts';
+import { nextTurn } from '../src/authority/turns.ts';
 import { type ComponentProgram, PROTOCOL_VERSION } from '../src/program.ts';
 import { tableReads } from '../src/server/context.ts';
 import { engineOf, openedWith } from './support/drizzle.ts';
@@ -55,15 +60,15 @@ async function followed({ engine }: Awaited<ReturnType<typeof rendering>>) {
   return { reads: follow.reads, again: follow.rendersAgain['components/drizzle'] };
 }
 
-/** A report of its own clock, and what it writes to the log. */
-function reporting(everyMs: number | undefined) {
+/** A report of its own clock, of what `host` tells it, and what it writes to the log. */
+function reporting(everyMs: number | undefined, host: DiagnosticsHost = {}) {
   const info = vi.spyOn(console, 'info').mockImplementation(() => {
     // Asserted in each test, kept out of the output.
   });
   let now = 0;
   const clock = (): number => now;
   return {
-    diagnostics: new Diagnostics(clock, everyMs),
+    diagnostics: new Diagnostics(clock, everyMs, host),
     info,
     pass: (ms: number): void => {
       now += ms;
@@ -173,16 +178,9 @@ describe('why a commit changed what was read', () => {
     expect(dependencies.causeOf([unknown, row])).toStrictEqual({ table: 'tasks', cause: 'row' });
   });
 
-  it('names a record read by its id', () => {
-    const dependencies = new Dependencies();
-    dependencies.record('tasks', 't1');
-
-    expect(dependencies.causeOf([row])).toStrictEqual({ table: 'tasks', cause: 'record' });
-  });
-
   it('names a read of a table, of a row that tells not which record', () => {
     const dependencies = new Dependencies();
-    dependencies.record('tasks', 't1');
+    dependencies.query('tasks', { k: 'a' });
     const unknown = {
       table: 'tasks',
       id: '',
@@ -285,11 +283,146 @@ describe('the report of what the authority counts', () => {
   it('hands out what it counted so far, which a later count leaves as it was', () => {
     const { diagnostics } = reporting(undefined);
     diagnostics.read([{ table: 'tasks', where: {} }]);
-    const { reads } = diagnostics.stats;
+    diagnostics.timed('components/board', 'new Date()');
+    const { reads, timed } = diagnostics.stats;
 
     diagnostics.read([{ table: 'tasks', where: {} }]);
+    diagnostics.timed('components/board', 'new Date()');
 
     expect(reads).toStrictEqual({ tasks: { keyed: 0, whole: 1 } });
+    expect(timed).toStrictEqual({ 'components/board': { 'new Date()': 1 } });
+  });
+
+  it('counts a root’s renders that read untracked by the read, and reports them', () => {
+    const { diagnostics, info } = reporting(60_000);
+
+    diagnostics.timed('components/board', 'new Date()');
+    diagnostics.timed('components/board', 'Date.now()');
+    diagnostics.timed('components/board', 'new Date()');
+    diagnostics.report();
+
+    expect(diagnostics.stats.timed).toStrictEqual({
+      'components/board': { 'Date.now()': 1, 'new Date()': 2 },
+    });
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info.mock.lastCall?.[0]).toContain(
+      '"timed":{"components/board":{"new Date()":2,"Date.now()":1}}',
+    );
+  });
+
+  it('reports the personal views’ counts beside what it follows, where they moved, and not where they did not', () => {
+    const counts = { personalAnswers: 0, personalViews: 0 };
+    const { diagnostics, info, pass } = reporting(60_000, { personal: () => ({ ...counts }) });
+
+    diagnostics.report();
+
+    expect(info).not.toHaveBeenCalled();
+
+    counts.personalAnswers = 3;
+    counts.personalViews = 1;
+    diagnostics.report();
+
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info.mock.lastCall?.[0]).toContain('"personal":{"personalAnswers":3,"personalViews":1}');
+
+    pass(60_000);
+    diagnostics.report();
+
+    expect(info).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes a report asked for outside the queue a turn of the event loop on, kept by the host', async () => {
+    const kept: Promise<unknown>[] = [];
+    const { diagnostics, info } = reporting(60_000, {
+      keep: (work) => {
+        kept.push(work);
+      },
+      personal: () => ({ personalAnswers: 1 }),
+    });
+
+    diagnostics.outside();
+
+    // Not on the answer's way: after it.
+    expect(info).not.toHaveBeenCalled();
+    expect(kept).toHaveLength(1);
+
+    await Promise.all(kept);
+
+    expect(info).toHaveBeenCalledTimes(1);
+    expect(info.mock.lastCall?.[0]).toContain('"personal":{"personalAnswers":1}');
+  });
+
+  it('asks for no report outside the queue within its interval, one at a time, and none unless asked for', () => {
+    const kept: Promise<unknown>[] = [];
+    const keep = (work: Promise<unknown>): void => {
+      kept.push(work);
+    };
+    const { diagnostics, pass } = reporting(60_000, { keep });
+    const off = reporting(undefined, { keep }).diagnostics;
+    diagnostics.read([{ table: 'tasks', where: {} }]);
+    diagnostics.report();
+
+    diagnostics.outside();
+    off.outside();
+
+    expect(kept).toHaveLength(0);
+
+    pass(60_000);
+    diagnostics.outside();
+    diagnostics.outside();
+
+    expect(kept).toHaveLength(1);
+  });
+
+  it('asks for a report outside the queue whatever the host’s keep does, and again once next due', async () => {
+    const counts = { personalAnswers: 1 };
+    const { diagnostics, info, pass } = reporting(60_000, {
+      keep: () => {
+        throw new Error('The host keeps nothing.');
+      },
+      personal: () => ({ ...counts }),
+    });
+
+    expect(() => {
+      diagnostics.outside();
+    }).not.toThrow();
+
+    await nextTurn();
+    await nextTurn();
+
+    expect(info).toHaveBeenCalledTimes(1);
+
+    pass(60_000);
+    counts.personalAnswers = 2;
+
+    expect(() => {
+      diagnostics.outside();
+    }).not.toThrow();
+
+    await nextTurn();
+    await nextTurn();
+
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(info.mock.lastCall?.[0]).toContain('"personal":{"personalAnswers":2}');
+  });
+
+  it('leaves a report asked for outside the queue to the call under way, whose end writes it', async () => {
+    let busy = true;
+    const { diagnostics, info } = reporting(60_000, {
+      busy: () => busy,
+      personal: () => ({ personalAnswers: 1 }),
+    });
+
+    diagnostics.outside();
+    await nextTurn();
+    await nextTurn();
+
+    expect(info).not.toHaveBeenCalled();
+
+    busy = false;
+    diagnostics.report();
+
+    expect(info).toHaveBeenCalledTimes(1);
   });
 
   describe('a render', () => {

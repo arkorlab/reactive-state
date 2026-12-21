@@ -4,7 +4,7 @@ import type { Json, RenderedAction, SiteInputs, SiteRefusal, Value } from '../pr
  * A page's components as the authority rendered them, before a session's render is made of them:
  * the tree each rendered, every component in it kept as itself — its id, its key, where it stands
  * in what its parent rendered, and its props' digest, which a binding's path names — and each
- * persistent state as the field it binds, with no binding, and with no value but a row's: the
+ * persistent state as the column it binds, with no binding, and with the row's value: the
  * authority keeps no row, so what one holds is read with the rendering, as anything else its
  * component read is, and goes with it. What one user's render of a component made is the same for
  * each of the user's sessions, and the memo keeps it so; it is plain JSON, which a render's digest
@@ -13,13 +13,13 @@ import type { Json, RenderedAction, SiteInputs, SiteRefusal, Value } from '../pr
  * each render (`shown`), never kept with the component.
  */
 
-/** The field a persistent state binds: its table, its record and its name. */
+/** The column a persistent state binds: its table, its row (by the row's id) and its name. */
 export interface BoundField {
   readonly table: string;
   readonly id: string;
   readonly field: string;
-  /** What a row holds there, as the rendering read it: of a record the authority keeps, none. */
-  readonly value?: Value;
+  /** What the row holds there, as the rendering read it: the column's default where no row is. */
+  readonly value: Value;
 }
 
 /** Where a state comes from: the field it binds, or the value a local state starts from. */
@@ -87,12 +87,30 @@ export interface ClientOutput {
 
 /**
  * What a component rendered: nothing, where it refused the session (`forbidden()`); the tree a
- * component the server renders returned; or its client part.
+ * component the server renders returned; or its client part. Or nothing yet, in a render that
+ * defers it (`deferral.ts`): rendered in the same turn once the rest is answered.
  */
 export type Output =
   | ClientOutput
+  | SharedOutput
+  | { readonly kind: 'deferred' }
   | { readonly kind: 'refused' }
   | { readonly kind: 'tree'; readonly tree: Skeleton };
+
+/**
+ * A shared child's rendering, as a session's render holds it: the entry (`child`) and generation it
+ * is of, and what the child rendered for every viewer — its tree, or nothing where it refused.
+ */
+export interface SharedOutput {
+  readonly kind: 'shared';
+  readonly child: string;
+  readonly generation: number;
+  /** A digest of what it rendered, which a host keeps the rendering by beside the child. */
+  readonly digest: string;
+  readonly output:
+    | { readonly kind: 'refused' }
+    | { readonly kind: 'tree'; readonly tree: Skeleton };
+}
 
 /** One component a tree renders, as it rendered. */
 export interface SkeletonInstance {

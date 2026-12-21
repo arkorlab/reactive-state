@@ -1,22 +1,25 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
 
+import { checkOperationHookImports } from './compiled-hook-imports.ts';
 import type { CompiledComponent } from './emit-app.ts';
 import { ReactiveCompileError } from './errors.ts';
 import type { HookModule } from './hooks.ts';
 import type { ImportedModule } from './imports.ts';
 import type { Modules } from './modules.ts';
 import { operationCallables } from './operation-callables.ts';
+import { realLocation } from './operation-output-paths.ts';
 import { type OperationModule, operationExports } from './operations.ts';
-import { realLocation } from './output-paths.ts';
 import { byCodeUnits, specifierLiteral } from './splice.ts';
 
 /**
  * The `'use server'` modules the authority registers, each read once, by its file: each a component
  * or a hook imports, as its first importer writes it; then each whose file under the source
  * directory is named `*.operations.ts` (`OPERATIONS_SUFFIX`) though nothing imports it, by its path
- * from each output that imports it, both by their real paths (`pathSpecifier`). A module both imported and so named is one, imported as its
- * importer writes it.
+ * from each output that imports it, both by their real paths (`pathSpecifier`). A module both
+ * imported and so named is one, imported as its importer writes it. Each is refused where a module
+ * it loads at run time uses `useReactiveState`, which the authority, running it as written, cannot
+ * link (`checkOperationHookImports`).
  */
 
 /** Where the compile finds the modules of server operations. */
@@ -32,7 +35,10 @@ export interface OperationSources {
 /** What runs a step of the compile, keeping what it refuses: `undefined` where it refused. */
 type Attempt = <T>(run: () => T) => T | undefined;
 
-/** What the compile reads of an operation module, refused where it cannot list its operations. */
+/**
+ * What the compile reads of an operation module, refused where its syntax is wrong, where it cannot
+ * list its operations, or where it loads a module that uses `useReactiveState`.
+ */
 function operationsOf(
   file: string,
   modules: Modules,
@@ -40,6 +46,7 @@ function operationsOf(
 ): Pick<OperationModule, 'callables' | 'exports' | 'fileName'> | undefined {
   return attempt(() => {
     const parsed = modules.parse(file, true);
+    checkOperationHookImports(file, modules);
     const exports = operationExports(parsed);
     const callables = operationCallables(parsed);
     return { callables, exports, fileName: parsed.name };

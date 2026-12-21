@@ -12,9 +12,7 @@ import {
   isFunctionDeclaration,
   isGetAccessorDeclaration,
   isIdentifier,
-  isImportDeclaration,
   isMethodDeclaration,
-  isNamedImports,
   isNoSubstitutionTemplateLiteral,
   isNumericLiteral,
   isObjectLiteralExpression,
@@ -47,9 +45,7 @@ import { freeReads } from './scope.ts';
 /**
  * What a value an application's module exports is, where the module declares it — followed through
  * `export { … }`, `export … from`, `export *` and what the module itself imports (`exported-bindings.ts`) —
- * and what an entry of the objects and the arrays it writes holds, as the compile reads what a site's
- * element is given of it (`json-values.ts`): a function a `shared` module exports, or a date it holds,
- * is no JSON a reactive component is rendered with.
+ * and what an entry of the objects and the arrays it writes holds.
  */
 
 /**
@@ -80,34 +76,10 @@ export function exportedMember(
   return value;
 }
 
-/**
- * What the name `name` holds where its module writes it, as an export of it is read (`settledValue`):
- * a constant's initializer, a function's or a class's declaration, what an import binds, a global
- * itself — none of a name the module declares otherwise, a variable's, a parameter's.
- */
-function declaredBy(modules: Modules, name: Identifier): DeclaredValue | undefined {
-  return settledValue(modules, name);
-}
-
-/** What the name `name` holds where its module declares it a constant (`declaredBy`); none of another. */
-export function moduleValue(modules: Modules, name: Identifier): Expression | undefined {
-  const found = declaredBy(modules, name);
-  return found === undefined || isDeclaration(found) ? undefined : found;
-}
-
-/** The function the name `name` is of where its module declares it (`declaredBy`); none of another. */
-export function moduleFunction(
-  modules: Modules,
-  name: Identifier,
-): FunctionDeclaration | undefined {
-  const found = readsModuleName(name) ? declaredBy(modules, name) : undefined;
-  return found !== undefined && isFunctionDeclaration(found) ? found : undefined;
-}
-
 const MODULE_READS = new WeakMap<Node, ReadonlySet<Identifier>>();
 
 /** A module name remains free inside its top-level statement, beyond nested parameters and locals. */
-function readsModuleName(name: Identifier): boolean {
+export function readsModuleName(name: Identifier): boolean {
   let statement: Node = name;
   while (!isSourceFile(statement.parent)) {
     statement = statement.parent;
@@ -120,14 +92,8 @@ function readsModuleName(name: Identifier): boolean {
   return reads.has(name);
 }
 
-/** Whether the name `name` is of a function or a class its module declares (`declaredBy`). */
-export function isModuleDeclaration(modules: Modules, name: Identifier): boolean {
-  const found = declaredBy(modules, name);
-  return found !== undefined && isDeclaration(found);
-}
-
 /** Whether what a module declares is a function's, a class's or a method's declaration, no value. */
-export function isDeclaration(
+function isDeclaration(
   value: MemberValue,
 ): value is ClassDeclaration | FunctionDeclaration | MethodDeclaration {
   return isFunctionDeclaration(value) || isClassDeclaration(value) || isMethodDeclaration(value);
@@ -376,21 +342,4 @@ function arrayElement(
     elements.some((each) => isSpreadElement(each))
     ? undefined
     : settledValue(modules, element);
-}
-
-/** Whether the file `name` stands in imports it: `import name`, `{ name }`, `* as name`. */
-export function isImportBinding(name: Identifier): boolean {
-  return name.getSourceFile().statements.some((statement) => {
-    const clause = isImportDeclaration(statement) ? statement.importClause : undefined;
-    if (clause === undefined || clause.name?.text === name.text) {
-      return clause !== undefined;
-    }
-    const bindings = clause.namedBindings;
-    if (bindings === undefined) {
-      return false;
-    }
-    return isNamedImports(bindings)
-      ? bindings.elements.some((each) => each.name.text === name.text)
-      : bindings.name.text === name.text;
-  });
 }

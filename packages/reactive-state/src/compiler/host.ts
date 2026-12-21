@@ -1,7 +1,5 @@
-import { readdirSync } from 'node:fs';
 import path from 'node:path';
 
-import { isGeneratedFile } from './app-route.ts';
 import { type AppInput, type CompiledComponent, emitStub, relativeSpecifier } from './emit-app.ts';
 import { header } from './emit-authority.ts';
 import {
@@ -16,8 +14,13 @@ import {
   REQUEST_SESSION,
 } from './emit-host.ts';
 import { ReactiveCompileError } from './errors.ts';
-import { operationOutputCheck } from './output-paths.ts';
-import { byCodeUnits, unusedName } from './splice.ts';
+import { blockedPreparationNames, type HostInput } from './host-input.ts';
+import { operationOutputCheck } from './operation-output-paths.ts';
+import { occupiedPaths } from './output-paths.ts';
+import { canBindField } from './server-inputs.ts';
+import { unusedName } from './splice.ts';
+
+export { givenHost } from './host-input.ts';
 
 /**
  * What the host's options (`HostOptions`) make of the compile beyond what each output writes of
@@ -25,76 +28,54 @@ import { byCodeUnits, unusedName } from './splice.ts';
  * which the deployment's; and the stubs that hand the application's session source on.
  */
 
-/** What the host tells the compile, as the compile's options carry it. */
-export interface HostInput {
-  /** The module and the export its own sessions are read by (`--session`), where it has one. */
-  readonly session?: string;
-  /** The module and the export that applies a session change an operation asks for. */
-  readonly sessionChange?: string;
-  /** The module and the export that prepares an operation on the application's server. */
-  readonly prepareOperation?: string;
-  /** The private cache its roots render inside for a link's prefetch (`--prefetch`), where said. */
-  readonly prefetch?: string;
-  /** Where those roots are kept, `private` or `remote` (`--prefetch-cache`), where said. */
-  readonly prefetchCache?: string;
-  /** `false` where it shares nothing (`--no-share`). */
-  readonly share?: boolean;
+/** The options only the authority reads, each of which a build that runs none is refused. */
+const AUTHORITY_OPTIONS = [
+  'database',
+  'session',
+  'sessionChange',
+  'prepareOperation',
+  'prefetch',
+  'prefetchCache',
+] as const;
+
+/** The flag that gives `option` (`--prefetch-cache` of `prefetchCache`). */
+function flagOf(option: string): string {
+  const words = option.replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`);
+  return `--${words}`;
 }
 
 /**
- * The options a host was given — by its command line, by its build — as the compile takes them: each
- * one given, and none of those it was not.
+ * Refuses the first of the authority's options `options` gives, of a build that runs no authority:
+ * the database it follows, the sessions it signs in, the operations it prepares and the roots it
+ * caches are its own, and the application's framework, which renders the components of such a build,
+ * reads none of them.
  */
-export function givenHost(given: {
-  readonly database?: string | undefined;
-  readonly session?: string | undefined;
-  readonly sessionChange?: string | undefined;
-  readonly prepareOperation?: string | undefined;
-  readonly prefetch?: string | undefined;
-  readonly prefetchCache?: string | undefined;
-  readonly share?: boolean | undefined;
-}): HostInput & { readonly database?: string } {
-  const { database, prefetch, prefetchCache, prepareOperation, session, sessionChange, share } =
-    given;
-  return {
-    ...(database !== undefined && { database }),
-    ...(session !== undefined && { session }),
-    ...(sessionChange !== undefined && { sessionChange }),
-    ...(prepareOperation !== undefined && { prepareOperation }),
-    ...(prefetch !== undefined && { prefetch }),
-    ...(prefetchCache !== undefined && { prefetchCache }),
-    ...(share === false && { share: false }),
-  };
-}
-
-/**
- * The host options a compile's digest reads in one list, in the order it has always held them: what
- * the digest says of where the roots a prefetch carries are kept it says beside this list, where
- * said alone, so that a project that says nothing of it digests as it did before. A preparation
- * hook also depends on which sibling module names the compile can use in its output directory.
- */
-export function hostDigest(
-  options: HostInput,
-  outDir: string,
-): readonly (boolean | string | undefined)[] {
-  return [
-    options.session,
-    options.prefetch,
-    options.share,
-    options.sessionChange,
-    options.prepareOperation,
-    ...(options.prepareOperation === undefined
-      ? []
-      : [...blockedPreparationNames(outDir)].toSorted(byCodeUnits)),
-  ];
+function refuseAuthorityOptions(
+  options: HostInput & { readonly database?: string | undefined },
+): void {
+  for (const option of AUTHORITY_OPTIONS) {
+    if (options[option] !== undefined) {
+      const flag = flagOf(option);
+      throw new ReactiveCompileError(
+        `\`${flag}\` is an option of the authority's, and a build that runs no authority (\`--no-authority\`) has none to give it: the application's framework renders the components, and reads none of it. Leave it out, or build with the authority.`,
+        { fileName: flag, position: { character: 0, line: 0 } },
+      );
+    }
+  }
 }
 
 /**
  * What the host tells the compile beside the sources (`HostOptions`): the session source and the
  * prefetch's lifetime it names, each refused where it names none, and where the roots a prefetch
- * carries are kept, refused where they cannot be.
+ * carries are kept, refused where they cannot be — and, of a build that runs no authority, none of
+ * these, each refused where it is given.
  */
-export function hostOf(options: HostInput): HostOptions {
+export function hostOf(
+  options: HostInput & { readonly database?: string | undefined },
+): HostOptions {
+  if (options.authority === false) {
+    refuseAuthorityOptions(options);
+  }
   const session = namedBy(options.session, '--session', 'session source', '@/session#session');
   const sessionChange = namedBy(
     options.sessionChange,
@@ -123,6 +104,7 @@ export function hostOf(options: HostInput): HostOptions {
     sessionChange,
     ...(prefetchCache !== undefined && { prefetchCache }),
     ...(options.share === false && { share: false }),
+    ...(options.authority === false && { authority: false }),
   };
 }
 
@@ -170,7 +152,7 @@ function holdsFields(
   const pending = [root];
   let compiled = pending.pop();
   while (compiled !== undefined) {
-    if (compiled.sides.evaluated.some((state) => !state.local)) {
+    if (compiled.sides.evaluated.some((entry) => canBindField(entry))) {
       return true;
     }
     for (const id of compiled.sides.refs.components.values()) {
@@ -228,28 +210,6 @@ function refuseOutputTaken(app: AppInput): void {
   }
 }
 
-/** The preparations the compile writes, and `.mts`, which TypeScript checks ahead of `.d.mts`. */
-const PREPARATION_FILE = /^(operation-preparation(?:\$(?:[2-9]|[1-9]\d+))?)\.(?:d\.mts|mjs|mts)$/u;
-
-/** Which preparation module names already resolve to an output the compile cannot reuse. */
-function blockedPreparationNames(outDir: string): Set<string> {
-  let files: readonly string[] = [];
-  try {
-    files = readdirSync(outDir);
-  } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
-  }
-  const blocked = new Set<string>();
-  for (const file of files) {
-    const name = PREPARATION_FILE.exec(file.toLowerCase())?.[1];
-    if (name === undefined) continue;
-    const generated = file === `${name}.mjs` || file === `${name}.d.mts`;
-    if (generated && isGeneratedFile(path.join(outDir, file))) continue;
-    blocked.add(name);
-  }
-  return blocked;
-}
-
 /**
  * The stub of each `'use server'` module, handed the application's session source where it signs
  * its users in itself — and told whether the build keeps its roots in the deployment's cache, whose
@@ -260,6 +220,7 @@ export function emitStubs(
   app: AppInput,
   outDir: string,
   put: (file: string, text: string) => void,
+  generated: Iterable<string>,
 ): void {
   const session = app.host?.session;
   const sessionChange = app.host?.sessionChange;
@@ -298,7 +259,16 @@ export function emitStubs(
   let prepareFrom: string | undefined;
   if (prepareOperation !== undefined) {
     const blocked = blockedPreparationNames(outDir);
-    const name = unusedName('operation-preparation', (stem) => blocked.has(stem));
+    // Earlier outputs reserve their import stems and the directories needed to write them.
+    const planned = occupiedPaths(generated, outDir);
+    const name = unusedName('operation-preparation', (stem) => {
+      return (
+        blocked.has(stem) ||
+        ['', '.mjs', '.d.mts', '.mts'].some((extension) =>
+          planned.has(path.join(outDir, stem + extension).toLowerCase()),
+        )
+      );
+    });
     const runtime = `${name}.mjs`;
     const text = emitOperationPreparation(prepareOperation, banner);
     put(path.join(outDir, runtime), text);

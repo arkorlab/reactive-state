@@ -1,3 +1,5 @@
+import type { Expression } from 'typescript/ast';
+
 import { analyzeComponent, type Component } from '../../src/compiler/analyze.ts';
 import { failIn } from '../../src/compiler/errors.ts';
 import type { HookDefinition } from '../../src/compiler/hooks.ts';
@@ -9,12 +11,13 @@ import { openTypeScript, parseModule } from '../../src/compiler/typescript.ts';
 import { writtenIn } from '../../src/compiler/writes.ts';
 
 /**
- * A component's server part read as a compile reads it: its source, what it writes to, and whether a
- * state the authority starts of a value reads only values of the page's.
+ * A component's server part read as a compile reads it: its source, what it writes to, what is asked
+ * of what its state starts from, and whether a state the authority starts of a value reads only
+ * values of the page's.
  */
 
 const IMPORTS = [
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   "import { defaults, helper } from '@/domain/defaults';",
   "import { fill, loadInto } from '@/lib/load';",
 ].join('\n');
@@ -74,14 +77,22 @@ function readIn<T>(source: string, read: (component: Component, state: SideState
   });
 }
 
-/** Whether the state of `source` starts from a value of the page's. */
-export function isPage(source: string): boolean {
+/** What `ask` answers of what the state `source` declares starts from. */
+export function ofStart<T>(source: string, ask: (state: SideState, start: Expression) => T): T {
   return readIn(source, (component, state) => {
     const declared = component.states[0];
     if (declared?.kind !== 'state') {
       throw new Error('The component declares one state.');
     }
-    return holdsPageValue(declared.input, {
+    return ask(state, declared.input);
+  });
+}
+
+/** Whether the state of `source` starts from a value of the page's. */
+export function isPage(source: string): boolean {
+  return ofStart(source, (state, start) => {
+    const { component } = state;
+    return holdsPageValue(start, {
       state,
       walking: (node, visitor) => {
         walk(

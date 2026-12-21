@@ -177,47 +177,41 @@ export function endsTransaction(sql: string): boolean {
   );
 }
 
-/**
- * What follows `ROLLBACK` or `ABORT` of a whole rollback, in the syntax PostgreSQL reads: `WORK` or
- * `TRANSACTION`, and `AND [NO] CHAIN`. Any other word makes it a statement PostgreSQL refuses.
- */
-const ROLLBACK_REST = /^(?:(?:work|transaction)(?: |$))?(?:and (?:no )?chain)?$/u;
-
-/**
- * Whether `sql` is one statement that rolls the whole transaction back — `ROLLBACK`, `ABORT`, with
- * `WORK` or `TRANSACTION` and `AND [NO] CHAIN`, and no other word — however its strings are read: not
- * a rollback to a savepoint, nor a text PostgreSQL refuses.
- */
-export function rollsBack(sql: string): boolean {
-  return [true, false].every((conforming) => {
-    const statements = readOf(sql, conforming);
-    const [only] = statements ?? [];
-    return (
-      statements?.length === 1 &&
-      only !== undefined &&
-      (only[0] === 'rollback' || only[0] === 'abort') &&
-      endsIn(only) &&
-      ROLLBACK_REST.test(only.slice(1).join(' '))
-    );
-  });
+interface TransactionEnd {
+  readonly rollback: boolean;
+  readonly chain: boolean;
 }
 
-/** The word a rollback holds wherever it stands: a comment may come before it, which `rollsBack` reads past. */
+/** A single PostgreSQL transaction end, including its optional WORK, TRANSACTION and chaining clauses. */
+export function transactionEnd(sql: string): TransactionEnd | undefined {
+  if (!/\b(?:abort|commit|end|rollback)\b/iu.test(sql)) return undefined;
+  const statements = readOf(sql, true);
+  const tokens = statements?.[0];
+  if (tokens === undefined || statements?.length !== 1) return undefined;
+  const [command, ...rest] = tokens;
+  if (command === undefined || !ENDINGS.has(command)) return undefined;
+  // The grammar contains only keywords. A string or quoted name in either syntax cannot match.
+  if (!/^(?:(?:work|transaction)(?: |$))?(?:and (?:no )?chain)?$/u.test(rest.join(' '))) {
+    return undefined;
+  }
+  return {
+    chain: rest.includes('and') && !rest.includes('no'),
+    rollback: command === 'rollback' || command === 'abort',
+  };
+}
+
+/** Whether one statement rolls back the whole transaction, including a rollback that chains. */
+export function rollsBack(sql: string): boolean {
+  return transactionEnd(sql)?.rollback === true;
+}
+
+/** The word a rollback holds wherever it stands, past any comments before it. */
 const ROLLBACK_WORD = /\b(?:abort|rollback)\b/iu;
 
-/**
- * Whether `sql` is one statement that rolls the whole transaction back and opens none: `ROLLBACK` or
- * `ABORT`, with `WORK` or `TRANSACTION` and a `;`, not with `AND CHAIN`, which opens the next as it
- * ends this one. What follows it is no transaction's: it autocommits, whatever the code does after.
- */
+/** Whether one statement rolls back the whole transaction without opening another. */
 export function rollsBackAlone(sql: string): boolean {
-  return (
-    ROLLBACK_WORD.test(sql) &&
-    rollsBack(sql) &&
-    [true, false].every(
-      (conforming) => !/(?:^| )and chain$/u.test(readOf(sql, conforming)?.[0]?.join(' ') ?? ''),
-    )
-  );
+  const end = transactionEnd(sql);
+  return end?.rollback === true && !end.chain;
 }
 
 /**
@@ -286,7 +280,7 @@ export class TransactionWrites {
       return value;
     } catch (error) {
       // What went before an end the client did not read may have landed, whatever this error says.
-      const unwritten = rolledBack(error) || refusedByPostgres(error);
+      const unwritten = rolledBack(error);
       this.ended(unwritten && !this.#unseen ? 'none' : 'unknown');
       throw error;
     }
@@ -330,8 +324,8 @@ export class TransactionWrites {
 
   /**
    * `settled`, which ends the transaction — its `COMMIT`, or a call that runs it whole — as it
-   * ends its writes: landed as it answers, none where `rolledBack` says its error rolled it back or
-   * PostgreSQL refused it, of an outcome unknown otherwise, and where it ended unseen before. Where
+   * ends its writes: landed as it answers, none where `rolledBack` confirms a rollback, and unknown
+   * on other errors or after an earlier unobserved boundary. Where
    * `undoneBy` says the answer is one of a rollback (a `COMMIT` of an aborted transaction), it is
    * undone as a rollback undoes it.
    */

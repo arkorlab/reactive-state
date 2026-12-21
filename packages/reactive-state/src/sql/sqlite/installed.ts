@@ -303,7 +303,7 @@ function logTriggered(schema: readonly Readonly<Record<string, unknown>>[]): boo
  * `sqlite_schema` — are not each of those `captureSql()` makes, of the table, as it makes them, or
  * fire after a trigger of the application's.
  */
-function untriggeredOf(
+export function untriggeredOf(
   schema: readonly Readonly<Record<string, unknown>>[],
   followed: FollowedInstall,
 ): ReadonlySet<string> {

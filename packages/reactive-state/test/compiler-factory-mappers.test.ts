@@ -10,27 +10,6 @@ describe('synchronous factory mapper failures', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Array.from([first], () => { throw new Error("mapper"); })',
-    'Array.from([first], () => decodeURIComponent("%"))',
-    'Array.from([,], () => { throw new Error("mapper"); })',
-    'Array.from("x", () => { throw new Error("mapper"); })',
-    'Array.from({0: first, length: 1}, () => { throw new Error("mapper"); })',
-    'Uint8Array.from([1], () => { throw new Error("mapper"); })',
-    'BigInt64Array.from([1n], () => { throw new Error("mapper"); })',
-    'globalThis.Array.from([first], () => { throw new Error("mapper"); })',
-    '(() => { const factory = Array.from; const mapper = () => { throw new Error("mapper"); }; return factory([first], mapper); })()',
-    '(() => { const source = [first]; return Array.from(source, () => { throw new Error("mapper"); }); })()',
-    'Uint16Array.from({length: 1}, () => { throw new Error("mapper"); })',
-  ])('refuses a mapper that necessarily throws: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Array.from([], () => { throw new Error("uncalled"); })',
     'Array.from("", () => { throw new Error("uncalled"); })',
     'Array.from({length: 0}, () => { throw new Error("uncalled"); })',

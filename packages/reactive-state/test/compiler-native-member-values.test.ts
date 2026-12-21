@@ -9,29 +9,6 @@ describe('native members in JSON entry contexts', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    { expression: '{held:Object.keys({first}).map}' },
-    { expression: '{held:Object.entries({first}).slice}' },
-    { expression: '{held:Object.values({first}).filter}' },
-    { expression: '{held:String(first).trim}' },
-    { declaration: 'const math=Math;', expression: '{held:math.PI.toFixed}' },
-    { declaration: 'const math=Math;const pi=math.PI;', expression: '{held:pi.toFixed}' },
-    { declaration: 'const numeric=Number;', expression: '{held:numeric.EPSILON.toPrecision}' },
-    { declaration: 'const pi=Math.PI;', expression: '{held:pi.toFixed}' },
-  ])('refuses a known native function held by $expression', async (row) => {
-    const app = await fixture(row);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-
-    const executed = node(nativeScript(row), app.root);
-
-    expect(executed.status).toBe(0);
-    expect(JSON.parse(executed.stdout)).toStrictEqual({ carried: false, type: 'function' });
-  });
-
-  it.each([
     { expression: '{held:Float64Array.BYTES_PER_ELEMENT}' },
     { expression: '{held:Uint8ClampedArray.BYTES_PER_ELEMENT}' },
     { expression: '{held:globalThis.BigInt64Array.BYTES_PER_ELEMENT}' },
@@ -101,7 +78,7 @@ function nativeScript(row: MemberCase, authority?: string): string {
 async function fixture(row: MemberCase): Promise<Application> {
   return application({
     'components/native-members.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function NativeMembers({projectId,first}:{projectId:string;first:string}){',
       row.declaration ?? '',

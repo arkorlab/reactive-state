@@ -1,10 +1,4 @@
-import {
-  BUILD_MISMATCH,
-  HTTP_BAD_REQUEST,
-  HTTP_CONFLICT,
-  HTTP_FORBIDDEN,
-  HTTP_UNAUTHORIZED,
-} from '../status.ts';
+import { BUILD_MISMATCH, HTTP_CONFLICT, HTTP_FORBIDDEN, HTTP_UNAUTHORIZED } from '../status.ts';
 
 export interface AuthorityErrorOptions extends ErrorOptions {
   readonly status: number;
@@ -73,17 +67,6 @@ export function denied(): AuthorityError {
   });
 }
 
-const ID = /^[\w-]{1,64}$/u;
-
-export function assertId(id: unknown): asserts id is string {
-  if (typeof id !== 'string' || !ID.test(id)) {
-    throw new AuthorityError('The id is not valid.', {
-      code: 'INVALID_ID',
-      status: HTTP_BAD_REQUEST,
-    });
-  }
-}
-
 /**
  * What a thrown value says, for a refusal that quotes it: an error's message, or the value as text,
  * at most `length` characters; it never throws, whatever was thrown.
@@ -119,6 +102,6 @@ export function buildMismatch(): Error {
 }
 
 /** The refusal of a request of no session, or of one that ended: sign in first (401). */
-export function signInFirst(): Error {
+export function signInFirst(): AuthorityError {
   return refusal(HTTP_UNAUTHORIZED, 'UNAUTHENTICATED', 'Sign in first.');
 }

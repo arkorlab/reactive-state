@@ -14,10 +14,9 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Engine } from '../src/authority/node-engine.ts';
 import { type OperationCall, PROTOCOL_VERSION } from '../src/program.ts';
 import { refuse } from '../src/server/index.ts';
-import { database, table, text as field } from '../src/server/schema.ts';
 import { followDrizzle } from '../src/sql/index.ts';
 import { databaseFor, engineOf, openedWith } from './support/drizzle.ts';
-import { followInternals, storeThrough } from './support/follow-store.ts';
+import { storeThrough } from './support/follow-store.ts';
 
 /**
  * A server operation that writes the application's own tables runs once, however often it is sent:
@@ -55,6 +54,13 @@ async function rejection(promise: Promise<unknown>): Promise<unknown> {
     return error;
   }
   throw new Error('It was not rejected.');
+}
+
+/** Waits for the catalog lookup queued by an operation's first qualified column read. */
+async function warmCatalog(pg: PGlite, firstRefusal: Promise<unknown>): Promise<void> {
+  await rejection(firstRefusal);
+  // PGlite serializes this query behind the catalog query on the same connection.
+  await pg.query('SELECT 1');
 }
 
 /** What `error` says, with what caused it: Drizzle's error of a query holds the client's as its cause. */
@@ -212,6 +218,7 @@ describe(
         },
       });
 
+      await warmCatalog(setup.pg, engine.operate(session, callOf('before')));
       const before = await rejection(engine.operate(session, callOf('before')));
       const after = await rejection(engine.operate(session, callOf('after')));
 
@@ -233,9 +240,35 @@ describe(
         },
       });
 
+      await warmCatalog(setup.pg, engine.operate(session, callOf('read')));
       const answer = await rejection(engine.operate(session, callOf('read')));
 
       expect(answer).toMatchObject({ code: 'OPERATION_REJECTED', status: 422 });
+    });
+
+    it('distinguishes an unqualified column from a possible computed field before the catalog is known', async () => {
+      const setup = await openedWith(schema, DDL);
+      const { engine, session } = await withOperations(setup, {
+        all: async (): Promise<void> => {
+          await setup.orm.select().from(tasks);
+          refuse('NO_ROOM');
+        },
+        one: async (): Promise<void> => {
+          // Drizzle qualifies the WHERE column as "tasks"."id", also a possible computed field.
+          await setup.orm.select().from(tasks).where(eq(tasks.id, 't1'));
+          refuse('NO_ROOM');
+        },
+      });
+
+      await expect(engine.operate(session, callOf('all'))).rejects.toMatchObject({
+        code: 'NO_ROOM',
+        status: 422,
+      });
+
+      const qualified = await rejection(engine.operate(session, callOf('one')));
+
+      expect(qualified).toMatchObject({ code: 'OPERATION_FAILED', status: 500 });
+      expect((qualified as Error).message).toContain('NO_ROOM');
     });
 
     it('answers an operation that ran past its time after a write as unsettled, and sends no more of its statements', async () => {
@@ -460,36 +493,6 @@ describe(
       await expect(engine.operate(session, callOf('caught'))).resolves.toMatchObject({
         result: 'taken',
       });
-    });
-
-    it('answers a resend of an operation that wrote and committed the authority’s own records as the first', async () => {
-      const setup = await openedWith(schema, DDL);
-      // No public form mixes the two: declared of the follow's tables, and given its store.
-      const declared = database({
-        ...followInternals(setup.follow).tables,
-        notes: table({ body: field({ maxLength: 64 }) }),
-      });
-      const both = async (): Promise<string> => {
-        await setup.orm.insert(tasks).values({ id: 't2', title: 'Written' });
-        await declared.transaction(async () => {
-          await declared.notes.insert({ body: 'noted' });
-        });
-        return 'done';
-      };
-      const { engine, session } = await engineOf(
-        setup,
-        (_props, $) => $.h('p', null, 'shown'),
-        { [MODULE]: { both } },
-        { database: declared },
-      );
-      const call = callOf('both');
-
-      const first = await engine.operate(session, call);
-      const again = await engine.operate(session, call);
-
-      expect(first).toMatchObject({ deduplicated: false, result: 'done' });
-      expect(first.committedRevision).toStrictEqual(expect.any(Number));
-      expect(again).toStrictEqual({ ...first, deduplicated: true });
     });
   },
 );

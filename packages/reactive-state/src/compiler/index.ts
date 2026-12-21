@@ -1,21 +1,22 @@
-import { createHash } from 'node:crypto';
-import {
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
 import path from 'node:path';
 
 import type { API } from 'typescript/sync';
 
-import { PROTOCOL_VERSION } from '../program.ts';
-import { appRouteOf, GENERATED, routeCollisions } from './app-route.ts';
-import { compileComponent } from './compile.ts';
-import type { DatabaseExport } from './database-handle.ts';
+import { appRouteOf, routeCollisions } from './app-route.ts';
+import { propertyImportsAllowed } from './browser-build.ts';
+import { type ClientPlan, clientPlan, packageReactOf } from './client-plan.ts';
+import {
+  buildIdOf,
+  type Compiled,
+  type CompileOptions,
+  namedFiles,
+  readsOf,
+  realDirectory,
+  refusedBuild,
+  sourcesOf,
+} from './compile-files.ts';
+import { compileComponent, regionRuntimeFor } from './compile.ts';
+import { databaseOption } from './database-option.ts';
 import {
   type AppInput,
   type CompiledComponent,
@@ -23,35 +24,48 @@ import {
   emitElements,
   emitDurableObject,
   emitRegistry,
-  emitRoot,
   emitRoute,
-  emitServerFunctions,
   manifestOf,
-  relativeSpecifier,
 } from './emit-app.ts';
 import { emitAuthority } from './emit-authority.ts';
-import { emitClient } from './emit-client.ts';
-import { emitHookModule } from './emit-hooks.ts';
-import { type HostOptions, namedOf } from './emit-host.ts';
+import { type BoundaryBuild, emitClients } from './emit-clients.ts';
+import { emitHookFile } from './emit-hooks.ts';
+import { type HostOptions, SHARING_OFF } from './emit-host.ts';
+import { emitLiveHostEntries, sharesAny } from './emit-live-host.ts';
+import { emitRoot } from './emit-root.ts';
 import { emitRoutesModule, middlewareOutputs, ROUTES_MODULE } from './emit-routes.ts';
 import { ReactiveCompileError } from './errors.ts';
 import { type HookModule, HookModules } from './hooks.ts';
 import { emitStubs, hostOf, rootPrefetch, rootRemote } from './host.ts';
-import type { Manifest } from './manifest.ts';
-import { rememberModuleResolutions } from './module-resolutions.ts';
-import { COMPONENT_SUFFIX, type ModuleClass, Modules, OPERATIONS_SUFFIX } from './modules.ts';
+import type { ChildJudgement } from './manifest.ts';
+import { Modules } from './modules.ts';
+import { compileNoAuthority } from './no-authority-compile.ts';
+import { NO_ROUTING } from './no-routing.ts';
 import { checkNodeArguments } from './node-arguments.ts';
 import { operationModules } from './operation-modules.ts';
-import { containsDirectory, directoryMatcher } from './output-paths.ts';
-import { NO_ROUTING, scanRouting } from './routes.ts';
-import { byCodeUnits } from './splice.ts';
+import { containsDirectory, directoryMatcher } from './operation-output-paths.ts';
+import { occupiedPaths } from './output-paths.ts';
+import { outputsOf, outputSink } from './output-sink.ts';
+import { standaloneJsxConfig } from './project-jsx.ts';
+import { emitProjectedHooks, type HookProjections } from './projected-hooks.ts';
+import { propertyConsumers } from './property-consumers.ts';
+import type { Facts } from './reach-facts.ts';
+import { Reach } from './reach.ts';
+import { rememberStateImports } from './react-state-exports.ts';
+import { registeredRoots } from './registered-roots.ts';
+import { scanApp } from './route-scan.ts';
+import { filesRun, scanRouting } from './routes.ts';
+import { childJudgements } from './shareability.ts';
 import { typeNames } from './type-names.ts';
 import { openTypeScript } from './typescript.ts';
+import { rememberViewFiles } from './view-files.ts';
 
+export type { Compiled, CompileOptions } from './compile-files.ts';
 export { ReactiveCompileError } from './errors.ts';
 export type { Manifest } from './manifest.ts';
-export { COMPONENT_SUFFIX } from './modules.ts';
+export { COMPONENT_SUFFIX } from './module-names.ts';
 export { openTypeScript } from './typescript.ts';
+export { type Output, writeOutputs, type WriteOptions } from './write-outputs.ts';
 
 /**
  * The compiler of an application's `.reactive.tsx` components — the documented subset, and nothing
@@ -64,121 +78,42 @@ export { openTypeScript } from './typescript.ts';
  *   application wrote it, its JSX rendered as data, and for one with state, its client part;
  * - `<id>.client.tsx`, the Client Component of each component with state, which holds nothing of
  *   the server's;
+ * - `<id>.view.tsx`, a synchronous host component for the static JSX around an extracted client;
  * - `<id>.root.tsx`, what a page renders when it imports the component;
  * - a copy of each module of custom hooks, a stub of each `'use server'` module, the elements the
  *   host renders with, the Server Functions a page writes and has its dynamic sites rendered with,
  *   the authority's registry, the route a page follows its roots by, and the build's manifest.
  *
+ * A build that runs no authority (`authority: false`) writes roots and clients using React state.
+ * Each root includes its view, if any, and runs its server part in the application's framework
+ * (`no-authority-compile.ts`).
+ *
  * It runs on TypeScript 7.1's API, reading syntax alone: no program, no checker. What it writes of
  * the application's code it writes as the source holds it, comments and all (`splice.ts`).
  */
 
-export interface CompileOptions {
-  /** The application's source directory, which every component's id is the path in. */
-  readonly srcDir: string;
-  /** A dedicated directory for generated outputs, usually `.reactive` beside `srcDir`. */
-  readonly outDir: string;
-  /** The application's `app` directory, which the compile writes the route into. */
-  readonly appDir: string;
-  /** The module and the export the application's database is: `@/db#db` when not given. */
-  readonly database?: string;
-  /**
-   * The module and the export the application reads its own signed-in session by (`SessionSource`
-   * of `./next`), where it signs its users in itself: `<specifier>#<export>`. Not given, sessions
-   * are the demo's.
-   */
-  readonly session?: string;
-  /**
-   * The module and the export that applies the change of the application's own session a server
-   * operation asks for (`SessionChange` of `./next`): `<specifier>#<export>`. Not given, a change
-   * is logged and left unapplied.
-   */
-  readonly sessionChange?: string;
-  /**
-   * The module and the export that prepares an operation on the application's server before the
-   * authority runs it (`OperationPreparation` of `./next`): `<specifier>#<export>`. Not given,
-   * nothing is prepared.
-   */
-  readonly prepareOperation?: string;
-  /**
-   * The private cache a root renders inside, for a link's prefetch to carry it: a `cacheLife`
-   * profile of the application's config, or `<stale>/<revalidate>/<expire>` in seconds. Not given,
-   * no root is cached.
-   */
-  readonly prefetch?: string;
-  /**
-   * Where the roots a prefetch carries are kept: `private`, the browser alone, as where it is not
-   * given; or `remote`, the deployment's cache too, keyed by the reader's session, of a build that
-   * names its `prefetch` and the application's own `session`.
-   */
-  readonly prefetchCache?: string;
-  /**
-   * `false` turns sharing off: the compile shares no route's view, and every root renders for its
-   * own session. Not given, it shares what it shows renders alike for every visitor.
-   */
-  readonly share?: boolean;
-  /** A compiler already open, for a caller that compiles many times; else one is opened. */
-  readonly api?: API;
-}
-
-export interface Compiled {
-  /** Each file the compile writes, by its path, with its text; none where it refused. */
-  readonly outputs: ReadonlyMap<string, string>;
-  /** Everything it refused, each where it stands. */
-  readonly refusals: readonly ReactiveCompileError[];
-  readonly buildId: string;
-  readonly manifest: Manifest | undefined;
-  /**
-   * Each file the compile read, by its path, with the text it read of it: the application's
-   * modules wherever they are — outside its directory too, where an alias leads — and the
-   * configurations their aliases come from. What a compile of the same texts writes the same of.
-   */
-  readonly reads: ReadonlyMap<string, string>;
-}
-
-/** What `modules` has read: each module, and each configuration of its aliases, with its text. */
-function readsOf(modules: Modules): ReadonlyMap<string, string> {
-  const reads = new Map(modules.sources());
-  for (const [file, text] of modules.configurations()) {
-    reads.set(file, text);
-  }
-  for (const [file, text] of modules.typeReads()) {
-    if (!reads.has(file)) reads.set(file, text);
-  }
-  return rememberModuleResolutions(reads, modules.resolutions());
-}
-
-/** The length of a build id's hash. */
-const BUILD_HASH_LENGTH = 20;
-
-const DEFAULT_DATABASE = '@/db#db';
-
-export function compileApp(options: CompileOptions): Compiled {
+export function compileApp(
+  options: CompileOptions,
+  jsxConfig = standaloneJsxConfig(options),
+): Compiled {
   if (options.api !== undefined) {
-    return compileWith(options.api, options);
+    return compileWith(options.api, options, jsxConfig);
   }
   using api = openTypeScript();
-  return compileWith(api, options);
+  return compileWith(api, options, jsxConfig);
 }
 
-/** The application's own path for `directory`: through any symbolic link to it. */
-function realDirectory(directory: string): string {
-  const absolute = path.resolve(directory);
-  try {
-    return realpathSync(absolute);
-  } catch {
-    return absolute;
-  }
-}
-
-function compileWith(api: API, options: CompileOptions): Compiled {
+function compileWith(api: API, options: CompileOptions, jsxConfig: string): Compiled {
   const srcDir = realDirectory(options.srcDir);
   const outDir = path.resolve(options.outDir);
   const realOutDir = realDirectory(outDir);
-  // A configuration that cannot be built is refused before a source is read or an output drafted.
+  // A configuration that cannot be built is refused before a source is read or an output drafted:
+  // nothing is written of a build its host misnamed the session source, or the prefetch's lifetime,
+  // of, nor of one whose output directory is the source directory or holds it.
   let host: HostOptions;
   try {
     host = hostOf(options);
+    refuseUnrouted(options, host);
     if (containsDirectory(directoryMatcher(realOutDir), srcDir)) {
       throw new ReactiveCompileError(
         'The source and output directories overlap because the output contains the source. Choose a dedicated output directory, such as `.reactive` next to the source directory.',
@@ -187,18 +122,12 @@ function compileWith(api: API, options: CompileOptions): Compiled {
     }
   } catch (error) {
     if (error instanceof ReactiveCompileError) {
-      return {
-        buildId: '',
-        manifest: undefined,
-        outputs: new Map(),
-        reads: new Map(),
-        refusals: [error],
-      };
+      return refusedBuild([error]);
     }
     throw error;
   }
-  const appDir = path.resolve(options.appDir);
   using modules = new Modules(api, srcDir, outDir);
+  rememberStateImports(modules);
   const hooks = new HookModules(modules);
   const refusals: ReactiveCompileError[] = [];
   const attempt = <T>(run: () => T): T | undefined => {
@@ -217,8 +146,27 @@ function compileWith(api: API, options: CompileOptions): Compiled {
   // Skip the physical output directory: each stub of a named operation is a `'use server'` module
   // of the same name.
   const named = namedFiles(srcDir, realOutDir);
+  // Register all component roots before the first type query in either build.
+  // parse caches the lease. Each component still reports its own syntax errors.
+  for (const file of named.components) modules.parse(file, false);
+  const reactJsx = named.components.length > 0 && modules.usesReactJsx(jsxConfig);
+  if (host.authority === false) {
+    const directories = { appDir: appDirOf(options), outDir, srcDir };
+    const read = { attempt, hooks, modules, named, reactJsx, refusals };
+    return compileNoAuthority(read, { ...directories, config: jsxConfig, options });
+  }
+  // Given: a build of the authority of none was refused before anything was read (`refuseUnrouted`).
+  const appDir = routeDirectory(options);
+  const {
+    exported,
+    imported,
+    named: database,
+    refusal: databaseRefused,
+  } = databaseOption(options.database, modules, outDir);
+  const regionRuntime = regionRuntimeFor(options, modules, jsxConfig);
+  const context = { authority: true, database: exported, hooks, modules, reactJsx, regionRuntime };
   const components = named.components.flatMap((file) => {
-    const compiled = attempt(() => compileComponent(file, { hooks, modules }));
+    const compiled = attempt(() => compileComponent(file, context));
     return compiled === undefined ? [] : [compiled];
   });
   checkNodeArguments(components, attempt);
@@ -234,19 +182,54 @@ function compileWith(api: API, options: CompileOptions): Compiled {
     modules,
     attempt,
   );
-  const database = namedOf(options.database ?? DEFAULT_DATABASE);
-  const exported = database === undefined ? undefined : resolvedDatabase(database, modules, outDir);
+  // What the build's outputs import by a name the build was given runs as the application does, of
+  // a build that shares alone: one that shares nothing judges no route, and neither resolves nor
+  // reads a module for it.
+  const registered =
+    host.share === false
+      ? []
+      : registeredRoots({ database: exported, host, modules, operations, outDir, srcDir });
   // The pages, the layouts and the route middleware it reads are the build's as much as a
   // component is: each is read through `modules`, whose sources the build's id hashes.
+  const layout = scanApp(appDir, outDir);
+  const judged = new Map<string, Facts>();
+  // Which components every viewer's rendering of is alike for their props, of what the application
+  // runs, its route middleware's too: shared children — what a shell's tree renders inside a
+  // `<Suspense>` of them is every visitor's, judged before the routes are. Of a build that shares
+  // nothing (`share: false`), none is judged — none is shared, and every child renders for its own
+  // session — and no page is read for the files it runs.
+  const childrenOf = (
+    roots: readonly string[],
+    over: Reach,
+  ): ReturnType<typeof childJudgements> => {
+    return host.share === false
+      ? unsharedChildren(components)
+      : childJudgements(components, { judged, modules, reach: over, roots });
+  };
   const routing = scanRouting({
     appDir,
     attempt,
+    childrenOf,
     components,
     database: exported,
+    judged,
+    layout,
     modules,
     outDir,
+    ownSessions: host.session !== undefined,
+    registered,
     unshared: host.share === false,
+    unshelled: options.shells === false,
   });
+  // Of routes the compile refused, a `Reach` of the files the application runs, given before it
+  // judges any, judges the children, as the routes' does (`scanRouting`).
+  const judgedOver = (): ReturnType<typeof childJudgements> => {
+    const splits = routing.middleware.map(({ split }) => split);
+    const ran = filesRun(layout, { appDir, components, modules, registered }, splits);
+    return childrenOf(ran, new Reach(modules, exported, ran));
+  };
+  const children =
+    routing.children ?? (host.share === false ? unsharedChildren(components) : judgedOver());
   // Nothing of the application's is written over, nor served beside the compile's route.
   for (const { file, reason } of routeCollisions(appDir, outDir)) {
     attempt(() => {
@@ -256,140 +239,132 @@ function compileWith(api: API, options: CompileOptions): Compiled {
       });
     });
   }
-  if (database === undefined || refusals.length > 0) {
-    if (database === undefined) {
-      refusals.push(
-        new ReactiveCompileError(
-          `\`${options.database ?? ''}\` names no database: it is \`<specifier>#<export>\`, as \`@/db#db\`.`,
-          {
-            fileName: '--database',
-            position: { character: 0, line: 0 },
-          },
-        ),
-      );
+  if (database === undefined || databaseRefused !== undefined || refusals.length > 0) {
+    if (databaseRefused !== undefined) {
+      refusals.push(databaseRefused);
     }
-    return {
-      buildId: '',
-      manifest: undefined,
-      outputs: new Map(),
-      reads: readsOf(modules),
-      refusals,
-    };
+    return refusedBuild(refusals, readsOf(modules));
   }
-  // The database is the authority's whatever imports it: its declaration — tables, defaults, what
-  // is public, the seed — is in the build's id as much as a component's code is, read from where the
-  // registry the compile writes imports it.
+  // The database is the authority's whatever imports it: its declaration — its tables and the
+  // follows they are read through — is in the build's id as much as a component's code is, read
+  // from where the registry the compile writes imports it. An application of no database module
+  // runs of no tables, and the registry imports none.
   if (exported !== undefined) {
     modules.kindOf(exported.file);
   }
+  const plan = clientPlan(components, modules, { config: jsxConfig, options, outDir, srcDir });
+  const { projections } = plan;
+  const reads = propertyReadsOf(
+    plan,
+    { hooks, modules, reactJsx },
+    { appDir, config: jsxConfig, options, outDir },
+  );
   const app = (buildId: string): AppInput => {
     return {
       buildId,
+      children,
       classes: classesOf(components, hooks.all()),
-      components,
-      database,
+      components: plan.components,
+      propertyConsumers: reads,
+      ...(imported && { database }),
       hooks: hooks.all(),
       host,
       operations,
       routing,
     };
   };
-  const written = (buildId: string): Map<string, string> =>
-    emitAll({ app: app(buildId), appDir, outDir });
+  const packageReact = packageReactOf(modules, jsxConfig, reactJsx);
+  const build: BoundaryBuild = {
+    database: exported,
+    reactJsx,
+    regionRuntime,
+    untracked: (node) => modules.readings.boundaries.untrackedAt(node),
+    views: plan.views,
+  };
+  const written = (buildId: string, previous?: ReadonlyMap<string, string>): Map<string, string> =>
+    emitAll({ app: app(buildId), appDir, build, outDir, packageReact, previous, projections });
   // The build's id says which code the browser and the authority run, so it hashes what the
   // compile writes as well as what it read: a compiler that writes something else from the same
   // application makes another build.
-  const sources = [...modules.sources()].map(([file, text]) => [portable(srcDir, file), text]);
+  const sources = sourcesOf(modules, srcDir);
   const drafted = attempt(() => written(''));
   if (drafted === undefined) {
-    return {
-      buildId: '',
-      manifest: undefined,
-      outputs: new Map(),
-      reads: readsOf(modules),
-      refusals,
-    };
+    return refusedBuild(refusals, readsOf(modules));
   }
-  const draft = [...drafted].map(([file, text]) => [portable(outDir, file), text]);
-  const hash = createHash('sha256')
-    .update(JSON.stringify([PROTOCOL_VERSION, sources.toSorted(byPath), draft.toSorted(byPath)]))
-    .digest('hex');
-  const buildId = `b_${hash.slice(0, BUILD_HASH_LENGTH)}`;
-  return {
+  const buildId = buildIdOf(sources, outDir, drafted);
+  const compiled: Compiled = {
     buildId,
-    manifest: manifestOf(app(buildId)),
-    outputs: written(buildId),
+    manifest: manifestOf(app(buildId), outDir, drafted),
+    outputs: rememberViewFiles(written(buildId, drafted), {
+      ...plan.views,
+      ...projections.occupied,
+    }),
     reads: readsOf(modules),
     refusals,
   };
+  return compiled;
 }
 
-/** `file`'s path from `directory`, its parts joined by `/` on every system, as the build's id hashes it. */
-function portable(directory: string, file: string): string {
-  return path.relative(directory, file).split(path.sep).join('/');
-}
-
-function byPath(a: readonly string[], b: readonly string[]): number {
-  return byCodeUnits(a[0] ?? '', b[0] ?? '');
-}
-
-/** Whether a directory or a file holds nothing the compile finds by name: packages, mocks, what is hidden. */
-function isHidden(name: string): boolean {
-  // A test runner's manual mocks bear the names of the modules they stand in for, and are none of
-  // the application's: a mock of a module of server operations would be registered, or refused.
-  return name === 'node_modules' || name === '__mocks__' || name.startsWith('.');
-}
-
-/** The files the compile finds by their names under its source directory, in a stable order. */
-interface NamedFiles {
-  /** Each component (`COMPONENT_SUFFIX`). */
-  readonly components: readonly string[];
-  /** Each module of server operations (`OPERATIONS_SUFFIX`), which nothing need import. */
-  readonly operations: readonly string[];
+/** The `app` directory `options` gives, by its absolute path; none where it gives none. */
+function appDirOf(options: CompileOptions): string | undefined {
+  return options.appDir === undefined ? undefined : path.resolve(options.appDir);
 }
 
 /**
- * Every component and every module named as one of server operations under `srcDir`: no package's,
- * none of a hidden directory's or of what the compile wrote, and none through a link.
+ * The `app` directory a build of the authority writes its route into, by its absolute path: refused
+ * where none is given, as a build that runs no authority needs none.
  */
-function namedFiles(srcDir: string, outDir: string): NamedFiles {
-  const components: string[] = [];
-  const operations: string[] = [];
-  const isOutput = directoryMatcher(outDir);
-  const visit = (directory: string): void => {
-    const entries = readdirSync(directory, { withFileTypes: true });
-    for (const entry of entries) {
-      const full = path.join(directory, entry.name);
-      if (full === outDir || isHidden(entry.name)) {
-        continue;
-      }
-      if (entry.isDirectory()) {
-        if (!isOutput(full)) visit(full);
-      } else if (entry.isFile() && entry.name.endsWith(COMPONENT_SUFFIX)) {
-        components.push(full);
-      } else if (entry.isFile() && entry.name.endsWith(OPERATIONS_SUFFIX)) {
-        operations.push(full);
-      }
-    }
-  };
-  visit(srcDir);
-  return {
-    components: components.toSorted(byCodeUnits),
-    operations: operations.toSorted(byCodeUnits),
-  };
+function routeDirectory(options: CompileOptions): string {
+  const appDir = appDirOf(options);
+  if (appDir === undefined) {
+    throw new ReactiveCompileError(
+      "A build of the authority writes its route into the application's `app` directory, which it was not given. Give it (`--app`), or build with no authority (`--no-authority`).",
+      { fileName: '--app', position: { character: 0, line: 0 } },
+    );
+  }
+  return appDir;
+}
+
+/** Refuses a build of the authority that names no `app` directory, before anything is read. */
+function refuseUnrouted(options: CompileOptions, host: HostOptions): void {
+  if (host.authority !== false) {
+    routeDirectory(options);
+  }
 }
 
 /**
- * The module and the export `database` names, its module resolved from where the registry the
- * compile writes in `outDir` imports it; none where it resolves to no module of the application's.
+ * What each client of the authority's build reads of its props, where the build proves it may hand
+ * less than whole props (`propertyConsumers`): none where it compiles no React JSX, or where its
+ * browser imports may not name what that needs (`propertyImportsAllowed`).
  */
-function resolvedDatabase(
-  database: { readonly specifier: string; readonly name: string },
-  modules: Modules,
-  outDir: string,
-): DatabaseExport | undefined {
-  const file = modules.resolve(database.specifier, path.join(outDir, 'authority.mts'));
-  return file === undefined ? undefined : { file, name: database.name };
+function propertyReadsOf(
+  plan: ClientPlan,
+  read: { readonly hooks: HookModules; readonly modules: Modules; readonly reactJsx: boolean },
+  place: {
+    readonly appDir: string;
+    readonly config: string;
+    readonly options: CompileOptions;
+    readonly outDir: string;
+  },
+): ReturnType<typeof propertyConsumers> | undefined {
+  const { hooks, modules, reactJsx } = read;
+  const { appDir, config, options, outDir } = place;
+  return reactJsx && propertyImportsAllowed(options)
+    ? propertyConsumers({ components: plan.components, hooks: hooks.all() }, modules, {
+        appDir,
+        config,
+        outDir,
+      })
+    : undefined;
+}
+
+/** Each component's judgement of a build that shares nothing (`share: false`): no shared child. */
+function unsharedChildren(
+  components: readonly CompiledComponent[],
+): ReadonlyMap<string, ChildJudgement> {
+  return new Map(
+    components.map((each) => [each.component.id, { reason: SHARING_OFF, shareable: false }]),
+  );
 }
 
 /** What each module the components and the hooks import is to the compile, by specifier. */
@@ -409,9 +384,13 @@ function classesOf(
 }
 
 interface Emitting {
+  readonly build: BoundaryBuild;
+  readonly projections: HookProjections;
+  readonly packageReact: (file: string, projectedHook?: string) => boolean;
   readonly app: AppInput;
   readonly outDir: string;
   readonly appDir: string;
+  readonly previous: ReadonlyMap<string, string> | undefined;
 }
 
 /**
@@ -427,37 +406,19 @@ interface Emitting {
  */
 function emitAll(emitting: Emitting): Map<string, string> {
   const { app, appDir, outDir } = emitting;
-  const outputs = new Map<string, string>();
-  /** Each path put, by its lower case: what a file system that keeps no case calls the file. */
-  const folded = new Map<string, string>();
-  const put = (file: string, text: string, folds = true): void => {
-    const taken = folded.get(file.toLowerCase());
-    if (taken !== undefined) {
-      const name = path.relative(outDir, file);
-      const message =
-        taken === file
-          ? `Two of what the compile writes are \`${name}\`: rename the module of the application's that takes the name.`
-          : `Two of what the compile writes, \`${path.relative(outDir, taken)}\` and \`${name}\`, are one file where the file system keeps no case (macOS, Windows): rename the module of the application's that takes the name.`;
-      throw new ReactiveCompileError(message, {
-        fileName: name,
-        position: { character: 0, line: 0 },
-      });
-    }
-    outputs.set(file, text);
-    if (folds) {
-      folded.set(file.toLowerCase(), file);
-    }
-  };
-  const outputOf = (from: string) => {
-    return (target: ModuleClass): string | undefined => {
-      return (target.kind === 'hooks' || target.kind === 'operations') && target.id !== undefined
-        ? relativeSpecifier(from, path.join(outDir, target.id))
-        : undefined;
-    };
-  };
+  const { outputs, put } = outputSink(outDir);
+  const copied = new Set(app.hooks.map((hook) => hook.file));
+  const outputOf = outputsOf(outDir, { copied, stubs: true });
+  const shares = sharesAny(app);
+  // The roots of shell routes: each renders through the cached component of a shell.
+  const shells = new Set(
+    (app.routing?.routes ?? []).flatMap((route) => (route.shell === undefined ? [] : [route.root])),
+  );
   const byId = new Map(app.components.map((compiled) => [compiled.component.id, compiled]));
+  // Whether the deployment's cache keeps any root, whose entry imports the build's fence.
+  let keeps = false;
   for (const compiled of app.components) {
-    const { component, sides, writes } = compiled;
+    const { component, sides } = compiled;
     const base = path.join(outDir, component.id);
     put(
       `${base}.authority.mts`,
@@ -465,139 +426,67 @@ function emitAll(emitting: Emitting): Map<string, string> {
         buildId: app.buildId,
         component,
         propTypes: typeNames(component.propsType),
+        shareable: app.children.get(component.id)?.shareable === true,
         sides,
         updaters: compiled.updaters,
         writable: compiled.writable,
       }),
     );
-    if (component.returned !== undefined) {
-      const file = `${base}.client.tsx`;
-      put(file, emitClient({ component, outputOf: outputOf(file), sides, writes }));
-    }
+    const file = `${base}.root.tsx`;
     const route = app.routing?.roots.get(component.id);
     const sharedRoute = app.routing?.routes.find((each) => each.route === route)?.shared;
     const prefetch = rootPrefetch(app.host, { route, sharedRoute });
+    const shell = shells.has(component.id);
     const remote = rootRemote(app.host, { compiled, life: prefetch, route }, byId);
-    put(
-      `${base}.root.tsx`,
-      emitRoot(compiled, `${base}.root.tsx`, outDir, { prefetch, remote, route }),
-    );
+    keeps ||= remote?.kept === true;
+    const root =
+      emitting.previous?.get(file) ??
+      emitRoot(compiled, {
+        file,
+        outDir,
+        prefetch,
+        remote,
+        route,
+        sharedRoute,
+        shares,
+        shell,
+        projected: app.propertyConsumers !== undefined,
+      });
+    put(file, root);
   }
   for (const module of app.hooks) {
     const file = path.join(outDir, `${module.id}${path.extname(module.file)}`);
-    put(file, emitHookModule({ module, outputOf: outputOf(file) }));
+    put(file, emitHookFile(module, file, outputOf(file)));
   }
   const session = app.host?.session;
-  emitStubs(app, outDir, put);
-  put(path.join(outDir, 'elements.ts'), emitElements(app));
-  put(
-    path.join(outDir, 'server-functions.ts'),
-    emitServerFunctions(session !== undefined, app.host?.prefetchCache === 'remote'),
-  );
+  emitStubs(app, outDir, put, outputs.keys());
+  emitLiveHostEntries(app, outDir, { shares, keeps, shell: shells.size > 0 }, put);
   const registry = path.join(outDir, 'authority.mts');
   put(registry, emitRegistry(app, registry));
   put(path.join(outDir, DURABLE_OBJECT_MODULE), emitDurableObject());
   const routing = app.routing ?? NO_ROUTING;
-  // Held against every output before them, and nothing against them: both of two routes that differ
-  // in case alone are written, and nothing put after them is named under `middleware/`.
+  // Routes whose names differ only in case each keep their generated middleware.
   for (const [file, text] of middlewareOutputs(routing, outDir, app.buildId)) {
     put(file, text, false);
   }
   put(path.join(outDir, ROUTES_MODULE), emitRoutesModule(routing));
-  put(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifestOf(app), null, 2)}\n`);
+  const manifest = path.join(outDir, 'manifest.json');
+  put(manifest, '');
   const route = appRouteOf(appDir);
   put(route, emitRoute(route, outDir, session !== undefined));
-  return outputs;
-}
-
-/** One file a compile writes, and whether what is on disk was already what it would write. */
-export interface Output {
-  readonly path: string;
-  /** `true` where the file was what the compile writes; `false` where it was not, or is to be removed. */
-  readonly current: boolean;
-  /** Whether it is a file a compile wrote before that this one does not, which a write removes. */
-  readonly leftover: boolean;
-}
-
-export interface WriteOptions {
-  /** Compare with what is on disk and write nothing. */
-  readonly check?: boolean;
-}
-
-/**
- * Writes `outputs`, or with `check`, says which of them are stale. A file the compile wrote into
- * `outDir` before — one that opens as what it writes does — that it no longer writes is stale too,
- * and a write removes it, and the directories it leaves empty, before it writes anything: where the
- * file system keeps no case (macOS, Windows), a file of a name that differs from an output's in
- * case alone is that output's, and a write over it would update it in place under the old spelling,
- * after which it would be taken for what the compile no longer writes and removed; removed first,
- * the output is written afresh, under its own spelling. A check removes nothing, and takes the old
- * spelling for stale, which it is: it is not the name the compile writes.
- */
-export function writeOutputs(
-  outputs: ReadonlyMap<string, string>,
-  outDir: string,
-  options: WriteOptions = {},
-): readonly Output[] {
-  const check = options.check === true;
-  const root = path.resolve(outDir);
-  const leftovers = generatedFiles(root).filter((file) => !outputs.has(file));
-  if (!check) {
-    for (const file of leftovers) {
-      rmSync(file);
-      removeEmptyDirectories(path.dirname(file), root);
-    }
-  }
-  const written = [...outputs].map(([file, text]): Output => {
-    const current = readIfPresent(file) === text;
-    if (!current && !check) {
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, text);
-    }
-    return { current, leftover: false, path: file };
+  const occupied = occupiedPaths(outputs.keys(), outDir);
+  const projectedHooks = emitProjectedHooks(emitting, occupied, put, outputOf);
+  const registered = emitClients(app.components, {
+    build: emitting.build,
+    occupied,
+    projectedHooks,
+    packageReact: emitting.packageReact,
+    previous: emitting.previous,
+    outDir,
+    outputOf,
+    put,
   });
-  return [...written, ...leftovers.map((file) => ({ current: false, leftover: true, path: file }))];
-}
-
-/** Removes `directory`, and each directory above it below `root`, while it is empty. */
-function removeEmptyDirectories(directory: string, root: string): void {
-  for (
-    let each = directory;
-    each !== root && each.startsWith(`${root}${path.sep}`);
-    each = path.dirname(each)
-  ) {
-    try {
-      rmdirSync(each);
-    } catch {
-      // One that is not empty holds what is not the compile's: it stays, and so does what it is in.
-      return;
-    }
-  }
-}
-
-/** The files under `directory` that a compile wrote: none where there is no `directory`. */
-function generatedFiles(directory: string): readonly string[] {
-  let entries;
-  try {
-    entries = readdirSync(directory, { recursive: true, withFileTypes: true });
-  } catch (error) {
-    // Only a directory that is not there holds none; one that cannot be read may hold stale files.
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return [];
-    }
-    throw error;
-  }
-  return entries
-    .filter((entry) => entry.isFile())
-    .map((entry) => path.join(entry.parentPath, entry.name))
-    .filter((file) => readIfPresent(file)?.startsWith(GENERATED) === true)
-    .toSorted(byCodeUnits);
-}
-
-function readIfPresent(file: string): string | undefined {
-  try {
-    return readFileSync(file, 'utf8');
-  } catch {
-    return undefined;
-  }
+  put(path.join(outDir, 'elements.ts'), emitElements(app, registered));
+  outputs.set(manifest, `${JSON.stringify(manifestOf(app, outDir, outputs), null, 2)}\n`);
+  return outputs;
 }

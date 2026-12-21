@@ -9,11 +9,13 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 
 import { Modules } from '../src/compiler/modules.ts';
 import { openTypeScript } from '../src/compiler/typescript.ts';
+// This suite compiles the fixture's application of D1 (`reactiveDb` of a Drizzle schema of
+// SQLite's tables), its own sources.
 import {
-  application,
   type Application,
-  refusalOf,
+  application,
   source,
+  refusalOf,
   variant,
 } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
@@ -43,8 +45,8 @@ async function withGate(
   const allowed = Array.from({ length: reads }, () => 'allow()').join(' && ');
   const allowing = variant(
     imported,
-    '  const ref = db.todos.ref(id);',
-    `  const ref = db.todos.ref(${allowed} ? id : '');`,
+    '  const todo = db.todos.where(and(eq(todos.id, id), eq(todos.projectId, projectId)));',
+    `  const todo = db.todos.where(and(eq(todos.id, ${allowed} ? id : ''), eq(todos.projectId, projectId)));`,
   );
   const app = await application({
     [EDITOR]: variant(allowing, '<p>{status}</p>', '<p>{status}{label}</p>'),
@@ -104,30 +106,61 @@ describe('the compiler, of what one compile reads of the packages imported', () 
     return app;
   }
 
-  it('reads a package’s manifest once, however many lookups it answers', async () => {
+  async function originalLookups(): Promise<{
+    readonly refusals: ReturnType<typeof compile>['refusals'];
+    readonly manifestReads: number;
+    readonly missingReads: number;
+    readonly directoryLookups: number;
+  }> {
     const app = await gated(TWO_FILES, { after: 'gate', before: 'gate/server' });
-    const manifest = path.join(gateOf(app), 'package.json');
+    try {
+      using read = vi.spyOn(fs, 'readFileSync');
+      using stat = vi.spyOn(fs, 'statSync');
+      syncBuiltinESMExports();
+      const { refusals } = compile(app);
+      const manifest = path.join(gateOf(app), 'package.json');
+      const missing = path.join(app.src, 'components/package.json');
+      const directory = path.join(app.src, 'components/node_modules/gate');
+      return {
+        refusals,
+        manifestReads: read.mock.calls.filter(([name]) => name === manifest).length,
+        missingReads: read.mock.calls.filter(([name]) => name === missing).length,
+        directoryLookups: stat.mock.calls.filter(([name]) => name === directory).length,
+      };
+    } finally {
+      // Both spies have been disposed; update the compiler's named imports too.
+      syncBuiltinESMExports();
+    }
+  }
 
-    const reads = callsOf('readFileSync', manifest, () => {
-      expect(compile(app).refusals).toStrictEqual([]);
-    });
+  let oneRead: ReturnType<typeof originalLookups> | undefined;
 
-    expect(reads).toBe(1);
+  async function baseline(): ReturnType<typeof originalLookups> {
+    oneRead ??= originalLookups();
+    try {
+      return await oneRead;
+    } catch (error) {
+      oneRead = undefined;
+      throw error;
+    }
+  }
+
+  it('reads a package’s manifest once, however many lookups it answers', async () => {
+    const { refusals, manifestReads } = await baseline();
+
+    expect(refusals).toStrictEqual([]);
+    expect(manifestReads).toBe(1);
   });
 
   it('looks for a manifest that is not there once', async () => {
-    const app = await gated(TWO_FILES, { after: 'gate', before: 'gate/server' });
-    const missing = path.join(app.src, 'components/package.json');
+    const { refusals, missingReads } = await baseline();
 
-    const reads = callsOf('readFileSync', missing, () => {
-      expect(compile(app).refusals).toStrictEqual([]);
-    });
-
-    expect(reads).toBe(1);
+    expect(refusals).toStrictEqual([]);
+    expect(missingReads).toBe(1);
   });
 
   it('looks a specifier up once from a directory, however many reads name it', async () => {
-    const once = await gated(TWO_FILES, { after: 'gate', before: 'gate/server' });
+    const { refusals, directoryLookups } = await baseline();
     const thrice = await gated(TWO_FILES, { after: 'gate', before: 'gate/server', reads: 3 });
     // Where the lookup from a component's directory first looks for the package.
     const looked = (app: Application): number => {
@@ -136,10 +169,9 @@ describe('the compiler, of what one compile reads of the packages imported', () 
       });
     };
 
-    const lookups = looked(once);
-
-    expect(lookups).toBeGreaterThan(0);
-    expect(looked(thrice)).toBe(lookups);
+    expect(refusals).toStrictEqual([]);
+    expect(directoryLookups).toBeGreaterThan(0);
+    expect(looked(thrice)).toBe(directoryLookups);
   });
 
   it('reads a manifest changed since the last compile anew', async () => {

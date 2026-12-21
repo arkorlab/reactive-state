@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +53,24 @@ async function ended(child: ChildProcess): Promise<void> {
 }
 
 describe('a PGlite directory', () => {
+  it(
+    'opens a mounted directory whose parent is read-only',
+    async () => {
+      const at = directory();
+      const parent = path.dirname(at);
+      mkdirSync(at);
+      chmodSync(parent, 0o555);
+      try {
+        const { db } = await reactiveDb(schema);
+
+        await expect(hostOf(db)?.close()).resolves.toBeUndefined();
+      } finally {
+        chmodSync(parent, 0o700);
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   it(
     'is opened by one `reactiveDb` at a time of a process, and again once its host closed',
     async () => {
@@ -134,9 +152,10 @@ describe('a PGlite directory', () => {
     async () => {
       directory();
       delete process.env['DATABASE_URL'];
-      const reserved = { transaction: schema.tasks };
+      // A name the database refuses as a table's (`session` is the authority's own).
+      const reserved = { session: schema.tasks };
 
-      await expect(reactiveDb(reserved)).rejects.toThrow(/reserved|transaction/iu);
+      await expect(reactiveDb(reserved)).rejects.toThrow(/not a table's name/u);
 
       const { db } = await reactiveDb(schema);
 
@@ -145,11 +164,18 @@ describe('a PGlite directory', () => {
     TEST_TIMEOUT_MS,
   );
 
-  it(
-    'is named by a URL of PGlite alone, which no lock stands for',
-    async () => {
+  it('refuses a file URL that names no PGlite directory', async () => {
+    directory();
+    process.env['PGLITE_DIR'] = 'file://';
+
+    await expect(reactiveDb(schema)).rejects.toThrow(/valid path/u);
+  });
+
+  it.each(['memory://', ''])(
+    'opens independent in-memory databases for PGLITE_DIR=%j',
+    async (named) => {
       const previous = process.env['PGLITE_DIR'];
-      process.env['PGLITE_DIR'] = 'memory://';
+      process.env['PGLITE_DIR'] = named;
       delete process.env['DATABASE_URL'];
       onTestFinished(() => {
         if (previous === undefined) delete process.env['PGLITE_DIR'];

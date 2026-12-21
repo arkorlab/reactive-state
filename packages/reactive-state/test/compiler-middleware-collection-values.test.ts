@@ -2,6 +2,7 @@ import { isFunctionDeclaration, isVariableStatement } from 'typescript/ast';
 import type { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { closedMiddleware } from '../src/compiler/closed-middleware.ts';
 import { checkComputedOnce, checkContextDefaults } from '../src/compiler/middleware-alike.ts';
 import { contextOf } from '../src/compiler/middleware-reads.ts';
 import { bindingIdentifiers } from '../src/compiler/scope.ts';
@@ -15,8 +16,9 @@ const fail = (reason: string): never => {
  * A constant of a route middleware's params alone that both the guard and the host read, and a
  * default of the context's pattern that both bind, is made by each part anew: where it is a
  * collection, a write by one is absent from the other. A conditional or a logical operation of which
- * one branch or operand may make a collection is read as one written out: written, it is refused;
- * where nothing writes it, or it makes primitives alone, it is taken.
+ * one branch or operand may make a collection is read as one written out: written, it is refused; a
+ * constant read a member at a time, or one that makes primitives alone, is taken, as the closed rule
+ * answers both (`closed-middleware.ts`).
  */
 
 interface Row {
@@ -106,11 +108,6 @@ const TAKEN: readonly Row[] = [
     id: 'nullish-with-an-array-written-nowhere',
   },
   {
-    body: `  if (tags.length > 5) return new Response('no', { status: 403 });\n${AFTER_TAGS}`,
-    context: '{ params: { tags = true ? [] : [] } }',
-    id: 'default-conditional-written-nowhere',
-  },
-  {
     body: `  void String(n);`,
     context: '{ params: { n = true ? 1 : 2 } }',
     id: 'default-conditional-of-numbers',
@@ -158,7 +155,11 @@ describe('a collection a conditional or a logical operation of a route middlewar
     if (parameter === undefined) {
       throw new Error('The middleware has no context.');
     }
-    const context = contextOf(parameter.name, fail);
+    const names = {
+      context: contextOf(parameter.name, fail),
+      fail,
+      readings: closedMiddleware,
+    };
     const constants = declared.body.statements
       .filter((statement) => isVariableStatement(statement))
       .map((statement) => {
@@ -170,8 +171,8 @@ describe('a collection a conditional or a logical operation of a route middlewar
         };
       });
     try {
-      checkComputedOnce(constants, { both: () => true, host: () => true }, context, fail);
-      checkContextDefaults(context, { guard: () => true, host: () => true }, fail);
+      checkComputedOnce(constants, () => true, names);
+      checkContextDefaults({ guard: () => true, host: () => true }, names);
       return undefined;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
@@ -179,16 +180,16 @@ describe('a collection a conditional or a logical operation of a route middlewar
   }
 
   it.each(WRITTEN)('refuses a shared constant a conditional makes, written: $id', (row) => {
-    expect(refused(row)).toContain('is mutated or passed to a call that may mutate it');
+    expect(refused(row)).toContain('A constant both the guard and the host read');
   });
 
   it.each(DEFAULTS_WRITTEN)('refuses a default that may make a collection, written: $id', (row) => {
-    expect(refused(row)).toContain('holds an object or an array the middleware writes');
+    expect(refused(row)).toContain('which both the guard and the host bind of the context');
   });
 
   it.each(WRITTEN_OUT)('refuses what was refused already: $id', (row) => {
     expect(refused(row)).toMatch(
-      /is mutated or passed to a call that may mutate it|holds an object or an array the middleware writes/u,
+      /A constant both the guard and the host read|which both the guard and the host bind of the context/u,
     );
   });
 

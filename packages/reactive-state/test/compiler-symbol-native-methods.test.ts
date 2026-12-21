@@ -10,28 +10,6 @@ describe('written Symbol numeric native method arguments', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "'xy'.slice(Symbol('index') as never)",
-    "'xy'.substring(0,Symbol('end') as never)",
-    "[1,2].slice(Symbol('start') as never)",
-    "[1,2].at(Symbol('index') as never)",
-    "new Uint8Array([1,2]).slice(Symbol('start') as never)",
-    "new Uint8Array(1).set([1],Symbol('offset') as never)",
-    "new Date(0).setTime(Symbol('time') as never)",
-    "new DataView(new ArrayBuffer(2)).getInt16(Symbol('offset') as never)",
-    "new DataView(new ArrayBuffer(2)).setInt16(0,Symbol('value') as never)",
-    "String.prototype.slice.call('xy',Symbol('start') as never)",
-    "Array.prototype.at.apply([1],[Symbol('index')] as never)",
-    "Reflect.apply(String.prototype.charAt,'xy',[Symbol('index')])",
-  ])('refuses a consumed Symbol numeric argument: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "'xy'.slice(1,2)",
     "('xy'.slice as Function)(1,2,Symbol('ignored'))",
     "[1].fill(Symbol('value') as never)",

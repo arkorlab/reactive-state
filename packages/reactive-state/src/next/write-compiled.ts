@@ -2,14 +2,16 @@
 import { rmdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
-import { writeOutputs } from '../compiler/index.ts';
+import { PROPERTY_BUILD_FILE } from '../compiler/property-build-record.ts';
+import { writeOutputs } from '../compiler/write-outputs.ts';
 import { writeWhole } from './write-whole.ts';
 
 /**
  * How the compile a build runs (`./compile-on-build.ts`) puts what it compiled on disk, at build
  * time: what an earlier compile wrote that this one does not is taken away first, as the compiler's
  * own write takes it away (`writeOutputs`); then each file is written whole (`./write-whole.ts`);
- * the manifest last.
+ * the manifest last, and the record of what a build's roots read (`PROPERTY_BUILD_FILE`), which no
+ * build writes beside a manifest.
  */
 
 /** The manifest, which a compile writes last. */
@@ -46,6 +48,8 @@ function removeEmptied(directory: string, root: string): void {
  */
 export function writeCompiled(outputs: ReadonlyMap<string, string>, outDir: string): boolean {
   const manifest = path.join(outDir, MANIFEST);
+  const record = path.join(outDir, PROPERTY_BUILD_FILE);
+  const last = (file: string): number => Number(file === manifest || file === record);
   const root = path.resolve(outDir);
   const found = writeOutputs(outputs, outDir, { check: true });
   const leftovers = found.filter((output) => output.leftover);
@@ -56,7 +60,7 @@ export function writeCompiled(outputs: ReadonlyMap<string, string>, outDir: stri
   const checked = leftovers.length === 0 ? found : writeOutputs(outputs, outDir, { check: true });
   const stale = checked
     .filter((output) => !output.current && !output.leftover)
-    .toSorted((left, right) => Number(left.path === manifest) - Number(right.path === manifest));
+    .toSorted((left, right) => last(left.path) - last(right.path));
   for (const { path: file } of stale) {
     const text = outputs.get(file);
     if (text !== undefined) {

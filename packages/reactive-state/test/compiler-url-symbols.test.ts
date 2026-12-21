@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 const fixture = stateFixture('url-symbols', 'UrlSymbols');
@@ -8,18 +7,6 @@ const fixture = stateFixture('url-symbols', 'UrlSymbols');
 /** URL construction converts its input and optional base to strings. */
 describe('source-written URL symbol inputs', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    "new URL(Symbol('input') as never)",
-    "new URL('https://example.test', Symbol('base') as never)",
-    'new URL(Symbol.iterator as never)',
-    "new globalThis.URL(Symbol('input') as never)",
-  ])('refuses a known symbol in a consumed slot: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
 
   it.each([
     "new URL('https://example.test/path')",

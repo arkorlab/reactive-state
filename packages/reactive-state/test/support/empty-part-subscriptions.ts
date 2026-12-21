@@ -1,3 +1,5 @@
+import { eq } from 'drizzle-orm';
+
 import type { AuthorityEngine } from '../../src/authority/engine.ts';
 import type { Application, CommitEvent } from '../../src/authority/model.ts';
 import {
@@ -6,9 +8,10 @@ import {
   PROTOCOL_VERSION,
   type RenderResult,
 } from '../../src/program.ts';
-import { db } from './app/db.ts';
 import { clientOf, clientsIn, textOf } from './frames.ts';
-import { application, BUILD } from './program.ts';
+import { orm } from './todo-app/db.ts';
+import { application, BUILD } from './todo-app/programs.ts';
+import { todos } from './todo-app/schema.ts';
 
 const PARENT = 'test/empty-part-parent';
 const CHILD = 'test/empty-part-child';
@@ -54,7 +57,7 @@ const parent: ComponentProgram = {
   ...child,
   component: PARENT,
   evaluate: async (props, $) => {
-    const todo = await db.todos.get('t1');
+    const [todo] = await orm.select({ title: todos.title }).from(todos).where(eq(todos.id, 't1'));
     return $.client({
       props: {},
       sites: {
@@ -70,16 +73,20 @@ const parent: ComponentProgram = {
   },
 };
 
-/** A real commit must rerender the same signed view rather than restore the child's first list. */
+/**
+ * A real commit must rerender the same signed view rather than restore the child's first list: of
+ * the test application's tables, whose write the authority reads of the log after the operation.
+ */
 export const emptyPartApplication: Application = {
   ...application,
   programs: [...application.programs, parent, bridge, child],
   operations: {
     'test/empty-part': {
       retitle: async () => {
-        await db.transaction(async () => {
-          await db.todos.update('t1', { title: 'Changed subscription title' });
-        });
+        await orm
+          .update(todos)
+          .set({ title: 'Changed subscription title' })
+          .where(eq(todos.id, 't1'));
       },
     },
   },

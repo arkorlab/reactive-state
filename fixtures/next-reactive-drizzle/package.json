@@ -1,0 +1,36 @@
+{
+  "name": "@arkorlab/fixture-next-reactive-drizzle",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A team's task board whose tables are a Drizzle schema in PGlite: `.reactive.tsx` components read them with the application's own Drizzle queries, `'use server'` operations write them with Drizzle, and the authority renders again what read a table its change log says changed. `pnpm dev` runs it with nothing installed but Node.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "compile": "node ../../packages/reactive-state/src/compiler/cli.ts src --out .reactive --app src/app --no-share",
+    "compile:check": "node ../../packages/reactive-state/src/compiler/cli.ts src --out .reactive --app src/app --no-share --check",
+    "db:generate": "drizzle-kit generate",
+    "dev": "reactive dev",
+    "typecheck": "pnpm typegen && tsc --noEmit",
+    "typegen": "NEXT_TELEMETRY_DISABLED=1 next typegen"
+  },
+  "dependencies": {
+    "@arkorlab/reactive-state": "workspace:*",
+    "@electric-sql/pglite": "catalog:",
+    "drizzle-orm": "catalog:",
+    "next": "catalog:",
+    "pg": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "drizzle-kit": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.10"
+  }
+}

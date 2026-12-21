@@ -2,12 +2,16 @@ import {
   type Expression,
   isArrayLiteralExpression,
   isAsExpression,
+  isAssignmentOperator,
   isBinaryExpression,
+  isDeleteExpression,
   isForInStatement,
   isForOfStatement,
   isNonNullExpression,
   isObjectLiteralExpression,
   isParenthesizedExpression,
+  isPostfixUnaryExpression,
+  isPrefixUnaryExpression,
   isPropertyAssignment,
   isSatisfiesExpression,
   isShorthandPropertyAssignment,
@@ -18,9 +22,7 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
-import { unwrapped } from './bounded.ts';
-
-/** Where a node stands and what a value is: what it is used as, what a pattern takes apart, what it comes to past its wrappers. */
+/** Where a node stands: what it is used as, and what is taken apart by a pattern. */
 
 /**
  * Where `node` is used: past what wraps it alike — parentheses, a cast, `!` — what it stands in
@@ -38,6 +40,24 @@ export function useOf(node: Node): { readonly at: Node; readonly parent: Node } 
     at = at.parent;
   }
   return { at, parent: at.parent };
+}
+
+/**
+ * What `node` holds within what wraps it alike, the way in of `useOf`: the two step over the same, an
+ * assertion in angle brackets too, so that a write of `(<any>recent.last)` is one of `recent`.
+ */
+export function insideOf(node: Expression): Expression {
+  let within = node;
+  while (
+    isParenthesizedExpression(within) ||
+    isAsExpression(within) ||
+    isSatisfiesExpression(within) ||
+    isNonNullExpression(within) ||
+    isTypeAssertion(within)
+  ) {
+    within = within.expression;
+  }
+  return within;
 }
 
 /**
@@ -74,19 +94,34 @@ function holdsPart(node: Node): boolean {
   );
 }
 
-/**
- * What `expression` evaluates to, past what hands its value on as it is: the parentheses, the casts
- * — in angle brackets too, which `unwrapped` leaves — the `!`, and a comma's first operands.
- */
-export function peeled(expression: Expression): Expression {
-  let each = unwrapped(expression);
-  for (;;) {
-    if (isBinaryExpression(each) && each.operatorToken.kind === SyntaxKind.CommaToken) {
-      each = unwrapped(each.right);
-    } else if (isTypeAssertion(each)) {
-      each = unwrapped(each.expression);
-    } else {
-      return each;
-    }
+/** Whether `node` stands where a part of a pattern does, in what may be one: none of a default's. */
+function standsInPart(node: Node): boolean {
+  const { parent } = node;
+  if (isPropertyAssignment(parent)) {
+    return parent.initializer === node;
   }
+  return isShorthandPropertyAssignment(parent) ? parent.name === node : holdsPart(parent);
+}
+
+/**
+ * Whether `node` is written into where it stands: given a value by an assignment or a loop, itself
+ * or by a pattern, counted by `++` or `--`, or deleted.
+ */
+export function isTarget(node: Node): boolean {
+  let at = node;
+  while (standsInPart(at)) {
+    at = at.parent;
+  }
+  const { parent } = at;
+  if (isBinaryExpression(parent)) {
+    return parent.left === at && isAssignmentOperator(parent.operatorToken.kind);
+  }
+  if (isForOfStatement(parent) || isForInStatement(parent)) {
+    return parent.initializer === at;
+  }
+  if (isPrefixUnaryExpression(parent) || isPostfixUnaryExpression(parent)) {
+    const { operator } = parent;
+    return operator === SyntaxKind.PlusPlusToken || operator === SyntaxKind.MinusMinusToken;
+  }
+  return isDeleteExpression(parent);
 }

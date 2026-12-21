@@ -291,7 +291,7 @@ function propertyOf(
   if (member === undefined || !isPropertySignatureDeclaration(member)) {
     return undefined;
   }
-  const type = member.type as TypeNode | undefined;
+  const type = member.type;
   const optional = member.postfixToken?.kind === SyntaxKind.QuestionToken;
   return { at, optional, type };
 }

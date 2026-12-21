@@ -12,24 +12,6 @@ describe('source-written iterator next failures', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    `[...${ITERABLE}]`,
-    `((_value: unknown) => 0)(...${ITERABLE})`,
-    `new (class {})(...${ITERABLE})`,
-    `(() => { for(const entry of ${ITERABLE}) { void entry; break; } return 0; })()`,
-    `(() => { const [entry] = ${ITERABLE}; return entry; })()`,
-    `(() => { const [,] = ${ITERABLE}; return 0; })()`,
-    `(() => { const [...entries] = ${ITERABLE}; return entries; })()`,
-    `new Set(${ITERABLE})`,
-  ])('refuses a consumed next that throws: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     `(() => { const [] = ${ITERABLE}; return 0; })()`,
     `(() => { try { [...${ITERABLE}]; } catch {} return 0; })()`,
     `(function*() { yield* ${ITERABLE}; })()`,

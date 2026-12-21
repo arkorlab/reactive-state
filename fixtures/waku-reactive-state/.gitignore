@@ -1,0 +1,4 @@
+# What the package's Vite plugin compiles of `src`, and what Waku writes beside it: the types of its
+# pages (`dist` and `.wrangler`, the repository's ignores already).
+/.reactive
+/src/pages.gen.ts

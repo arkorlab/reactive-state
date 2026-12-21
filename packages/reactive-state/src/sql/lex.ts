@@ -24,6 +24,9 @@ const ESCAPES: ReadonlySet<string> = new Set(['e']);
 /** A character a word holds, before which an `E` of a string of escapes is no word's own. */
 const WORD_PART = /[\w$\P{ASCII}]/u;
 
+/** A known standard syntax, the conservative render syntax, or matching quote boundaries in both modes. */
+export type StringSyntax = boolean | 'matching';
+
 /** Where a quoted run from `at` ends, its quote doubled within it — of `\` escapes too, if `escapes`. */
 function quotedEnd(sql: string, at: number, escapes: boolean): number | undefined {
   const quote = sql[at];
@@ -77,7 +80,7 @@ function dollarEnd(sql: string, at: number): number | undefined {
 function skippedTo(
   sql: string,
   at: number,
-  conforming: boolean,
+  conforming: StringSyntax,
   plain: readonly string[],
 ): number | undefined {
   const char = sql[at];
@@ -101,7 +104,7 @@ function skippedTo(
 function stringEnd(
   sql: string,
   at: number,
-  conforming: boolean,
+  conforming: StringSyntax,
   plain: readonly string[],
 ): number | undefined {
   const escapes = opensToken(plain, ESCAPES);
@@ -109,10 +112,9 @@ function stringEnd(
   if (end === undefined) return undefined;
   // A string of escapes that goes on after a line's end, whose rest PostgreSQL reads of escapes too.
   if (escapes && continuedAt(sql, end)) return undefined;
-  // A string of a `\` that is no string of escapes: where `standard_conforming_strings` is off,
-  // or not known on, PostgreSQL may read its `\'` as a quote, and its end elsewhere — a text that
-  // cannot be read.
-  return !conforming && !escapes && sql.slice(at, end).includes('\\') ? undefined : end;
+  if (conforming === true || escapes || !sql.slice(at, end).includes('\\')) return end;
+  // A pool allows ordinary backslashes when either server setting finds the same closing quote.
+  return conforming === 'matching' && quotedEnd(sql, at, true) === end ? end : undefined;
 }
 
 /**
@@ -158,7 +160,7 @@ function keepRun(sql: string, at: number, end: number, runs: QuotedRun[]): void 
  * `sql` in lower case, of no comment, string or dollar-quoted body, each quoted name a `"` — one of
  * Unicode escapes (`U&"x"`) a `` ` ``, after which `UESCAPE` may stand.
  */
-function plainOf(sql: string, conforming: boolean, runs?: QuotedRun[]): string | undefined {
+function plainOf(sql: string, conforming: StringSyntax, runs?: QuotedRun[]): string | undefined {
   const plain: string[] = [];
   let at = 0;
   while (at < sql.length) {
@@ -236,7 +238,7 @@ function opensUnicode(plain: readonly string[]): boolean {
  * folds them, quoted names kept with their quotes, and a Unicode-escaped name as a backtick. Nothing
  * where the session's string syntax is unknown and could put a literal's end elsewhere.
  */
-export function sqlTokens(sql: string, conforming: boolean): readonly string[] | undefined {
+export function sqlTokens(sql: string, conforming: StringSyntax): readonly string[] | undefined {
   const plain = plainOf(sql, conforming);
   if (plain === undefined) return undefined;
   const tokens: string[] = [];
@@ -255,9 +257,20 @@ export function sqlTokens(sql: string, conforming: boolean): readonly string[] |
  * (`sqlTokens`): the code a `DO` block runs is written in one of them. Nothing where the text
  * cannot be read, as `sqlTokens` says.
  */
-export function quotedRuns(sql: string, conforming: boolean): readonly QuotedRun[] | undefined {
+export function quotedRuns(
+  sql: string,
+  conforming: StringSyntax,
+): readonly QuotedRun[] | undefined {
   const runs: QuotedRun[] = [];
   return plainOf(sql, conforming, runs) === undefined ? undefined : runs;
+}
+
+/**
+ * The text of each string and dollar-quoted body of `sql`, outside its comments, as written between
+ * its quotes: nothing where the session's string syntax is unknown (`sqlTokens`).
+ */
+export function stringsOf(sql: string, conforming: StringSyntax): readonly string[] | undefined {
+  return quotedRuns(sql, conforming)?.map((run) => run.text);
 }
 
 /**

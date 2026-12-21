@@ -3,8 +3,9 @@ import { identifierOf, sqlTokens } from './lex.ts';
 
 /**
  * Which statements of a server operation may call a function of the application's own that writes.
- * A function writes only where it is `VOLATILE` (PostgreSQL refuses a write of `STABLE` and
- * `IMMUTABLE` ones), so the names of the application's own volatile functions are asked of the
+ * A function that writes, including through another function, must be declared `VOLATILE` by the
+ * application. An aggregate may also call a volatile support function to accumulate or finalize
+ * its result. The names of the application’s volatile functions and those aggregates are asked of the
  * catalog, once for a schema's generation (`Plans#generation`), and a statement that names one,
  * with a schema before it or none, may write: an operation that sent it, and a fault after, would
  * else be sent again and run the function twice (`client-writes.ts`). What is not the application's
@@ -12,10 +13,11 @@ import { identifierOf, sqlTokens } from './lex.ts';
  * `gen_random_uuid`, `pg_notify`), and those of an extension. A procedure is `CALL`ed, which is
  * read as a statement that may write.
  *
- * What a text names is read from its tokens: a word, quoted or not, that a `(` follows. A word that
- * only stands where a function might asks nothing: a keyword PostgreSQL reserves, or will not take
- * for a function (`IN (`, `VALUES (`, `EXISTS (`, `COALESCE (`), or one after `AS` or `::` (an alias,
- * a type), where the grammar has no call. A quoted name, or one after a `.`, is a name whatever it
+ * A text can call a name before `(` or use a composite function as a field after `.`. A dotted
+ * identifier can equally be a column or part of a qualified name. Either can match the catalog.
+ * PostgreSQL reserves some words before a parenthesis for syntax (`IN (`, `VALUES (`, `EXISTS (`,
+ * `COALESCE (`). After `AS` or `::` a name denotes an alias or a type. These are never calls.
+ * A quoted name, or one after a `.`, is a name whatever it
  * spells, as is one after a `)`: a call may follow `DISTINCT ON (…)` or `OPERATOR(…)`;
  * one longer than PostgreSQL keeps (63 bytes) may be any.
  * What a function's name is not (an operator, a cast, a view, a rule, a trigger) is not seen, and a function of the same
@@ -31,8 +33,23 @@ import { identifierOf, sqlTokens } from './lex.ts';
  * one that may write (`CALLS_ANY`), as a transaction can make a function of its own.
  */
 
-/** The application's own volatile functions' names: of no schema of PostgreSQL's, nor an extension's. */
-const VOLATILE_FUNCTIONS = `SELECT DISTINCT p.proname AS name FROM pg_catalog.pg_proc AS p WHERE p.provolatile = 'v' AND p.prokind = 'f' AND p.pronamespace NOT IN ('pg_catalog'::pg_catalog.regnamespace, 'information_schema'::pg_catalog.regnamespace) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS d WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid AND d.deptype = 'e')`;
+/** Application routines and aggregates whose declared support functions may write. */
+const VOLATILE_FUNCTIONS = `
+  SELECT DISTINCT p.proname AS name
+  FROM pg_catalog.pg_proc AS p
+  WHERE p.pronamespace NOT IN ('pg_catalog'::pg_catalog.regnamespace, 'information_schema'::pg_catalog.regnamespace)
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_depend AS d
+      WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass AND d.objid = p.oid AND d.deptype = 'e'
+    )
+    AND ((p.prokind = 'f' AND p.provolatile = 'v') OR (p.prokind = 'a' AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_aggregate AS a
+      JOIN pg_catalog.pg_proc AS support ON support.oid IN (
+        a.aggtransfn, a.aggfinalfn, a.aggcombinefn, a.aggserialfn, a.aggdeserialfn,
+        a.aggmtransfn, a.aggminvtransfn, a.aggmfinalfn
+      )
+      WHERE a.aggfnoid = p.oid AND support.provolatile = 'v'
+    )))`;
 
 /** What stands for a name no reading gives, of a function named by Unicode escapes. */
 const UNKNOWN = '\0';
@@ -81,12 +98,11 @@ const BY_FOLLOWS: ReadonlySet<string> = new Set(['group', 'order', 'partition'])
  * the grammar reads another way there, so that no function is called by it. After `AS` it is an
  * alias, a table's name or a type (`AS t (a)`, `AS numeric (10)`), after `::` a type, after
  * `GROUP`, `ORDER` or `PARTITION` the `BY` of a clause. A word after a `)` is no such: a call may
- * follow `DISTINCT ON (…)` or `OPERATOR(…)` there, so it is a name. A word after a `.` is
- * qualified, and names a function whatever it spells.
+ * follow `DISTINCT ON (…)` or `OPERATOR(…)` there, so it is a name. The caller has already
+ * recognized every word after a `.` as a name.
  */
 function standsForSyntax(tokens: readonly string[], at: number): boolean {
   const before = tokens[at - 1];
-  if (before === '.') return false;
   const token = tokens[at];
   if (token !== undefined && NO_CALL.has(token)) return true;
   if (before === 'as') return true;
@@ -123,16 +139,18 @@ function parenAfter(tokens: readonly string[], at: number): boolean {
   return tokens[at] === '`' && UESCAPE_TAIL.every((word, index) => tokens[at + 1 + index] === word);
 }
 
-/** The name the word at `at` of `tokens` calls, which a `(` follows: none where it stands for syntax. */
+/** The name at `at` that can be a call or a composite field in PostgreSQL. */
 function calledAt(tokens: readonly string[], at: number): string | undefined {
   const token = tokens[at];
-  if (!parenAfter(tokens, at) || standsForSyntax(tokens, at)) return undefined;
+  if (tokens[at - 1] !== '.' && (!parenAfter(tokens, at) || standsForSyntax(tokens, at))) {
+    return undefined;
+  }
   const name = token === '`' ? UNKNOWN : identifierOf(token);
   // A name PostgreSQL cuts is known by the cut one: it may be any of the catalog's.
   return name !== undefined && overlong(name) ? UNKNOWN : name;
 }
 
-/** The names `sql` calls: each word, quoted or not, that a `(` follows, by both readings of its strings. */
+/** The names `sql` may call, using function or field notation, by both readings of its strings. */
 export function namesCalled(sql: string): ReadonlySet<string> {
   const names = new Set<string>();
   for (const conforming of [true, false]) {
@@ -189,7 +207,10 @@ class Names {
   #ask(ask: () => Promise<unknown>, generation: number): void {
     if (this.#asking) return;
     this.#asking = true;
-    void this.#find(ask, generation).catch(ignored);
+    // PGlite serializes work on its connection. Give the triggering statement its turn first.
+    queueMicrotask(() => {
+      void this.#find(ask, generation).catch(ignored);
+    });
   }
 
   /** Whether `named` may hold a name of a volatile function, of the set known for `generation`. */

@@ -53,10 +53,8 @@ export interface ReactiveStateOptions {
   /**
    * The module and the export that prepares an operation on the application's server, before its
    * Server Action calls the authority (`OperationPreparation` of `./next`): `<specifier>#<export>`.
-   * The default omits preparation. A configured hook requires the application's `session` source
-   * and must authorize the caller for the operation and resource before reading protected context.
-   * Keep the hook read-only. Its JSON result of up to 4 KiB travels with the call for `prepared()`
-   * of `./server`.
+   * It requires the application's `session` source and authorized, read-only preparation. Its
+   * JSON result of up to 4 KiB travels with the call for `prepared()` of `./server`.
    */
   readonly prepareOperation?: string;
   /**
@@ -82,6 +80,15 @@ export interface ReactiveStateOptions {
    * for every visitor.
    */
   readonly share?: boolean;
+  /**
+   * `false` runs no authority: Next.js renders each component's server part itself, and hands its
+   * client part to the Client Component the compile writes. The compile is then run by its CLI with
+   * `--no-authority`, or by the adapter, which builds nothing of the authority's of it — `reactive
+   * dev`, which runs the authority beside Next.js, refuses it — and none of the authority's options
+   * is given: `database`, `session`, `sessionChange`, `prepareOperation`, `prefetch`,
+   * `prefetchCache`. Unless said, the authority renders them.
+   */
+  readonly authority?: boolean;
 }
 
 /** What the loader is given, as Turbopack hands a loader its options: JSON. */
@@ -97,7 +104,32 @@ export interface LoaderOptions {
   readonly prefetchCache?: string;
   /** `off` where the application turned sharing off (`share: false`). */
   readonly share?: 'off';
-  readonly [key: string]: string;
+  /** `off` where the application runs no authority (`authority: false`). */
+  readonly authority?: 'off';
+  /**
+   * Of `next dev` through the adapter, of an application that runs no authority: the directory
+   * Next.js runs in, by its absolute path, whose configuration the compile reads the JSX by. The
+   * loader then compiles the application before it answers an import of a component's source, as
+   * the adapter does, and tells Turbopack each file the compile read (`loader.cjs`).
+   */
+  readonly devProjectDir?: string;
+  /** With `devProjectDir`: the configuration Next.js reads the TypeScript by, from that directory. */
+  readonly devTsconfigPath?: string;
+  /**
+   * With `devProjectDir`: the root Turbopack reads files under (`turbopack.root`), by its absolute
+   * path, outside which it fails a loader that tells it of a file: the directory Next.js runs in
+   * unless said.
+   */
+  readonly devRoot?: string;
+  /**
+   * With `devProjectDir`, of Rspack's rule (`./rspack`), which gives the group of a build too, as no
+   * other step of Rspack's compiles the application: its App Router's `app` directory, from the
+   * root, or `false` of a framework of none — found as Next.js finds it unless said.
+   */
+  readonly devApp?: string | false;
+  /** With `devProjectDir`, of Rspack's rule: the bundler's directories the compile leaves out. */
+  readonly devSkip?: string[];
+  readonly [key: string]: string | false | string[];
 }
 
 /** The rules of a config's Turbopack, by the glob each matches. */
@@ -124,8 +156,64 @@ export const INSTANT_LOADER = fileURLToPath(new URL('loader-instant.cjs', import
 /** This package's adapter (`./adapter.ts`), by its path: the one that turns Cache Components on. */
 const ADAPTER = fileURLToPath(new URL('adapter.ts', import.meta.url));
 
-/** The loader's options for `options`, the application's root resolved. */
+/** The options only the authority reads, which an application that runs none is refused. */
+const AUTHORITY_OPTIONS = [
+  'database',
+  'session',
+  'sessionChange',
+  'prepareOperation',
+  'prefetch',
+  'prefetchCache',
+] as const;
+
+/**
+ * Refuses the first of the authority's options `options` gives, of an application that runs no
+ * authority (`authority: false`): Next.js, which renders its components, reads none of them.
+ */
+function refuseAuthorityOptions(options: ReactiveStateOptions): void {
+  if (options.authority !== false) {
+    return;
+  }
+  const given = AUTHORITY_OPTIONS.find((option) => options[option] !== undefined);
+  if (given !== undefined) {
+    throw new Error(
+      `\`${given}\` is an option of the authority's, and an application that runs no authority (\`authority: false\`) has none to give it: Next.js renders the components, and reads none of it. Leave it out, or run the authority.`,
+    );
+  }
+}
+
+/**
+ * Refuses `experimental`, the `experimental` of a config of an application that runs no authority
+ * (`authority: false`), where it turns taint on (`experimental.taint`, which Next.js takes for React's
+ * experimental build, whose `experimental_taintObjectReference` it refuses a tainted object by).
+ * `who` says whose config it is.
+ *
+ * React refuses a tainted object to a Client Component by its identity, and a root of such an
+ * application hands its Client Components the props and the states of its client part as copies, as
+ * JSON carries them (`./no-authority`): a copy is another object, of no taint. What was tainted
+ * would reach the browser, where the application relies on it not to. Handing the objects as they
+ * are would hand Flight what it refuses (a record of no prototype), or what the copy leaves out or
+ * writes otherwise (an `undefined` entry, `-0`), and no copy can tell which objects React holds
+ * tainted — so the config is refused, where the application could not know the promise is broken.
+ */
+export function requireNoTaint(
+  experimental: { readonly taint?: unknown } | undefined,
+  who: string,
+): void {
+  if (experimental?.taint !== true) {
+    return;
+  }
+  throw new Error(
+    `${who} sets \`experimental.taint\`, and an application that runs no authority (\`authority: false\`) hands its Client Components the props and the states of each component as copies, as JSON carries them: React refuses a tainted object (\`experimental_taintObjectReference\`) by its identity, which a copy has none of, so what was tainted would reach the browser. Leave \`experimental.taint\` off of this application, and keep what must not reach the browser out of what the server part of a component hands its client.`,
+  );
+}
+
+/**
+ * The loader's options for `options`, the application's root resolved; refused where it runs no
+ * authority and gives an option of the authority's (`refuseAuthorityOptions`).
+ */
 export function loaderOptions(options: ReactiveStateOptions = {}): LoaderOptions {
+  refuseAuthorityOptions(options);
   const { database, prefetch, prefetchCache, prepareOperation, session, sessionChange } = options;
   return {
     out: options.out ?? '.reactive',
@@ -138,6 +226,7 @@ export function loaderOptions(options: ReactiveStateOptions = {}): LoaderOptions
     ...(prefetch !== undefined && { prefetch }),
     ...(prefetchCache !== undefined && { prefetchCache }),
     ...(options.share === false && { share: 'off' as const }),
+    ...(options.authority === false && { authority: 'off' as const }),
   };
 }
 
@@ -163,22 +252,34 @@ function isOurLoader(loader: string): boolean {
   }
 }
 
+/** Whether `value` is a list of text alone. */
+function isStrings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((each) => typeof each === 'string');
+}
+
 function isLoaderOptions(value: unknown): value is LoaderOptions {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { database, out, root, share, src } = value as Partial<Record<string, unknown>>;
+  const { authority, database, out, root, share, src } = value as Partial<Record<string, unknown>>;
   const { prefetch, prefetchCache, prepareOperation, session, sessionChange } = value as Partial<
     Record<string, unknown>
   >;
+  const { devApp, devProjectDir, devRoot, devSkip, devTsconfigPath } = value as Partial<
+    Record<string, unknown>
+  >;
+  const named = [database, prefetch, prefetchCache, prepareOperation, session, sessionChange];
   return (
     typeof out === 'string' &&
     typeof root === 'string' &&
     typeof src === 'string' &&
-    [database, prefetch, prefetchCache, prepareOperation, session, sessionChange].every(
+    [...named, devProjectDir, devTsconfigPath, devRoot].every(
       (each) => each === undefined || typeof each === 'string',
     ) &&
-    (share === undefined || share === 'off')
+    (devApp === undefined || devApp === false || typeof devApp === 'string') &&
+    (devSkip === undefined || isStrings(devSkip)) &&
+    (share === undefined || share === 'off') &&
+    (authority === undefined || authority === 'off')
   );
 }
 
@@ -215,9 +316,10 @@ export function loaderOptionsOf(collection: RuleCollection): LoaderOptions | und
 
 /** What the compile is given of `loader`, the options of this package's rule. */
 export function projectOfLoader(loader: LoaderOptions): ProjectOptions {
-  const { database, out, root, share, src } = loader;
+  const { authority, database, out, root, share, src } = loader;
   const { prefetch, prefetchCache, prepareOperation, session, sessionChange } = loader;
   return {
+    ...(authority === 'off' && { authority: false }),
     out,
     projectDir: root,
     src,
@@ -283,22 +385,36 @@ function throughOwnAdapter(nextConfig: NextConfig, root: string): boolean {
 }
 
 /**
- * Whether Next.js builds `'use cache'` of `nextConfig`: Cache Components on, or one of the flags it
- * still takes for it though they are deprecated — `experimental.cacheComponents`, which it moves to
- * the top level, and `experimental.useCache`, the directive alone.
+ * Whether Cache Components is on in `nextConfig` as Next.js reads it: `experimental.cacheComponents`
+ * it still takes though it is deprecated, which it moves to the top level over the option there
+ * where it is present (`warnOptionHasBeenMovedOutOfExperimental`), whatever it says.
  */
-function buildsUseCache(nextConfig: NextConfig): boolean {
+function cacheComponentsOf(nextConfig: NextConfig): unknown {
+  // Read as it is, for what it makes of the build: its deprecation is the application's.
   const experimental = nextConfig.experimental as Readonly<Record<string, unknown>> | undefined;
-  // Next 16 moves the legacy Cache Components option to the top level, then enables the cache
-  // directives from the resulting option or an explicit `experimental.useCache`.
-  const cacheComponents = experimental?.['cacheComponents'] ?? nextConfig.cacheComponents;
-  return cacheComponents === true || experimental?.['useCache'] === true;
+  return experimental !== undefined && 'cacheComponents' in experimental
+    ? experimental['cacheComponents']
+    : nextConfig.cacheComponents;
 }
 
 /**
- * With sharing enabled, the generated shared-child module is a common dependency of root entries.
- * A standalone root entry may never be imported, so Next.js checks its directives when it compiles
- * that entry.
+ * Whether Next.js builds `'use cache'` of `nextConfig`: Cache Components on (`cacheComponentsOf`),
+ * or `experimental.useCache`, the directive alone, which it still takes though it is deprecated.
+ */
+function buildsUseCache(nextConfig: NextConfig): boolean {
+  const experimental = nextConfig.experimental as Readonly<Record<string, unknown>> | undefined;
+  return cacheComponentsOf(nextConfig) === true || experimental?.['useCache'] === true;
+}
+
+/**
+ * Refuses `nextConfig` where it leaves Cache Components off — unset, or `false` — and Next.js would
+ * build the compile's cached component of the shared children (`'use cache'`), which every root's
+ * entry imports, without it: where the compile has written that component into `loader.out` — a
+ * file that opens as the compile's do (`isGeneratedFile`), not a module of the application's own
+ * of that name — and no build goes through this package's adapter (`throughOwnAdapter`). Where
+ * sharing is off (`share: false`) the compile writes none, and removes the one a build before it
+ * wrote, once this config is loaded: what stands there is no one to build. Nothing here turns it
+ * on: that changes how every page of the application renders, which is the application's to say.
  */
 function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): void {
   const cached = path.resolve(loader.root, loader.out, `${SHARED_CHILD}.tsx`);
@@ -307,14 +423,15 @@ function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): 
     buildsUseCache(nextConfig) ||
     !isGeneratedFile(cached) ||
     throughOwnAdapter(nextConfig, loader.root)
-  )
+  ) {
     return;
+  }
   const said =
-    nextConfig.cacheComponents === false
+    cacheComponentsOf(nextConfig) === false
       ? 'sets `cacheComponents: false`'
       : 'leaves `cacheComponents` unset';
   throw new Error(
-    `The config withReactiveState is given ${said}, and the compiler generated a cached shared child (${cached}). Say \`cacheComponents: true\` in it, or build through @arkorlab/reactive-state's adapter, which turns it on where the config leaves it unset.`,
+    `The config withReactiveState is given ${said}, and @arkorlab/reactive-state renders a shared child through a cached component (\`'use cache'\`, ${cached}) that every root's entry imports, which Next.js builds with Cache Components on alone. Say \`cacheComponents: true\` in it, or build through @arkorlab/reactive-state's adapter, which turns it on where the config leaves it unset.`,
   );
 }
 
@@ -322,8 +439,9 @@ function requireCacheComponents(nextConfig: NextConfig, loader: LoaderOptions): 
  * `nextConfig`, with the Turbopack rule that hands an import of a `.reactive.tsx` source its root
  * entry, and with this package among those it compiles. Every rule `nextConfig` has is kept; one of
  * its own for the same sources is refused, as the two could not both apply, and so are page
- * extensions other than Next.js's own (`requirePageExtensions`), and Cache Components left off
- * where the compile's output needs it on (`requireCacheComponents`).
+ * extensions other than Next.js's own (`requirePageExtensions`), Cache Components left off
+ * where the compile's output needs it on (`requireCacheComponents`), and, of an application that
+ * runs no authority, taint turned on (`requireNoTaint`).
  */
 export function withReactiveState(
   nextConfig: NextConfig = {},
@@ -337,8 +455,11 @@ export function withReactiveState(
     );
   }
   const loader = loaderOptions(options);
-  requirePrefetchLife(loader.prefetch, nextConfig, 'withReactiveState');
+  if (loader.authority === 'off') {
+    requireNoTaint(nextConfig.experimental, 'The config withReactiveState is given');
+  }
   requireCacheComponents(nextConfig, loader);
+  requirePrefetchLife(loader.prefetch, nextConfig, 'withReactiveState');
   return {
     ...nextConfig,
     transpilePackages: withPackage(nextConfig.transpilePackages),

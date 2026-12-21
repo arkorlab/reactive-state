@@ -29,8 +29,13 @@ function file(...lines: readonly string[]): string {
 function middleware(parameters: string, ...body: readonly string[]): string {
   return file(
     "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-    "import { requireUser } from '@/auth';",
-    "import { requirePublishedProject } from '@/publication';",
+    ...(parameters.includes('requireUser') || body.some((line) => line.includes('requireUser'))
+      ? ["import { requireUser } from '@/auth';"]
+      : []),
+    ...(parameters.includes('requirePublishedProject') ||
+    body.some((line) => line.includes('requirePublishedProject'))
+      ? ["import { requirePublishedProject } from '@/publication';"]
+      : []),
     '',
     `export default (async (${parameters}) => {`,
     ...body.map((line) => `  ${line}`),
@@ -119,6 +124,48 @@ const REFUSED: readonly Refused[] = [
       'return response;',
     ),
     what: 'an after part that reads what the guard computed',
+  },
+  {
+    marker: 'titleOf(params.projectId);',
+    reason:
+      'What the host runs of the middleware before `next` reads `titleOf`, which the guard — what the authority runs — declares below it',
+    text: middleware(
+      '{ params }, next',
+      'const label = titleOf(params.projectId);',
+      'await requirePublishedProject(params.projectId);',
+      'function titleOf(id: string): string { return id.toUpperCase(); }',
+      'const response = await next();',
+      "response.headers.set('X-Label', label);",
+      'return response;',
+    ),
+    what: 'what the host runs before `next` that calls a function declared below it',
+  },
+  {
+    marker: 'project.title;',
+    reason: 'What the host runs of the middleware before `next` reads `project`, which the guard',
+    text: middleware(
+      '{ params }, next',
+      'const title = () => project.title;',
+      'const project = await requirePublishedProject(params.projectId);',
+      'const response = await next();',
+      "response.headers.set('X-Title', title());",
+      'return response;',
+    ),
+    what: 'a function read after `next` of what the guard computes below it',
+  },
+  {
+    marker: 'labelOf(request.method);',
+    reason: 'What the host runs of the middleware before `next` reads `labelOf`, which the guard',
+    text: middleware(
+      '{ params, request }, next',
+      'const label = labelOf(request.method);',
+      'await requirePublishedProject(params.projectId);',
+      'function labelOf(method: string): string { return method.toLowerCase(); }',
+      'const response = await next();',
+      "response.headers.set('X-Label', label);",
+      'return response;',
+    ),
+    what: 'a constant of the request that calls a function declared below it',
   },
   {
     marker: 'response.text()',
@@ -725,5 +772,20 @@ describe('what the compile refuses of a route middleware', () => {
     expect(refusal.fileName).toBe(name);
     expect(refusal.reason.startsWith(refused.reason)).toBe(true);
     expect([refusal.line, refusal.column]).toStrictEqual([at.line, at.column]);
+  });
+
+  it('takes a constant the guard alone reads, of a function the guard declares below it', async () => {
+    const app = await application({
+      [FILE]: middleware(
+        '{ params }, next',
+        'const id = idOf(params.projectId);',
+        'await requirePublishedProject(id);',
+        'function idOf(text: string): string { return text.toLowerCase(); }',
+        'return next();',
+      ),
+    });
+    apps.push(app);
+
+    expect(compiledApp(app, api).refusals).toStrictEqual([]);
   });
 });

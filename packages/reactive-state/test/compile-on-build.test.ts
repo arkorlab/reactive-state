@@ -48,6 +48,14 @@ const PAGE = [
   '}',
   '',
 ].join('\n');
+/** An editor whose static section and heading qualify for a separate server view. */
+const INTERACTIVE_HELLO = [
+  "import {useState} from 'react';",
+  'export default function Hello() {',
+  '  const [open, setOpen] = useState(false);',
+  '  return <section><h2>Details</h2><button onClick={() => setOpen(!open)}>{String(open)}</button></section>;',
+  '}',
+].join('\n');
 /** A page of a route of one param, which the component is given: one view for every visitor. */
 const GREETING_PAGE = [
   "import Hello from '@/components/hello.reactive';",
@@ -80,6 +88,15 @@ const AUDIT = [
   '}',
   '',
 ].join('\n');
+const SESSION_SOURCE = [
+  'export function session() { return null; }',
+  'export function prepareOperation() { return { available: true }; }',
+  '',
+].join('\n');
+const PREPARATION_OPTIONS = {
+  prepareOperation: '@/session#prepareOperation',
+  session: '@/session#session',
+};
 /** Long enough for a compile that waits on another's lock to be seen waiting. */
 const HELD_MS = 300;
 const MS_PER_SECOND = 1000;
@@ -166,19 +183,91 @@ describe('compileProject', () => {
     expect(again).toMatchObject({ changed: false, compiled: false });
   });
 
-  it('moves the preparation bridge when a handwritten module is added beside it', async () => {
+  it('regenerates operation imports when a linked output moves to another depth', async () => {
+    const source = 'src/actions/audit.operations.ts';
+    const dir = application({ [source]: AUDIT });
+    const cache = mkdtempSync(path.join(tmpdir(), 'reactive-state-output-'));
+    projects.push(cache);
+    const first = path.join(cache, 'out');
+    const moved = path.join(cache, 'archive/out');
+    const link = path.join(dir, '.reactive');
+    mkdirSync(first);
+    symlinkSync(first, link, 'junction');
+    const options = { projectDir: dir };
+    await compileProject(options);
+
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
+
+    mkdirSync(path.dirname(moved));
+    renameSync(first, moved);
+    rmSync(link);
+    symlinkSync(moved, link, 'junction');
+
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: true });
+    expect(readFileSync(path.join(link, 'authority.mts'), 'utf8')).toContain(
+      path.relative(moved, path.join(dir, source)).split(path.sep).join('/'),
+    );
+    await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
+  });
+
+  it('leaves planned output directories available when naming the preparation bridge', async () => {
     const dir = application({
-      'src/session.ts': [
-        'export function session() { return null; }',
-        'export function prepareOperation() { return { available: true }; }',
-        '',
-      ].join('\n'),
+      'src/operation-preparation.mjs/hello.reactive.tsx': HELLO,
+      'src/operation-preparation$2.d.mts/audit.operations.ts': AUDIT,
+      'src/session.ts': SESSION_SOURCE,
     });
-    const options = {
-      prepareOperation: '@/session#prepareOperation',
-      projectDir: dir,
-      session: '@/session#session',
-    };
+    const options = { ...PREPARATION_OPTIONS, projectDir: dir };
+
+    await compileProject(options);
+
+    expect(readFileSync(path.join(dir, '.reactive/request-session.ts'), 'utf8')).toContain(
+      'import("./operation-preparation$3.mjs")',
+    );
+  });
+
+  it.each([
+    { contents: 'generated', bridge: 'operation-preparation' },
+    {
+      contents: 'handwritten',
+      bridge: 'operation-preparation$2',
+      keep: (directory: string) => {
+        writeFileSync(path.join(directory, 'keep.txt'), 'keep');
+      },
+    },
+    {
+      contents: 'empty directory',
+      bridge: 'operation-preparation$2',
+      keep: (directory: string) => {
+        mkdirSync(path.join(directory, 'empty'));
+      },
+    },
+  ])(
+    'reuses a former output directory only when cleanup removes it ($contents)',
+    async ({ bridge, keep }) => {
+      const component = 'src/operation-preparation.mjs/hello.reactive.tsx';
+      const dir = application({
+        [component]: HELLO,
+        'src/session.ts': SESSION_SOURCE,
+      });
+      const options = { ...PREPARATION_OPTIONS, projectDir: dir };
+      const out = path.join(dir, '.reactive');
+      const former = path.join(out, 'operation-preparation.mjs');
+      await compileProject(options);
+      rmSync(path.join(dir, component));
+      keep?.(former);
+
+      await compileProject(options);
+
+      expect(readFileSync(path.join(out, 'request-session.ts'), 'utf8')).toContain(
+        `import("./${bridge}.mjs")`,
+      );
+      await expect(compileProject(options)).resolves.toMatchObject({ compiled: false });
+    },
+  );
+
+  it('moves the preparation bridge when a handwritten module is added beside it', async () => {
+    const dir = application({ 'src/session.ts': SESSION_SOURCE });
+    const options = { ...PREPARATION_OPTIONS, projectDir: dir };
     const out = path.join(dir, '.reactive');
     const requestSession = path.join(out, 'request-session.ts');
     const sibling = path.join(out, 'operation-preparation.mts');
@@ -320,6 +409,90 @@ describe('compileProject', () => {
     expect(aliased).toMatchObject({ changed: true, compiled: true });
     expect(settled).toMatchObject({ compiled: false });
     expect(extended).toMatchObject({ changed: false, compiled: true });
+  });
+
+  it.each(['tsconfig.json', 'jsconfig.json'])(
+    'uses the JSX runtime inherited by the project %s when extracting a client subtree',
+    async (config) => {
+      const dir = application({
+        'src/components/hello.reactive.tsx': INTERACTIVE_HELLO,
+      });
+      const shared = mkdtempSync(path.join(tmpdir(), 'reactive-state-jsx-config-'));
+      projects.push(shared);
+      const base = path.join(shared, 'base.json');
+      writeFileSync(base, JSON.stringify({ compilerOptions: { jsxImportSource: 'react' } }));
+      rmSync(path.join(dir, 'tsconfig.json'));
+      writeFileSync(path.join(dir, config), JSON.stringify({ extends: base }));
+      writeFileSync(
+        path.join(dir, 'src/tsconfig.json'),
+        JSON.stringify({ compilerOptions: { jsxImportSource: 'react' } }),
+      );
+      const project = { projectDir: dir, share: false };
+      const view = path.join(dir, '.reactive/components/hello.view.tsx');
+
+      await compileProject(project);
+
+      expect(existsSync(view)).toBe(true);
+
+      writeFileSync(base, JSON.stringify({ compilerOptions: { jsxImportSource: 'theme-ui' } }));
+      const changed = await compileProject(project);
+
+      expect(changed).toMatchObject({ changed: true, compiled: true });
+      expect(existsSync(view)).toBe(false);
+      expect(
+        readFileSync(path.join(dir, '.reactive/components/hello.client.tsx'), 'utf8'),
+      ).toContain('<h2>Details</h2>');
+      await expect(compileProject(project)).resolves.toMatchObject({ compiled: false });
+    },
+  );
+
+  it('recompiles when Next selects a different config with no file changes', async () => {
+    const dir = application({
+      'src/components/hello.reactive.tsx': INTERACTIVE_HELLO,
+    });
+    const next = application({
+      'build-types.json': JSON.stringify({ compilerOptions: { jsxImportSource: 'theme-ui' } }),
+    });
+    const project = { projectDir: dir, share: false };
+    const view = path.join(dir, '.reactive/components/hello.view.tsx');
+    await compileProject(project);
+
+    expect(existsSync(view)).toBe(true);
+
+    const switched = await compileProject(project, {
+      projectDir: next,
+      tsconfigPath: 'build-types.json',
+    });
+
+    expect(switched).toMatchObject({ changed: true, compiled: true });
+    expect(existsSync(view)).toBe(false);
+
+    const restored = await compileProject(project);
+
+    expect(restored).toMatchObject({ changed: true, compiled: true });
+    expect(existsSync(view)).toBe(true);
+  });
+
+  it('recompiles when a separate Next project gains its first jsconfig.json', async () => {
+    const dir = application({ 'src/components/hello.reactive.tsx': INTERACTIVE_HELLO });
+    const next = mkdtempSync(path.join(tmpdir(), 'reactive-state-next-jsconfig-'));
+    projects.push(next);
+    const project = { projectDir: dir, share: false };
+    const jsxProject = { projectDir: next };
+    const view = path.join(dir, '.reactive/components/hello.view.tsx');
+    await compileProject(project, jsxProject);
+
+    expect(existsSync(view)).toBe(true);
+    await expect(compileProject(project, jsxProject)).resolves.toMatchObject({ compiled: false });
+
+    writeFileSync(
+      path.join(next, 'jsconfig.json'),
+      JSON.stringify({ compilerOptions: { jsxImportSource: 'theme-ui' } }),
+    );
+
+    await expect(compileProject(project, jsxProject)).resolves.toMatchObject({ compiled: true });
+    expect(existsSync(view)).toBe(false);
+    await expect(compileProject(project, jsxProject)).resolves.toMatchObject({ compiled: false });
   });
 
   it('compiles again where what it wrote was changed or taken away, and puts it back', async () => {

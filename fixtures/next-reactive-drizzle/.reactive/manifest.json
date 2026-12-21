@@ -1,0 +1,172 @@
+{
+  "buildId": "b_7354c1cdb33b821381bd",
+  "components": {
+    "reactive/member-list": {
+      "client": false,
+      "name": "MemberList",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "reactive/member-list.reactive.tsx",
+      "states": [],
+      "unshared": "the application turned sharing off (`share: false`)",
+      "updaters": {},
+      "writable": []
+    },
+    "reactive/project": {
+      "client": false,
+      "name": "Project",
+      "nodes": [],
+      "renders": [
+        "reactive/member-list",
+        "reactive/task-filter",
+        "reactive/task-title"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "reactive/project.reactive.tsx",
+      "states": [],
+      "unshared": "the application turned sharing off (`share: false`)",
+      "updaters": {},
+      "writable": []
+    },
+    "reactive/projects": {
+      "client": false,
+      "name": "Projects",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "reactive/projects.reactive.tsx",
+      "states": [],
+      "unshared": "the application turned sharing off (`share: false`)",
+      "updaters": {},
+      "writable": []
+    },
+    "reactive/task-filter": {
+      "client": true,
+      "name": "TaskFilter",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "reactive/task-filter.reactive.tsx",
+      "states": [
+        "all"
+      ],
+      "unshared": "the application turned sharing off (`share: false`)",
+      "updaters": {},
+      "writable": []
+    },
+    "reactive/task-title": {
+      "client": true,
+      "name": "TaskTitle",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "reactive/task-title.reactive.tsx",
+      "states": [
+        "done",
+        "title"
+      ],
+      "unshared": "the application turned sharing off (`share: false`)",
+      "updaters": {
+        "u_818e80ece6a254c2c7db": {
+          "keys": [
+            "done"
+          ],
+          "kind": "set"
+        },
+        "u_ada1abce1cacae8fa642": {
+          "keys": [
+            "title"
+          ],
+          "kind": "set"
+        }
+      },
+      "writable": [
+        "done",
+        "title"
+      ]
+    }
+  },
+  "database": "@/db#db",
+  "elements": [
+    "next/link#default"
+  ],
+  "hooks": {},
+  "limitations": [
+    "packages-outside-build-id",
+    "hook-state-parameters-from-the-server",
+    "reactive-children-in-slots-or-sites",
+    "site-inputs-checked-by-json-kind"
+  ],
+  "middleware": [],
+  "modules": {
+    "@/actions/projects": "operations",
+    "@/actions/tasks": "operations",
+    "@/db": "server",
+    "@/permissions": "server",
+    "@/reactive/member-list.reactive": "component",
+    "@/reactive/task-filter.reactive": "component",
+    "@/reactive/task-title.reactive": "component",
+    "@/schema": "package",
+    "@arkorlab/reactive-state/server": "server",
+    "drizzle-orm": "package",
+    "next/link": "element"
+  },
+  "operations": {
+    "actions/projects": {
+      "exports": [
+        "createProject"
+      ],
+      "source": "actions/projects.ts"
+    },
+    "actions/tasks": {
+      "exports": [
+        "addTask",
+        "assignTask",
+        "deleteTask",
+        "addMember",
+        "removeMember"
+      ],
+      "source": "actions/tasks.ts"
+    }
+  },
+  "protocol": 7,
+  "routes": [
+    {
+      "blocking": false,
+      "middleware": [],
+      "page": "page.tsx",
+      "params": [],
+      "private": "the application turned sharing off (`share: false`)",
+      "props": {},
+      "root": "reactive/projects",
+      "route": "/",
+      "shared": false
+    },
+    {
+      "blocking": false,
+      "middleware": [],
+      "page": "projects/[projectId]/page.tsx",
+      "params": [
+        "projectId"
+      ],
+      "private": "the application turned sharing off (`share: false`)",
+      "props": {
+        "projectId": "projectId"
+      },
+      "root": "reactive/project",
+      "route": "/projects/[projectId]",
+      "shared": false
+    }
+  ]
+}

@@ -1,6 +1,7 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { describe, expect, it } from 'vitest';
 
-import { type Application, Engine, startAuthority } from '../src/authority/index.ts';
+import type { Application, Engine } from '../src/authority/index.ts';
 import { httpClient } from '../src/client/index.ts';
 import {
   type ComponentProgram,
@@ -17,10 +18,12 @@ import type {
   SharedRenderAnswer,
 } from '../src/routing.ts';
 import { currentUser, forbidden, requireUser } from '../src/server/index.ts';
-import { db } from './support/app/db.ts';
 import { clientOf, textOf } from './support/frames.ts';
 import { nextPageParam } from './support/next-page.ts';
-import { application, BUILD, SET_TITLE } from './support/program.ts';
+import { orm } from './support/todo-app/db.ts';
+import { opened, started } from './support/todo-app/engine.ts';
+import { application, BUILD, SET_TITLE } from './support/todo-app/programs.ts';
+import { counters as counterRows, projects } from './support/todo-app/schema.ts';
 
 /**
  * Route middleware guards as the authority runs them: a shared view's guard read with its root, a
@@ -29,7 +32,8 @@ import { application, BUILD, SET_TITLE } from './support/program.ts';
  * queue it commits in — whoever asks, and however the request reached the authority; a root another
  * page renders of props of its own, its guards run of the params they give, and refused where they
  * give none, never rendered past a guard; and a route's guards asked of for one request
- * (`guardRoute`), as the delivery route asks before the page.
+ * (`guardRoute`), as the delivery route asks before the page. Of the test application of Drizzle in
+ * D1: each guard's and root's read, and each operation's write, a statement of its Drizzle.
  */
 
 const COUNTER_ROUTE = '/counters/[id]';
@@ -54,12 +58,21 @@ const PAIR_ROUTE = '/pair/[id]';
 /** What the guard of `MINE_ROUTE` answers a request of no session with. */
 const SIGN_IN = '<a href="/sign-in">Sign in</a>';
 
+/** The counter `id`, as the guards and roots read it; none where there is no such counter. */
+async function counterOf(id: string): Promise<{ readonly count: number } | undefined> {
+  const [counter] = await orm
+    .select({ count: counterRows.count })
+    .from(counterRows)
+    .where(eq(counterRows.id, id));
+  return counter;
+}
+
 /** The counter's count, shown to everyone: a guard says whether it may be. */
 const counterView: ComponentProgram = {
   buildId: BUILD,
   component: 'components/counter-view',
   evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-    const counter = await db.counters.get(String(props['id']));
+    const counter = await counterOf(String(props['id']));
     return $.h('p', null, String(counter?.count ?? 'none'));
   },
   protocolVersion: PROTOCOL_VERSION,
@@ -79,7 +92,7 @@ function propsView(component: string): ComponentProgram {
     ...counterView,
     component,
     evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-      const counter = await db.counters.get(String(props['id']));
+      const counter = await counterOf(String(props['id']));
       return $.h('p', null, `${String(counter?.count ?? 'none')} ${JSON.stringify(props)}`);
     },
   };
@@ -94,7 +107,7 @@ const pairView: ComponentProgram = {
   ...counterView,
   component: 'components/pair-view',
   evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-    const counter = await db.counters.get(String(props['first']));
+    const counter = await counterOf(String(props['first']));
     return $.h('p', null, String(counter?.count ?? 'none'));
   },
 };
@@ -110,8 +123,8 @@ function guard(id: string, body: (params: RouteParams) => Promise<unknown>): Mid
 
 /** A counter is shown while its count is not below zero. */
 const counters = guard('counters/[id]', async (params) => {
-  const counter = await db.counters.get(params['id'] ?? '');
-  if (counter === null || counter.count < 0) {
+  const counter = await counterOf(params['id'] ?? '');
+  if (counter === undefined || counter.count < 0) {
     forbidden();
   }
 });
@@ -119,7 +132,10 @@ const counters = guard('counters/[id]', async (params) => {
 /** A project's to-dos are edited by its owner alone, on this route. */
 const edit = guard('edit', async (params) => {
   const user = await requireUser();
-  const project = await db.projects.get(params['projectId'] ?? '');
+  const [project] = await orm
+    .select({ ownerId: projects.ownerId })
+    .from(projects)
+    .where(eq(projects.id, params['projectId'] ?? ''));
   if (project?.ownerId !== user.id) {
     forbidden();
   }
@@ -150,8 +166,8 @@ const refusingView: ComponentProgram = {
   ...counterView,
   component: 'components/refusing-view',
   evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-    const counter = await db.counters.get(String(props['id']));
-    if (counter === null || counter.count < 0) {
+    const counter = await counterOf(String(props['id']));
+    if (counter === undefined || counter.count < 0) {
       forbidden();
     }
     return $.h('p', null, String(counter.count));
@@ -197,14 +213,16 @@ const operations = {
   ...application.operations,
   'actions/test': {
     async setCount(id: unknown, count: unknown): Promise<void> {
-      await db.transaction(async () => {
-        await db.counters.update(String(id), { count: Number(count) });
-      });
+      await orm
+        .update(counterRows)
+        .set({ count: Number(count) })
+        .where(eq(counterRows.id, String(id)));
     },
     async transfer(projectId: unknown, ownerId: unknown): Promise<void> {
-      await db.transaction(async () => {
-        await db.projects.update(String(projectId), { ownerId: String(ownerId) });
-      });
+      await orm
+        .update(projects)
+        .set({ ownerId: String(ownerId) })
+        .where(eq(projects.id, String(projectId)));
     },
   },
 };
@@ -254,10 +272,7 @@ async function open(): Promise<{
   readonly sessions: Readonly<Record<'alice' | 'bob' | 'carol', string>>;
   readonly operate: (session: string, name: string, ...args: readonly unknown[]) => Promise<void>;
 }> {
-  const engine = new Engine(GUARDED);
-  onTestFinished(async () => {
-    await engine.close();
-  });
+  const engine = await opened(GUARDED);
   engine.site(async (path, headers) => {
     const id = nextPageParam(path.split('/').at(-1) ?? '');
     const answer = await engine.renderShared(null, {
@@ -388,15 +403,11 @@ describe('route middleware guards in the authority', () => {
   });
 
   it('shares nothing where sharing is off: every route renders for each request', async () => {
-    const engine = new Engine({
-      ...application,
+    const engine = await opened({
       middleware: { 'counters/[id]': counters },
       programs: [...application.programs, counterView],
       routes: [route(COUNTER_ROUTE, 'components/counter-view', { id: 'id' }, ['counters/[id]'])],
       shareViews: false,
-    });
-    onTestFinished(async () => {
-      await engine.close();
     });
 
     await expect(
@@ -612,10 +623,7 @@ describe('a route’s guards asked of for one request (`guardRoute`)', () => {
   });
 
   it('answers the same over the Node authority’s HTTP, for the session its cookie names', async () => {
-    const authority = await startAuthority(GUARDED);
-    onTestFinished(async () => {
-      await authority.close();
-    });
+    const authority = await started(GUARDED);
     const client = httpClient({ token: authority.token, url: authority.url });
     const signedIn = await client.login('carol');
     const carol = signedIn.ok ? signedIn.value.sessionId : null;

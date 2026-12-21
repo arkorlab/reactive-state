@@ -1,0 +1,2 @@
+# PGlite's database and the authority's own state, between runs of `pnpm dev`.
+/.data

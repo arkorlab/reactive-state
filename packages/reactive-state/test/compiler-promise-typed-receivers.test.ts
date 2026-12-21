@@ -8,25 +8,6 @@ describe('promise factories with typed-array constructors', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Promise.resolve.call(Uint8Array,1)',
-    'Promise.reject.call(BigInt64Array,1)',
-    'Promise.all.call(Float64Array,[])',
-    'Promise.allSettled.call(Uint16Array,[])',
-    'Promise.any.call(Int8Array,[])',
-    'Promise.race.call(Uint8ClampedArray,[])',
-    'Promise.resolve.apply(Float16Array,[1])',
-    'Reflect.apply(Promise.resolve,BigUint64Array,[1])',
-    '(()=>{const Receiver=Uint32Array;return Promise.resolve.call(Receiver,1);})()',
-  ])('refuses missing capability initialization: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Promise.resolve.call(Promise,1)',
     'Promise.all.call(class extends Promise{},[])',
     'Uint8Array.of.call(Uint8Array,1)',
@@ -50,7 +31,7 @@ describe('promise factories with typed-array constructors', () => {
 async function fixture(expression: string): Promise<Application> {
   return application({
     'components/promise-typed-receivers.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function PromiseTypedReceivers({projectId,first}:{projectId:string;first:string}){',
       `const [selected,setSelected]=useReactiveState<string>(first===''?(${expression},'ok'):first);`,

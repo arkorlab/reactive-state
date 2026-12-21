@@ -1,3 +1,6 @@
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { Engine } from '../src/authority/index.ts';
@@ -8,9 +11,12 @@ import {
   type RenderScope,
 } from '../src/program.ts';
 import { type GateAnswer, GENERATION_HEADER, type RouteRegistration } from '../src/routing.ts';
-import { database, table, text } from '../src/server/index.ts';
+import { followDrizzle, followedDb } from '../src/sql/index.ts';
+import type { D1Binding } from '../src/sql/sqlite/client.ts';
 import { nextPageParam } from './support/next-page.ts';
+import { ownD1 } from './support/own-d1.ts';
 import { bodyOf } from './support/shared-fixture.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
 
 /**
  * A shared render's memo: a component whose rendering read what only the request answers — the
@@ -18,15 +24,19 @@ import { bodyOf } from './support/shared-fixture.ts';
  * to the request, as it bound the render that evaluated it, its parents' renderings with it: none is
  * ever published as every visitor's. What a component rendered after the read, which read nothing of
  * the request, is every visitor's still. Against an application of its own: a board whose root
- * renders a stamp of the clock and then the note's body, and pages of each of them.
+ * renders a stamp of the clock and then the note's body, and pages of each of them — its note a
+ * table of Drizzle's in a D1 of the test's own, which the authority follows.
  */
 
 const BUILD = 'b_memo';
 
-const db = database(
-  { notes: table({ body: text({ maxLength: 200 }) }) },
-  { seed: { notes: { n1: { body: 'hello' } } } },
-);
+const notes = sqliteTable('notes', { id: text().primaryKey(), body: text().notNull() });
+
+/** The D1 the note is read through: the test's own, while it runs. */
+const connection: { binding?: D1Binding | undefined } = {};
+const follow = followDrizzle({ notes }, { store: 'memo' });
+const orm = drizzle(follow.client(() => connection.binding) as never, { schema: { notes } });
+const db = followedDb(follow);
 
 /** A component as a test writes one: of `build`, with no state and no write. */
 function program(
@@ -48,7 +58,10 @@ const stamp = program('components/stamp', (_props, $) => $.h('time', null, Strin
 
 /** The note's body, which reads nothing but the note. */
 const body = program('components/body', async (props, $) => {
-  const found = await db.notes.get(String(props['id']));
+  const [found] = await orm
+    .select({ body: notes.body })
+    .from(notes)
+    .where(eq(notes.id, String(props['id'])));
   return $.h('p', null, found?.body ?? 'none');
 });
 
@@ -92,11 +105,19 @@ function route(name: string, root: ComponentProgram): RouteRegistration {
   };
 }
 
-/** The engine, its site rendering each route's page, and the gate's answer to a path. */
-function app(): { readonly engine: Engine; readonly ask: (path: string) => Promise<GateAnswer> } {
+/**
+ * The engine over a D1 of the note `n1`, its log read once; its site rendering each route's page,
+ * and the gate's answer to a path.
+ */
+async function app(): Promise<{
+  readonly engine: Engine;
+  readonly ask: (path: string) => Promise<GateAnswer>;
+}> {
+  connection.binding = await ownD1(follow, [notes], ["INSERT INTO notes VALUES ('n1', 'hello')"]);
   const engine = new Engine({
     buildId: BUILD,
     database: db,
+    externalPollMs: IDLE_POLL_MS,
     programs: [stamp, body, board, clock, wall],
     // The board, the clock, the board inside a wall, and the body alone.
     routes: [route('a', board), route('b', clock), route('c', wall), route('d', body)],
@@ -116,6 +137,7 @@ function app(): { readonly engine: Engine; readonly ask: (path: string) => Promi
       headers: { 'content-type': headers['rsc'] === '1' ? 'text/x-component' : 'text/html' },
     });
   });
+  await engine.poke();
   const ask = async (path: string): Promise<GateAnswer> => {
     const { name } = pageOf(path);
     return engine.gate({ headers: {}, method: 'GET', route: `/${name}/[id]`, url: path });
@@ -125,7 +147,7 @@ function app(): { readonly engine: Engine; readonly ask: (path: string) => Promi
 
 describe('a shared render’s memo', () => {
   it('binds a render that takes a rendering of the request’s from the memo to the request, as evaluating it would', async () => {
-    const { ask, engine } = app();
+    const { ask, engine } = await app();
 
     // The board reads the clock: the request's, its stamp and itself kept in the memo meanwhile.
     await expect(ask('/a/n1')).resolves.toStrictEqual({ kind: 'pass' });
@@ -155,7 +177,7 @@ describe('a shared render’s memo', () => {
   });
 
   it('keeps what a component rendered after the read, which read nothing of the request, as every visitor’s', async () => {
-    const { ask, engine } = app();
+    const { ask, engine } = await app();
 
     await expect(ask('/a/n1')).resolves.toStrictEqual({ kind: 'pass' });
 

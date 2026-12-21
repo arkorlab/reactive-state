@@ -4,6 +4,8 @@ import {
   type FunctionDeclaration,
   type Identifier,
   isFunctionDeclaration,
+  isArrowFunction,
+  isFunctionExpression,
   isIdentifier,
   isImportDeclaration,
   isReturnStatement,
@@ -24,11 +26,16 @@ import {
   stateNames,
   type TopLevel,
 } from './analyze.ts';
+import { forwardedName, rememberHookCopy, rememberHookImport } from './compiled-hook-imports.ts';
 import { type Fail, failIn } from './errors.ts';
+import { exportedValue } from './exported-bindings.ts';
 import { checkModuleStatement, declaredAtTop, exportsOf } from './hook-exports.ts';
 import { hookSides, type HookSides } from './hook-sides.ts';
 import { type ImportBinding, type ImportedModule, readImports } from './imports.ts';
 import type { ModuleClass, Modules, ParsedModule } from './modules.ts';
+import { needsHookCopy } from './native-state-wrappers.ts';
+import { checkNativeHooks } from './native-state.ts';
+import { HOOK_NAME } from './render-hooks.ts';
 import { byCodeUnits } from './splice.ts';
 import { constantOf, type HookCallStatement, stateStatementOf } from './statements.ts';
 import type { Setter, Uses, UpdaterSite, Writes } from './updaters.ts';
@@ -45,6 +52,8 @@ import type { Setter, Uses, UpdaterSite, Writes } from './updaters.ts';
 /** What one item of what a hook returns is to its callers. */
 export interface Item {
   readonly node: Node;
+  /** A React state value's type, where a caller may capture the value in a persistent updater. */
+  readonly nativeType?: string | undefined;
   /** The key, in the hook, of the state whose value it is, where the authority may hold it. */
   readonly value: string | undefined;
   /** The setter it is, of a state the authority may hold. */
@@ -106,9 +115,6 @@ export interface HookModule {
   readonly fail: Fail;
 }
 
-/** The pattern of a hook's name. */
-const HOOK_NAME = /^use[A-Z\d]/u;
-
 /** What the hook modules of a compile are read with. */
 export interface HookReading {
   readonly modules: Modules;
@@ -134,10 +140,51 @@ export class HookModules {
   /** The hook an import names, where it names one that declares state. */
   hookOf(binding: ImportBinding): HookDefinition | undefined {
     const { target } = binding.module;
-    if (target.kind !== 'hooks' || binding.form === 'namespace' || binding.typeOnly) {
+    if (binding.form === 'namespace' || binding.typeOnly) {
       return undefined;
     }
-    return this.moduleOf(target)?.hooks.get(binding.exported);
+    const direct = this.moduleOf(target)?.hooks.get(binding.exported);
+    if (
+      direct !== undefined ||
+      target.file === undefined ||
+      target.id === undefined ||
+      target.kind === 'operations' ||
+      target.kind === 'server' ||
+      target.kind === 'component'
+    )
+      return direct;
+    const { modules } = this.#reading;
+    const fn = exportedValue(modules, target.file, binding.exported);
+    if (
+      fn === undefined ||
+      (!isFunctionDeclaration(fn) && !isArrowFunction(fn) && !isFunctionExpression(fn)) ||
+      !needsHookCopy(fn, modules)
+    )
+      return undefined;
+    const file = fn.getSourceFile().fileName;
+    const source = binding.name.getSourceFile();
+    const fail = failIn(source, modules.nameOf(source.fileName));
+    if (forwardedName(target.file, file, binding.exported, modules) === undefined) {
+      return fail(
+        'Import the mixed hook directly from its declaring module. This re-export runs other module code that the generated hook import would skip.',
+        binding.name,
+      );
+    }
+    const compiled: ModuleClass = { file, id: modules.idOf(file, 'hooks'), kind: 'hooks' };
+    const hookModule = this.moduleOf(compiled);
+    const found =
+      hookModule === undefined
+        ? undefined
+        : [...hookModule.hooks].find(([, definition]) => definition.declaration.pos === fn.pos);
+    if (found === undefined) {
+      return fail(
+        'A hook that uses `useReactiveState` must be an exported named function with top-level state declarations so the compiler can bind its states.',
+        binding.name,
+      );
+    }
+    const [exported, definition] = found;
+    rememberHookImport(binding, compiled, exported);
+    return definition;
   }
 
   /** The module of hooks `target` is, read and analyzed. */
@@ -171,6 +218,8 @@ export class HookModules {
         modules: this.#reading.modules,
       });
       this.#modules.set(file, module);
+      if (module.intrinsic !== undefined || module.hooks.size > 0)
+        rememberHookCopy(target, this.#reading.modules);
       return module;
     } finally {
       // A module refused is read again by the next component that imports it, and refused for what
@@ -405,6 +454,10 @@ function defineHook(fn: FunctionDeclaration, defining: Defining): HookDefinition
     }
     return identifier.text === name ? undefined : defining.definitionOf(identifier.text);
   };
+  checkNativeHooks(fn.body, module.fail, {
+    returnedTuple: true,
+    isCompiledHook: (id) => hookOf(id) !== undefined,
+  });
   const { constants, returned, states } = bodyOf(fn, defining, hookOf);
   const names = hookNames({ constants, fn, module, states }, module.fail);
   const owner = `${module.id}#${name}`;

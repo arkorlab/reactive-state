@@ -22,7 +22,6 @@ describe('application reads of a local setter compiled member', () => {
   });
 
   it.each([
-    '<p onClick={() => setSelected(current => current + first)}>{selected}</p>',
     '<p onClick={() => again(first)}>{selected}</p>',
     '<p onClick={() => actions.write(first)}>{selected}</p>',
     '<p onClick={() => (setSelected as any).call(undefined, first)}>{selected}</p>',
@@ -52,7 +51,7 @@ describe('application reads of a local setter compiled member', () => {
 async function fixture(render: string): Promise<Application> {
   return application({
     'components/setter-compiled.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function SetterCompiled({first}: {first: string}) {',
       '  const [selected, setSelected] = useReactiveState(first);',

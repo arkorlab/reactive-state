@@ -9,7 +9,7 @@ import {
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameMemberName } from '../src/compiler/framed-bindings.ts';
+import { constantMemberName } from '../src/compiler/nearest-declarations.ts';
 import { constantNumber } from '../src/compiler/numbers.ts';
 
 /**
@@ -95,7 +95,7 @@ describe('a date setter given more than it reads', () => {
 
   it('records no member of a key a setter answers of an ignored part', () => {
     const member = withModule('value[new Date(0).setDate(5, Infinity)]', (expression) =>
-      isElementAccessExpression(expression) ? frameMemberName(expression) : 'no member read',
+      isElementAccessExpression(expression) ? constantMemberName(expression) : 'no member read',
     );
 
     expect(member).toBeUndefined();

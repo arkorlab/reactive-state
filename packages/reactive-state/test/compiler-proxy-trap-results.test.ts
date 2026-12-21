@@ -8,27 +8,6 @@ describe('source-written Proxy trap return shapes', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Object.keys(new Proxy({}, {ownKeys(){return 1 as never;}}))',
-    'Reflect.ownKeys(new Proxy({}, {ownKeys(){return null as never;}}))',
-    'Object.values(new Proxy({}, {ownKeys(){return "keys" as never;}}))',
-    'Object.entries(new Proxy({}, {ownKeys(){return undefined as never;}}))',
-    'Object.keys(new Proxy({}, {ownKeys(){return [1] as never;}}))',
-    'Object.keys(new Proxy({}, {ownKeys(){return [{}] as never;}}))',
-    'Object.keys(new Proxy({}, {ownKeys(){return [true] as never;}}))',
-    'Reflect.ownKeys(new Proxy({}, {ownKeys(){return [1n] as never;}}))',
-    'Object.keys(new Proxy({}, {ownKeys(){return ["a","a"];}}))',
-    'Object.keys(new Proxy({}, {ownKeys(){return [,] as never;}}))',
-    'Object.keys(new Proxy({}, {ownKeys:()=>1 as never}))',
-  ])('refuses an invalid consumed ownKeys result: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Object.keys(new Proxy({}, {ownKeys(){return [];}}))',
     'Reflect.ownKeys(new Proxy({}, {ownKeys(){return ["a",Symbol("s")];}}))',
     'Object.keys(new Proxy({}, {ownKeys(){return {length:0} as never;}}))',

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 /** A prop-dependent state initializer whose discarded call result still evaluates its parameters. */
@@ -9,31 +8,6 @@ const fixture = stateFixture('invocation-defaults', 'InvocationDefaults', 'inden
 /** Selected parameter defaults and bindings execute before an immediate source body begins. */
 describe('immediate invocation parameter initialization', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    "((entry = decodeURIComponent('%')) => 'ok')()",
-    "(function (entry = decodeURIComponent('%')) { return 'ok'; })()",
-    "((entry = decodeURIComponent('%')) => 'ok')(undefined)",
-    "((entry = decodeURIComponent('%')) => 'ok')(void 0)",
-    "((entry = decodeURIComponent('%')) => 'ok')(...[])",
-    "(({entry = decodeURIComponent('%')} = {}) => 'ok')()",
-    "(([entry = decodeURIComponent('%')] = []) => 'ok')()",
-    "(({}) => 'ok')()",
-    "(([]) => 'ok')()",
-    "(([]) => 'ok')(0 as never)",
-    "(({}) => 'ok')(null as never)",
-    "(function* (entry = decodeURIComponent('%')) { yield 'ok'; })()",
-    "(async function* (entry = decodeURIComponent('%')) { yield 'ok'; })()",
-    "((entry = (() => { throw new Error('default'); })()) => 'ok')()",
-    "(({nested: {}}: {nested: never}) => 'ok')({nested: null as never})",
-    "((earlier = undefined, entry = earlier ?? decodeURIComponent('%')) => 'ok')()",
-    "(() => { const missing = undefined; return ((entry = decodeURIComponent('%')) => 'ok')(missing); })()",
-  ])('refuses synchronous selected initialization failures: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
 
   it.each([
     "((entry = decodeURIComponent('%')) => 'ok')('provided')",

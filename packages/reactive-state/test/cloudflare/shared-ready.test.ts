@@ -4,15 +4,15 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { signView } from '../../src/authority/view-tokens.ts';
 import { GENERATION_HEADER } from '../../src/routing.ts';
 import { readEvents } from '../support/event-stream.ts';
-import { BUILD } from '../support/program.ts';
 import { refusedSharedView, sharedReadyCases } from '../support/shared-ready.ts';
-import { authority, type AuthorityStub, inObject, signIn, valueOf, write } from './helpers.ts';
+import { BUILD } from '../support/todo-app/build.ts';
+import { type AuthorityStub, inObject, opened, signIn, valueOf, write } from './helpers.ts';
 
 const MAIN = { build: BUILD, props: { id: 'main' }, route: '/counters/[id]' };
 
 /** The actual bound object's site returns the generation artifacts the authority asks for. */
 async function published() {
-  const stub = authority();
+  const stub = await opened();
   vi.stubGlobal(
     'fetch',
     vi.fn<typeof fetch>(async (input, init) => {

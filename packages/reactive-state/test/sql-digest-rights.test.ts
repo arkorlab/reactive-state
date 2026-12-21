@@ -1,7 +1,7 @@
-import { PGlite } from '@electric-sql/pglite';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { SchemaDigest } from '../src/sql/digest.ts';
+import { isolatedPGlite } from './support/isolated-pglite.ts';
 
 /**
  * The schema's digest of whose rights a statement reads under: a change of the rights or of the
@@ -57,10 +57,7 @@ async function readNow(digest: SchemaDigest): Promise<{ changed: boolean; digest
 
 /** What `b` reads of `read` and whether the digest moves, once `change` ran as the superuser. */
 async function changing({ change, read, setup }: Omit<Case, 'rows'>): Promise<Outcome> {
-  const pg = await PGlite.create();
-  onTestFinished(async () => {
-    await pg.close();
-  });
+  const pg = await isolatedPGlite();
   await pg.exec(BASE + setup);
   const digest = new SchemaDigest(pg, RELATIONS);
   const idsRead = async (): Promise<string> => {

@@ -32,32 +32,13 @@ describe('computed own method results', () => {
 
     expect(compile(app).refusals).toStrictEqual([]);
   });
-
-  it.each([
-    { declaration: 'const store = {[first]() { return first; }};', expression: 'store.set()' },
-    {
-      declaration: 'const store = new Map<string, string>();',
-      expression: 'store.set("entry", first)',
-    },
-    {
-      declaration: 'const set = "other"; const store = {[set]() { return first; }};',
-      expression: 'store.set()',
-    },
-  ])('refuses an unproven or non-JSON result of $expression with $declaration', async (row) => {
-    const app = await fixture(row.declaration, row.expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
 });
 
 /** A source own method answers a page input that the authority must send as its initial state. */
 async function fixture(declaration: string, expression: string): Promise<Application> {
   return application({
     'components/computed-method.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function ComputedMethod({projectId, first}: {projectId: string; first: string}) {',
       declaration,

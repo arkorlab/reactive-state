@@ -31,7 +31,7 @@ function read(
   options: { readonly before?: string | undefined; readonly local?: boolean } = {},
 ): string {
   const source = [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     "import { Checkbox } from '@/ui';",
     '',
     'export default function Counter({ first, ready }: { first: number; ready: boolean }) {',

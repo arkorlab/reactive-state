@@ -10,11 +10,12 @@ import {
 } from 'typescript/ast';
 
 import { PROTOCOL_VERSION } from '../program.ts';
+import { checkAuthorityHookImport } from './compiled-hook-imports.ts';
 import { header } from './emit-authority.ts';
-import { importDeclarations, type ImportLine } from './imports.ts';
+import { type ImportBinding, importDeclarations, type ImportLine } from './imports.ts';
 import type { Part } from './middleware-parts.ts';
-import { unionOf } from './middleware-reads.ts';
 import type { MiddlewareSplit } from './middleware.ts';
+import { unionOf } from './name-unions.ts';
 import { bindingIdentifiers } from './scope.ts';
 import { indentAt, literal, reindented, splicedFrom, unusedName } from './splice.ts';
 
@@ -101,6 +102,35 @@ function evaluationOrderOf(split: MiddlewareSplit): ReadonlyMap<string, number> 
   return order;
 }
 
+/**
+ * Refuses `binding`, of `name`, which `part` evaluates, where its module is one the part cannot run
+ * — what renders or runs in the browser, and of the envelope what runs on the authority alone — or,
+ * of the guard, where it loads a module that uses `useReactiveState`, which the authority cannot
+ * link (`checkAuthorityHookImport`).
+ */
+function checkEvaluated(
+  split: MiddlewareSplit,
+  name: string,
+  binding: ImportBinding,
+  part: 'envelope' | 'guard',
+): void {
+  const { kind } = binding.module.target;
+  if (
+    kind === 'client' ||
+    kind === 'component' ||
+    kind === 'hooks' ||
+    (part === 'guard' ? kind === 'element' : kind === 'server' || kind === 'operations')
+  ) {
+    split.names.fail(
+      `The import of \`${name}\` evaluates \`${binding.module.specifier}\` at run time, which the ${part === 'guard' ? "authority's guard" : "host's envelope"} cannot run. Use \`import type\` where only its type is needed.`,
+      binding.name,
+    );
+  }
+  if (part === 'guard') {
+    checkAuthorityHookImport(binding);
+  }
+}
+
 /** The imports a part reads, preserving the source's module evaluation even for type-position reads. */
 function importsOf(
   split: MiddlewareSplit,
@@ -116,18 +146,8 @@ function importsOf(
     }
     const { target, written, declaration, specifier } = binding.module;
     const evaluates = declaration.importClause?.phaseModifier !== SyntaxKind.TypeKeyword;
-    const { kind } = target;
-    if (
-      evaluates &&
-      (kind === 'client' ||
-        kind === 'component' ||
-        kind === 'hooks' ||
-        (part === 'guard' ? kind === 'element' : kind === 'server' || kind === 'operations'))
-    ) {
-      split.names.fail(
-        `The import of \`${name}\` evaluates \`${specifier}\` at run time, which the ${part === 'guard' ? "authority's guard" : "host's envelope"} cannot run. Use \`import type\` where only its type is needed.`,
-        binding.name,
-      );
+    if (evaluates) {
+      checkEvaluated(split, name, binding, part);
     }
     let imported = modules.get(written);
     if (imported === undefined) {
@@ -325,9 +345,10 @@ function afterLines(
   const response = after.values.has(after.response.text)
     ? after.response.text
     : unusedName(`_${after.response.text}`, declared);
-  const handedName = (base: string): string =>
-    unusedName(base, (each) => each === response || declared(each));
-  const locals = handedName(after.locals.length === 0 ? '_locals' : 'locals');
+  const locals = unusedName(
+    after.locals.length === 0 ? '_locals' : 'locals',
+    (each) => each === response || declared(each),
+  );
   const responseType = platformName(split, 'Response', platforms);
   const signature = (): string =>
     `export ${after.awaits ? 'async ' : ''}function after(${locals}: Readonly<Record<string, unknown>>, ${response}: ${responseType}): ${after.awaits ? 'Promise<void>' : 'void'} {`;

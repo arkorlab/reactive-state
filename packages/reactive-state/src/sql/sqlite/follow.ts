@@ -23,6 +23,7 @@ import {
   lateStore,
 } from './late-binding.ts';
 import { sqliteRows } from './rows.ts';
+import { logStands } from './standing.ts';
 import { sqliteStore } from './store.ts';
 
 /**
@@ -146,6 +147,7 @@ export function followSqlite<S extends Readonly<Record<string, unknown>>>(
   });
   // Read the current binding directly. The client Drizzle is given tracks renders and writes.
   return withInternals(follow, {
+    logStands: (binding) => logStands(binding as D1Binding, store),
     store: () => (given === undefined ? undefined : lateStore(current, store)),
     storeName,
     storeOf: (binding) => sqliteStore(binding as D1Binding, store),

@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { type Change, followChanges } from '../src/cli/changes.ts';
+import { type Change, followChanges, followFiles } from '../src/cli/changes.ts';
 
 /**
  * What `reactive dev` hears of the migrations' folder when it is replaced while the command runs
@@ -52,6 +52,36 @@ async function settled(): Promise<void> {
     setTimeout(resolve, SETTLED_MS);
   });
 }
+
+describe('an imported file outside the source tree', () => {
+  it(
+    'follows later edits after its containing directory is replaced',
+    async () => {
+      const { projectDir } = followed();
+      const folder = path.join(projectDir, 'external');
+      const file = path.join(folder, 'input.ts');
+      mkdirSync(folder);
+      writeFileSync(file, 'first');
+      const changed = vi.fn();
+      const stop = followFiles([file], changed, vi.fn());
+      onTestFinished(stop);
+
+      renameSync(folder, path.join(projectDir, 'old'));
+      mkdirSync(folder);
+      writeFileSync(file, 'second');
+      await vi.waitFor(() => {
+        expect(changed).toHaveBeenCalledWith();
+      }, WAIT);
+      await settled();
+      changed.mockClear();
+      writeFileSync(file, 'third');
+      await vi.waitFor(() => {
+        expect(changed).toHaveBeenCalledWith();
+      }, WAIT);
+    },
+    TEST_TIMEOUT_MS,
+  );
+});
 
 describe('the components’ folder, replaced while it is followed', () => {
   it(
