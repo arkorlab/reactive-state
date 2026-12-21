@@ -16,8 +16,9 @@ import {
   SyntaxKind,
 } from 'typescript/ast';
 
+import { isFunctionLike } from './called-functions.ts';
 import { checkComputedOnce, checkContextDefaults } from './middleware-alike.ts';
-import { checkBeforeGuard, checkResources } from './middleware-order.ts';
+import { checkBeforeGuard, checkDeclaredBelow, checkResources } from './middleware-order.ts';
 import {
   contextReads,
   declaredBy,
@@ -27,13 +28,12 @@ import {
   readsAnyOf,
   requestRead,
   type StatementReads,
-  unionOf,
 } from './middleware-reads.ts';
 import { checkReassigned } from './middleware-reassigned.ts';
 import { type GuardAnswers, guardAnswers } from './middleware-response.ts';
 import type { ModuleKind } from './modules.ts';
+import { unionOf } from './name-unions.ts';
 import { checkServerNode } from './prefix.ts';
-import { isFunctionLike } from './reach.ts';
 import { byCodeUnits } from './splice.ts';
 import { isConstant } from './statements.ts';
 
@@ -448,21 +448,8 @@ export function assembleParts(assembling: Assembling): MiddlewareParts {
     },
     names,
   );
-  checkBeforeGuard(
-    before.map((each) => each.statement),
-    guards.map((each) => each.statement),
-    names,
-  );
   // What both read is written into both: only what each computes alike.
-  checkComputedOnce(
-    pure,
-    {
-      both: (each) => inGuard.has(each) && elsewhere.has(each),
-      host: (name) => hostRuns.some((each) => each.reads.values.has(name)),
-    },
-    names.context,
-    names.fail,
-  );
+  checkComputedOnce(pure, (each) => inGuard.has(each) && elsewhere.has(each), names);
   const envelopeNames = new Set(envelopes.flatMap((each) => each.declares));
   for (const read of guardReads) {
     checkGuard(read, names, envelopeNames);
@@ -472,12 +459,20 @@ export function assembleParts(assembling: Assembling): MiddlewareParts {
     checkRendered(read, names);
   }
   const guardNames = new Set(guards.flatMap((each) => each.declares));
+  for (const { reads } of before) {
+    checkDeclaredBelow(reads, guardNames, names.fail);
+  }
   const { response } = split;
   if (response !== undefined) {
     for (const read of suffix) {
       checkAfter(read, names, { guard: guardNames, response });
     }
   }
+  checkBeforeGuard(
+    before.map((each) => each.statement),
+    guards.map((each) => each.statement),
+    names,
+  );
   const locals = localsOf(suffix, before, names);
   const parts: MiddlewareParts = {
     after:
@@ -490,12 +485,11 @@ export function assembleParts(assembling: Assembling): MiddlewareParts {
   };
   // What both bind of the context — a default holding a name each reads — only defaults each computes alike.
   checkContextDefaults(
-    names.context,
     {
       guard: (name) => parts.guard?.context.includes(name) === true,
       host: (name) => parts.before?.context.includes(name) === true,
     },
-    names.fail,
+    names,
   );
   return parts;
 }

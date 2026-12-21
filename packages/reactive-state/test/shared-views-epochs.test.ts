@@ -1,18 +1,24 @@
+import { eq } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/d1';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { Engine } from '../src/authority/index.ts';
 import { type ComponentProgram, PROTOCOL_VERSION, type RenderScope } from '../src/program.ts';
 import { GENERATION_HEADER, type RouteRegistration, type SharedEvent } from '../src/routing.ts';
-import { boolean, currentUser, database, table, text } from '../src/server/index.ts';
+import { currentUser } from '../src/server/index.ts';
+import { followDrizzle, followedDb } from '../src/sql/index.ts';
 import { nextPageParam } from './support/next-page.ts';
+import { ownD1 } from './support/own-d1.ts';
 import { follow, headerOf, open, quiet, viewTokenOf } from './support/shared-fixture.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
 
 /**
  * A shared view's access epochs, of the database's own counter: a view let go of and taken in
  * again starts past every epoch its earlier self reached, so a browser's `ETag` of that one is no
  * `304` of the new one; a revocation is told its streams once, however often the view
  * is evaluated again refused; and a view whose code now reads the request is revoked as a refused
- * one is, for its pages to ask for the route again.
+ * one is, for its pages to ask for the route again — of a note in a D1 of the test's own.
  */
 
 const DAY_MS = 86_400_000;
@@ -48,15 +54,26 @@ describe('a shared view’s epochs', () => {
   });
 
   it('revokes a published view whose code now reads the request, as a refused one', async () => {
-    const db = database(
-      { notes: table({ body: text({ maxLength: 200 }), secret: boolean() }) },
-      { seed: { notes: { n1: { body: 'hello', secret: false } } } },
+    const notes = sqliteTable('notes', {
+      id: text().primaryKey(),
+      body: text().notNull(),
+      secret: integer({ mode: 'boolean' }).notNull(),
+    });
+    const notesFollow = followDrizzle({ notes }, { store: 'notes' });
+    const binding = await ownD1(
+      notesFollow,
+      [notes],
+      ["INSERT INTO notes VALUES ('n1', 'hello', 0)"],
     );
+    const orm = drizzle(notesFollow.client(binding) as never, { schema: { notes } });
     const note: ComponentProgram = {
       buildId: NOTE_BUILD,
       component: 'components/note',
       evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-        const found = await db.notes.get(String(props['id']));
+        const [found] = await orm
+          .select()
+          .from(notes)
+          .where(eq(notes.id, String(props['id'])));
         if (found?.secret === true) {
           await currentUser();
         }
@@ -78,13 +95,15 @@ describe('a shared view’s epochs', () => {
     };
     const engine = new Engine({
       buildId: NOTE_BUILD,
-      database: db,
+      database: followedDb(notesFollow),
+      externalPollMs: IDLE_POLL_MS,
       operations: {
         'actions/notes': {
           async hide(id: unknown): Promise<void> {
-            await db.transaction(async () => {
-              await db.notes.update(String(id), { secret: true });
-            });
+            await orm
+              .update(notes)
+              .set({ secret: true })
+              .where(eq(notes.id, String(id)));
           },
         },
       },
@@ -105,6 +124,7 @@ describe('a shared view’s epochs', () => {
         headers: { 'content-type': headers['rsc'] === '1' ? 'text/x-component' : 'text/html' },
       });
     });
+    await engine.poke();
     const ask = async (): Promise<unknown> =>
       engine.gate({ headers: {}, method: 'GET', route: NOTE_ROUTE, url: '/notes/n1' });
 

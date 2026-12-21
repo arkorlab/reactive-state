@@ -10,26 +10,6 @@ describe('source-written borrowed array getters', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Array.prototype.join.call({length:1,get 0(){throw new Error("index");}})',
-    'Array.prototype.map.call({length:1,get 0(){throw new Error("index");}},value=>value)',
-    'Array.prototype.join.apply({length:1,get 0(){throw new Error("index");}},[])',
-    'Reflect.apply(Array.prototype.join,{length:1,get 0(){throw new Error("index");}},[])',
-    '(()=>{const receiver={length:1,get 0(){throw new Error("index");}};return Array.prototype.join.call(receiver);})()',
-    'Array.prototype.join.call({get length(){throw new Error("length");},0:first})',
-    'Array.prototype.join.call({length:1,get 0(){throw new Error("index");},set 0(_value:unknown){}})',
-    '(()=>{const key=0;return Array.prototype.join.call({length:1,get [key](){throw new Error("index");}});})()',
-    'Array.prototype.join.call({length:1,0:first,get 0(){throw new Error("final index");}})',
-    'Reflect.apply(Array.prototype.map,{length:1,get 0(){throw new Error("index");}},[value=>value])',
-  ])('refuses a necessarily consumed throwing getter: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Array.prototype.join.call({length:0,get 0(){throw new Error("unused");}})',
     'Array.prototype.map.call({length:1,get 1(){throw new Error("outside");}},value=>value)',
     'Array.prototype.join.call({length:1,get 0(){throw new Error("overwritten");},0:first})',

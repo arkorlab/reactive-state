@@ -2,9 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { eq } from 'drizzle-orm';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { Engine } from '../src/authority/index.ts';
+import type { Engine } from '../src/authority/index.ts';
 import type { SiteFetch } from '../src/authority/shared-generate.ts';
 import { SharedStore } from '../src/authority/shared-store.ts';
 import { type ComponentProgram, PROTOCOL_VERSION, type RenderScope } from '../src/program.ts';
@@ -15,8 +16,6 @@ import {
   type SharedEvent,
 } from '../src/routing.ts';
 import { BUILD_MISMATCH } from '../src/status.ts';
-import { db as appDb } from './support/app/db.ts';
-import { application, BUILD as APP_BUILD } from './support/program.ts';
 import {
   BOARD,
   bodyOf,
@@ -33,23 +32,44 @@ import {
   shownOf,
   viewTokenOf,
 } from './support/shared-fixture.ts';
+import { epochIn } from './support/shell-fixture.ts';
+import { orm } from './support/todo-app/db.ts';
+import { opened } from './support/todo-app/engine.ts';
+import { application, BUILD as APP_BUILD } from './support/todo-app/programs.ts';
+import { counters } from './support/todo-app/schema.ts';
 
 /**
  * A shared view where things go wrong around it: an evaluation that reads other rows to show the
- * same, a transaction of rows of two tables, a burst of commits, a withdrawal that outruns a
- * generation being made, a guard that answers in a published view's place, a stream that listens
- * after its view moved, a stream let go of twice, a site that does not answer, an authority closed
- * while a view is dirty, a page that follows a view while it settles again as what it showed, and
- * a request of a route, a root or a build the authority does not serve — against the engine-only
- * application of `support/shared-fixture.ts`, whose site renders each page as its root entry does,
- * and, for the guard, a route of the test application's counter.
+ * same, an operation's writes of rows of two tables, a burst of operations, commits that land while
+ * a view waits for more, commits that each outrun a generation being made, a withdrawal that
+ * outruns one, a guard that answers in a published view's place, a stream that listens after its
+ * view moved, a stream let go of twice, a site that does not answer, an authority closed while a
+ * view is dirty, a page that follows a view while it settles again as what it showed, and a request
+ * of a route, a root or a build the authority does not serve — against the engine-only application
+ * of `support/shared-fixture.ts`, whose site renders each page as its root entry does, and, for the
+ * guard, a route of the counter of the test application of Drizzle in D1. Operations sent at once
+ * are told in as few reads of the log as can be; sent one after another, each is read of the log as
+ * it ends, a commit of its own, and the view's wait for more (`SETTLE_MS`) runs on timers the test
+ * moves.
  */
 
 /** A build of the application after `BUILD`, over the same database. */
 const NEXT_BUILD = 'b_shared_next';
-/** Commits of a burst, and waves of commits that each outrun the generation the last one made. */
-const BURST = 20;
+/**
+ * Operations of a burst — as many as a session may have running at once (`MAX_ACTIVE_PER_SESSION`
+ * of `operation-flights.ts`) — and waves of commits that each outrun the generation the last one
+ * made.
+ */
+const BURST = 16;
 const WAVES = 4;
+/** How long a view waits for more commits before it is evaluated again (`shared-jobs.ts`). */
+const SETTLE_MS = 10;
+/**
+ * Commits of a burst that a view waits out, each its own read of the log, and how long apart they
+ * land: the last of them before the view's wait is over.
+ */
+const SETTLING = 4;
+const COMMIT_GAP_MS = 3;
 
 /** What p1's board shows, in order, with its first to-do's title `title`. */
 function boardWith(title: string): readonly string[] {
@@ -77,13 +97,22 @@ function stateOf(body: string): 'after' | 'before' | 'mixed' {
 /** A counter's page, whose guard answers a redirect in its place while the count is below zero. */
 const MOVED = '/moved/[id]';
 
+/** The count of the counter `id`, as the root and the guard read it; none of no such counter. */
+async function countOf(id: string): Promise<number | undefined> {
+  const [counter] = await orm
+    .select({ count: counters.count })
+    .from(counters)
+    .where(eq(counters.id, id));
+  return counter?.count;
+}
+
 /** The counter's count, for every visitor. */
 const countView: ComponentProgram = {
   buildId: APP_BUILD,
   component: 'components/count-view',
   evaluate: async (props: Readonly<Record<string, unknown>>, $: RenderScope) => {
-    const counter = await appDb.counters.get(String(props['id']));
-    return $.h('p', null, String(counter?.count ?? 'none'));
+    const count = await countOf(String(props['id']));
+    return $.h('p', null, String(count ?? 'none'));
   },
   protocolVersion: PROTOCOL_VERSION,
   updaters: {},
@@ -94,8 +123,8 @@ const countView: ComponentProgram = {
 const moved: MiddlewareProgram = {
   buildId: APP_BUILD,
   guard: async ({ params }) => {
-    const counter = await appDb.counters.get(params['id'] ?? '');
-    return (counter?.count ?? 0) < 0
+    const count = await countOf(params['id'] ?? '');
+    return (count ?? 0) < 0
       ? { body: '', headers: [['location', '/counters']], status: 307 }
       : undefined;
   },
@@ -112,16 +141,16 @@ async function movedCounter(): Promise<{
   readonly ask: (headers?: Readonly<Record<string, string>>) => Promise<GateAnswer>;
   readonly setCount: (count: number) => Promise<void>;
 }> {
-  const engine = new Engine({
-    ...application,
+  const engine = await opened({
     middleware: { moved },
     operations: {
       ...application.operations,
       'actions/count': {
         async setCount(count: unknown): Promise<void> {
-          await appDb.transaction(async () => {
-            await appDb.counters.update('main', { count: Number(count) });
-          });
+          await orm
+            .update(counters)
+            .set({ count: Number(count) })
+            .where(eq(counters.id, 'main'));
         },
       },
     },
@@ -139,9 +168,6 @@ async function movedCounter(): Promise<{
         shared: true,
       },
     ],
-  });
-  onTestFinished(async () => {
-    await engine.close();
   });
   engine.site(async (_path, headers) => {
     const answer = await engine.renderShared(null, {
@@ -187,12 +213,11 @@ const brokenRoot: ComponentProgram = {
 };
 
 /** The test application with the broken page, and what asks its gate for it. */
-function brokenPage(gateWaitMs: number): {
+async function brokenPage(gateWaitMs: number): Promise<{
   readonly engine: Engine;
   readonly ask: () => Promise<GateAnswer>;
-} {
-  const engine = new Engine({
-    ...application,
+}> {
+  const engine = await opened({
     gateWaitMs,
     programs: [...application.programs, brokenRoot],
     routes: [
@@ -207,9 +232,6 @@ function brokenPage(gateWaitMs: number): {
         shared: true,
       },
     ],
-  });
-  onTestFinished(async () => {
-    await engine.close();
   });
   return {
     ask: async () => engine.gate({ headers: {}, method: 'GET', route: BROKEN, url: '/broken/x' }),
@@ -300,7 +322,7 @@ describe('a shared view’s faults', () => {
     expect(asked).toHaveLength(made + 2);
   });
 
-  it('publishes a transaction of rows of two tables whole, in one generation', async () => {
+  it('publishes an operation’s writes of rows of two tables whole, in one generation', async () => {
     // A site that holds nothing, and keeps each answer its page made.
     const made: string[] = [];
     const recorded = holding((body) => {
@@ -311,7 +333,9 @@ describe('a shared view’s faults', () => {
     await ask('/boards/p1');
     const heard = await follow(engine, await viewTokenOf(engine, 'p1'));
 
-    // A visitor asks while the transaction runs, between its writes, and another once it committed.
+    // A visitor asks while the operation runs, between its writes, and another once it answered.
+    // D1 holds no transaction the operation's code runs in: what is published whole is what the
+    // authority reads of the log as the operation ends, every write of it.
     const rewriting = operate('rewrite', 'p1', '改題');
     const during = ask('/boards/p1');
     await rewriting;
@@ -328,7 +352,7 @@ describe('a shared view’s faults', () => {
     expect(asked).toHaveLength(4);
   });
 
-  it('coalesces a burst of commits into one evaluation and one generation of the last', async () => {
+  it('tells a burst of operations in as few reads of the log as it can, and evaluates the view no more for it', async () => {
     const { ask, asked, engine, operate } = await open();
     await ask('/boards/p1');
     const heard = await follow(engine, await viewTokenOf(engine, 'p1'));
@@ -349,7 +373,10 @@ describe('a shared view’s faults', () => {
 
     const after = await engine.stats();
 
-    expect(after.commits - before.commits).toBe(BURST);
+    // Over followed tables the authority reads the burst's writes in one read of the log: what was
+    // a burst of commits is fewer.
+    expect(after.commits - before.commits).toBeGreaterThanOrEqual(1);
+    expect(after.commits - before.commits).toBeLessThanOrEqual(BURST);
     expect(after.sharedEvaluations - before.sharedEvaluations).toBe(1);
     expect(shownOf(await ask('/boards/p1'))).toStrictEqual({
       generation: 'g2',
@@ -357,6 +384,79 @@ describe('a shared view’s faults', () => {
     });
     // The first generation's two artifacts and the last's: the request rendered nothing.
     expect(asked).toHaveLength(4);
+  });
+
+  it('evaluates a view once for the commits that land while it waits for more, each its own read of the log, and once again for those after', async () => {
+    const { ask, asked, engine, operate } = await open();
+    await ask('/boards/p1');
+    const heard = await follow(engine, await viewTokenOf(engine, 'p1'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const before = await engine.stats();
+    // One operation after another, `COMMIT_GAP_MS` apart: each read of the log as it ends, a
+    // commit of its own — the last of them `SETTLE_MS - 1` after the first.
+    const commits = async (wave: string): Promise<void> => {
+      for (let index = 0; index < SETTLING; index += 1) {
+        if (index > 0) await vi.advanceTimersByTimeAsync(COMMIT_GAP_MS);
+        await operate('setTodoTitle', 't1', `${wave}-${String(index)}`);
+      }
+    };
+    // What is left of the view's wait as the last of them lands.
+    const rest = SETTLE_MS - (SETTLING - 1) * COMMIT_GAP_MS;
+
+    await commits('first');
+
+    await expect(engine.stats()).resolves.toMatchObject({
+      commits: before.commits + SETTLING,
+      sharedEvaluations: before.sharedEvaluations,
+    });
+
+    // The wait over: one evaluation, of the last commit, and one generation of it.
+    await vi.advanceTimersByTimeAsync(rest);
+
+    await expect
+      .poll(() => heard)
+      .toStrictEqual([
+        { epoch: 1, generation: 1, kind: 'ready' },
+        { epoch: 1, generation: 2, kind: 'ready' },
+      ]);
+    await expect(engine.stats()).resolves.toMatchObject({
+      sharedEvaluations: before.sharedEvaluations + 1,
+    });
+    expect(shownOf(await ask('/boards/p1'))).toStrictEqual({
+      generation: 'g2',
+      texts: boardWith(`first-${String(SETTLING - 1)}`),
+    });
+
+    // Commits after the evaluation, from the moment it ran: waited for anew, as long, and evaluated
+    // once more.
+    await commits('second');
+
+    await expect(engine.stats()).resolves.toMatchObject({
+      commits: before.commits + 2 * SETTLING,
+      sharedEvaluations: before.sharedEvaluations + 1,
+    });
+
+    await vi.advanceTimersByTimeAsync(rest);
+
+    await expect
+      .poll(() => heard)
+      .toStrictEqual([
+        { epoch: 1, generation: 1, kind: 'ready' },
+        { epoch: 1, generation: 2, kind: 'ready' },
+        { epoch: 1, generation: 3, kind: 'ready' },
+      ]);
+    await expect(engine.stats()).resolves.toMatchObject({
+      sharedEvaluations: before.sharedEvaluations + 2,
+    });
+    expect(shownOf(await ask('/boards/p1'))).toStrictEqual({
+      generation: 'g3',
+      texts: boardWith(`second-${String(SETTLING - 1)}`),
+    });
+    // Each generation's two artifacts: the requests rendered nothing.
+    expect(asked).toHaveLength(6);
   });
 
   it('converges, with no request, on the last of commits that each outrun a generation being made', async () => {
@@ -520,7 +620,7 @@ describe('a shared view’s faults', () => {
 
   it('answers 503 at once for a view whose root faults, evaluating it once for each request', async () => {
     silenced();
-    const { ask, engine } = brokenPage(2000);
+    const { ask, engine } = await brokenPage(2000);
 
     await expect(ask()).resolves.toMatchObject({ status: 503 });
     await expect(engine.stats()).resolves.toMatchObject({ gateWaits: 1, sharedEvaluations: 1 });
@@ -566,6 +666,20 @@ describe('a shared view’s faults', () => {
     const heard = await follow(reopened.engine, token);
 
     await expect.poll(() => heard).toStrictEqual([{ epoch: 2, kind: 'denied' }]);
+  });
+
+  it('takes no epoch anew as it starts again for a view it kept refused, refused again', async () => {
+    const filename = await databaseFile();
+    const first = await open({ filename });
+    await first.ask('/boards/p2');
+    await first.close();
+    const before = epochIn(filename);
+    const reopened = await open({ filename });
+    await reopened.ask('/boards/p2');
+    await reopened.close();
+
+    // Revoked as it was refused, and shown by no page since: nothing a page holds ends again.
+    expect(epochIn(filename)).toBe(before);
   });
 
   it('renders nothing of the views it kept as it starts again, each evaluated as it is asked for', async () => {

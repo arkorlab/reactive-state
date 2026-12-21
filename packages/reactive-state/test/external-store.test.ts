@@ -249,7 +249,7 @@ describe('external stores', () => {
     const source = log();
     const follower = new ExternalFollower(source.store, tables);
     const dependencies = new Dependencies();
-    dependencies.record('items', 'missing');
+    dependencies.query('items', { k_id: 'missing' });
 
     expect(dependencies.changedBy(await follower.changed())).toBe(true);
     await expect(follower.changed()).resolves.toStrictEqual([]);

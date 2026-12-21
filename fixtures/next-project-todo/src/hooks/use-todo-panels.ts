@@ -1,4 +1,4 @@
-import { useReactiveState } from 'framework/react';
+import { useReactiveState } from '@arkorlab/reactive-state';
 import {
   appendPanels,
   movePanelBy,

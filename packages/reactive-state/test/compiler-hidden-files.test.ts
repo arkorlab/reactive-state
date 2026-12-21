@@ -21,14 +21,8 @@ import { openTypeScript } from '../src/compiler/typescript.ts';
 const api = openTypeScript();
 const dirs: string[] = [];
 
-const DATABASE = `import { boolean, database, table, text } from '@arkorlab/reactive-state/server';
-export const db = database({
-  todos: table({ projectId: text({ maxLength: 64 }), title: text({ maxLength: 200 }), completed: boolean() }),
-});
-`;
-
 const BOARD = [
-  "import { useReactiveState } from 'framework/react';",
+  "import { useReactiveState } from '@arkorlab/reactive-state';",
   'export default function Board() {',
   '  const [count, setCount] = useReactiveState(0);',
   '  return <button type="button" onClick={() => setCount(count + 1)}>{count}</button>;',
@@ -53,7 +47,7 @@ function compiled(files: Readonly<Record<string, Buffer | string>>): {
     JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['./src/*'] } } }),
   );
   const source = path.join(root, 'src');
-  const written = Object.entries({ 'db.ts': DATABASE, ...files });
+  const written = Object.entries(files);
   for (const [name, content] of written) {
     mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
     writeFileSync(path.join(source, name), content);
@@ -101,6 +95,16 @@ describe('the components the compile collects', () => {
         'components/Board.reactive.tsx': BOARD,
         'components/.Draft.reactive.tsx': BOARD,
         'components/._Copy.reactive.tsx': BOARD,
+      });
+
+      expect(refusals).toStrictEqual([]);
+      expect(components).toStrictEqual(['components/Board']);
+    });
+
+    it('appleDouble metadata beside a module of server operations', () => {
+      const { components, refusals } = compiled({
+        'components/Board.reactive.tsx': BOARD,
+        'actions/._todos.operations.ts': APPLE_DOUBLE,
       });
 
       expect(refusals).toStrictEqual([]);

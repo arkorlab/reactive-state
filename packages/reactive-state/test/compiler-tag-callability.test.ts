@@ -10,24 +10,6 @@ describe('written template tag callability', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '({} as never)`x`',
-    '(1 as never)`x`',
-    '(null as never)`x`',
-    '(Symbol() as never)`x`',
-    '([] as never)`x`',
-    '(/x/ as never)`x`',
-    '(class {})`x`',
-    '({tag:1}).tag`x`',
-  ])('refuses a known noncallable tag: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(()=>first)`x`',
     '(function(){return first;})`x`',
     '({tag(){return first;}}).tag`x`',

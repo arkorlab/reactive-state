@@ -21,19 +21,29 @@ import { openTypeScript } from '../src/compiler/typescript.ts';
 const api = openTypeScript();
 const dirs: string[] = [];
 
-const DATABASE = `import { boolean, database, table, text } from '@arkorlab/reactive-state/server';
-export const db = database({
-  todos: table({ projectId: text({ maxLength: 64 }), title: text({ maxLength: 200 }), completed: boolean() }),
+/** The application's database: `reactiveDb` of a Drizzle schema of one table of SQLite's. */
+const SCHEMA = `import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+export const todos = sqliteTable('todos', {
+  id: text().primaryKey(),
+  projectId: text('project_id').notNull(),
+  title: text().notNull(),
+  completed: integer({ mode: 'boolean' }).notNull(),
 });
+`;
+const DATABASE = `import { reactiveDb } from '@arkorlab/reactive-state/db';
+import * as schema from '@/schema';
+export const { db, orm } = await reactiveDb(schema);
 `;
 
 /** A component whose props' type holds `members`, and whose update of the title runs `update`. */
 function component(members: string, update: string): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { eq } from 'drizzle-orm';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     "import { db } from '@/db';",
+    "import { todos } from '@/schema';",
     `export default async function Lab({ id, label, onSave }: { id: string; ${members} }) {`,
-    '  const ref = db.todos.ref(id);',
+    '  const ref = db.todos.where(eq(todos.id, id));',
     '  const [title, setTitle] = useReactiveState(ref.title);',
     [
       '  return <button type="button" onClick={() => setTitle((current) => ',
@@ -56,7 +66,11 @@ function refusals(text: string): readonly string[] {
     JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['./src/*'] } } }),
   );
   const source = path.join(root, 'src');
-  const files = Object.entries({ 'components/lab.reactive.tsx': text, 'db.ts': DATABASE });
+  const files = Object.entries({
+    'components/lab.reactive.tsx': text,
+    'db.ts': DATABASE,
+    'schema.ts': SCHEMA,
+  });
   for (const [name, content] of files) {
     mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
     writeFileSync(path.join(source, name), content);

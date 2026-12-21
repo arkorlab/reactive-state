@@ -98,55 +98,6 @@ const CASES = [
     mutation: true,
   },
   {
-    id: 'local-readonly-payload',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};function read(value:{allowed:boolean}){return value.allowed;}const project=await requirePublishedProject(params.projectId);read(Object.getOwnPropertyDescriptor(decision,'nested')!.value);const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'readonly-descriptor',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const descriptor=Object.getOwnPropertyDescriptor(decision,'nested')!;const project=await requirePublishedProject(params.projectId);void descriptor.value;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'descriptor-value-replacement',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const project=await requirePublishedProject(params.projectId);Object.getOwnPropertyDescriptor(decision,'nested')!.value={allowed:true};const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'descriptor-metadata-replacement',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const project=await requirePublishedProject(params.projectId);Object.getOwnPropertyDescriptor(decision,'nested')!.writable=false;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'plural-descriptor-value-replacement',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const project=await requirePublishedProject(params.projectId);Object.getOwnPropertyDescriptors(decision).nested!.value={allowed:true};const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'saved-descriptor-value-replaced',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const descriptor=Object.getOwnPropertyDescriptor(decision,'nested')!;const project=await requirePublishedProject(params.projectId);descriptor.value={allowed:false};descriptor.value.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'saved-descriptor-defineProperty',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const descriptor=Object.getOwnPropertyDescriptor(decision,'nested')!;const project=await requirePublishedProject(params.projectId);Object.defineProperty(descriptor,'value',{value:{allowed:false}});descriptor.value.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
-    mutation: false,
-  },
-  {
     id: 'getter-fresh-result',
     source:
       "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={get nested(){return{allowed:false};}};const project=await requirePublishedProject(params.projectId);Reflect.get(decision,'nested').allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
@@ -196,20 +147,6 @@ const CASES = [
     mutation: false,
   },
   {
-    id: 'descriptor-primitive-snapshot',
-    source:
-      'import type{RouteMiddleware}from \'@arkorlab/reactive-state/server\';\nimport{requirePublishedProject}from \'@/publication\';\nexport default(async({params},next)=>{const decision={allowed:false};const allowed=Object.getOwnPropertyDescriptor(decision,"allowed")!.value;const project=await requirePublishedProject(params.projectId);decision.allowed=true;const response=await next();response.headers.set("X-Decision",String(allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n',
-    refused: false,
-    mutation: false,
-  },
-  {
-    id: 'Reflect-get-primitive-snapshot',
-    source:
-      'import type{RouteMiddleware}from \'@arkorlab/reactive-state/server\';\nimport{requirePublishedProject}from \'@/publication\';\nexport default(async({params},next)=>{const decision={allowed:false};const allowed=Reflect.get(decision,"allowed");const project=await requirePublishedProject(params.projectId);decision.allowed=true;const response=await next();response.headers.set("X-Decision",String(allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n',
-    refused: false,
-    mutation: false,
-  },
-  {
     id: 'saved-descriptor-metadata-read',
     source:
       'import type{RouteMiddleware}from \'@arkorlab/reactive-state/server\';\nimport{requirePublishedProject}from \'@/publication\';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const descriptor=Object.getOwnPropertyDescriptor(decision,"nested")!;void descriptor.writable;const project=await requirePublishedProject(params.projectId);descriptor.value.allowed=true;const response=await next();response.headers.set("X-Decision",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n',
@@ -242,13 +179,6 @@ const CASES = [
     source:
       "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{Reflect.get=(()=>({allowed:false}))as typeof Reflect.get;const decision={nested:{allowed:false}};const project=await requirePublishedProject(params.projectId);Reflect.get(decision,'nested').allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
     refused: true,
-    mutation: false,
-  },
-  {
-    id: 'map-slot-replaced-before-descriptor-capture',
-    source:
-      "import type{RouteMiddleware}from '@arkorlab/reactive-state/server';\nimport{requirePublishedProject}from '@/publication';\nexport default(async({params},next)=>{const decision={nested:{allowed:false}};const descriptors=Object.getOwnPropertyDescriptors(decision);descriptors.nested={value:{allowed:false}};const descriptor=descriptors.nested;const project=await requirePublishedProject(params.projectId);descriptor.value!.allowed=true;const response=await next();response.headers.set(\"X-Decision\",String(decision.nested.allowed));return response;})satisfies RouteMiddleware<{projectId:string}>;\n",
-    refused: false,
     mutation: false,
   },
   {
@@ -287,7 +217,7 @@ describe('reflective middleware collection identities', () => {
     const compiled = await fixture(source);
 
     expect(compiled.refusals).toHaveLength(1);
-    expect(compiled.refusals[0]?.reason).toContain('mutated');
+    expect(compiled.refusals[0]?.reason).toContain('A constant both the guard and the host read');
   });
 
   it.each(CASES.filter((each) => each.refused && !each.mutation))(

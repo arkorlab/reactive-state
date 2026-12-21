@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { describe, expect, it, onTestFinished } from 'vitest';
 
 import type { CommitEvent, Engine } from '../src/authority/index.ts';
@@ -115,6 +115,12 @@ async function firstTodo() {
   return (await orm.select().from(todos).where(eq(todos.id, 't1')))[0];
 }
 
+/** How many entries the application's change log holds. */
+async function logEntries(): Promise<number> {
+  const counted = await orm.get<{ n: number }>(sql`SELECT count(*) AS n FROM _rs_changes`);
+  return counted.n;
+}
+
 describe('the test application of Drizzle in D1, in an engine', () => {
   it('renders the project page of the seed, its fields keyed by the rows they bind', async () => {
     const { alice, commits, engine } = await open();
@@ -224,6 +230,30 @@ describe('the test application of Drizzle in D1, in an engine', () => {
       [2, ['todos:row']],
       [3, ['todos:row']],
     ]);
+  });
+
+  it.each([
+    { what: 'a title', key: 'title', sent: { updaterId: SET_TITLE, value: '一覧を作る' } },
+    { what: 'a boolean', key: 'completed', sent: { updaterId: SET_COMPLETED, value: false } },
+  ])('commits a bound `set` of $what the row holds once, and logs nothing', async (written) => {
+    const { alice, commits, engine } = await open();
+    const binding = bindingOf(await render(engine, alice), 'components/todo-editor', written.key);
+    const logged = await logEntries();
+
+    const receipt = await engine.update(alice, { binding, operationId: 'same', ...written.sent });
+    await engine.poke();
+
+    expect(receipt).toStrictEqual({
+      committedRevision: 2,
+      deduplicated: false,
+      operationId: 'same',
+    });
+    // Of its own alone: the log tells of no change, as the row took none.
+    expect({
+      commits: commits.map((event) => [event.revision, event.changed]),
+      logged: (await logEntries()) - logged,
+    }).toStrictEqual({ commits: [[2, ['todos:row']]], logged: 0 });
+    expect((await render(engine, alice)).frame.revision).toBe(2);
   });
 
   it('refuses a bound value the database takes not, as the field’s range did', async () => {

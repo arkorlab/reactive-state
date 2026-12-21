@@ -10,26 +10,6 @@ interface Case {
 }
 const CASES: readonly Case[] = [
   {
-    id: 'reported-require-default-root',
-    expected: true,
-    files: {
-      'app/boards/[projectId]/page.tsx':
-        "const {default:Board}=require('@/components/public-board.reactive');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
-      'app/boards/middleware.ts':
-        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-    },
-  },
-  {
-    id: 'require-namespace-root',
-    expected: true,
-    files: {
-      'app/boards/[projectId]/page.tsx':
-        "const board=require('@/components/public-board.reactive');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <board.default projectId={projectId}/>;}\n",
-      'app/boards/middleware.ts':
-        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-    },
-  },
-  {
     id: 'require-default-component-alias',
     expected: true,
     files: {
@@ -101,6 +81,56 @@ const CASES: readonly Case[] = [
         "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
       'app/boards/known/[projectId]/page.tsx':
         "import Board from '@/components/public-board.reactive';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
+    },
+  },
+  {
+    id: 'union-parenthesized-native-require-root',
+    expected: true,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "const {default:Board}=(require)('@/components/public-board.reactive');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+    },
+  },
+  {
+    id: 'union-globalThis-native-require-root',
+    expected: true,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "const {default:Board}=(globalThis as typeof globalThis & { require: typeof require }).require('@/components/public-board.reactive');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+    },
+  },
+  {
+    id: 'union-globalThis-bracket-require-root',
+    expected: true,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "const {default:Board}=(globalThis as typeof globalThis & { require: typeof require })['require']('@/components/public-board.reactive');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+    },
+  },
+  {
+    id: 'union-parenthesized-shadowed-require-pin',
+    expected: false,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "function require(_name:string){return{default:({projectId}:{projectId:string})=><p>{projectId}</p>};}\nconst {default:Board}=(require)('@/components/public-board.reactive');\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+    },
+  },
+  {
+    id: 'union-browser-only-nonliteral-require-pin',
+    expected: false,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "import Board from '@/components/public-board.reactive';\nfunction browserOnly(name:string){if(typeof window!=='undefined'){(require)(name);}}\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
     },
   },
 ];

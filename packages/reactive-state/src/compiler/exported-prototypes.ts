@@ -6,7 +6,9 @@ import {
   isClassExpression,
   isComputedPropertyName,
   isElementAccessExpression,
+  isGetAccessorDeclaration,
   isIdentifier,
+  isMethodDeclaration,
   isNewExpression,
   isPostfixUnaryExpression,
   isPrefixUnaryExpression,
@@ -21,12 +23,10 @@ import {
   type Node,
   type ObjectLiteralExpression,
   type PropertyAssignment,
-  SyntaxKind,
 } from 'typescript/ast';
 
 import { isAnswering } from './answers.ts';
-import { unwrapped } from './bounded.ts';
-import { isTypeOnly } from './scope.ts';
+import { isTypeErased } from './type-erased.ts';
 
 /** The special literal prototype entry; computed, method and shorthand names remain own entries. */
 export function isPrototypeEntry(property: Node): property is PropertyAssignment {
@@ -34,17 +34,6 @@ export function isPrototypeEntry(property: Node): property is PropertyAssignment
     isPropertyAssignment(property) &&
     (isIdentifier(property.name) || isStringLiteral(property.name)) &&
     property.name.text === '__proto__'
-  );
-}
-
-/**
- * Whether a literal's prototype is proven null: a plain `__proto__: null` entry — of a name, not a
- * computed key or a shorthand, which define an own field — as a member read reads it.
- */
-export function nullPrototype(object: ObjectLiteralExpression): boolean {
-  return object.properties.some(
-    (property) =>
-      isPrototypeEntry(property) && unwrapped(property.initializer).kind === SyntaxKind.NullKeyword,
   );
 }
 
@@ -61,11 +50,17 @@ export function prototypeInitializer(object: ObjectLiteralExpression): Expressio
 /** Later startup work can replace prototype members before an exported object is consumed. */
 export function laterPrototypeWork(value: Expression): boolean {
   const visit = (node: Node): true | undefined => {
-    if (node.end <= value.end || isTypeOnly(node)) {
+    if (node.end <= value.end || isTypeErased(node)) {
       return undefined;
     }
     if (isAnswering(node) || isSetAccessorDeclaration(node)) {
-      const name = 'name' in node ? node.name : undefined;
+      // Of these, only a method or an accessor can have a computed name.
+      const name =
+        isMethodDeclaration(node) ||
+        isGetAccessorDeclaration(node) ||
+        isSetAccessorDeclaration(node)
+          ? node.name
+          : undefined;
       return name !== undefined && isComputedPropertyName(name)
         ? visit(name.expression)
         : undefined;

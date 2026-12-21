@@ -3,7 +3,6 @@ import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { isErased, readsCodeGlobal } from '../src/compiler/code-globals.ts';
-import { handedGlobal } from '../src/compiler/handed-globals.ts';
 
 /**
  * A read of a global in a module that gives the global's name to a name of its own elsewhere — a
@@ -149,19 +148,5 @@ describe('a global read where another declaration gives its name', () => {
 
   it.each(CASES)('makes code of text: $what', ({ lines, reads }) => {
     expect(foundIn(lines, (node) => readsCodeGlobal(node))).toStrictEqual(reads);
-  });
-
-  it('hands on a global whose member answers otherwise', () => {
-    const lines = [
-      "export const pick = () => Reflect.get(Math, 'random');",
-      'function unrelated(Math: unknown) {',
-      '  return Math;',
-      '}',
-    ];
-    const reached = new Set(['Math.random']);
-
-    expect(foundIn(lines, (node) => handedGlobal(node, reached) !== undefined)).toStrictEqual([
-      '1:Math',
-    ]);
   });
 });

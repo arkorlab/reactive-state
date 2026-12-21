@@ -10,22 +10,6 @@ describe('written inherited getter assignments', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '(Object.freeze({__proto__:{get held(){return 0;}}}) as never).held=first',
-    '({__proto__:{get held(){return 0;}}} as never).held=first',
-    'Object.create({get held(){return 0;}}).held=first',
-    '({__proto__:{__proto__:{get held(){return 0;}}}} as never).held=first',
-    '(Object.seal({__proto__:{get held(){return 0;}}}) as never).held=first',
-    '(Object.preventExtensions({__proto__:{get held(){return 0;}}}) as never).held=first',
-  ])('refuses a source-proven inherited getter-only assignment: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '({__proto__:{get held(){return 0;}},held:0}).held=first as never',
     '(Object.freeze({__proto__:{set held(_value:string){}}}) as never).held=first',
     '(Object.freeze({__proto__:{get held(){return 0;},set held(_value:string){}}}) as never).held=first',

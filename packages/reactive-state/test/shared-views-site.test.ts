@@ -4,14 +4,15 @@ import path from 'node:path';
 
 import { describe, expect, it, onTestFinished } from 'vitest';
 
-import { Engine } from '../src/authority/index.ts';
+import type { Engine } from '../src/authority/index.ts';
 import type { SiteFetch } from '../src/authority/shared-generate.ts';
 import { type ComponentProgram, PROTOCOL_VERSION, type RenderScope } from '../src/program.ts';
 import { GENERATION_HEADER, type GateAnswer, type SiteShape } from '../src/routing.ts';
 import { sitePathOf } from '../src/site-paths.ts';
 import { nextPageParam } from './support/next-page.ts';
-import { application, BUILD as APP_BUILD } from './support/program.ts';
 import { BOARD, BUILD, open, shownOf } from './support/shared-fixture.ts';
+import { opened as openedApplication } from './support/todo-app/engine.ts';
+import { application, BUILD as APP_BUILD } from './support/todo-app/programs.ts';
 
 /**
  * A shared view of a site whose routes Next.js serves under a base path (`basePath`), or at paths
@@ -22,7 +23,7 @@ import { BOARD, BUILD, open, shownOf } from './support/shared-fixture.ts';
  * among them, letting through any it cannot, as it lets through every request before it knows.
  * Against the engine-only application of `support/shared-fixture.ts`, its board's page served by a
  * site of each shape; and, for a route a URL encodes, or one of a param no identifier names, the
- * test application with a route of its own.
+ * test application of Drizzle in D1 with a route of its own.
  */
 
 /** What p1's board shows, in order. */
@@ -51,12 +52,11 @@ const menu: ComponentProgram = {
  * rendering the route's page of the param its path ends with — a slash after it or not — each path
  * it is asked for in `asked`.
  */
-function menuSite(
+async function menuSite(
   route: string,
   param: string,
-): { readonly engine: Engine; readonly asked: readonly string[] } {
-  const engine = new Engine({
-    ...application,
+): Promise<{ readonly engine: Engine; readonly asked: readonly string[] }> {
+  const engine = await openedApplication({
     programs: [...application.programs, menu],
     routes: [
       {
@@ -70,9 +70,6 @@ function menuSite(
         shared: true,
       },
     ],
-  });
-  onTestFinished(async () => {
-    await engine.close();
   });
   const asked: string[] = [];
   engine.site(async (page, headers) => {
@@ -224,7 +221,7 @@ describe('a shared view of a site with a base path or trailing slashes', () => {
   );
 
   it('asks a site that keeps its pages behind a slash for a page at the form of its path Next.js serves — none after a param that names a file, or holds a dot of no file’s — and answers a request of it there alone: the other form of one Next.js serves either way is its page’s to render as it is spelled', async () => {
-    const { asked, engine } = menuSite('/files/[name]', 'name');
+    const { asked, engine } = await menuSite('/files/[name]', 'name');
     const site = { basePath: '', trailingSlash: true };
     const kindOf = async (url: string): Promise<string> => {
       const answer = await engine.gate({
@@ -262,7 +259,7 @@ describe('a shared view of a site with a base path or trailing slashes', () => {
   });
 
   it('answers a request of a route whose folder a URL encodes, and lets one malformed through', async () => {
-    const { engine } = menuSite(CAFE, 'id');
+    const { engine } = await menuSite(CAFE, 'id');
     const asking = (url: string): Promise<GateAnswer> =>
       engine.gate({ headers: {}, method: 'GET', route: CAFE, url });
 
@@ -271,7 +268,7 @@ describe('a shared view of a site with a base path or trailing slashes', () => {
   });
 
   it('answers a request of a route whose param Next.js names by what no identifier is, its page asked for by the param', async () => {
-    const { asked, engine } = menuSite(PROJECT, '$project');
+    const { asked, engine } = await menuSite(PROJECT, '$project');
     const answer = await engine.gate({
       headers: {},
       method: 'GET',
@@ -284,7 +281,7 @@ describe('a shared view of a site with a base path or trailing slashes', () => {
   });
 
   it('answers a param as a URL spells it from the view of the param Next.js hands the page, the page asked for at that param as it is, a slash in it one segment — and lets another escape of it through, for its page to render as it is spelled', async () => {
-    const { asked, engine } = menuSite(PROJECT, '$project');
+    const { asked, engine } = await menuSite(PROJECT, '$project');
     const asking = (url: string): Promise<GateAnswer> =>
       engine.gate({ headers: {}, method: 'GET', route: PROJECT, url });
 
@@ -309,7 +306,7 @@ describe('a shared view of a site with a base path or trailing slashes', () => {
   });
 
   it('makes no view of a param no page is handed — `..` or `.`, however a path encodes it, which Next.js resolves as another path — the gate letting each through, and asks for no page of one', async () => {
-    const { asked, engine } = menuSite(PROJECT, '$project');
+    const { asked, engine } = await menuSite(PROJECT, '$project');
 
     for (const url of [
       '/boards/..',
@@ -337,7 +334,7 @@ describe('a shared view of a site with a base path or trailing slashes', () => {
 
   it('asks for the page of a route whose folder holds a `#` at the path that names it, never at the path a `#` would cut it to', async () => {
     const route = '/r/foo#bar/[id]';
-    const { asked, engine } = menuSite(route, 'id');
+    const { asked, engine } = await menuSite(route, 'id');
 
     await expect(
       engine.gate({ headers: {}, method: 'GET', route, url: '/r/foo%23bar/x' }),
@@ -346,7 +343,7 @@ describe('a shared view of a site with a base path or trailing slashes', () => {
   });
 
   it('answers each path of a route of a param named `__proto__` from a view of its own, rendered of the param', async () => {
-    const { asked, engine } = menuSite(PINS, '__proto__');
+    const { asked, engine } = await menuSite(PINS, '__proto__');
     const asking = (url: string): Promise<GateAnswer> =>
       engine.gate({ headers: {}, method: 'GET', route: PINS, url });
 

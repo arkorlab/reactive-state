@@ -1,15 +1,15 @@
-import { isValidElement, type ReactNode } from 'react';
+import { isValidElement, type ReactElement, type ReactNode, Suspense } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthorityClient } from '../src/client/index.ts';
 import type * as Authority from '../src/next/authority.ts';
+import { registerProjectedElements, withSharedElements } from '../src/next/generated-elements.ts';
 import {
   EVENTS_PATH,
   type Elements,
   operate,
   OperationError,
-  publicView,
   renderRoot,
   type RootProps,
   updateField,
@@ -20,13 +20,14 @@ import {
   type FieldReceipt,
   type OperationCall,
   type OperationReceipt,
+  type PartsAnswer,
   type RenderResult,
   type Result,
   SESSION_COOKIE,
   VIEW_LIMITS,
 } from '../src/program.ts';
 import { operationOutcome, operationRefusal } from '../src/react/index.tsx';
-import { LiveRoot } from '../src/react/live-root.tsx';
+import { LiveRoot, type LiveRootProps } from '../src/react/live-root.tsx';
 import type { ClientPartProps } from '../src/react/state.ts';
 import { BUILD, frameAt, projectTree, refusal } from './support/page.ts';
 
@@ -130,7 +131,6 @@ describe('the server runtime', () => {
     hoisted.refresh.mockReset();
     hoisted.client = {
       operate: vi.fn(),
-      publicView: vi.fn(),
       render: vi.fn(() => Promise.resolve(rendered('rendered'))),
       update: vi.fn(),
       view: vi.fn(),
@@ -140,9 +140,85 @@ describe('the server runtime', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   describe('renderRoot', () => {
+    it('skips projection for a direct anonymous render and requests it for a public subscription', async () => {
+      vi.stubGlobal('__REACTIVE_STATE_PROPERTY_BUILD__', BUILD);
+      hoisted.session.current = null;
+      const elements: Elements = { ...ELEMENTS, clients: { ...ELEMENTS.clients }, modules: {} };
+      registerProjectedElements(elements, { clients: { 'components/todo-row': Row }, modules: {} });
+      hoisted.client['render']?.mockResolvedValue(rendered('unauthenticated'));
+      hoisted.client['view']?.mockResolvedValue(rendered('rendered'));
+      await renderRoot({
+        component: 'components/project',
+        elements,
+        props: {},
+        update,
+        view: viewAgain,
+      });
+      await viewRoot({ subscription: 'public', view: {} }, elements);
+
+      expect(hoisted.client['render']).toHaveBeenCalledWith(null, {
+        build: BUILD,
+        component: 'components/project',
+        props: {},
+      });
+      expect(hoisted.client['view']).toHaveBeenCalledWith(null, {
+        projection: BUILD,
+        subscription: 'public',
+        view: {},
+      });
+    });
+
+    it('uses the checked client references for both the initial and subsequent authority calls', async () => {
+      vi.stubGlobal('__REACTIVE_STATE_PROPERTY_BUILD__', BUILD);
+      const elements: Elements = { ...ELEMENTS, clients: { ...ELEMENTS.clients }, modules: {} };
+      registerProjectedElements(elements, { clients: { 'components/todo-row': Row }, modules: {} });
+      const shared = withSharedElements(elements, { sharedChild: () => null });
+      for (const registry of [elements, shared]) {
+        await renderRoot({
+          component: 'components/project',
+          elements: registry,
+          props: {},
+          update,
+          view: viewAgain,
+        });
+
+        expect(hoisted.client['render']).toHaveBeenLastCalledWith(
+          'session-a',
+          expect.objectContaining({ projection: BUILD }),
+        );
+
+        hoisted.client['view']?.mockResolvedValue(rendered('rendered'));
+        await viewRoot({ subscription: 's', view: {} }, registry);
+
+        expect(hoisted.client['view']).toHaveBeenLastCalledWith('session-a', {
+          projection: BUILD,
+          subscription: 's',
+          view: {},
+        });
+      }
+
+      const replacement = vi.fn(() => null);
+      const replaced = {
+        ...elements,
+        clients: { ...elements.clients, 'components/todo-row': replacement },
+      };
+      const stale = { ...elements, build: 'other-build' };
+      registerProjectedElements(replaced, { clients: { 'components/todo-row': Row }, modules: {} });
+      registerProjectedElements(stale, { clients: { 'components/todo-row': Row }, modules: {} });
+      for (const registry of [replaced, stale, { ...elements }, withSharedElements(replaced, {})]) {
+        await viewRoot({ projection: BUILD, subscription: 's', view: {} }, registry);
+
+        expect(hoisted.client['view']).toHaveBeenLastCalledWith('session-a', {
+          subscription: 's',
+          view: {},
+        });
+      }
+    });
+
     it('renders what the authority rendered of the root inside a LiveRoot, with its frame', async () => {
       const root = await renderRoot({
         component: 'components/project',
@@ -156,6 +232,7 @@ describe('the server runtime', () => {
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith('session-a', {
         build: BUILD,
         component: 'components/project',
+        defer: true,
         props: { filter: 'all', projectId: 'p1' },
       });
       expect(props).toMatchObject({
@@ -275,9 +352,68 @@ describe('the server runtime', () => {
       expect(hoisted.client['render']).toHaveBeenCalledExactlyOnceWith('session-a', {
         build: BUILD,
         component: 'components/card',
+        defer: true,
         props: { data: { at: 1 }, label: 'card' },
       });
       expect([header, icons, mixed, ...modes]).toHaveLength(5);
+    });
+
+    it('takes the parts the authority deferred off the render’s own answer, and asks no render of no session to defer', async () => {
+      const parts: Result<PartsAnswer> = {
+        ok: true,
+        value: { frame: FRAME, parts: { part1: 'mine' } },
+      };
+      vi.spyOn(hoisted.client, 'render').mockResolvedValue({
+        ok: true,
+        value: {
+          parts: Promise.resolve(parts),
+          frame: { ...FRAME, deferred: true },
+          status: 'rendered',
+          tree: {
+            children: [{ key: null, kind: 'deferred', part: 'part1' }],
+            key: null,
+            kind: 'module',
+            module: 'react',
+            name: 'Suspense',
+            props: { fallback: 'Loading' },
+          },
+        },
+      });
+      const elements: Elements = { ...ELEMENTS, modules: { 'react#Suspense': Suspense } };
+
+      const hub = await renderRoot({
+        component: 'components/hub',
+        elements,
+        props: {},
+        update,
+        view: viewAgain,
+      });
+      const [[, asked]] = hoisted.client['render']?.mock.calls as [[unknown, { defer: true }]];
+
+      expect(asked.defer).toBe(true);
+      // One call to the authority: the parts come on it.
+      expect(hoisted.client['render']?.mock.calls).toHaveLength(1);
+
+      // The root is handed the frame the parts complete it with, wherever the page shows them.
+      const { completed } = (hub as ReactElement<LiveRootProps>).props;
+
+      await expect(completed).resolves.toBe(FRAME);
+
+      hoisted.session.current = null;
+      vi.spyOn(hoisted.client, 'render').mockResolvedValue(rendered('unauthenticated'));
+      await renderRoot({
+        component: 'components/hub',
+        elements,
+        props: {},
+        update,
+        view: viewAgain,
+      });
+
+      expect(hoisted.client['render']).toHaveBeenLastCalledWith(null, {
+        build: BUILD,
+        component: 'components/hub',
+        props: {},
+      });
     });
 
     it('refuses props JSON would not carry as they are', async () => {
@@ -540,12 +676,12 @@ describe('the server runtime', () => {
       expect(new Set(ids).size).toBe(1);
     });
 
-    it('sends no more a call the authority answered as committed and then failed, whose outcome stays unknown', async () => {
+    it('sends no more a call the authority answered as one that may have written and then failed, whose outcome stays unknown', async () => {
       hoisted.client['operate']?.mockResolvedValue(
         refusal(
           500,
           'OPERATION_FAILED',
-          'The operation committed at revision 3, and then threw: x',
+          "The operation may have written the application's own tables, and then threw: x",
         ),
       );
 
@@ -717,24 +853,6 @@ describe('the server runtime', () => {
       });
 
       await expect(operate('actions/todos', 'createTodo', ['p1'], BUILD)).resolves.toBe(1);
-    });
-  });
-
-  describe('publicView', () => {
-    it('answers a record’s public fields, and throws for a refusal', async () => {
-      const view = {
-        id: 'main',
-        resultVersion: 'v',
-        revision: 2,
-        table: 'counters',
-        values: { count: 4 },
-      };
-      hoisted.client['publicView']
-        ?.mockResolvedValueOnce({ ok: true, value: view })
-        .mockResolvedValueOnce(refusal(404, 'NOT_FOUND', 'No such table.'));
-
-      await expect(publicView('counters', 'main')).resolves.toStrictEqual(view);
-      await expect(publicView('secrets', 'x')).rejects.toThrow(/404 NOT_FOUND/u);
     });
   });
 });

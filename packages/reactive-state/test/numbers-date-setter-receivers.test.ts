@@ -9,7 +9,7 @@ import {
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameMemberName } from '../src/compiler/framed-bindings.ts';
+import { constantMemberName } from '../src/compiler/nearest-declarations.ts';
 import { constantNumber } from '../src/compiler/numbers.ts';
 
 /**
@@ -101,7 +101,7 @@ describe("a date setter's name on a value of methods of its own", () => {
       if (!isElementAccessExpression(expression)) {
         throw new Error(`error[${source}] is no member read.`);
       }
-      return frameMemberName(expression);
+      return constantMemberName(expression);
     });
   }
 

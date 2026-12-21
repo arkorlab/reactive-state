@@ -6,7 +6,6 @@
  * `node:crypto` and the `node:async_hooks` the application's code reads the authority through.
  */
 export { AUTHORITY_OBJECT_NAME } from '../client/contract.ts';
-export type { PublicPage } from '../delivery/site.ts';
 export {
   type AuthorityApplication,
   type AuthorityObject,

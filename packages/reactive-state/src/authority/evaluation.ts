@@ -2,19 +2,17 @@ import type { User } from '../program.ts';
 import { type Evaluation, evaluate, type TableRead } from '../server/context.ts';
 import type { Dependencies } from './dependencies.ts';
 import { asRefusal, isAuthorityError } from './errors.ts';
-import { countIn, findIn, getIn, type Reader, readTablesIn, type Tables } from './tables.ts';
-import type { Transaction } from './transaction.ts';
+import { type Reader, readTablesIn, type Tables } from './tables.ts';
 
 /**
  * How the authority runs the application's code — a page's components as it renders them, the
- * components a write replays, a server operation — and what that code's `db` and `requireUser` are
- * answered with while it runs.
+ * components a write replays, a server operation — and what that code's `requireUser` and its
+ * statements' reads are answered with, or noted as, while it runs.
  *
- * Only the authority's refusals keep their status: `forbidden()`'s, the session's own that
- * `requireUser` throws, and those the database's writes make (a record not found, a value a field
- * cannot hold, a `unique` group held twice), of whichever copy of the package. A read or a write
- * that failed otherwise — a storage error, a query of a field the table does not declare, a write
- * outside a transaction — makes the call's outcome that fault, whatever the code did with it:
+ * Only the authority's refusals keep their status: `forbidden()`'s, `refuse()`'s, and the
+ * session's own that `requireUser` throws, of whichever copy of the package. A read that failed
+ * otherwise — a storage error, a statement the follow refuses in a render — makes the call's
+ * outcome that fault, whatever the code did with it:
  * caught, it would otherwise become a refusal, or an answer read wrong. A call still running after
  * its time is a fault as well, and the authority's queue moves on without it: what its code reads
  * after that is refused.
@@ -22,8 +20,34 @@ import type { Transaction } from './transaction.ts';
 
 /** How long a call may run unless the authority is told otherwise. */
 const CALL_TIMEOUT_MS = 5000;
+
+/**
+ * What a call still running at its deadline faults with, and every evaluation under it: no answer of
+ * its code's, which the allowance cut short.
+ */
+export class CallTimeoutError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'CallTimeoutError';
+  }
+}
 /** The longest wait a timer takes: a longer one would fire at once. */
 const LONGEST_TIMER_MS = 2_147_483_647;
+
+/**
+ * The authority's clocks: the time of day, `clock` — the one it was given, or `Date.now` — and one
+ * that moves forward alone, of how long a request waited: the one it was given, else the clock where
+ * a test gives one, else `performance.now()`.
+ */
+export function clocksOf(
+  given: {
+    readonly monotonic?: (() => number) | undefined;
+    readonly clock?: (() => number) | undefined;
+  },
+  clock: () => number,
+): { readonly clock: () => number; readonly monotonic: () => number } {
+  return { clock, monotonic: given.monotonic ?? given.clock ?? (() => performance.now()) };
+}
 
 /** How long a call may run, as the authority was told: a wait a timer can take. */
 export function timeoutOf(milliseconds: number | undefined): number {
@@ -44,10 +68,10 @@ export function timeoutOf(milliseconds: number | undefined): number {
  */
 export class Call {
   readonly #what: string;
-  #timer: ReturnType<typeof setTimeout> | undefined;
+  readonly #timer: ReturnType<typeof setTimeout> | undefined;
   readonly #enclosing: Call | undefined;
-  /** What ends each run under way when the call closes or reaches its deadline. */
-  readonly #running = new Set<(timeout?: Error) => void>();
+  /** What ends each run under way when the call's time is up. */
+  readonly #running = new Set<(error: Error) => void>();
   #open = true;
   #fault: { readonly error: unknown } | undefined;
   #timedOut: Error | undefined;
@@ -59,23 +83,24 @@ export class Call {
    */
   #boundReads = 0;
   #lastBound: string | undefined;
+  /**
+   * What the call's code read that no commit announces the change of, by name, in a session's
+   * render: the first of it, how many, and, of each mark taken (`markUntracked`), the first read
+   * after it — the read whose number the mark is — so that a rendering the memo keeps is timed by
+   * the read its evaluation was.
+   */
+  #untracked: string | undefined;
+  #untrackedReads = 0;
+  readonly #firstAfter = new Map<number, string | undefined>();
 
-  /** Ends this call and every evaluation under it, preserving an enclosing deadline error. */
-  readonly #finish = (timeout?: Error): void => {
-    if (!this.#open) return;
+  /** Ends this call and every evaluation under it at its enclosing call's deadline. */
+  readonly #expire = (error: Error): void => {
+    this.#fault ??= { error };
+    this.#timedOut = error;
     this.#open = false;
-    if (timeout !== undefined) {
-      this.#fault ??= { error: timeout };
-      this.#timedOut = timeout;
-    }
-    clearTimeout(this.#timer);
-    if (this.#enclosing !== undefined) {
-      this.#enclosing.#running.delete(this.#finish);
-    }
     for (const end of this.#running) {
-      end(timeout);
+      end(error);
     }
-    this.#running.clear();
   };
 
   /** Whether a fault of the call was told to the application's `onError` where it was met. */
@@ -86,8 +111,8 @@ export class Call {
 
   /**
    * `under` is the call this one runs inside, which it ends with, or whether the call holds the
-   * authority's one queue while its code runs: a call apart from it (an operation on the
-   * application's own tables) is answered when it settles.
+   * authority's one queue while its code runs: a call apart from it (a server operation) is
+   * answered when it settles.
    */
   constructor(what: string, timeoutMs: number, under: Call | boolean = true, deadline?: number) {
     this.#what = what;
@@ -100,45 +125,28 @@ export class Call {
           ? "it runs apart from the authority's queue, which moves on, and its caller waits for it."
           : "it holds the authority's one queue, which every request waits in.";
       const expire = (): void => {
-        this.#finish(
-          new Error(`${what} did not settle within ${String(timeoutMs)} ms: ${consequence}`),
+        this.#expire(
+          new CallTimeoutError(
+            `${what} did not settle within ${String(timeoutMs)} ms: ${consequence}`,
+          ),
         );
       };
-      if (deadline === undefined) this.#timer = setTimeout(expire, timeoutMs);
-      else this.#armDeadline(expire);
-    } else if (enclosing.#open) {
-      enclosing.#running.add(this.#finish);
+      const remaining = this.deadline - performance.now();
+      if (remaining <= 0) expire();
+      else this.#timer = setTimeout(expire, remaining);
+    } else if (enclosing.#timedOut === undefined) {
+      enclosing.#running.add(this.#expire);
     } else {
-      this.#finish(enclosing.#timedOut);
-    }
-  }
-
-  /** A farther deadline keeps its time through as many timer intervals as it needs. */
-  #armDeadline(expire: () => void): void {
-    const remaining = this.deadline - performance.now();
-    if (remaining <= 0) {
-      expire();
-      return;
-    }
-    if (remaining > LONGEST_TIMER_MS) {
-      this.#timer = setTimeout(() => {
-        this.#armDeadline(expire);
-      }, LONGEST_TIMER_MS);
-    } else {
-      this.#timer = setTimeout(expire, Math.ceil(remaining));
+      this.#expire(enclosing.#timedOut);
     }
   }
 
   #stillOpen(): void {
     if (!this.#open) {
-      throw this.#closedError();
+      throw new Error(
+        `${this.#what} was read after it had settled, or timed out: nothing answers it now.`,
+      );
     }
-  }
-
-  #closedError(): Error {
-    return new Error(
-      `${this.#what} was read after it had settled, or timed out: nothing answers it now.`,
-    );
   }
 
   async #awaited<V>(pending: Promise<V>): Promise<V> {
@@ -206,6 +214,45 @@ export class Call {
     return this.#boundReads > mark ? this.#lastBound : undefined;
   }
 
+  /**
+   * What the call's code read, in a render, that no commit announces the change of — the clock,
+   * chance, another service, a statement its follow could not plan — by the first such read's
+   * name, where it read one: what makes a session's render timed, and a shared child's rendering,
+   * which times each session's render that takes it. It binds the render to no request.
+   */
+  get untracked(): string | undefined {
+    return this.#untracked;
+  }
+
+  /** Notes that the call's code read `what`, which no commit announces the change of. */
+  readUntracked(what: string): void {
+    this.#untracked ??= what;
+    // The first read after each mark taken at this count, which no read before it was.
+    if (this.#firstAfter.has(this.#untrackedReads)) {
+      this.#firstAfter.set(this.#untrackedReads, what);
+    }
+    this.#untrackedReads += 1;
+  }
+
+  /** A mark of what the call's code read untracked so far, for `untrackedSince` to read past. */
+  markUntracked(): number {
+    const mark = this.#untrackedReads;
+    if (!this.#firstAfter.has(mark)) {
+      this.#firstAfter.set(mark, undefined);
+    }
+    return mark;
+  }
+
+  /**
+   * What the call's code read untracked since `mark` (`markUntracked`) — the first of it, as the
+   * call's own note is its first — or nothing: what one component's rendering read, the components
+   * it renders included, which the memo keeps with it (`MemoEntry.untracked`), so that a render
+   * that takes it from the memo is timed by the read evaluating it was timed by.
+   */
+  untrackedSince(mark: number): string | undefined {
+    return this.#firstAfter.get(mark);
+  }
+
   /** Notes `error`, a fault of the code's, as the call's outcome, and answers it to be thrown. */
   faulted(error: Error): Error {
     this.#fault ??= { error };
@@ -217,21 +264,12 @@ export class Call {
     if (this.#timedOut !== undefined) {
       throw this.#timedOut;
     }
-    this.#stillOpen();
     const { promise, reject } = Promise.withResolvers<never>();
-    const end = (timeout?: Error): void => {
-      reject(timeout ?? this.#closedError());
-    };
-    this.#running.add(end);
+    this.#running.add(reject);
     try {
-      return await Promise.race([promise, body()]);
-    } catch (error) {
-      void promise.catch(() => {
-        // A synchronous body may have closed the call before the race was set up.
-      });
-      throw error;
+      return await Promise.race([body(), promise]);
     } finally {
-      this.#running.delete(end);
+      this.#running.delete(reject);
     }
   }
 
@@ -254,11 +292,15 @@ export class Call {
   }
 
   close(): void {
-    this.#finish();
+    this.#open = false;
+    clearTimeout(this.#timer);
+    if (this.#enclosing !== undefined) {
+      this.#enclosing.#running.delete(this.#expire);
+    }
   }
 }
 
-/** What every evaluation of one call shares: the call, the records, and the session's user. */
+/** What every evaluation of one call shares: the call, the tables, and the session's user. */
 export interface Scope {
   readonly call: Call;
   readonly tables: Tables;
@@ -279,32 +321,9 @@ export interface Scope {
   readonly streamed?: boolean;
 }
 
-/** The fault of code that asked the database for what it may not ask for there. */
-function misuse(scope: Scope, what: string, why: string): Error {
-  return scope.call.faulted(new Error(`${what}: ${why}`));
-}
-
-/** What a call reads with: the reader, and what is told of each query it runs, where anything is. */
-function reads(
-  scope: Scope,
-  reader: Reader,
-  queried?: () => void,
-): Pick<Evaluation, 'count' | 'findMany' | 'get' | 'optionalUser' | 'shared' | 'user'> {
+/** What a call reads of its session. */
+function reads(scope: Scope): Pick<Evaluation, 'optionalUser' | 'shared' | 'user'> {
   return {
-    count: (table, query) => {
-      queried?.();
-      scope.onRead?.();
-      return scope.call.answer(() => countIn(reader, table, query));
-    },
-    findMany: (table, query) => {
-      queried?.();
-      scope.onRead?.();
-      return scope.call.answer(() => findIn(reader, table, query));
-    },
-    get: (table, id) => {
-      scope.onRead?.();
-      return scope.call.answer(() => getIn(reader, table, id));
-    },
     optionalUser: () => scope.call.answer(scope.optionalUser ?? scope.user),
     shared: scope.shared === true ? scope.call : undefined,
     user: () => scope.call.answer(scope.user),
@@ -312,26 +331,22 @@ function reads(
 }
 
 /**
- * What a component reads as it renders, or as a write replays it: the committed records, each read
- * noted in `track` where the render is followed, each query it runs told to `queried`. It writes
- * nothing, nor opens a transaction.
+ * What a component reads as it renders, or as a write replays it: what each statement of the
+ * application's own read, noted in `track` where the render is followed, each told to `queried`.
+ * What its code reads untracked is noted on the call
+ * (`Call.untracked`) — of a render every visitor shares too, where a read that binds it to the
+ * request does not (a date of no argument): a shared child's call, which times each session's
+ * render that takes the child (`SharedChildren.rendering`), and a shared render's memo entries,
+ * which a child's render may take; nothing reads it of a shared view or a shell.
  */
 export function renderEvaluation(
   scope: Scope,
   track: Dependencies | undefined,
   queried?: () => void,
 ): Evaluation {
-  const why =
-    'a component writes nothing as it renders; a server operation does, in its transaction';
-  const reader: Reader = { source: scope.tables, tables: scope.tables, track };
+  const reader: Reader = { tables: scope.tables, track };
   return {
-    ...reads(scope, reader, queried),
-    delete: (table) => {
-      throw misuse(scope, `db.${table}.delete`, why);
-    },
-    insert: (table) => {
-      throw misuse(scope, `db.${table}.insert`, why);
-    },
+    ...reads(scope),
     readTables: (answered) => {
       queried?.();
       scope.onRead?.();
@@ -342,77 +357,21 @@ export function renderEvaluation(
       });
     },
     streamed: scope.streamed,
-    transaction: () => Promise.reject(misuse(scope, 'db.transaction', why)),
-    update: (table) => {
-      throw misuse(scope, `db.${table}.update`, why);
-    },
+    untracked: scope.call,
   };
 }
 
-/**
- * The preparation and callbacks shared by an operation's own evaluation and its transaction.
- */
+/** What the operation under way is told of its code's doings. */
 export type OperationHooks = Pick<
   Evaluation,
   'applicationConnection' | 'changeSession' | 'externalWrite' | 'prepared'
 >;
 
 /**
- * What a server operation reads and writes outside its transaction: the committed records, noted
- * nowhere — nothing renders an operation again — and no write: those are made in `transaction`.
+ * What a server operation reads: its session, noted nowhere — nothing renders an operation again.
  * Each statement its code sends that may write a table of the application's own is told to
  * `externalWrite` first.
  */
-export function operationEvaluation(
-  scope: Scope,
-  transaction: <T>(body: () => Promise<T>) => Promise<T>,
-  hooks: OperationHooks = {},
-): Evaluation {
-  const why = 'a server operation writes in its transaction, `db.transaction(async () => …)`';
-  return {
-    ...reads(scope, { source: scope.tables, tables: scope.tables, track: undefined }),
-    delete: (table) => {
-      throw misuse(scope, `db.${table}.delete`, why);
-    },
-    ...hooks,
-    insert: (table) => {
-      throw misuse(scope, `db.${table}.insert`, why);
-    },
-    transaction,
-    update: (table) => {
-      throw misuse(scope, `db.${table}.update`, why);
-    },
-  };
-}
-
-/**
- * What an operation's transaction reads and writes: its reads see its writes, and its writes wait
- * in it. It opens no other transaction inside it. A statement its code sends that may write a table
- * of the application's own is the operation's, told to `externalWrite` as outside it.
- */
-export function transactionEvaluation(
-  scope: Scope,
-  transaction: Transaction,
-  hooks: OperationHooks = {},
-): Evaluation {
-  return {
-    ...reads(scope, { source: transaction, tables: scope.tables, track: undefined }),
-    delete: (table, id) => {
-      scope.call.answer(() => {
-        transaction.delete(table, id);
-      });
-    },
-    ...hooks,
-    insert: (table, fields) => scope.call.answer(() => transaction.insert(table, fields)),
-    transaction: () => {
-      return Promise.reject(
-        misuse(
-          scope,
-          'db.transaction',
-          'a server operation runs one transaction, and none inside it',
-        ),
-      );
-    },
-    update: (table, id, patch) => scope.call.answer(() => transaction.update(table, id, patch)),
-  };
+export function operationEvaluation(scope: Scope, hooks: OperationHooks = {}): Evaluation {
+  return { ...reads(scope), ...hooks };
 }

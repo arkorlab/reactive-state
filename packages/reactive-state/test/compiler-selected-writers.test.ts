@@ -73,7 +73,7 @@ describe('selected local writer calls', () => {
 async function fixture(render: string): Promise<Application> {
   return application({
     'components/selected-writers.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function SelectedWriters({flag}: {flag: boolean}) {',
       "  const [filter, setFilter] = useReactiveState('');",

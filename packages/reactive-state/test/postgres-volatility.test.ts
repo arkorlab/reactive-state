@@ -32,7 +32,11 @@ describe.skipIf(SERVER_URL === undefined)(
     it(
       'are those that are volatile, of no schema of PostgreSQL’s and no extension’s',
       async () => {
-        const { owner } = await databaseOf(DDL);
+        const { owner } = await databaseOf(`${DDL}
+          CREATE TYPE product_label AS (title text);
+          CREATE FUNCTION display_label(product_label) RETURNS text LANGUAGE sql VOLATILE
+            AS $$ SELECT upper($1.title) $$;
+        `);
         // An extension's functions are volatile and not the application's, where the server has it.
         try {
           await owner.query('CREATE EXTENSION IF NOT EXISTS pgcrypto');
@@ -49,13 +53,46 @@ describe.skipIf(SERVER_URL === undefined)(
           { interval: 50, timeout: SERVER_TIMEOUT_MS },
         );
         const calls = (statement: string) => volatile.calls(statement);
+        const field = "select (row('book')::product_label).display_label as label";
 
         expect(calls('select mine()')).toBe(true);
         expect(calls('select other.elsewhere()')).toBe(true);
+        await expect(owner.query(field)).resolves.toMatchObject({ rows: [{ label: 'BOOK' }] });
+        expect(calls(field)).toBe(true);
         expect(calls('select calm(), fixed()')).toBe(false);
         expect(calls('call routine()')).toBe(false);
         expect(calls('select gen_random_uuid(), random(), nextval(1)')).toBe(false);
         expect(calls("select gen_salt('md5')")).toBe(false);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
+    it(
+      'checks the support functions of aggregates named by a statement',
+      async () => {
+        const { owner } = await databaseOf(`
+          CREATE FUNCTION add_terms(int, int) RETURNS int LANGUAGE sql VOLATILE
+            AS $$ SELECT $1 + $2 $$;
+          CREATE FUNCTION read_total(int) RETURNS int LANGUAGE sql VOLATILE
+            AS $$ SELECT $1 $$;
+          CREATE AGGREGATE sum_terms(int) (SFUNC = add_terms, STYPE = int, INITCOND = '0');
+          CREATE AGGREGATE final_total(int) (
+            SFUNC = pg_catalog.int4pl, STYPE = int, INITCOND = '0', FINALFUNC = read_total
+          );
+          CREATE AGGREGATE plain_total(int) (SFUNC = pg_catalog.int4pl, STYPE = int, INITCOND = '0');
+        `);
+        const plans = { generation: () => 0 } as unknown as Plans;
+        const volatile = volatileOf(plans, owner);
+        await vi.waitFor(() => {
+          expect(volatile.calls('select count(*)')).toBe(false);
+        });
+
+        expect(volatile.calls('select sum_terms(2)')).toBe(true);
+        expect(volatile.calls('select public.final_total(2)')).toBe(true);
+        expect(volatile.calls('select plain_total(2), sum(2)')).toBe(false);
+        await expect(
+          owner.query('select sum_terms(v) AS total from (values (2), (3)) t(v)'),
+        ).resolves.toMatchObject({ rows: [{ total: 5 }] });
       },
       SERVER_TIMEOUT_MS,
     );

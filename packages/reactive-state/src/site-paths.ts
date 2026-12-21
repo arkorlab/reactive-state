@@ -9,23 +9,47 @@ import type { SiteShape } from './routing.ts';
  * (`skipTrailingSlashRedirect`), which serves each path at either form.
  */
 
+/** The origin a request's URL — a path and a query — is read under, of no site's own. */
+const NO_ORIGIN = 'https://gate.invalid';
+
+/**
+ * The pathname of `url` — a path and its query, as a request names them — read as a server reads
+ * its request's target (RFC 9112 §3.3): put after the origin, never resolved against it, so that a
+ * path that begins `//` or `/\\` is that path still, not a host of its own and a path after it.
+ */
+export function pathnameOf(url: string): string {
+  return new URL(`${NO_ORIGIN}${url}`).pathname;
+}
+
 /** A site that serves its routes at their own paths: no base path, and no trailing slash. */
 export const PLAIN_SITE: SiteShape = Object.freeze({ basePath: '', trailingSlash: false });
 
+/** The longest base path a site is told of: as long as a route is. */
 const MAX_BASE_PATH = 512;
 
-/** A site's path and slash rules as carried by a shared request or the authority's IPC channel. */
+/**
+ * A site's shape as `value` says it, where it is told by a request or by the process that started
+ * the authority: a base path that is none (`''`) or a path that begins with a slash and ends with
+ * none, as Next.js keeps one, whether its paths end with a slash, and whether it serves each at
+ * either form (`skipTrailingSlashRedirect`, kept where it is `true`). Nothing where it says
+ * otherwise, or says more of the base path than a site serves at.
+ */
 export function readSiteShape(value: unknown): SiteShape | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const { basePath, trailingSlash, skipTrailingSlashRedirect } = value as Record<string, unknown>;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const { basePath, skipTrailingSlashRedirect, trailingSlash } = value as Readonly<
+    Record<string, unknown>
+  >;
   if (
     typeof basePath !== 'string' ||
     typeof trailingSlash !== 'boolean' ||
     (skipTrailingSlashRedirect !== undefined && typeof skipTrailingSlashRedirect !== 'boolean') ||
     basePath.length > MAX_BASE_PATH ||
     (basePath !== '' && (!basePath.startsWith('/') || basePath.endsWith('/')))
-  )
+  ) {
     return undefined;
+  }
   return {
     basePath,
     trailingSlash,

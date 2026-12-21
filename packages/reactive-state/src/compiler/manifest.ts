@@ -5,6 +5,11 @@ import type { MiddlewareRegistration, RegisteredRoute } from '../routing.ts';
  * that looks an update up by what it does, a reviewer — and nothing that runs.
  */
 export interface Manifest {
+  /** Client sources and imports that the resolved Next build checks before using reduced props. */
+  readonly propertyImports?: {
+    readonly files: readonly string[];
+    readonly requests: readonly string[];
+  };
   readonly protocol: number;
   readonly buildId: string;
   /** Each component, by id: what the authority evaluates for it and what a write may run. */
@@ -21,8 +26,8 @@ export interface Manifest {
   readonly modules: Readonly<Record<string, string>>;
   /** The elements the host renders by reference: `<specifier>#<export>`. */
   readonly elements: readonly string[];
-  /** The application's database: `<specifier>#<export>`. */
-  readonly database: string;
+  /** The application's database: `<specifier>#<export>`; none of an application of no tables. */
+  readonly database?: string;
   readonly limitations: readonly string[];
   /**
    * The pages that render a reactive root of their route's params, and the other pages and route
@@ -33,10 +38,15 @@ export interface Manifest {
   readonly middleware: readonly MiddlewareRegistration[];
 }
 
+/** What a component is judged, as a child the authority renders once for every viewer. */
+export type ChildJudgement =
+  | { readonly shareable: true }
+  | { readonly shareable: false; readonly reason: string };
+
 export interface ComponentManifest {
   readonly source: string;
   readonly name: string;
-  /** Whether it has state, and so a Client Component. */
+  /** Whether it has a Client Component, even for just an effect or a ref. */
   readonly client: boolean;
   /** The keys of the states the authority evaluates, in the order they are declared. */
   readonly states: readonly string[];
@@ -66,4 +76,11 @@ export interface ComponentManifest {
   readonly nodes: readonly string[];
   /** The reactive components it renders, by id. */
   readonly renders: readonly string[];
+  /**
+   * Whether it is a shared child: every viewer's rendering of it alike for its props, which the
+   * authority renders once for all of them (`ComponentProgram.shareable`).
+   */
+  readonly shareable: boolean;
+  /** Why it is no shared child, where the compile judged it. */
+  readonly unshared?: string;
 }

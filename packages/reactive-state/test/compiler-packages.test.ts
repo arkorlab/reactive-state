@@ -1,13 +1,15 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+// This suite compiles the fixture's application of D1 (`reactiveDb` of a Drizzle schema of
+// SQLite's tables), its own sources.
 import {
-  application,
   type Application,
-  refusalOf,
+  application,
   source,
+  refusalOf,
   variant,
 } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
@@ -42,8 +44,8 @@ describe('the compiler, of a library read on both sides of a component', () => {
     );
     const allowing = variant(
       imported,
-      '  const ref = db.todos.ref(id);',
-      "  const ref = db.todos.ref(allow() ? id : '');",
+      '  const todo = db.todos.where(and(eq(todos.id, id), eq(todos.projectId, projectId)));',
+      "  const todo = db.todos.where(and(eq(todos.id, allow() ? id : ''), eq(todos.projectId, projectId)));",
     );
     const editor = variant(allowing, '<p>{status}</p>', '<p>{status}{label}</p>');
     const app = await application({ [EDITOR]: editor });
@@ -153,5 +155,46 @@ describe('the compiler, of a library read on both sides of a component', () => {
     );
 
     expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  /** `app`, whose `tsconfig.json` gives each of `names` its types by one declaration. */
+  async function typedAlike(app: Application, names: readonly string[]): Promise<Application> {
+    const types = './src/types/gate.d.ts';
+    const config = JSON.parse(await readFile(app.tsconfig, 'utf8')) as {
+      readonly compilerOptions: { readonly paths: Readonly<Record<string, readonly string[]>> };
+    };
+    const paths = {
+      ...config.compilerOptions.paths,
+      ...Object.fromEntries(names.map((name) => [name, [types]])),
+    };
+    await writeFile(
+      app.tsconfig,
+      JSON.stringify({ ...config, compilerOptions: { ...config.compilerOptions, paths } }),
+    );
+    await mkdir(path.join(app.src, 'types'), { recursive: true });
+    await writeFile(
+      path.join(app.src, 'types/gate.d.ts'),
+      'export declare function allow(): boolean;\nexport declare const label: string;\n',
+    );
+    return app;
+  }
+
+  it('takes two libraries that one declaration gives their types by aliases for two, one on each side', async () => {
+    const manifest = { exports: { '.': './client.js', './server': './server.js' } };
+    const app = await typedAlike(await withGate(manifest, 'gate/server', 'gate'), [
+      'gate/server',
+      'gate',
+    ]);
+
+    expect(compile(app).refusals).toStrictEqual([]);
+  });
+
+  it('refuses one read through two names that one declaration gives their types by aliases', async () => {
+    const manifest = { exports: { '.': './shared.js', './server': './shared.js' } };
+    const app = await typedAlike(await withGate(manifest, 'gate/server', 'gate'), ['gate']);
+
+    expect(refused(app)).toContain(
+      "`label` is `gate`'s, which the server part reads on the authority",
+    );
   });
 });

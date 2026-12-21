@@ -1,15 +1,17 @@
+import { eq } from 'drizzle-orm';
 import { describe, expect, it, type MockInstance, onTestFinished, vi } from 'vitest';
 
 import {
   AuthorityError,
   type CommitEvent,
-  Engine,
+  type Engine,
   type EngineOptions,
 } from '../src/authority/index.ts';
 import {
   type ComponentProgram,
   componentRef,
   type FieldReceipt,
+  fieldKey,
   type Json,
   type OperationArgument,
   PROTOCOL_VERSION,
@@ -21,10 +23,13 @@ import {
   type Value,
   VIEW_LIMITS,
 } from '../src/program.ts';
-import { db } from './support/app/db.ts';
 import { clientOf, clientsIn, textOf } from './support/frames.ts';
-import { application, BUILD, SET_TITLE } from './support/program.ts';
-import { FILTER, PANELS, type TodoPanel } from './support/workspace-v3.ts';
+import { orm } from './support/todo-app/db.ts';
+import { opened as openedEngine } from './support/todo-app/engine.ts';
+import { application, BUILD, SET_TITLE } from './support/todo-app/programs.ts';
+import { todoRow } from './support/todo-app/rows.ts';
+import { memberships, todos } from './support/todo-app/schema.ts';
+import { FILTER, PANELS, type TodoPanel } from './support/todo-app/workspace.ts';
 
 /**
  * The authority, rendering a list site — the project fixture's third version: the workspace's
@@ -42,10 +47,7 @@ interface Opened {
 }
 
 async function open(options: Partial<EngineOptions> = {}): Promise<Opened> {
-  const engine = new Engine({ ...application, ...options });
-  onTestFinished(async () => {
-    await engine.close();
-  });
+  const engine = await openedEngine(options);
   const alice = await engine.login('alice');
   const bob = await engine.login('bob');
   return { alice: alice.sessionId, bob: bob.sessionId, engine };
@@ -54,6 +56,11 @@ async function open(options: Partial<EngineOptions> = {}): Promise<Opened> {
 /** The page of no panel open, and of `t1`'s. */
 const EMPTY = { filter: 'all', projectId: 'p1' } as const;
 const PAGE = { ...EMPTY, selectedId: 't1' } as const;
+/** The keys a frame holds the titles of `t1` and `t2` under: of the rows they bind. */
+const TITLES = {
+  t1: fieldKey(todoRow('p1', 't1').title),
+  t2: fieldKey(todoRow('p1', 't2').title),
+} as const;
 
 async function page(
   engine: Engine,
@@ -208,7 +215,7 @@ describe('a list site', () => {
 
     expect(evaluated).toBe(1);
     expect(a).not.toBe(b);
-    expect(after.frame.fields['todos:t1:title']).toBe('B から');
+    expect(after.frame.fields[TITLES.t1]).toBe('B から');
   });
 
   it('moves panels without a query, or a detail evaluated again', async () => {
@@ -238,8 +245,8 @@ describe('a list site', () => {
     await write(engine, alice, { binding, value: '閉じた後も t1 へ' });
     const after = await page(engine, alice);
 
-    expect(after.frame.fields['todos:t1:title']).toBe('閉じた後も t1 へ');
-    expect(after.frame.fields['todos:t2:title']).toBe('同期を確認する');
+    expect(after.frame.fields[TITLES.t1]).toBe('閉じた後も t1 へ');
+    expect(after.frame.fields[TITLES.t2]).toBe('同期を確認する');
   });
 
   it('binds the editor of a panel of a long id, naming the item’s key by a digest of it, within a token’s length', async () => {
@@ -253,7 +260,7 @@ describe('a list site', () => {
     const after = await page(engine, alice);
 
     expect(binding.length).toBeLessThanOrEqual(4096);
-    expect(after.frame.fields['todos:t1:title']).toBe('長い id のパネルから');
+    expect(after.frame.fields[TITLES.t1]).toBe('長い id のパネルから');
   });
 
   it('writes nothing through a binding of a panel’s to-do moved to another project, or deleted', async () => {
@@ -283,9 +290,7 @@ describe('a list site', () => {
   it('writes nothing through a binding of a panel once its user may edit no more', async () => {
     const revoke = {
       revoke: async (): Promise<void> => {
-        await db.transaction(async () => {
-          await db.memberships.update('p1-bob', { canEdit: false });
-        });
+        await orm.update(memberships).set({ canEdit: false }).where(eq(memberships.id, 'p1-bob'));
       },
     };
     const { alice, bob, engine } = await open({
@@ -330,9 +335,10 @@ describe('a list site', () => {
   it('shows no list a view empties, and renders no detail for what its stream follows', async () => {
     const touched = {
       title: async (id: Json): Promise<void> => {
-        await db.transaction(async () => {
-          await db.todos.update(id as string, { title: '詳細だけが読む' });
-        });
+        await orm
+          .update(todos)
+          .set({ title: '詳細だけが読む' })
+          .where(eq(todos.id, id as string));
       },
     };
     const { alice, engine } = await open({
@@ -944,7 +950,7 @@ const pagesProgram = program('test/pages', (_props, $) => {
  */
 function pagePart(kind: 'each' | 'guard' | 'render'): ComponentProgram {
   return program('test/page-part', async (props, $) => {
-    await db.todos.get('t1');
+    await orm.select().from(todos).where(eq(todos.id, 't1'));
     const sites = {
       each: {
         each: ({ page: n }) => [{ item: n, key: pageOf(n), render: () => $.h('p', null, 'item') }],
@@ -1013,9 +1019,10 @@ describe('a part a site renders of the inputs a view sends', () => {
     quietLog();
     const touched = {
       estimate: async (id: Json): Promise<void> => {
-        await db.transaction(async () => {
-          await db.todos.update(id as string, { estimate: 9 });
-        });
+        await orm
+          .update(todos)
+          .set({ estimate: 9 })
+          .where(eq(todos.id, id as string));
       },
     };
     const { alice, engine } = await open({

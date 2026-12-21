@@ -13,10 +13,10 @@ Steps:
    React 19.3, Node 24.15 or later). If one is not met, stop and tell me what would have to change.
 2. Ask me which screen to convert first, unless I already said. Suggest one that shows data people
    edit and that others should see change live.
-3. Ask me whether the screen's data should move into tables the authority keeps, or stay in my
-   existing database through Drizzle. Do not decide this yourself.
-4. Install the package, add the tsconfig paths, set up `withReactiveState` and `src/db.ts`, and
-   connect my existing sign-in with a session source.
+3. Check whether the screen's data is already in a Drizzle schema (PostgreSQL or D1). If not, ask me
+   whether to add one for these tables. Do not decide this yourself.
+4. Install the package, add the tsconfig `allowImportingTsExtensions` and the `@/*` alias, write
+   `src/db.ts` as the Database guide shows, and connect my existing sign-in with a session source.
 5. Write the screen's `.reactive.tsx` components. Copy my existing permission checks into each
    component's server part and each server operation; do not loosen them.
 6. Render the new root from the existing page, inside `<Suspense>`, and leave every other page alone.
@@ -43,7 +43,7 @@ directory), it keeps working, but the compiler then shares no route: every root 
 
 > [!NOTE]
 > The package is not on npm yet. The commands below are the ones you will run once it is; until
-> then, the [fixture application](../../fixtures/next-project-todo/) in the repository shows every
+> then, the [fixture application](../../fixtures/next-reactive-drizzle/) in the repository shows every
 > file of a working app.
 
 <!-- steps -->
@@ -73,8 +73,7 @@ yarn add @arkorlab/reactive-state
   "compilerOptions": {
     "allowImportingTsExtensions": true,
     "paths": {
-      "@/*": ["./src/*"],
-      "framework/*": ["./node_modules/@arkorlab/reactive-state/src/framework/*.ts"]
+      "@/*": ["./src/*"]
     }
   }
 }
@@ -82,9 +81,13 @@ yarn add @arkorlab/reactive-state
 
 Keep your existing `@/*` alias if it already points at `src`. If your code is not under `src`, pass
 your folder as the `src` option of `withReactiveState` in the next step (`src: 'app'`), and point
-`@/*` at it.
+`@/*` at it. The hook itself needs no path: components import `useReactiveState` from
+`@arkorlab/reactive-state`.
 
 ### Wrap the config
+
+The wrapper is for the options you set; where you set none, your config need not mention
+reactive-state, and the build adapter does the rest.
 
 ```ts title="next.config.ts"
 import { withReactiveState } from '@arkorlab/reactive-state/next/config';
@@ -111,19 +114,24 @@ export default withReactiveState(nextConfig, {
 }
 ```
 
-`reactive dev` compiles your components, starts the local authority, and runs `next dev` through the
-build adapter, with the variables that connect them. It takes `next dev`'s options. `next build`
-goes through the same adapter when `NEXT_ADAPTER_PATH` names it: the adapter compiles first, and
-reads its options from your `withReactiveState`. See [CLI](../reference/cli.md).
+`reactive dev` compiles your components, runs your Drizzle migrations and seed, starts the local
+authority, and runs `next dev` through the build adapter, with the variables that connect them. It
+takes `next dev`'s options. `next build` goes through the same adapter when `NEXT_ADAPTER_PATH`
+names it: the adapter compiles first, and reads its options from your `withReactiveState`. See
+[CLI](../reference/cli.md).
 
 <!-- /steps -->
 
-## Decide where the data lives
+## Put the data in a Drizzle schema
 
-| Your data                                           | Choose                                                                 |
-| --------------------------------------------------- | ---------------------------------------------------------------------- |
-| New, or simple enough to move                       | [tables the authority keeps](database.md): `database()` in `src/db.ts` |
-| Already in PostgreSQL or D1, read by other code too | [your Drizzle schema, followed](drizzle.md): `reactiveDb(schema)`      |
+The screen's data is read and written with [Drizzle](https://orm.drizzle.team/), and the authority
+follows its tables:
+
+| Your data                                    | Do                                                                                               |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Already in PostgreSQL or D1, through Drizzle | add `src/db.ts`: `reactiveDb(schema)`, as the [Database guide](drizzle.md) shows                 |
+| In PostgreSQL or D1, through another library | describe the tables the screen reads in a Drizzle schema (`drizzle-kit pull` can), then the same |
+| New, or small enough to move                 | declare the tables in a Drizzle schema, and generate a migration                                 |
 
 Followed tables stay yours: other code may keep reading and writing them, and the authority sees
 those changes through the change log.
@@ -138,16 +146,14 @@ authority never sees your cookies or tokens. See
 
 1. **Find the permission rule.** Note what your existing page and Server Actions check before they
    show or change the data. You will write the same check into the new components.
-2. **Write the stateless root.** It reads the session, checks access, reads what the page shows, and
-   renders the editors. Copy your check into its server part.
-3. **Write the editors.** Each binds the fields it edits with `useReactiveState(db.<table>.ref(id).<field>)`
-   (for a Drizzle table, `db.<table>.where(eq(<table>.id, id)).<column>`) and writes through the
-   setters. Repeat the **write** check in its own server part: the authority replays it for every
-   write.
+2. **Write the stateless root.** It reads the session, checks access, reads what the page shows with
+   Drizzle, and renders the editors. Copy your check into its server part.
+3. **Write the editors.** Each binds the columns it edits with
+   `useReactiveState(db.<table>.where(eq(<table>.id, id)).<column>)` and writes through the setters.
+   Repeat the **write** check in its own server part: the authority replays it for every write.
 4. **Move the other writes into server operations.** Creating and deleting records, and anything that
-   changes several records, become `'use server'` functions that check access inside
-   `db.transaction` (for Drizzle tables, in one statement whose `WHERE` holds the permission: see
-   [Drizzle](drizzle.md#writing)).
+   changes several records, become `'use server'` functions that check access with a read before
+   their first write, and write with `orm` (see [Database](drizzle.md#writing)).
 5. **Render the root from your page**, in `<Suspense>`:
 
    ```tsx title="src/app/projects/[projectId]/page.tsx"
@@ -171,9 +177,8 @@ The [tutorial](../getting-started/tutorial.md) builds such a screen step by step
 
 - **Your other pages** keep working as they are. A Server Component that reads the same data is not
   followed live; it shows what it read when it rendered.
-- **Your existing Server Actions** keep working. A write they make to tables the authority keeps is
-  not possible (only the authority writes those); a write to a followed Drizzle table is seen by the
-  authority and reaches every page that read it.
+- **Your existing Server Actions** keep working. A write they make to a followed table is seen by the
+  authority, and reaches every page that read it.
 - **Your Client Components** can be rendered inside reactive components, with JSON props, React nodes
   and the browser's functions (setters, handlers).
 - **Your layouts, `error.tsx` and `loading.tsx`** work as usual around the root.

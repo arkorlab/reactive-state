@@ -18,7 +18,7 @@ describe('written browser prop keys', () => {
   ])('preserves the own browser prop $property as $local: $type', async (row) => {
     const binding = row.property === row.local ? row.local : `${row.property}:${row.local}`;
     const source = [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       `export default function PropKeys({${binding}}:{${row.property}:${row.type}}){`,
       `  const [draft,setDraft]=useReactiveState(${row.local});`,
       `  return <section><button onClick={()=>setDraft(${row.local})}>reset</button>{String(${row.local})}{String(draft)}</section>;`,

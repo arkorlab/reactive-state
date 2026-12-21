@@ -11,7 +11,7 @@ import { compilerApplications } from './support/compiler-applications.ts';
 /** Native authorization response boundaries retain each rendered root’s route guard association. */
 const KINDS = ['forbidden', 'unauthorized'] as const;
 const ROOT_SOURCE =
-  "import {useReactiveState} from 'framework/react';\nexport default function BoundaryStatus({projectId}:{projectId:string}){\n const [value,setValue]=useReactiveState<string>(projectId);\n return <section><button onClick={()=>setValue('next')}>{value}</button></section>;\n}\n";
+  "import {useReactiveState} from '@arkorlab/reactive-state';\nexport default function BoundaryStatus({projectId}:{projectId:string}){\n const [value,setValue]=useReactiveState<string>(projectId);\n return <section><button onClick={()=>setValue('next')}>{value}</button></section>;\n}\n";
 const CASES = [
   {
     id: 'guarded-segment-BOUNDARY-root',

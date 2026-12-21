@@ -1,10 +1,29 @@
+import { randomBytes } from 'node:crypto';
+
 import { readsAsWritten } from '../content-coding.ts';
-import { GENERATION_HEADER, ownValueOf, paramOfSegment, type RouteParams } from '../routing.ts';
+import {
+  CAPTURE_TYPE,
+  GATE_CAPTURE,
+  GATE_CAPTURE_HEADER,
+  GENERATION_HEADER,
+  ownValueOf,
+  paramOfSegment,
+  type RouteParams,
+} from '../routing.ts';
 import { isPageParam, spelledSegment } from '../site-paths.ts';
-import { HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_UNAUTHORIZED } from '../status.ts';
+import {
+  HTTP_FORBIDDEN,
+  HTTP_NOT_FOUND,
+  HTTP_PAYLOAD_TOO_LARGE,
+  HTTP_UNAUTHORIZED,
+  HTTP_UNPROCESSABLE,
+} from '../status.ts';
 import { deploymentOf } from './artifact-deployments.ts';
+import { AuthorityError } from './errors.ts';
 import { keptHeaders } from './gate-answers.ts';
-import type { Profile } from './view-tokens.ts';
+import { NoShellError, shellBody, shellOfCapture } from './shell-artifacts.ts';
+import { packsHeaders } from './shell-pack.ts';
+import { type GenerationClaims, type Profile, signGeneration } from './view-tokens.ts';
 
 /**
  * A generation's artifacts, made the one way the application's pages are rendered: by asking the
@@ -42,6 +61,8 @@ interface ArtifactRequest {
   readonly path: string;
   readonly profile: Profile;
   readonly token: string;
+  /** Of a shell, the capture the token names (`GenerationClaims.capture`), which it keeps. */
+  readonly capture?: string | undefined;
 }
 
 /**
@@ -64,6 +85,36 @@ const FIRST_REDIRECT = 300;
 const LAST_REDIRECT = 399;
 const DOCUMENT_TYPE = 'text/html';
 const PAYLOAD_TYPE = 'text/x-component';
+/**
+ * What a Function answers a capture it does not make with (`CAPTURE_TYPE`), as no shell: a page it
+ * cannot capture — rendered for the request, or of no page of its own — and one past what a capture
+ * may be. Asked for again, it would answer as much.
+ */
+const UNCAPTURED: ReadonlyMap<number, string> = new Map([
+  [HTTP_PAYLOAD_TOO_LARGE, 'a capture past what the Function answers'],
+  [HTTP_UNPROCESSABLE, 'a page the Function does not capture'],
+]);
+/**
+ * The header a shell's request says the generation's token in once more, and the scheme it says it
+ * under: a credential of the application's, as the edge reads one — a cookie or an `Authorization`
+ * — without which the edge asks a gate that decides documents alone of no request that says it is
+ * to be captured (`asksCapture`, in the edge's `handlers/gate.ts`).
+ */
+const CREDENTIAL_HEADER = 'authorization';
+const CREDENTIAL_SCHEME = 'Bearer';
+/** The media type each profile's artifact is answered in. */
+const TYPES: Readonly<Record<Profile, string>> = {
+  document: DOCUMENT_TYPE,
+  rsc: PAYLOAD_TYPE,
+  shell: CAPTURE_TYPE,
+};
+/**
+ * The most a capture may come to, read: the document, the state that resumes it, and the router's
+ * payload and segments beside them, which a shell keeps none of — past what a shell may be
+ * (`MAX_ARTIFACT_BYTES`), for those.
+ */
+const CAPTURED = { artifacts: 8 } as const;
+const MAX_CAPTURE_BYTES = CAPTURED.artifacts * MAX_ARTIFACT_BYTES;
 
 /**
  * A page no artifact holds, let go of as soon as it was: asked for again, it would answer the same —
@@ -77,6 +128,35 @@ export class UnsharedPageError extends Error {
     super(message, options);
     this.name = 'UnsharedPageError';
     this.reason = reason;
+  }
+}
+
+/** How many random bytes name a capture (`GenerationClaims.capture`). */
+const CAPTURE_BYTES = 16;
+
+/**
+ * The token of the authority's request for a generation's artifact (`GENERATION_HEADER`), and of a
+ * shell's, the name of the capture it asks for, new for each request; for a shell of more parts
+ * than a token carries — which every attempt would sign alike — none, and no artifact: the view is
+ * the request's (`UnsharedPageError`).
+ */
+export function generationAsk(
+  secret: string,
+  claims: Omit<GenerationClaims, 'capture'>,
+): { readonly token: string; readonly capture?: string | undefined } {
+  const capture =
+    claims.profile === 'shell' ? randomBytes(CAPTURE_BYTES).toString('base64url') : undefined;
+  try {
+    return capture === undefined
+      ? { token: signGeneration(secret, claims) }
+      : { capture, token: signGeneration(secret, { ...claims, capture }) };
+  } catch (error) {
+    if (error instanceof AuthorityError && error.status === HTTP_PAYLOAD_TOO_LARGE) {
+      throw new UnsharedPageError('a shell of more parts than its token carries', error.message, {
+        cause: error,
+      });
+    }
+    throw error;
   }
 }
 
@@ -95,10 +175,13 @@ const INTERRUPTED: ReadonlySet<number> = new Set([
  * would: a redirect — its status, and where to (`Location`) — or an interrupt Next.js answers
  * (`INTERRUPTED`); none of anything else, a fault or the page itself.
  */
-function outcomeOf(response: Response): string | undefined {
+function outcomeOf(response: Response, profile: Profile): string | undefined {
   const { status } = response;
   if (status >= FIRST_REDIRECT && status <= LAST_REDIRECT && response.headers.has('location')) {
     return 'a redirect';
+  }
+  if (profile === 'shell' && UNCAPTURED.has(status)) {
+    return UNCAPTURED.get(status);
   }
   return INTERRUPTED.has(status) ? `a ${String(status)}` : undefined;
 }
@@ -219,6 +302,47 @@ async function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
 }
 
 /**
+ * A generation's shell, of the capture the page's Function answered (`shellOfCapture`): no artifact
+ * — the view the request's from then on (`UnsharedPageError`) — where the capture is no shell, past
+ * what a capture may be, or keeps more than an artifact may hold.
+ */
+function shellArtifactOf(
+  { capture = '', path }: Pick<ArtifactRequest, 'capture' | 'path'>,
+  text: string | undefined,
+): GeneratedArtifact {
+  const unshared = (reason: string): UnsharedPageError =>
+    new UnsharedPageError(reason, `The page ${path} answered a generation's shell with ${reason}.`);
+  if (text === undefined) {
+    throw unshared(`a capture past the ${String(MAX_CAPTURE_BYTES)} bytes one may be`);
+  }
+  let captured: ReturnType<typeof shellOfCapture>;
+  try {
+    captured = shellOfCapture(text, capture);
+  } catch (error) {
+    if (error instanceof NoShellError) {
+      throw unshared(error.reason);
+    }
+    throw error;
+  }
+  const body = shellBody(captured.shell);
+  if (bytesOf(body) + bytesOf(JSON.stringify(captured.headers)) > MAX_ARTIFACT_BYTES) {
+    throw unshared(`a shell past the ${String(MAX_ARTIFACT_BYTES)} bytes an artifact may be`);
+  }
+  if (!packsHeaders(captured.headers)) {
+    throw unshared('a shell of more headers than the edge reads of a gate’s answer');
+  }
+  const headers = new Headers(
+    captured.headers.map(([name, value]) => [name, value] as [string, string]),
+  );
+  return {
+    body,
+    deployment: deploymentOf(headers, captured.shell.html),
+    headers: captured.headers,
+    profile: 'shell',
+  };
+}
+
+/**
  * The page's answer for a generation's profile: refused unless it is the artifact asked for, and
  * as oversized where it is more than an artifact may be.
  */
@@ -234,9 +358,17 @@ async function artifactOf(
   };
   if (profile === 'rsc') {
     headers['rsc'] = '1';
+  } else if (profile === 'shell') {
+    // Asked of its gate whatever the gate said of the route's other requests: the edge asks it of
+    // a request that says it is to be captured, as of a browser's navigation — one that carries a
+    // credential of the application's (`CREDENTIAL_HEADER`). One that says so with none goes on
+    // unasked once the gate said it decides documents alone, and is answered the page, no capture.
+    // The gate reads the token by its own header still, and nothing of this one.
+    headers[GATE_CAPTURE_HEADER] = GATE_CAPTURE;
+    headers[CREDENTIAL_HEADER] = `${CREDENTIAL_SCHEME} ${token}`;
   }
   const response = await fetchSite(path, headers, signal);
-  const outcome = outcomeOf(response);
+  const outcome = outcomeOf(response, profile);
   if (outcome !== undefined) {
     await response.body?.cancel();
     throw new UnsharedPageError(
@@ -245,7 +377,7 @@ async function artifactOf(
     );
   }
   const type = response.headers.get('content-type') ?? '';
-  const expected = profile === 'rsc' ? PAYLOAD_TYPE : DOCUMENT_TYPE;
+  const expected = TYPES[profile];
   if (response.status !== HTTP_OK || mediaTypeOf(type) !== expected) {
     await response.body?.cancel();
     throw new Error(
@@ -257,6 +389,9 @@ async function artifactOf(
     throw new Error(
       `The page ${path} answered a generation's ${profile} in a coding the platform's fetch reads as it came (${response.headers.get('content-encoding') ?? ''}).`,
     );
+  }
+  if (profile === 'shell') {
+    return shellArtifactOf(request, await textWithin(response.body, MAX_CAPTURE_BYTES, profile));
   }
   const kept = keptHeaders(response.headers);
   const body = await textWithin(

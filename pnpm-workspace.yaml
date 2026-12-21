@@ -1,10 +1,13 @@
 packages:
   - packages/*
   - examples/*
+  - fixtures/*
   - tools/*
 
 # One version of each dependency, named once here and read as `catalog:` everywhere else.
 catalog:
+  '@babel/core': 7.29.7
+  '@babel/plugin-syntax-typescript': 7.29.7
   '@cloudflare/vitest-plugin': 1.8.1
   '@cloudflare/workers-types': 5.20261113.1
   '@electric-sql/pglite': 0.5.16
@@ -12,14 +15,24 @@ catalog:
   '@electric-sql/pglite-socket': 0.2.19
   '@eslint/js': 10.0.1
   '@oxlint/migrate': 1.90.0
+  '@radix-ui/react-slot': 1.5.3
+  '@rspack/core': 2.2.8
+  # `bundleDurableObjects`, which two of the package's suites bundle an authority's Durable Object
+  # with, as the adapter does for an application.
+  '@stayingupwind/adapter': 0.6.0
   '@testing-library/dom': 10.4.2
   '@testing-library/react': 16.3.3
   '@types/node': 24.19.2
   '@types/pg': 8.23.1
   '@types/react': 19.3.0
   '@types/react-dom': 19.3.0
-  '@vitejs/plugin-react': 6.1.2
+  '@vitejs/plugin-react': 6.3.0
   '@vitest/eslint-plugin': 1.6.28
+  babel-plugin-react-compiler: 1.0.0
+  class-variance-authority: 0.7.1
+  client-only: 0.0.1
+  clsx: 2.1.1
+  cn: 0.5.2
   drizzle-kit: 0.31.11
   drizzle-orm: 0.45.4
   eslint: 10.13.0
@@ -36,31 +49,37 @@ catalog:
   eslint-plugin-sonarjs: 4.2.2
   eslint-plugin-unicorn: 79.0.0
   globals: 17.13.0
+  hono: 4.13.18
   # ESLint reads `eslint.config.ts` through it.
   jiti: 2.7.0
-  jsdom: 30.1.3
+  jsdom: 31.0.1
   knip: 6.44.0
-  next: 16.4.5
+  lucide-react: 1.91.0
+  next: 16.5.2
   oxfmt: 0.75.0
   oxlint: 1.90.0
   oxlint-tsgolint: 7.0.2005
   pg: 8.23.1
   playwright: 1.64.1
+  radix-ui: 1.8.4
   react: 19.3.1
   react-dom: 19.3.1
+  rolldown: 1.3.2
+  tailwind-merge: 3.7.3
   # The workspace's TypeScript: typescript-eslint's type-aware rules and knip read its JavaScript API,
   # which TypeScript 7 does not have.
   typescript: 6.0.3
   typescript-eslint: 8.72.1
   # A required peer of Vitest and of the React plugin; named so both resolve the same copy.
-  vite: 8.3.5
+  vite: 8.3.8
   vitest: 5.0.5
+  wrangler: 4.161.0
 
 catalogs:
   # The compiler runs on TypeScript 7.1's own API (`typescript/sync`, `typescript/ast`), which
   # TypeScript 7.1 is the first release to ship; the package depends on it and type-checks with it.
   typescript-api:
-    typescript: 7.1.0-beta
+    typescript: 7.1.2
 
 # Only these dependencies may run install scripts.
 allowBuilds:
@@ -72,6 +91,10 @@ allowBuilds:
 strictPeerDependencies: true
 
 overrides:
+  # Waku renders its React Server Components through Vite (`fixtures/waku-reactive-state`): React's
+  # Flight for webpack is its peer, whose plugin for webpack, which asks webpack as a peer, it never
+  # loads.
+  'react-server-dom-webpack@19.3.1>webpack': '-'
   # GHSA-g3hv-75wg-m249: these lint dependencies use the maintained matcher API. import-x alone needs
   # its removed `makeRe` calls adapted, which the exact-version patch below does.
   'eslint>minimatch': 11.0.13
@@ -87,6 +110,13 @@ overrides:
 
 patchedDependencies:
   eslint-plugin-import-x@4.17.1: patches/eslint-plugin-import-x@4.17.1.patch
+
+# Wrangler before 4.163 bundles @cloudflare/workers-utils, and its declarations still import that
+# package by name: hoisted where they could find it, they would read another release's types. Each
+# Wrangler that depends on it finds its own copy beside it.
+hoistPattern:
+  - '*'
+  - '!@cloudflare/workers-utils'
 
 # A `pnpm run` installs nothing behind the caller's back.
 verifyDepsBeforeRun: false
@@ -115,25 +145,3 @@ minimumReleaseAgeExclude:
   - '@next/swc-linux-x64-musl@16.4.5'
   - '@next/swc-win32-arm64-msvc@16.4.5'
   - '@next/swc-win32-x64-msvc@16.4.5'
-  - typescript@7.1.0-beta
-  - '@typescript/typescript-aix-ppc64@7.1.0-beta'
-  - '@typescript/typescript-android-arm64@7.1.0-beta'
-  - '@typescript/typescript-darwin-arm64@7.1.0-beta'
-  - '@typescript/typescript-darwin-x64@7.1.0-beta'
-  - '@typescript/typescript-freebsd-arm64@7.1.0-beta'
-  - '@typescript/typescript-freebsd-x64@7.1.0-beta'
-  - '@typescript/typescript-linux-arm@7.1.0-beta'
-  - '@typescript/typescript-linux-arm64@7.1.0-beta'
-  - '@typescript/typescript-linux-loong64@7.1.0-beta'
-  - '@typescript/typescript-linux-mips64el@7.1.0-beta'
-  - '@typescript/typescript-linux-ppc64@7.1.0-beta'
-  - '@typescript/typescript-linux-riscv64@7.1.0-beta'
-  - '@typescript/typescript-linux-s390x@7.1.0-beta'
-  - '@typescript/typescript-linux-x64@7.1.0-beta'
-  - '@typescript/typescript-netbsd-arm64@7.1.0-beta'
-  - '@typescript/typescript-netbsd-x64@7.1.0-beta'
-  - '@typescript/typescript-openbsd-arm64@7.1.0-beta'
-  - '@typescript/typescript-openbsd-x64@7.1.0-beta'
-  - '@typescript/typescript-sunos-x64@7.1.0-beta'
-  - '@typescript/typescript-win32-arm64@7.1.0-beta'
-  - '@typescript/typescript-win32-x64@7.1.0-beta'

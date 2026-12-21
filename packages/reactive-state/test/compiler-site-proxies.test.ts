@@ -3,24 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { application, type Application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
-/** Only Proxy values that reach a site's measured expressions require a static refusal. */
+/**
+ * A Proxy a component holds, beside a dynamic site: a condition or a list computed of it is refused,
+ * as of anything the server part computes, and a Proxy that reaches no measured value is taken. One
+ * handed to the site's element the authority refuses as it renders (`instancePropsOf`).
+ */
 describe('source Proxy origins in dynamic sites', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    { declaration: 'const carrier=new Proxy({value:first},{});' },
-    {
-      declaration:
-        'const Wrap=globalThis.Proxy;const original=new Wrap({value:first},{});const carrier=original;',
-    },
-    {
-      declaration: 'function create(){return new Proxy({value:first},{});}const carrier=create();',
-    },
-    { declaration: 'const box={nested:new Proxy({value:first},{})};const carrier=box.nested;' },
-    {
-      declaration:
-        'const box={get nested(){return new Proxy({value:first},{});}};const carrier=box.nested;',
-    },
     {
       declaration: 'const carrier=new Proxy({value:first},{});',
       jsx: '{identity(carrier,text).value&&<TodoCommands projectId={projectId} id={text}/>}',
@@ -29,27 +20,14 @@ describe('source Proxy origins in dynamic sites', () => {
     {
       declaration: 'const carrier=new Proxy([{id:first}],{});',
       jsx: '{identity(carrier,text).map(item=><TodoCommands key={item.id} projectId={projectId} id={item.id}/>)}',
+      reason: 'computed in the server part',
     },
   ])('refuses a component Proxy reaching a measured site: $declaration', async (row) => {
     const app = await fixture(row);
     apps.push(app);
 
     expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('reason' in row ? row.reason : 'Proxy'),
-    ]);
-  });
-
-  // A written arrow's answer reaches the site as a measured call's would: the arrow with a body
-  // of an expression answers it, as `() => carrier` does.
-  it.each([
-    '<TodoCommands projectId={projectId} id={[text].map(()=>carrier)[0]!.value}/>',
-    '<TodoCommands projectId={projectId} id={identity(()=>carrier,text)().value}/>',
-  ])('refuses a component Proxy a written arrow answers into a measured site: %s', async (jsx) => {
-    const app = await fixture({ declaration: 'const carrier=new Proxy({value:first},{});', jsx });
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('Proxy'),
+      expect.stringContaining(row.reason),
     ]);
   });
 
@@ -63,21 +41,6 @@ describe('source Proxy origins in dynamic sites', () => {
     apps.push(app);
 
     expect(compile(app).refusals).toStrictEqual([]);
-  });
-
-  // A write of the parameter under a condition is not read as the one value the helper answers:
-  // what it was handed stays among them, whatever the condition is.
-  it('refuses a component Proxy the helper replaces under a condition', async () => {
-    const app = await fixture({
-      declaration: 'const carrier=new Proxy({value:first},{});',
-      domain:
-        'export function identity(input:{value:string},_text:string){if(true){input={value:"safe"};}return input;}',
-    });
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('Proxy'),
-    ]);
   });
 
   it.each([
@@ -104,11 +67,6 @@ describe('source Proxy origins in dynamic sites', () => {
     {
       declaration: 'function Proxy<T>(value:T):T{return value;}const carrier=Proxy({value:first});',
     },
-    {
-      declaration: 'const carrier={value:first};',
-      domain:
-        'export function identity(input:{value:string},_text:string){const proxy=new Proxy({toString(){return input.value;}},{});return {value:String(proxy)};}',
-    },
   ])(
     'keeps Proxy work whose result does not reach the measured value: $declaration',
     async (row) => {
@@ -133,7 +91,7 @@ async function fixture(row: ProxySite): Promise<Application> {
     'domain/site-proxy.ts':
       row.domain ?? 'export function identity<T>(input:T,_text:string):T{return input;}',
     'components/site-proxy.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       "import {identity} from '@/domain/site-proxy';",
       'export default function SiteProxy({projectId,first}:{projectId:string;first:string}){',

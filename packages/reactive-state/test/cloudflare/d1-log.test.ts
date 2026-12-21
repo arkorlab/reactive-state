@@ -133,6 +133,7 @@ describe('the change log of a Drizzle schema in D1, and its prune', () => {
       epoch: before.epoch,
       floor: before.head + 1,
       head: before.head,
+      now: expect.any(Number),
     });
     expect(next.changes).toHaveLength(1);
     expect(next.changes[0]?.seq).toBeGreaterThan(before.head);

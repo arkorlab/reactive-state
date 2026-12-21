@@ -6,13 +6,13 @@ import { join } from 'node:path';
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { type Engine, startAuthority } from '../src/authority/index.ts';
+import type { Engine } from '../src/authority/index.ts';
+import type { SharedFollowing } from '../src/authority/shared-following.ts';
 import { ARTIFACT_DEADLINE_MS, MAX_ARTIFACT_BYTES } from '../src/authority/shared-generate.ts';
 import { MAX_PROPS_LENGTH } from '../src/authority/shared-requests.ts';
-import { MAX_VIEWS, type SharedFollowing } from '../src/authority/shared-views.ts';
+import { MAX_VIEWS } from '../src/authority/shared-views.ts';
 import { type ComponentProgram, PROTOCOL_VERSION, type RenderScope } from '../src/program.ts';
 import type { RouteRegistration, SharedRenderAnswer } from '../src/routing.ts';
-import { application, BUILD as APP_BUILD } from './support/program.ts';
 import {
   BOARD,
   BUILD,
@@ -24,6 +24,8 @@ import {
   shownOf,
   viewTokenOf,
 } from './support/shared-fixture.ts';
+import { started } from './support/todo-app/engine.ts';
+import { application, BUILD as APP_BUILD } from './support/todo-app/programs.ts';
 
 /**
  * A shared view at the authority's limits: as many views as it keeps, every one of them being made
@@ -31,7 +33,7 @@ import {
  * a day after it was published, a site that takes a request for an artifact and never finishes
  * answering it, and a page past what an artifact may be — against the engine-only application of
  * `support/shared-fixture.ts`, whose site renders each page as its root entry does, and the Node
- * authority's own requests of a site, for the test application.
+ * authority's own requests of a site, for the test application of Drizzle in D1.
  */
 
 /** The page of the to-do a pin names: a view of its own for each pin, which shows `none` for one not there. */
@@ -438,12 +440,10 @@ describe('a shared view at the authority’s limits', () => {
       site.closeAllConnections();
       site.close();
     });
-    const authority = await startAuthority({
-      ...application,
+    const authority = await started({
       programs: [...application.programs, hello],
       routes: [HELLO_ROUTE],
     });
-    onTestFinished(authority.close);
     authority.site(`http://127.0.0.1:${String((site.address() as AddressInfo).port)}`);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     onTestFinished(() => {
@@ -480,12 +480,10 @@ describe('a shared view at the authority’s limits', () => {
       site.closeAllConnections();
       site.close();
     });
-    const authority = await startAuthority({
-      ...application,
+    const authority = await started({
       programs: [...application.programs, hello],
       routes: [HELLO_ROUTE],
     });
-    onTestFinished(authority.close);
     authority.site(`http://127.0.0.1:${String((site.address() as AddressInfo).port)}`);
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     onTestFinished(() => {

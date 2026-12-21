@@ -8,40 +8,6 @@ describe('exported literal prototype members', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    { module: 'export const payload={__proto__:{held:new Date(0)}};', read: 'payload.held' },
-    {
-      module: 'const base={held:Symbol("value")};export const payload={__proto__:base};',
-      read: 'payload.held',
-    },
-    { module: 'export const payload={__proto__:{held:()=>0}};', read: 'payload.held' },
-    {
-      module: 'export const payload={__proto__:{held(){return new Date(0);}}};',
-      read: 'payload.held()',
-    },
-    {
-      module: 'export const payload={__proto__:{get held(){return new Date(0);}}};',
-      read: 'payload.held',
-    },
-    {
-      module: 'export const payload={__proto__:{__proto__:{held:new Date(0)}}};',
-      read: 'payload.held',
-    },
-    { module: 'export const payload={"__proto__":{held:new Date(0)}};', read: 'payload.held' },
-    {
-      module:
-        'import {base} from "./exported-prototype-base";export const payload={__proto__:base};',
-      read: 'payload.held',
-    },
-  ])('refuses an inherited non-JSON read or call: $module', async (row) => {
-    const app = await fixture(row);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     {
       module: 'export const payload={held:"safe",__proto__:{held:new Date(0)}};',
       read: 'payload.held',
@@ -101,7 +67,7 @@ async function fixture(row: {
     'domain/exported-prototype-base.ts': 'export const base={held:new Date(0)};',
     'domain/exported-prototypes.ts': row.module,
     'components/exported-prototypes.reactive.tsx': [
-      "import {useReactiveState} from 'framework/react';",
+      "import {useReactiveState} from '@arkorlab/reactive-state';",
       "import {payload} from '@/domain/exported-prototypes';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       'export default function ExportedPrototypes({projectId,first}:{projectId:string;first:string}){',

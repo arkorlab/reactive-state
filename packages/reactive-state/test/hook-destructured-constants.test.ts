@@ -23,7 +23,7 @@ import { collectWrites } from '../src/compiler/updaters.ts';
 
 const dirs: string[] = [];
 
-const HEAD = "import { useReactiveState } from 'framework/react';\n";
+const HEAD = "import { useReactiveState } from '@arkorlab/reactive-state';\n";
 
 /** The component that calls the hook with an options object: `useLab(1, { step: 2 })`. */
 const COMPONENT =

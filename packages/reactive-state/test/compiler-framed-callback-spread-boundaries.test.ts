@@ -1,8 +1,5 @@
-import type { Node } from 'typescript/ast';
 import { describe, expect, it } from 'vitest';
 
-import { framedRead } from '../src/compiler/framed.ts';
-import { openTypeScript, parseModule } from '../src/compiler/typescript.ts';
 import { application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
@@ -37,23 +34,6 @@ const CASES = [
     refused: false,
   },
 ];
-
-describe('native callback argument-spread boundaries readers', () => {
-  it.each(CASES)('$id', ({ source, refused }) => {
-    using api = openTypeScript();
-    using parsed = parseModule(api, 'array-reduce.ts', source);
-    const pending: Node[] = [parsed.sourceFile];
-    let found = false;
-    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-      if (framedRead(node) !== undefined) found = true;
-      node.forEachChild((child) => {
-        pending.push(child);
-      });
-    }
-
-    expect(found).toBe(refused);
-  });
-});
 
 describe('native callback argument-spread boundaries shared', () => {
   const { apps, compile } = compilerApplications();

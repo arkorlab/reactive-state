@@ -1,5 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { eq } from 'drizzle-orm';
+import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
@@ -11,6 +13,7 @@ import {
 } from '../src/authority/index.ts';
 import {
   type ComponentProgram,
+  fieldKey,
   type FieldReceipt,
   INTERNAL_HEADER,
   type Json,
@@ -20,24 +23,31 @@ import {
   SESSION_COOKIE,
   type View,
 } from '../src/program.ts';
-import { database, MAX_TEXT_LENGTH, requireUser, table, text } from '../src/server/index.ts';
-import { db } from './support/app/db.ts';
+import { requireUser } from '../src/server/index.ts';
+import { MAX_TEXT_LENGTH } from '../src/server/schema.ts';
+import { followDrizzle, followedDb } from '../src/sql/index.ts';
+import { localD1 } from '../src/sql/sqlite/local-d1.ts';
 import { type EventReader, readEvents, type ServerEvent } from './support/event-stream.ts';
 import { clientOf, deferred } from './support/frames.ts';
-import { application, BUILD, programs, SET_TITLE } from './support/program.ts';
+import { IDLE_POLL_MS } from './support/todo-app/build.ts';
+import { orm } from './support/todo-app/db.ts';
+import { opened } from './support/todo-app/engine.ts';
+import { application, BUILD, SET_COUNT, SET_TITLE } from './support/todo-app/programs.ts';
+import { todoRow } from './support/todo-app/rows.ts';
+import { memberships, projects } from './support/todo-app/schema.ts';
 
 const TOKEN = 'test-token';
 /** How long a session lasts from its sign-in, as the authority signs one in. */
 const SESSION_MS = 86_400_000;
+/** How long an idle stream's session has left as the stream opens, in the row of its expiry. */
+const IDLE_LEFT_MS = 200;
 /** The fixture's project page, with its first item selected. */
 const PAGE = { filter: 'all', projectId: 'p1', selectedId: 't1' } as const;
+/** The key a frame holds the title of the page's first item under: of the row it binds. */
+const TITLE = fieldKey(todoRow('p1', 't1').title);
 
-/**
- * An authority on a free loopback port, in test mode, closed when the test finishes: the test
- * application unless told otherwise.
- */
-async function start(options: Partial<EngineOptions> = {}): Promise<AuthorityServer> {
-  const engine = new Engine({ ...application, ...options });
+/** `engine` served on a free loopback port, in test mode, closed when the test finishes. */
+async function served(engine: Engine): Promise<AuthorityServer> {
   const app = await createAuthorityServer({
     engine,
     internalToken: TOKEN,
@@ -48,6 +58,14 @@ async function start(options: Partial<EngineOptions> = {}): Promise<AuthoritySer
     await app.close();
   });
   return app;
+}
+
+/**
+ * An authority on a free loopback port, in test mode, closed when the test finishes: the test
+ * application, over a database of its own made anew, unless told otherwise.
+ */
+async function start(options: Partial<EngineOptions> = {}): Promise<AuthorityServer> {
+  return served(await opened(options));
 }
 
 /** What the application's server sends the authority with: the token, and the session's cookie. */
@@ -112,6 +130,15 @@ function titleBinding(rendered: RenderResult, component = 'components/todo-edito
   const state = clientOf(rendered.tree, component).part.states['title'];
   if (state === undefined || !('binding' in state)) {
     throw new Error(`${component} has no binding for its title.`);
+  }
+  return state.binding;
+}
+
+/** The binding the counter's `count` is written with, in a render of it. */
+function countBinding(rendered: RenderResult): string {
+  const state = clientOf(rendered.tree, 'components/counter').part.states['count'];
+  if (state === undefined || !('binding' in state)) {
+    throw new Error('The counter has no binding for its count.');
   }
   return state.binding;
 }
@@ -236,7 +263,7 @@ describe('the authority over HTTP', () => {
 
     expect(rendered.status).toBe(200);
     await expect(rendered.json()).resolves.toMatchObject({
-      frame: { revision: 0 },
+      frame: { revision: 1 },
       status: 'rendered',
     });
     expect([unknown.status, stale.status, unnamed.status]).toStrictEqual([404, 409, 400]);
@@ -296,6 +323,31 @@ describe('the authority over HTTP', () => {
     expect(missing.status).toBe(404);
   });
 
+  it('answers its health alone to a request without the internal token, and nothing else', async () => {
+    const app = await start();
+
+    const answered = await Promise.all([
+      fetch(`${app.url}/health`),
+      fetch(`${app.url}/health`, { method: 'POST' }),
+      fetch(`${app.url}/public/todos/t1`),
+      fetch(`${app.url}/public/counters/main`),
+      fetch(`${app.url}/`),
+    ]);
+
+    expect(answered.map((response) => response.status)).toStrictEqual([200, 404, 404, 404, 404]);
+  });
+
+  it('serves no public view to the application’s server either: `/api/public` is no route', async () => {
+    const app = await start();
+
+    const asked = await fetch(`${app.url}/api/public?table=todos&id=t1`, {
+      headers: headersOf(undefined),
+    });
+
+    expect(asked.status).toBe(404);
+    await expect(asked.json()).resolves.toStrictEqual({ code: 'NOT_FOUND', error: 'Not found.' });
+  });
+
   it('announces at once a render that shows something other than the page, and each commit that changes it', async () => {
     const app = await start();
     const alice = await login(app, 'alice');
@@ -309,9 +361,9 @@ describe('the authority over HTTP', () => {
     const next = await nextFrame(events);
     const read = await render(app, bob);
 
-    expect(behind).toStrictEqual({ frame: { revision: 1 } });
-    expect(next).toStrictEqual({ frame: { revision: 2 } });
-    expect(read.frame.fields['todos:t1:title']).toBe('一覧を直した');
+    expect(behind).toStrictEqual({ frame: { digest: expect.any(String), revision: 3 } });
+    expect(next).toStrictEqual({ frame: { digest: expect.any(String), revision: 4 } });
+    expect(read.frame.fields[TITLE]).toBe('一覧を直した');
   });
 
   it('announces nothing on opening for a page that shows what the root renders now', async () => {
@@ -324,7 +376,10 @@ describe('the authority over HTTP', () => {
     const first = await events.next();
 
     // The first event is the commit's, not one of the stream's own opening.
-    expect(first).toStrictEqual({ data: { frame: { revision: 1 } }, event: 'frame' });
+    expect(first).toStrictEqual({
+      data: { frame: { digest: expect.any(String), revision: 2 } },
+      event: 'frame',
+    });
   });
 
   it('opens a stream with a comment at once, which a client reads as no event', async () => {
@@ -349,13 +404,12 @@ describe('the authority over HTTP', () => {
   it('follows a root the session may not see, and announces it once access comes back', async () => {
     const invite = {
       invite: async (projectId: Json, userId: Json): Promise<void> => {
-        await db.transaction(async () => {
-          await requireUser();
-          await db.memberships.insert({
-            canEdit: false,
-            projectId: projectId as string,
-            userId: userId as string,
-          });
+        await requireUser();
+        await orm.insert(memberships).values({
+          canEdit: false,
+          id: crypto.randomUUID(),
+          projectId: projectId as string,
+          userId: userId as string,
         });
       },
     };
@@ -378,17 +432,34 @@ describe('the authority over HTTP', () => {
     const announced = await nextFrame(events);
 
     expect(refused.status).toBe('forbidden');
-    expect(announced).toStrictEqual({ frame: { revision: 1 } });
+    expect(announced).toStrictEqual({ frame: { digest: expect.any(String), revision: 2 } });
     expect((await render(app, alice, { filter: 'all', projectId: 'p3' })).status).toBe('rendered');
   });
 
   it('revokes an idle stream once its session expires, though nothing commits', async () => {
-    let elapsed = 0;
-    const app = await start({ clock: () => Date.now() + elapsed });
+    // The authority's clock stands still until the stream has read how long its session has, and
+    // runs from then on by the clock the stream's timer runs by, which no setting of the time of
+    // day moves: how long the stream takes to open — a connection, a render in the queue's turn —
+    // takes nothing of the session's time, and a stream that read again before that time had
+    // passed would find the session standing.
+    let stood = Date.now();
+    let since: number | undefined;
+    const app = await start({
+      clock: () => stood + (since === undefined ? 0 : Math.trunc(performance.now() - since)),
+    });
     const bob = await login(app, 'bob');
     const { subscription } = (await render(app, bob)).frame;
-    // By the authority's clock, the session has a fifth of a second left.
-    elapsed = SESSION_MS - 200;
+    // By that clock, the session has a fifth of a second left as the stream opens.
+    stood += SESSION_MS - IDLE_LEFT_MS;
+    const expiresIn = app.engine.expiresIn.bind(app.engine);
+    const left = vi.spyOn(app.engine, 'expiresIn').mockImplementation(async (...args) => {
+      const read = await expiresIn(...args);
+      since = performance.now();
+      return read;
+    });
+    onTestFinished(() => {
+      left.mockRestore();
+    });
     const events = await subscribe(app, bob, subscription);
 
     const revoked = await revokedIn(events);
@@ -438,11 +509,11 @@ describe('the authority over HTTP', () => {
     const last = await events.until((event) => {
       return (
         event.event === 'frame' &&
-        (event.data as { frame: { revision: number } }).frame.revision === 5
+        (event.data as { frame: { revision: number } }).frame.revision === 11
       );
     });
 
-    expect(last.data).toStrictEqual({ frame: { revision: 5 } });
+    expect(last.data).toStrictEqual({ frame: { digest: expect.any(String), revision: 11 } });
     await expect.poll(() => reads.mock.calls.length).toBe(2);
 
     await sleep(50);
@@ -456,7 +527,10 @@ describe('the authority over HTTP', () => {
     const bob = await login(app, 'bob');
     const events = await subscribe(app, bob, (await render(app, bob)).frame.subscription);
     await sleep(20);
-    const other = await render(app, alice, { filter: 'all', projectId: 'p2', selectedId: 't3' });
+    // A statement that names no key depends on its table, so a write of another project's to-do is
+    // a commit this page depends on too: the commit it does not depend on is of another table, the
+    // counter's.
+    const other = await render(app, alice, { id: 'main' }, 'components/counter');
     const reads = vi.spyOn(app.engine, 'watch');
     onTestFinished(() => {
       reads.mockRestore();
@@ -464,10 +538,10 @@ describe('the authority over HTTP', () => {
 
     await post(app, '/api/update', {
       body: {
-        binding: titleBinding(other),
+        binding: countBinding(other),
         operationId: 'other-op',
-        updaterId: SET_TITLE,
-        value: '別',
+        updaterId: SET_COUNT,
+        value: 7,
       },
       cookie: alice,
     });
@@ -477,29 +551,15 @@ describe('the authority over HTTP', () => {
 
     await retitle(app, alice, '一覧を直す');
 
-    await expect(nextFrame(events)).resolves.toStrictEqual({ frame: { revision: 2 } });
-    expect(reads).toHaveBeenCalledTimes(1);
-  });
-
-  it('serves a record’s public fields as HTML again without rendering it, and with nothing of a session', async () => {
-    const app = await start();
-    const alice = await login(app, 'alice');
-
-    const first = await fetch(`${app.url}/public/counters/main`);
-    const second = await fetch(`${app.url}/public/counters/main`);
-    const html = await second.text();
-    const json = await fetch(`${app.url}/api/public?table=counters&id=main`, {
-      headers: headersOf(undefined),
+    await expect(nextFrame(events)).resolves.toStrictEqual({
+      frame: { digest: expect.any(String), revision: 4 },
     });
-    const none = await fetch(`${app.url}/public/todos/t1`);
+    // Once of the write's own commit, and once of the commit the log tells of it.
+    await expect.poll(() => reads.mock.calls.length).toBe(2);
 
-    expect(first.headers.get('x-reactive-cache')).toBe('MISS');
-    expect(second.headers.get('x-reactive-cache')).toBe('HIT');
-    expect(html).toContain('<dt>count</dt><dd><output>0</output></dd>');
-    expect(html).not.toMatch(/reactive_session|ownerId|alice|Shared counter/u);
-    expect(html).not.toContain(alice.slice(`${SESSION_COOKIE}=`.length));
-    await expect(json.json()).resolves.toMatchObject({ table: 'counters', values: { count: 0 } });
-    expect(none.status).toBe(404);
+    await sleep(50);
+
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 
   it('clears the session cookie when signing out, of a session that had already ended too', async () => {
@@ -553,19 +613,38 @@ describe('the authority over HTTP', () => {
   });
 
   it('takes a write of the longest text a field holds, though JSON escapes each of its characters', async () => {
-    const drafts = database(
-      { drafts: table({ title: text() }) },
-      { seed: { drafts: { d1: { title: '' } } } },
-    );
+    const drafts = sqliteTable('drafts', { id: text().primaryKey(), title: text().notNull() });
+    const follow = followDrizzle({ drafts }, { store: 'drafts' });
+    const binding = localD1(':memory:');
+    onTestFinished(() => {
+      binding.close();
+    });
+    const made = [
+      'CREATE TABLE drafts (id text PRIMARY KEY, title text NOT NULL)',
+      "INSERT INTO drafts VALUES ('d1', '')",
+      ...follow.captureSql(),
+    ];
+    await binding.batch(made.map((statement) => binding.prepare(statement)));
+    follow.client(binding);
+    const db = followedDb(follow);
+    const draft = db.drafts.where(eq(drafts.id, 'd1'));
     const editor = program(
       'test/draft',
       async (_, $) => {
         await requireUser();
-        return $.client({ props: {}, slots: {}, states: { title: drafts.drafts.ref('d1').title } });
+        return $.client({ props: {}, slots: {}, states: { title: draft.title } });
       },
       { updaters: { [SET_TITLE]: { keys: ['title'], kind: 'set' } }, writable: ['title'] },
     );
-    const app = await start({ database: drafts, operations: {}, programs: [editor] });
+    const app = await served(
+      new Engine({
+        buildId: BUILD,
+        database: db,
+        externalPollMs: IDLE_POLL_MS,
+        operations: {},
+        programs: [editor],
+      }),
+    );
     const alice = await login(app, 'alice');
     const rendered = await render(app, alice, {}, 'test/draft');
     const title = '\u{1}'.repeat(MAX_TEXT_LENGTH);
@@ -580,7 +659,7 @@ describe('the authority over HTTP', () => {
 
     expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(6 * MAX_TEXT_LENGTH);
     expect(response.status).toBe(200);
-    expect((await render(app, alice, {}, 'test/draft')).frame.fields['drafts:d1:title']).toBe(
+    expect((await render(app, alice, {}, 'test/draft')).frame.fields[fieldKey(draft.title)]).toBe(
       title,
     );
   });
@@ -594,7 +673,7 @@ describe('the authority over HTTP', () => {
       // What an application's code may throw: anything, a value with no string of its own too.
       throw Object.create(null);
     });
-    const app = await start({ programs: [...programs, failing, odd] });
+    const app = await start({ programs: [...application.programs, failing, odd] });
     const alice = await login(app, 'alice');
     const asked = async (component: string): Promise<Response> => {
       return post(app, '/api/render', {
@@ -627,25 +706,6 @@ describe('the authority over HTTP', () => {
     );
   });
 
-  it('answers the change log to the internal token alone, saying what a page without a session may show', async () => {
-    const app = await start();
-    const alice = await login(app, 'alice');
-    await retitle(app, alice, '一覧を直す');
-
-    const anonymous = await fetch(`${app.url}/internal/changes`);
-    const wrong = await fetch(`${app.url}/internal/changes`, {
-      headers: { [INTERNAL_HEADER]: 'nope' },
-    });
-    const internal = await fetch(`${app.url}/internal/changes?since=0`, {
-      headers: headersOf(undefined),
-    });
-
-    expect([anonymous.status, wrong.status]).toStrictEqual([403, 403]);
-    await expect(internal.json()).resolves.toMatchObject([
-      { changed: ['todos:t1'], published: [], revision: 1 },
-    ]);
-  });
-
   it('lets a write whose answer was lost be sent again safely, a field’s and an operation’s', async () => {
     const app = await start();
     const alice = await login(app, 'alice');
@@ -664,9 +724,12 @@ describe('the authority over HTTP', () => {
     ).json()) as FieldReceipt;
     const again = await createTodo(app, alice, { operationId: 'lost-op' });
 
-    expect(retry).toMatchObject({ committedRevision: 1, deduplicated: true });
-    await expect(again.json()).resolves.toMatchObject({ committedRevision: 2, deduplicated: true });
-    expect((await app.engine.stats()).commits).toBe(2);
+    expect(retry).toMatchObject({ committedRevision: 2, deduplicated: true });
+    await expect(again.json()).resolves.toMatchObject({
+      committedRevision: null,
+      deduplicated: true,
+    });
+    expect((await app.engine.stats()).commits).toBe(4);
   });
 
   it('counts the open event streams, and stops counting one its client cancelled', async () => {
@@ -685,7 +748,7 @@ describe('the authority over HTTP', () => {
     let failing = false;
     const fragile = program('test/fragile', async (_, $) => {
       const user = await requireUser();
-      const project = await db.projects.get('p1');
+      const [project] = await orm.select().from(projects).where(eq(projects.id, 'p1'));
       if (failing && user.id === 'bob') {
         throw new TypeError('The database is busy.');
       }
@@ -693,14 +756,12 @@ describe('the authority over HTTP', () => {
     });
     const renamer = {
       rename: async (): Promise<void> => {
-        await db.transaction(async () => {
-          await db.projects.update('p1', { title: '改名' });
-        });
+        await orm.update(projects).set({ title: '改名' }).where(eq(projects.id, 'p1'));
       },
     };
     const app = await start({
       operations: { 'test/rename': renamer },
-      programs: [...programs, fragile],
+      programs: [...application.programs, fragile],
     });
     const alice = await login(app, 'alice');
     const bob = await login(app, 'bob');

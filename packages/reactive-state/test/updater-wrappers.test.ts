@@ -71,12 +71,12 @@ describe('an update a setter is given behind a cast', () => {
     expect(writesOf(click(call))).toStrictEqual({ applies: 0, reason: undefined, sets: 1 });
   });
 
-  it('reads a constant that holds a cast function as it did, a value', () => {
+  it.each(['as', 'satisfies'])('registers a function typed at its declaration with %s', (cast) => {
     expect(
       writesOf(
         click('setCount(inc)'),
-        '  const inc = ((current: number): number => current + 1) as (current: number) => number;',
+        `  const inc = ((current: number): number => current + 1) ${cast} (current: number) => number;`,
       ),
-    ).toStrictEqual({ applies: 0, reason: undefined, sets: 1 });
+    ).toStrictEqual({ applies: 1, reason: undefined, sets: 0 });
   });
 });

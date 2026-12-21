@@ -1,6 +1,6 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { Engine } from '../src/authority/index.ts';
+import type { Engine } from '../src/authority/index.ts';
 import {
   type ComponentProgram,
   componentRef,
@@ -10,7 +10,8 @@ import {
   type RenderScope,
 } from '../src/program.ts';
 import { clientOf, textOf } from './support/frames.ts';
-import { application, BUILD } from './support/program.ts';
+import { opened } from './support/todo-app/engine.ts';
+import { application, BUILD } from './support/todo-app/programs.ts';
 
 /** Invalid initial lists made by requested parent inputs belong to that parent's refusal. */
 
@@ -88,13 +89,7 @@ const parent = program(PARENT, (props, $) => {
 });
 
 async function open(): Promise<Opened> {
-  const engine = new Engine({
-    ...application,
-    programs: [...application.programs, parent, bridge, child],
-  });
-  onTestFinished(async () => {
-    await engine.close();
-  });
+  const engine = await opened({ programs: [...application.programs, parent, bridge, child] });
   const session = await engine.login('alice');
   return { engine, session: session.sessionId };
 }

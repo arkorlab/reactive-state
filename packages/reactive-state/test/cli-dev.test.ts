@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { hostOf } from '../src/authority/database-host.ts';
 import { prepare } from '../src/cli/prepare.ts';
 import { projectOfLoader } from '../src/next/config.ts';
-import { database, table, text as textField } from '../src/server/index.ts';
 import { reactiveDb } from '../src/sql/db.ts';
+import { followDrizzle, followedDb } from '../src/sql/index.ts';
 
 /**
  * What `reactive dev` does of an application before its authority starts, by where its files are:
@@ -20,6 +20,11 @@ import { reactiveDb } from '../src/sql/db.ts';
 
 const tasks = pgTable('tasks', { id: text().primaryKey(), title: text().notNull() });
 const schema = { tasks };
+/**
+ * A table of SQLite's, D1's, of a database that opens no connection of its own: a follow's
+ * (`followedDb`), which a host that holds its own connections gives the authority.
+ */
+const notes = sqliteTable('notes', { id: sqliteText().primaryKey(), body: sqliteText() });
 /** Drizzle's journal of one migration, as `drizzle-kit` writes it. */
 const JOURNAL = {
   dialect: 'postgresql',
@@ -112,7 +117,7 @@ describe('what a development start prepares', () => {
   );
 
   it('leaves the migrations of a database that opens no connection of its own', async () => {
-    const db = database({ notes: table({ body: textField() }) });
+    const db = followedDb(followDrizzle({ notes }));
     const { root, src } = projectOf({ migrations: true });
 
     await expect(prepare(db, root, src)).resolves.toBeUndefined();
@@ -217,7 +222,7 @@ describe('what a development start prepares', () => {
   );
 
   it('runs the seed at each start of a database that holds no note of it', async () => {
-    const db = database({ notes: table({ body: textField() }) });
+    const db = followedDb(followDrizzle({ notes }));
     const { root, seeded, src } = seedOf(vi.fn());
 
     await prepare(db, root, src);
@@ -255,7 +260,7 @@ describe('what a development start prepares', () => {
   );
 
   it('says so of a seed that exports none to run', async () => {
-    const db = database({ notes: table({ body: textField() }) });
+    const db = followedDb(followDrizzle({ notes }));
     const { root, src } = projectOf({ seed: 'export const first = 1;' });
 
     await expect(prepare(db, root, src)).rejects.toThrow('exports no `seed`');

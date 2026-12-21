@@ -11,18 +11,14 @@ import type { Dependencies } from './dependencies.ts';
 import type { Report } from './error-hook.ts';
 import { AuthorityError, asRefusal, describeThrown, isAuthorityError } from './errors.ts';
 import { type CheckedItem, itemsOf } from './items.ts';
+import { kindOf, Region, type SiteRun, siteShows, treeOf } from './render.ts';
+import type { Renderer } from './renderer.ts';
 import {
   firstItems,
   firstListFailure,
-  kindOf,
-  Region,
-  type Renderer,
   type SiteFunctions,
   siteFunctions,
-  type SiteRun,
-  siteShows,
-  treeOf,
-} from './render.ts';
+} from './site-functions.ts';
 import { carryInputs, kindFits, setInputsOf, setStatesOf } from './site-sets.ts';
 import {
   type ClientOutput,
@@ -265,7 +261,10 @@ class Filling {
 
   async #output(output: Output, at: At): Promise<Output> {
     switch (output.kind) {
-      case 'refused': {
+      case 'deferred':
+      case 'refused':
+      case 'shared': {
+        // A shared child shows no site of a page's; a deferred one shows its own with the rest.
         return output;
       }
       case 'tree': {

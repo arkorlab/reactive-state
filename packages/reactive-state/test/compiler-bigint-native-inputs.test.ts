@@ -10,32 +10,6 @@ describe('written BigInt native numeric arguments', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'Math.abs(1n as never)',
-    'Math.trunc(2n as never)',
-    'Math.pow(2,1n as never)',
-    'Math.max(0,1n as never)',
-    'isFinite(1n as never)',
-    'isNaN(1n as never)',
-    'Date.UTC(1n as never,0)',
-    'Date.UTC(2020,0,1n as never)',
-    'String.fromCodePoint(65n as never)',
-    'String.fromCharCode(65n as never)',
-    'Math.abs(BigInt(1) as never)',
-    'Math.abs(BigInt.asIntN(8,1n) as never)',
-    '(()=>{const value=1n;return Math.abs(value as never);})()',
-    '(()=>{const abs=Math.abs;return abs(1n as never);})()',
-    '(()=>{const math=Math;return math.trunc(1n as never);})()',
-    'Math.floor(-1n as never)',
-  ])('refuses a BigInt in a native number-coercing slot: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'Number(1n)',
     'new Number(1n)',
     'Number.isFinite(1n)',

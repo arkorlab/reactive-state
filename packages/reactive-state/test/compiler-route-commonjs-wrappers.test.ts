@@ -10,31 +10,6 @@ interface Case {
 }
 const CASES: readonly Case[] = [
   {
-    id: 'reported-imported-commonjs-wrapper',
-    expected: true,
-    files: {
-      'app/boards/[projectId]/page.tsx':
-        "import Wrapper from '@/controls/wrapper';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
-      'app/boards/middleware.ts':
-        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-      'controls/wrapper.tsx':
-        "const{default:Board}=require('@/components/public-board.reactive');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}\n",
-    },
-  },
-  {
-    id: 'named-barrel-commonjs-wrapper',
-    expected: true,
-    files: {
-      'app/boards/[projectId]/page.tsx':
-        "import{Wrapper}from'@/controls/wrapper-export';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
-      'app/boards/middleware.ts':
-        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
-      'controls/wrapper-export.ts': "export{default as Wrapper}from'./wrapper';",
-      'controls/wrapper.tsx':
-        "const{default:Board}=require('@/components/public-board.reactive');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}\n",
-    },
-  },
-  {
     id: 'wrapper-local-render-commonjs-root',
     expected: true,
     files: {
@@ -110,6 +85,66 @@ const CASES: readonly Case[] = [
         "const{default:Board}=require('@/components/public-board.reactive');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}\n",
       'app/boards/known/[projectId]/page.tsx':
         "import Board from '@/components/public-board.reactive';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Board projectId={projectId}/>;}\n",
+    },
+  },
+  {
+    id: 'union-imported-parenthesized-native-require',
+    expected: true,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "import Wrapper from '@/controls/wrapper';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+      'controls/wrapper.tsx':
+        "const{default:Board}=(require)('@/components/public-board.reactive');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}\n",
+    },
+  },
+  {
+    id: 'union-imported-globalThis-native-require',
+    expected: true,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "import Wrapper from '@/controls/wrapper';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+      'controls/wrapper.tsx':
+        "const{default:Board}=(globalThis as typeof globalThis & { require: typeof require }).require('@/components/public-board.reactive');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}\n",
+    },
+  },
+  {
+    id: 'union-imported-globalThis-bracket-require',
+    expected: true,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "import Wrapper from '@/controls/wrapper';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+      'controls/wrapper.tsx':
+        "const{default:Board}=(globalThis as typeof globalThis & { require: typeof require })['require']('@/components/public-board.reactive');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}\n",
+    },
+  },
+  {
+    id: 'union-imported-parenthesized-shadowed-require-pin',
+    expected: false,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "import Wrapper from '@/controls/wrapper';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+      'controls/wrapper.tsx':
+        "function require(_name:string){return{default:({projectId}:{projectId:string})=><p>{projectId}</p>};}\nconst{default:Board}=(require)('@/components/public-board.reactive');export default function Wrapper({projectId}:{projectId:string}){return <Board projectId={projectId}/>;}\n",
+    },
+  },
+  {
+    id: 'union-imported-browser-event-native-require-pin',
+    expected: false,
+    files: {
+      'app/boards/[projectId]/page.tsx':
+        "import Wrapper from '@/controls/wrapper';\nexport default async function Page({params}:{params:Promise<{projectId:string}>}){const{projectId}=await params;return <Wrapper projectId={projectId}/>;}\n",
+      'app/boards/middleware.ts':
+        "import {requireUser,type RouteMiddleware} from '@arkorlab/reactive-state/server';\nexport default(async(_context,next)=>{await requireUser();return await next();})satisfies RouteMiddleware;\n",
+      'controls/wrapper.tsx':
+        "'use client';\nexport default function Wrapper({projectId}:{projectId:string}){return <button onClick={()=>{const{default:Board}=(require)('@/components/public-board.reactive');void Board;}}>{projectId}</button>;}\n",
     },
   },
 ];

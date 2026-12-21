@@ -26,10 +26,18 @@ import { openTypeScript } from '../src/compiler/typescript.ts';
 const api = openTypeScript();
 const dirs: string[] = [];
 
-const DATABASE = `import { boolean, database, table, text } from '@arkorlab/reactive-state/server';
-export const db = database({
-  todos: table({ projectId: text({ maxLength: 64 }), title: text({ maxLength: 200 }), completed: boolean() }),
+/** The application's database: `reactiveDb` of a Drizzle schema of one table of SQLite's. */
+const SCHEMA = `import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+export const todos = sqliteTable('todos', {
+  id: text().primaryKey(),
+  projectId: text('project_id').notNull(),
+  title: text().notNull(),
+  completed: integer({ mode: 'boolean' }).notNull(),
 });
+`;
+const DATABASE = `import { reactiveDb } from '@arkorlab/reactive-state/db';
+import * as schema from '@/schema';
+export const { db, orm } = await reactiveDb(schema);
 `;
 
 /** The types of the application's own that the rows import. */
@@ -56,11 +64,13 @@ function component(parts: {
   update: string;
 }): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { eq } from 'drizzle-orm';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     "import { db } from '@/db';",
+    "import { todos } from '@/schema';",
     parts.import ?? '',
     `export default async function Lab({ ${parts.names ?? 'id, onSave'} }: ${parts.annotation}) {`,
-    '  const ref = db.todos.ref(id);',
+    '  const ref = db.todos.where(eq(todos.id, id));',
     '  const [title, setTitle] = useReactiveState(ref.title);',
     [
       '  return <button type="button" onClick={() => setTitle((current) => ',
@@ -83,7 +93,7 @@ function compiled(files: Readonly<Record<string, string>>): readonly string[] {
     JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['./src/*'] } } }),
   );
   const source = path.join(root, 'src');
-  const written = { 'db.ts': DATABASE, 'types.ts': TYPES, ...files };
+  const written = { 'db.ts': DATABASE, 'schema.ts': SCHEMA, 'types.ts': TYPES, ...files };
   for (const [name, content] of Object.entries(written)) {
     mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
     writeFileSync(path.join(source, name), content);
@@ -117,16 +127,18 @@ function hookRefusals(parts: {
   const { argument = 'onSave', name = 'onSave' } = parts;
   return compiled({
     'components/board.reactive.tsx': [
+      "import { eq } from 'drizzle-orm';",
       "import { db } from '@/db';",
+      "import { todos } from '@/schema';",
       "import { useCounter } from '@/hooks/counter';",
       'export default async function Board({ id, onSave }: { id: string; onSave: () => void }) {',
-      `  const { count, up } = useCounter(db.todos.ref(id).title, ${argument});`,
+      `  const { count, up } = useCounter(db.todos.where(eq(todos.id, id)).title, ${argument});`,
       '  return <button type="button" onClick={up}>{count}</button>;',
       '}',
       '',
     ].join('\n'),
     'hooks/counter.ts': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import type { FieldRef } from '@arkorlab/reactive-state/program';",
       parts.import ?? '',
       `export function useCounter(initial: FieldRef<string>, ${name}: ${parts.annotation}) {`,
@@ -193,6 +205,12 @@ describe('a name that holds a function, which an update captures none of', () =>
       {
         id: 'an inline type literal, a method signature',
         annotation: '{ id: string; onSave(): void }',
+      },
+      // A member typed of nothing is of any value; TypeScript 7.1's RC and 7.1.2 type it as
+      // optional.
+      {
+        id: 'an inline type literal, a member typed of nothing',
+        annotation: '{ id: string; onSave }',
       },
     ])('$id', ({ annotation, import: imported }) => {
       const found = refusals(component({ annotation, import: imported, update: CALLS }));
@@ -306,6 +324,30 @@ describe('a name that holds a function, which an update captures none of', () =>
 
       expect(found).toHaveLength(1);
       expect(found[0]).toContain(FUNCTION);
+    });
+  });
+
+  // TypeScript 7.1's RC and 7.1.2 type a member typed of nothing as optional: the compile threw
+  // reading it.
+  describe('a prop typed of nothing, which an update captures, is refused for its type', () => {
+    it.each([
+      {
+        id: 'read',
+        names: 'id, label',
+        annotation: '{ id: string; label }',
+        update: 'current + label',
+      },
+      {
+        id: 'handed on',
+        names: 'id, onSave',
+        annotation: '{ id: string; onSave }',
+        update: '{ void [1].map(onSave); return current; }',
+      },
+    ])('$id', ({ annotation, names, update }) => {
+      const found = refusals(component({ annotation, names, update }));
+
+      expect(found).toHaveLength(1);
+      expect(found[0]).toContain('is captured by an update, which the authority types');
     });
   });
 

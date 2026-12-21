@@ -64,6 +64,7 @@ import {
   type Refuse,
   unwrapped,
 } from './bounded.ts';
+import { nativeStateCall } from './native-state.ts';
 import { functionOf } from './statements.ts';
 
 /**
@@ -569,6 +570,11 @@ export function initializerOf(
   refusing: { readonly what: string; readonly refuse: Refuse },
 ): Expression {
   const { initializer } = declaration;
+  if (nativeStateCall(initializer, 'members') !== undefined) {
+    refusing.refuse(
+      `\`${name}\` is held by React's \`useState\`. Use \`useReactiveState\` for local state that supplies a reactive child's props or controls whether it renders, so the authority can render its initial view.`,
+    );
+  }
   if (!isIdentifier(declaration.name) || functionOf(declaration) !== undefined) {
     refusing.refuse(
       `\`${name}\` is ${refusing.what} ${isIdentifier(declaration.name) ? 'that holds a function' : 'destructured'}, and ${COMPUTED_BY}. Compute the value itself, by name.`,

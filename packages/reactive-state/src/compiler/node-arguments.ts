@@ -17,14 +17,9 @@ import { isJsx } from './jsx.ts';
 import { bindingIdentifiers, readsBinding } from './scope.ts';
 
 /**
- * The nodes a component hands a reactive component by its props: by `children`, or by a prop the
- * component it hands them to takes nodes by — one its parameter's own type literal types as React's
- * node (`nodes.ts`). What a prop typed through a type the component names holds, the compile does
- * not read: the component's outputs take it for JSON, which the authority refuses as it renders
- * nodes given to it. Nodes handed to such a prop are refused here, where they are handed, rather
- * than at the render that would fail: an element, a prop the component itself takes nodes by, or
- * what its server part holds either in — a constant's value, a function's body. What the compile
- * cannot see hold nodes, it takes for JSON, which the authority checks as it renders.
+ * Check JSX handed to JSON props where the argument is written. A file function
+ * has the same boundary as an imported function. The existing JSON conversion
+ * checks its result at render time. Never inspect the body to guess the result.
  */
 
 /** What the server part declares `name` with: a constant's value, or a function's body. */
@@ -55,6 +50,10 @@ function mayHoldNodes(node: Node, component: Component, seen: Set<string>): bool
   }
   if (isIdentifier(node) && readsBinding(node)) {
     const read = component.names.get(node.text);
+    if (read?.kind === 'file') {
+      const { shape } = read;
+      return shape !== undefined && 'leaf' in shape && shape.leaf === 'element';
+    }
     if (read?.kind === 'node') {
       return true;
     }
@@ -74,7 +73,7 @@ function mayHoldNodes(node: Node, component: Component, seen: Set<string>): bool
 
 /** What a refusal says of the nodes it refuses, and of where the compile reads a prop as nodes. */
 const NODES =
-  "an element, a prop that holds nodes, or what of the server part holds either — which it takes as JSON: the compile reads a prop as React's node where the component's parameter types it so in a type literal, not through a type it names, and the authority would refuse the nodes as it renders the component";
+  'an element, a node prop or a value containing either. React elements cannot be passed through JSON props';
 
 /** Refuses an attribute of `element` that hands a reactive component nodes it takes as JSON. */
 function checkElement(
@@ -96,7 +95,7 @@ function checkElement(
     if (isJsxSpreadAttribute(attribute)) {
       if (mayHoldNodes(attribute.expression, component, new Set())) {
         component.fail(
-          `\`${tag.text}\` is handed nodes by a spread — ${NODES}, and of a spread it cannot tell which. Hand ${tag.text} each by its name, a prop its parameter's type literal types as \`ReactNode\`, or between its tags, as its children.`,
+          `\`${tag.text}\` is handed nodes by a spread — ${NODES}. Pass each node to a named \`ReactNode\` prop or between the tags as children.`,
           attribute,
         );
       }

@@ -48,6 +48,12 @@ export const rowCased = sqliteTable('where_cased', {
   done: integer({ mode: 'boolean' }).notNull(),
 });
 
+/** A table whose column the database declares of no type, which keeps an integer and a real apart. */
+export const rowLoose = sqliteTable('where_loose', {
+  id: text().primaryKey(),
+  rank: integer().notNull(),
+});
+
 /** The D1 the follow reads and writes through: an object's, as its constructor connects it. */
 const rowsConnection: { binding?: D1Database | undefined } = {};
 

@@ -1,9 +1,6 @@
 import {
-  type Identifier,
-  type ClassDeclaration,
   isBlock,
   isCaseBlock,
-  isClassDeclaration,
   isEnumDeclaration,
   isExportDeclaration,
   isIdentifier,
@@ -13,59 +10,46 @@ import {
   isModuleBlock,
   isModuleDeclaration,
   isNamespaceImport,
-  isQualifiedName,
   isSourceFile,
   isTypeAliasDeclaration,
   type ImportEqualsDeclaration,
   type ModuleBlock,
   type ModuleDeclaration,
   type Node,
-  type QualifiedName,
   type Statement,
   SyntaxKind,
 } from 'typescript/ast';
 
-import type { LocalTypeBinding } from './local-type-aliases.ts';
 import { isAmbient } from './type-syntax.ts';
 
 /** The local declarations behind a qualified type name, through lexical namespaces alone. */
 
 /**
- * The local alias, interface or class `name` qualifies through namespaces declared around it. Imported
- * namespaces and unknown members are opaque; ordinary values and types occupy other name spaces.
+ * Of each scope, the declarations that merge under each path of names from it (`mergedNamespaces`),
+ * read once: `null` where none do, or where the path meets what this reader cannot know.
  */
-export function qualifiedLocalTypeBinding(name: QualifiedName): LocalTypeBinding {
-  const members: string[] = [];
-  let root = name.left;
-  members.unshift(name.right.text);
-  while (isQualifiedName(root)) {
-    members.unshift(root.right.text);
-    root = root.left;
-  }
-  return namespaceMemberBinding(lexicalNamespaces(root), members);
-}
+const MERGES = new WeakMap<Node, Map<string, readonly ModuleDeclaration[] | null>>();
+
+/** Of each list of declarations that merge (`mergedNamespaces`), what their bodies export, read once. */
+const EXPORTS = new WeakMap<readonly ModuleDeclaration[], readonly Statement[]>();
 
 /**
- * The local alias, interface or class `members` name below `namespaces`, member by member through
- * the exported namespaces: `undefined` where one is not there, `null` where an import or enum is.
+ * Of each namespace that merges with none but itself (`mergedNamespaces`), the list of it alone, the
+ * same at each read, so that what it exports is read once too (`EXPORTS`).
  */
-export function namespaceMemberBinding(
-  namespaces: readonly ModuleDeclaration[] | null | undefined,
-  members: readonly string[],
-): LocalTypeBinding {
-  let below = namespaces;
-  for (const [index, member] of members.entries()) {
-    if (below === undefined || below === null) {
-      return below;
-    }
-    const statements = exportedStatements(below);
-    if (index === members.length - 1) {
-      return memberTypeBinding(statements, member);
-    }
-    below = namespacesIn(statements, member);
-  }
-  return undefined;
+const ALONE = new WeakMap<ModuleDeclaration, readonly ModuleDeclaration[]>();
+
+/** The namespaces of each name a list of statements declares, and the names an import or an enum binds. */
+interface NamedNamespaces {
+  readonly namespaces: ReadonlyMap<string, readonly ModuleDeclaration[]>;
+  readonly opaque: ReadonlySet<string>;
 }
+
+/** Of each scope, what its own statements declare as namespaces (`namedNamespaces`), read once. */
+const SCOPE_NAMES = new WeakMap<Node, NamedNamespaces | undefined>();
+
+/** Of each list of declarations that merge, what their bodies export as namespaces, read once. */
+const EXPORT_NAMES = new WeakMap<readonly ModuleDeclaration[], NamedNamespaces>();
 
 /**
  * A namespace body's own declarations and the exported declarations of its merged bodies. A
@@ -85,13 +69,23 @@ export function namespaceStatements(block: ModuleBlock): readonly Statement[] {
 /**
  * What the bodies of the namespaces that merge with `namespace`, itself among them, export: what a
  * body of the name sees of the others', and what `namespace A.B {}` sees of `A`'s — it is the only
- * body `A` has there.
+ * body `A` has there. Each list of declarations that merge is read once (`EXPORTS`): the same list
+ * answers every declaration of it.
  */
 export function mergedExports(namespace: ModuleDeclaration): readonly Statement[] {
-  return exportedStatements(mergedNamespaces(namespace));
+  const merged = mergedNamespaces(namespace);
+  let exported = EXPORTS.get(merged);
+  if (exported === undefined) {
+    exported = exportedStatements(merged);
+    EXPORTS.set(merged, exported);
+  }
+  return exported;
 }
 
-/** The declarations that merge with `namespace`, through its exported enclosing namespace path. */
+/**
+ * The declarations that merge with `namespace`, through its exported enclosing namespace path: of
+ * the scope that path starts in and its names, one list, read once (`MERGES`).
+ */
 function mergedNamespaces(namespace: ModuleDeclaration): readonly ModuleDeclaration[] {
   const members: string[] = [];
   let root = namespace;
@@ -107,17 +101,115 @@ function mergedNamespaces(namespace: ModuleDeclaration): readonly ModuleDeclarat
     root = parent;
   }
   if (!isIdentifier(root.name)) {
-    return [namespace];
+    return alone(namespace);
   }
-  const statements = directStatementsOf(root.parent);
-  let merged = statements === undefined ? undefined : namespacesIn(statements, root.name.text);
+  const scope = root.parent;
+  let paths = MERGES.get(scope);
+  if (paths === undefined) {
+    paths = new Map();
+    MERGES.set(scope, paths);
+  }
+  const path = [root.name.text, ...members].join('.');
+  let merged = paths.get(path);
+  if (merged === undefined) {
+    merged = mergedAlong(scope, root.name.text, members) ?? null;
+    paths.set(path, merged);
+  }
+  return merged ?? alone(namespace);
+}
+
+/** The list of `namespace` alone, the same at each read (`ALONE`). */
+function alone(namespace: ModuleDeclaration): readonly ModuleDeclaration[] {
+  let list = ALONE.get(namespace);
+  if (list === undefined) {
+    list = [namespace];
+    ALONE.set(namespace, list);
+  }
+  return list;
+}
+
+/**
+ * The declarations that merge as `name` in `scope`, then as each of `members` in turn among what
+ * those export; none where a step finds none, or what this reader cannot know.
+ */
+function mergedAlong(
+  scope: Node,
+  name: string,
+  members: readonly string[],
+): readonly ModuleDeclaration[] | undefined {
+  if (!SCOPE_NAMES.has(scope)) {
+    const statements = directStatementsOf(scope);
+    SCOPE_NAMES.set(scope, statements === undefined ? undefined : namedNamespaces(statements));
+  }
+  const named = SCOPE_NAMES.get(scope);
+  let merged = named === undefined ? undefined : namespacesNamed(named, name);
   for (const member of members) {
     if (merged === undefined || merged === null) {
-      return [namespace];
+      return undefined;
     }
-    merged = namespacesIn(exportedStatements(merged), member);
+    let exported = EXPORT_NAMES.get(merged);
+    if (exported === undefined) {
+      exported = namedNamespaces(exportedStatements(merged));
+      EXPORT_NAMES.set(merged, exported);
+    }
+    merged = namespacesNamed(exported, member);
   }
-  return merged ?? [namespace];
+  return merged ?? undefined;
+}
+
+/**
+ * What `statements` declare as namespaces, by name, in their order, and the names an import or an
+ * enum of them binds, read once of all.
+ */
+function namedNamespaces(statements: readonly Statement[]): NamedNamespaces {
+  const namespaces = new Map<string, ModuleDeclaration[]>();
+  const opaque = new Set<string>();
+  for (const statement of statements) {
+    if (isModuleDeclaration(statement) && isIdentifier(statement.name)) {
+      const { text } = statement.name;
+      const named = namespaces.get(text);
+      if (named === undefined) namespaces.set(text, [statement]);
+      else named.push(statement);
+    }
+    for (const name of opaqueNames(statement)) {
+      opaque.add(name);
+    }
+  }
+  return { namespaces, opaque };
+}
+
+/**
+ * The namespaces `name` names, of what a list of statements declares (`namedNamespaces`): `null`
+ * where an import or an enum binds it, none where nothing does.
+ */
+function namespacesNamed(
+  named: NamedNamespaces,
+  name: string,
+): readonly ModuleDeclaration[] | null | undefined {
+  const namespaces = named.namespaces.get(name);
+  if (namespaces !== undefined) {
+    return namespaces;
+  }
+  return named.opaque.has(name) ? null : undefined;
+}
+
+/** The names a statement binds that hide a namespace's of them: an enum's, an import's. */
+function opaqueNames(statement: Statement): readonly string[] {
+  if (isEnumDeclaration(statement) || isImportEqualsDeclaration(statement)) {
+    return [statement.name.text];
+  }
+  if (!isImportDeclaration(statement)) {
+    return [];
+  }
+  const clause = statement.importClause;
+  const names = clause?.name === undefined ? [] : [clause.name.text];
+  const named = clause?.namedBindings;
+  if (named === undefined) {
+    return names;
+  }
+  return isNamespaceImport(named)
+    ? [...names, named.name.text]
+    : [...names, ...named.elements.map((element) => element.name.text)];
 }
 
 /** The enclosing namespace of a dotted declaration or one written in another namespace's body. */
@@ -142,24 +234,6 @@ function exportedNamespace(namespace: ModuleDeclaration): boolean {
   );
 }
 
-/** The nearest namespace-space declarations of `name`, with imports and enums hiding outer ones. */
-function lexicalNamespaces(name: Identifier): readonly ModuleDeclaration[] | null | undefined {
-  for (let at: Node = name.parent; ; at = at.parent) {
-    const statements = statementsOf(at);
-    const found = statements === undefined ? undefined : namespacesIn(statements, name.text);
-    if (found !== undefined || isSourceFile(at)) {
-      return found;
-    }
-  }
-}
-
-/** The declarations of one lexical scope, including all clauses of a switch. */
-function statementsOf(node: Node): readonly Statement[] | undefined {
-  return isModuleBlock(node)
-    ? namespaceStatements(node)
-    : (dottedStatements(node) ?? directStatementsOf(node));
-}
-
 /**
  * What the outer namespace of a dotted name holds for the one within it: `A` of `namespace A.B {}`
  * has no body but `B`, and what the bodies of `A` export is in scope there (`mergedExports`); none
@@ -177,24 +251,6 @@ function directStatementsOf(node: Node): readonly Statement[] | undefined {
     return node.clauses.flatMap((clause) => clause.statements);
   }
   return isBlock(node) || isModuleBlock(node) || isSourceFile(node) ? node.statements : undefined;
-}
-
-/** The namespace declarations in `statements` that merge as `name`, or an opaque namespace binding. */
-function namespacesIn(
-  statements: readonly Statement[],
-  name: string,
-): readonly ModuleDeclaration[] | null | undefined {
-  const namespaces = statements.filter((statement): statement is ModuleDeclaration => {
-    return (
-      isModuleDeclaration(statement) && isIdentifier(statement.name) && statement.name.text === name
-    );
-  });
-  if (namespaces.length > 0) {
-    return namespaces;
-  }
-  return statements.some((statement) => importsName(statement, name) || enumBinds(statement, name))
-    ? null
-    : undefined;
 }
 
 /** The members visible through each namespace's exported name, including dotted declarations. */
@@ -229,56 +285,6 @@ function carries(node: Node, modifier: SyntaxKind): boolean {
   );
 }
 
-/** The exported type `name` names, retaining interfaces and class/interface merging. */
-function memberTypeBinding(statements: readonly Statement[], name: string): LocalTypeBinding {
-  for (const statement of statements) {
-    if (
-      (isTypeAliasDeclaration(statement) || isClassDeclaration(statement)) &&
-      statement.name?.text === name
-    ) {
-      return statement;
-    }
-    if (isInterfaceDeclaration(statement) && statement.name.text === name) {
-      return (
-        statements.find(
-          (member): member is ClassDeclaration =>
-            isClassDeclaration(member) && member.name?.text === name,
-        ) ?? statement
-      );
-    }
-    if (importsName(statement, name) || enumBinds(statement, name)) {
-      return null;
-    }
-  }
-  return undefined;
-}
-
-/** Whether `statement` declares an enum in the namespace name space. */
-function enumBinds(statement: Statement, name: string): boolean {
-  return isEnumDeclaration(statement) && statement.name.text === name;
-}
-
-/** Whether `statement` imports `name`, whose namespace members this local reader cannot know. */
-function importsName(statement: Statement, name: string): boolean {
-  if (isImportEqualsDeclaration(statement)) {
-    return statement.name.text === name;
-  }
-  if (!isImportDeclaration(statement)) {
-    return false;
-  }
-  const clause = statement.importClause;
-  if (clause?.name?.text === name) {
-    return true;
-  }
-  const named = clause?.namedBindings;
-  return (
-    named !== undefined &&
-    (isNamespaceImport(named)
-      ? named.name.text === name
-      : named.elements.some((element) => element.name.text === name))
-  );
-}
-
 /** Whether an alias is exported, `export import alias = …`, which makes the namespace emit. */
 function isExported(alias: ImportEqualsDeclaration): boolean {
   return alias.modifiers?.some((each) => each.kind === SyntaxKind.ExportKeyword) === true;
@@ -288,9 +294,9 @@ function isExported(alias: ImportEqualsDeclaration): boolean {
  * Whether a namespace declares a value, as TypeScript emits it: one of types alone — interfaces,
  * aliases, namespaces of them, an alias it does not export, an empty body — emits none, and the
  * name it shares with a value around it is that value's. An ambient namespace's values emit
- * nothing either, but they are what its declaration says exists, and a class base is read through
- * them (`localNamespaceValue`), so they count here; a scope that names the bindings that run leaves
- * an ambient declaration out (`isAmbient`, `namesOf` of `code-globals.ts`).
+ * nothing either, but they are what its declaration says exists, so they count here; a scope that
+ * names the bindings that run leaves an ambient declaration out (`isAmbient`, `namesOf` of
+ * `code-globals.ts`).
  */
 export function holdsValues(namespace: ModuleDeclaration): boolean {
   let { body } = namespace;

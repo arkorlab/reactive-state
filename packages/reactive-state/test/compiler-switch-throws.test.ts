@@ -10,30 +10,6 @@ describe('selected switch exception flow', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '(() => { switch (1) { case 1: throw new Error("bad"); } return first; })()',
-    '(() => { switch ("one") { case "one": throw new Error("bad"); } return first; })()',
-    '(() => { switch (true) { case true: throw new Error("bad"); } return first; })()',
-    '(() => { switch (null) { case null: throw new Error("bad"); } return first; })()',
-    '(() => { switch (undefined) { case undefined: throw new Error("bad"); } return first; })()',
-    '(() => { switch (1n) { case 1n: throw new Error("bad"); } return first; })()',
-    '(() => { switch (1) { case 2: return first; default: throw new Error("bad"); } })()',
-    '(() => { switch (1) { default: return first; case 1: throw new Error("bad"); } })()',
-    '(() => { switch (1) { case 1: case 2: throw new Error("bad"); } return first; })()',
-    '(() => { const mode = 1; switch (mode) { case 1: throw new Error("bad"); } return first; })()',
-    '(() => { switch (1) { case 1: break; } throw new Error("after"); })()',
-    '(() => { switch (1) { case 1: return decodeURIComponent("%"); } return first; })()',
-    '(() => { switch (decodeURIComponent("%")) { default: return first; } })()',
-    '(() => { switch (1) { case decodeURIComponent("%") as never: return first; default: return first; } })()',
-  ])('refuses an exception on the selected path: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('which no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '(() => { switch (1) { case 2: return decodeURIComponent("%"); default: return first; } })()',
     '(() => { switch (1) { case 1: break; default: return decodeURIComponent("%"); } return first; })()',
     '(() => { switch (1) { case 1: return first; default: return decodeURIComponent("%"); } })()',

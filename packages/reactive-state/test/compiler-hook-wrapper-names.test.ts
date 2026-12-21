@@ -23,10 +23,18 @@ import { openTypeScript } from '../src/compiler/typescript.ts';
 const api = openTypeScript();
 const dirs: string[] = [];
 
-const DATABASE = `import { boolean, database, table, text } from '@arkorlab/reactive-state/server';
-export const db = database({
-  todos: table({ projectId: text({ maxLength: 64 }), title: text({ maxLength: 200 }), completed: boolean() }),
+/** The application's database: `reactiveDb` of a Drizzle schema of one table of SQLite's. */
+const SCHEMA = `import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+export const todos = sqliteTable('todos', {
+  id: text().primaryKey(),
+  projectId: text('project_id').notNull(),
+  title: text().notNull(),
+  completed: integer({ mode: 'boolean' }).notNull(),
 });
+`;
+const DATABASE = `import { reactiveDb } from '@arkorlab/reactive-state/db';
+import * as schema from '@/schema';
+export const { db, orm } = await reactiveDb(schema);
 `;
 
 /** A component that calls the hook `useCounter` with a local state's start. */
@@ -41,10 +49,12 @@ const LOCAL = [
 
 /** A component that calls the hook `useCounter` with the title of a record, which binds a field. */
 const PERSISTENT = [
+  "import { eq } from 'drizzle-orm';",
   "import { db } from '@/db';",
+  "import { todos } from '@/schema';",
   "import { useCounter } from '@/hooks/counter';",
   'export default async function Board({ id }: { id: string }) {',
-  '  const { count, up } = useCounter(db.todos.ref(id).title);',
+  '  const { count, up } = useCounter(db.todos.where(eq(todos.id, id)).title);',
   '  return <button type="button" onClick={up}>{count}</button>;',
   '}',
   '',
@@ -56,7 +66,7 @@ const FIELD_REF = "import type { FieldRef } from '@arkorlab/reactive-state/progr
 /** A module of one hook, whose state is started by its parameter `initial`, typed `annotation`. */
 function hook(typeParameters: string, annotation: string, before = ''): string {
   return [
-    "import { useReactiveState } from 'framework/react';",
+    "import { useReactiveState } from '@arkorlab/reactive-state';",
     before,
     `export function useCounter${typeParameters}(initial: ${annotation}) {`,
     '  const [count, setCount] = useReactiveState(initial);',
@@ -85,6 +95,7 @@ function compiled(board: string, hooks: string): Compiled {
     'components/Board.reactive.tsx': board,
     'db.ts': DATABASE,
     'hooks/counter.ts': hooks,
+    'schema.ts': SCHEMA,
   });
   for (const [name, content] of files) {
     mkdirSync(path.dirname(path.join(source, name)), { recursive: true });

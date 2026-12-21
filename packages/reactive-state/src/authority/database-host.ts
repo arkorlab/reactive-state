@@ -7,7 +7,10 @@ import type { AnyDatabase } from '../server/schema.ts';
  * the compile hands the authority the application's export as it is.
  */
 export interface DatabaseHost {
-  /** Makes what the database's changes are followed by: the log, and each table's triggers. */
+  /**
+   * Makes what the database's changes are followed by, the log and each table's triggers, where
+   * the database holds them not as they are made.
+   */
   readonly open: () => Promise<void>;
   /** Has `told` called as each change commits. */
   readonly listen: (told: () => void) => Promise<void>;
@@ -46,17 +49,21 @@ export function hostDatabase(database: AnyDatabase, host: DatabaseHost): void {
   hosted().set(database, { host, taken: false });
 }
 
-/** What `database` brings to its authority, of a database that made its own connections. */
-export function hostOf(database: AnyDatabase): DatabaseHost | undefined {
-  return hosted().get(database)?.host;
+/**
+ * What `database` brings to its authority, of a database that made its own connections: nothing of
+ * an application of no database.
+ */
+export function hostOf(database: AnyDatabase | undefined): DatabaseHost | undefined {
+  return database === undefined ? undefined : hosted().get(database)?.host;
 }
 
 /**
  * What `database` brings to the authority that starts now: of one alone, as the connections end with
- * it, or with its failed start, and a second start's failure would end those of the first.
+ * it, or with its failed start, and a second start's failure would end those of the first. Nothing
+ * of an application of no database.
  */
-export function takeHost(database: AnyDatabase): DatabaseHost | undefined {
-  const entry = hosted().get(database);
+export function takeHost(database: AnyDatabase | undefined): DatabaseHost | undefined {
+  const entry = database === undefined ? undefined : hosted().get(database);
   if (entry === undefined) return undefined;
   if (entry.taken) {
     throw new Error(

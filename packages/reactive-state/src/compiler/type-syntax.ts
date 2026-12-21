@@ -2,11 +2,12 @@ import {
   isExpressionWithTypeArguments,
   isHeritageClause,
   isInterfaceDeclaration,
-  isTypeNode,
   type Node,
   NodeFlags,
   SyntaxKind,
 } from 'typescript/ast';
+
+import { isTypeNode } from './type-nodes.ts';
 
 /**
  * Whether `node` is a type, and no value: a type — but `f<T>`, an instantiation expression, and a

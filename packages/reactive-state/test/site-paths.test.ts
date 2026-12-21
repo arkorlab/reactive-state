@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SiteShape } from '../src/routing.ts';
-import { routePathOf, sameSite, sitePathOf } from '../src/site-paths.ts';
+import { readSiteShape, routePathOf, sameSite, sitePathOf } from '../src/site-paths.ts';
 
 /**
  * A route's path where a site serves it, and back: under its base path, and with a slash after it
@@ -93,5 +93,40 @@ describe('the path a site serves a route at', () => {
     expect(sameSite(UNREDIRECTED, { ...SLASHED, skipTrailingSlashRedirect: true })).toBe(true);
     expect(sameSite(SLASHED, UNREDIRECTED)).toBe(false);
     expect(sameSite(UNREDIRECTED, SLASHED)).toBe(false);
+  });
+});
+
+describe('a site shape as a process is told it', () => {
+  it.each([
+    ['a base path of no leading slash', { basePath: 'docs', trailingSlash: false }],
+    ['a base path of a trailing slash', { basePath: '/docs/', trailingSlash: true }],
+    ['a root as a base path', { basePath: '/', trailingSlash: true }],
+    ['a base path past 512 characters', { basePath: '/'.padEnd(513, 'a'), trailingSlash: false }],
+    [
+      'a skip that is no boolean',
+      { basePath: '', skipTrailingSlashRedirect: 1, trailingSlash: true },
+    ],
+    ['no base path', { trailingSlash: true }],
+    ['no trailing slash rule', { basePath: '/docs' }],
+    ['an array', [{ basePath: '', trailingSlash: false }]],
+    ['null', null],
+    ['a string', '/docs'],
+  ])('reads %s as none', (_what, told) => {
+    expect(readSiteShape(told)).toBeUndefined();
+  });
+
+  it.each([
+    [{ basePath: '', trailingSlash: false }],
+    [{ basePath: '/docs', trailingSlash: true }],
+    [{ basePath: '/docs', skipTrailingSlashRedirect: true, trailingSlash: false }],
+    [{ basePath: '/'.padEnd(512, 'a'), trailingSlash: false }],
+  ])('keeps %j as it is told', (told) => {
+    expect(readSiteShape(told)).toStrictEqual(told);
+  });
+
+  it('drops a skip that is false, as a site that makes the redirects does not say it', () => {
+    const told = { basePath: '', skipTrailingSlashRedirect: false, trailingSlash: true };
+
+    expect(readSiteShape(told)).toStrictEqual({ basePath: '', trailingSlash: true });
   });
 });

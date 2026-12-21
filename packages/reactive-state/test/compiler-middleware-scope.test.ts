@@ -33,8 +33,12 @@ function middleware(body: string, parameters = '_context, next', form = 'arrow')
   }
   return [
     "import type { RouteMiddleware } from '@arkorlab/reactive-state/server';",
-    "import { forbidden } from '@arkorlab/reactive-state/server';",
-    "import { requirePublishedProject } from '@/publication';",
+    ...(parameters.includes('forbidden') || body.includes('forbidden')
+      ? ["import { forbidden } from '@arkorlab/reactive-state/server';"]
+      : []),
+    ...(body.includes('requirePublishedProject')
+      ? ["import { requirePublishedProject } from '@/publication';"]
+      : []),
     declaration,
     '',
   ].join('\n');
@@ -157,11 +161,18 @@ describe('the invocation and lexical scope of extracted middleware', () => {
     "(eval as typeof eval)('typeof next')",
     "(eval satisfies typeof eval)('typeof next')",
     "(eval!)('typeof next')",
-    "(<typeof eval>eval)('typeof next')",
   ])('refuses a direct eval whose scope would change: %s', async (call) => {
     const text = middleware(guarded(`${call} === 'function'`));
 
     await expect(reasons(text)).resolves.toStrictEqual([expect.stringContaining('direct `eval`')]);
+  });
+
+  it('refuses one asserted in angle brackets, as it does any value so asserted', async () => {
+    const text = middleware(guarded("(<typeof eval>eval)('typeof next') === 'function'"));
+
+    await expect(reasons(text)).resolves.toStrictEqual([
+      expect.stringContaining('never in angle brackets'),
+    ]);
   });
 
   it('refuses direct eval in nested ordinary functions', async () => {

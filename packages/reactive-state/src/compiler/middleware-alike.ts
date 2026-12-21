@@ -5,11 +5,13 @@ import {
   type Identifier,
   isArrayBindingPattern,
   isArrayLiteralExpression,
+  isAwaitExpression,
   isBinaryExpression,
   isComputedPropertyName,
   isConditionalExpression,
   isElementAccessExpression,
   isIdentifier,
+  isObjectBindingPattern,
   isObjectLiteralExpression,
   isOmittedExpression,
   isPrefixUnaryExpression,
@@ -25,13 +27,13 @@ import {
   type PropertyAccessExpression,
   type Statement,
   SyntaxKind,
+  type VariableDeclaration,
 } from 'typescript/ast';
 
 import { unwrapped } from './bounded.ts';
 import { mayMakeCollection } from './collection-values.ts';
 import type { Fail } from './errors.ts';
-import type { ContextParameter } from './middleware-reads.ts';
-import { mutatedCollection, mutatedSharedConstant } from './middleware-shared-writes.ts';
+import type { ContextParameter, MiddlewareNames } from './middleware-reads.ts';
 import { bindingIdentifiers } from './scope.ts';
 
 /**
@@ -40,7 +42,12 @@ import { bindingIdentifiers } from './scope.ts';
  * around each request — read is written into each, and computed by each, once for each, where the
  * middleware computes it once. It is the same value in both only where it is made of literals, the
  * context's params, and constants made so: no call, no global and no import, each of which a side
- * computes or reads as its own.
+ * computes or reads as its own. The params are read past an `await` too — `(await params).id`,
+ * `const { id } = await params` — as a page of Next.js reads its own: the params each part is handed are no promise, and an `await` answers them as they
+ * are, in each part alike; of anything else an `await` is as it was, none of these. But a rest, at
+ * any depth, of a param read so, or of a name given one, is none either: it makes a list, or an
+ * object, of each part's own, `const { id: [first, ...tail] } = await params`. The closed rule, asked
+ * first, refuses one both parts read, past an `await` or not (`closed-middleware.ts`).
  */
 
 /** The kinds of a literal: a value written as it is. */
@@ -56,21 +63,44 @@ const LITERALS: ReadonlySet<SyntaxKind> = new Set([
 
 /** What a constant computed alike may read: names of the params and of constants so, and the context. */
 interface Alike {
-  /** The names the params are bound to, and each constant computed alike so far. */
+  /** The names the params are bound to, and each constant computed alike of them so far. */
   readonly names: Set<string>;
+  /** The params read past an `await`, and what is read of them so; none where an `await` is none. */
+  readonly awaited: Awaited | undefined;
   /** The context, bound whole: read alike by its `params` alone. */
   readonly context: string | undefined;
+}
+
+/** What is read past an `await` of the params. */
+interface Awaited {
+  /** The names the params are bound to whole: `params` of `{ params }`, `p` of `{ params: p }`. */
+  readonly params: ReadonlySet<string>;
+  /** Each constant computed alike so far of the params awaited, or of such a constant. */
+  readonly names: Set<string>;
 }
 
 /** What a middleware of `context` starts reading alike: the names its params are bound to. */
 function alikeOf(context: ContextParameter | undefined): Alike {
   if (context?.kind !== 'pattern') {
-    return { context: context?.name.text, names: new Set() };
+    const awaited = { names: new Set<string>(), params: new Set<string>() };
+    return { awaited, context: context?.name.text, names: new Set() };
   }
   const names = [...context.properties].flatMap(([name, property]) =>
     property === 'params' ? [name] : [],
   );
-  return { context: undefined, names: new Set(names) };
+  const params = context.pattern.elements.flatMap((element) => {
+    const key = element.propertyName ?? element.name;
+    const whole = key !== undefined && isIdentifier(key) && key.text === 'params';
+    const { name } = element;
+    return whole && name !== undefined && isIdentifier(name) ? [name.text] : [];
+  });
+  const awaited = { names: new Set<string>(), params: new Set(params) };
+  return { awaited, context: undefined, names: new Set(names) };
+}
+
+/** Whether `name` is one of the params, or of a constant computed alike. */
+function isAlikeName(name: string, { awaited, names }: Alike): boolean {
+  return names.has(name) || awaited?.names.has(name) === true;
 }
 
 /** Whether `access` is the context's params, read off the context bound whole: `context.params`. */
@@ -81,6 +111,21 @@ function isContextParams(access: PropertyAccessExpression, alike: Alike): boolea
     access.expression.text === alike.context &&
     access.name.text === 'params'
   );
+}
+
+/**
+ * Whether `node` is the params awaited, `await params` or `await context.params`, which answers them
+ * as they are: read alike as they are, a member at a time, or taken apart by a pattern of no rest.
+ */
+function isAwaitedParams(node: Expression, alike: Alike): boolean {
+  const value = unwrapped(node);
+  if (alike.awaited === undefined || !isAwaitExpression(value)) {
+    return false;
+  }
+  const params = unwrapped(value.expression);
+  return isIdentifier(params)
+    ? alike.awaited.params.has(params.text)
+    : isPropertyAccessExpression(params) && isContextParams(params, alike);
 }
 
 /** Whether `value`, an operation, is one of operands computed alike: no assignment among them. */
@@ -110,7 +155,7 @@ function isAlikeMember(member: ObjectLiteralElementLike, alike: Alike): boolean 
     return (
       member.objectAssignmentInitializer === undefined &&
       isIdentifier(member.name) &&
-      alike.names.has(member.name.text)
+      isAlikeName(member.name.text, alike)
     );
   }
   if (isSpreadAssignment(member)) {
@@ -146,13 +191,18 @@ function isAlike(node: Expression, alike: Alike): boolean {
     return true;
   }
   if (isIdentifier(value)) {
-    return value.text === 'undefined' || alike.names.has(value.text);
+    return value.text === 'undefined' || isAlikeName(value.text, alike);
   }
   if (isPropertyAccessExpression(value)) {
-    return isContextParams(value, alike) || isAlike(value.expression, alike);
+    return (
+      isContextParams(value, alike) ||
+      isAwaitedParams(value.expression, alike) ||
+      isAlike(value.expression, alike)
+    );
   }
   if (isElementAccessExpression(value)) {
-    return isAlike(value.expression, alike) && isAlike(value.argumentExpression, alike);
+    const read = isAwaitedParams(value.expression, alike) || isAlike(value.expression, alike);
+    return read && isAlike(value.argumentExpression, alike);
   }
   if (isTemplateExpression(value)) {
     return value.templateSpans.every((span) => isAlike(span.expression, alike));
@@ -163,11 +213,11 @@ function isAlike(node: Expression, alike: Alike): boolean {
 /**
  * Whether a binding — its defaults and its computed keys among it — reads alike alone, read in the
  * order the language binds it: each name it binds is added to `alike` once it is read so, for what
- * follows it to read (`[first, second = first]`).
+ * follows it to read (`[first, second = first]`) — of the params awaited, where `alike` reads them.
  */
 function bindsAlike(name: BindingName, alike: Alike): boolean {
   if (isIdentifier(name)) {
-    alike.names.add(name.text);
+    (alike.awaited?.names ?? alike.names).add(name.text);
     return true;
   }
   return name.elements.every((element) => {
@@ -184,24 +234,63 @@ function bindsAlike(name: BindingName, alike: Alike): boolean {
   });
 }
 
+/** `alike`, its names copied: what is read of the copy adds none to it. */
+function copied({ awaited, context, names }: Alike): Alike {
+  return {
+    awaited: awaited && { names: new Set(awaited.names), params: awaited.params },
+    context,
+    names: new Set(names),
+  };
+}
+
+/** Whether `name` is a pattern that binds a rest, at any depth of it. */
+function bindsRest(name: BindingName): boolean {
+  return (
+    !isIdentifier(name) &&
+    name.elements.some((element) => {
+      const bound = isOmittedExpression(element) ? undefined : element.name;
+      return bound !== undefined && (element.dotDotDotToken !== undefined || bindsRest(bound));
+    })
+  );
+}
+
 /**
- * Whether `statement`, a `const` of the params alone, is computed alike wherever it is written: its
- * declarations in their order, each read with the names those before it bind
- * (`const key = params.id, tag = key + '-board'`) — of a copy of `alike`'s, which the statement's
- * names join only once all of it is read so.
+ * What is read alike after `declaration`, where it is computed alike wherever it is written; none
+ * where it is not. One that reads nothing past an `await` is read so first, and gives names as the
+ * params'. One that does — the params awaited, a member of them or a pattern that takes them apart,
+ * or a constant that gives one — binds no rest, and gives names read so in turn.
  */
-function isComputedAlike(statement: Statement, alike: Alike): boolean {
-  if (!isVariableStatement(statement)) {
-    return false;
+function afterDeclaration(
+  { initializer, name }: VariableDeclaration,
+  alike: Alike,
+): Alike | undefined {
+  if (initializer === undefined) {
+    return undefined;
   }
-  const within: Alike = { context: alike.context, names: new Set(alike.names) };
-  return statement.declarationList.declarations.every((declaration) => {
-    return (
-      declaration.initializer !== undefined &&
-      isAlike(declaration.initializer, within) &&
-      bindsAlike(declaration.name, within)
-    );
-  });
+  const plain = { ...copied(alike), awaited: undefined };
+  if (isAlike(initializer, plain) && bindsAlike(name, plain)) {
+    return { ...plain, awaited: alike.awaited };
+  }
+  const after = copied(alike);
+  const takesApart = isObjectBindingPattern(name) && isAwaitedParams(initializer, alike);
+  const read = !bindsRest(name) && (takesApart || isAlike(initializer, after));
+  return read && bindsAlike(name, after) ? after : undefined;
+}
+
+/**
+ * What is read alike after `statement`, a `const` of the params alone, where it is computed alike
+ * wherever it is written: its declarations in their order, each read with the names those before it
+ * bind (`const key = params.id, tag = key + '-board'`); none where one of them is not.
+ */
+function afterStatement(statement: Statement, alike: Alike): Alike | undefined {
+  if (!isVariableStatement(statement)) {
+    return undefined;
+  }
+  let after: Alike | undefined = alike;
+  for (const declaration of statement.declarationList.declarations) {
+    after &&= afterDeclaration(declaration, after);
+  }
+  return after;
 }
 
 /** A constant of the params alone, as the split reads one: its statement, and what it declares. */
@@ -209,6 +298,9 @@ export interface ParamsConstant {
   readonly statement: Statement;
   readonly declares: readonly string[];
 }
+
+/** What the checks here read of the middleware's names. */
+type Checking = Pick<MiddlewareNames, 'context' | 'fail' | 'readings'>;
 
 /** Why a constant both parts read, computed so by each, is refused. */
 function computedTwice(names: readonly string[]): string {
@@ -219,33 +311,26 @@ function computedTwice(names: readonly string[]): string {
 /**
  * Refuses each of `constants` — the middleware's constants of the params alone, in order — that
  * both the guard and the envelope read (`readByBoth`) where it is not computed alike: written into
- * each, it would be computed by each, once for each.
+ * each, it would be computed by each, once for each. Before any, one of a collection the code may
+ * write, which each would hold its own of (`Readings.middleware.writtenConstant`), in the words of
+ * what answers that.
  */
 export function checkComputedOnce<T extends ParamsConstant>(
   constants: readonly T[],
-  readBy: { readonly both: (constant: T) => boolean; readonly host?: (name: string) => boolean },
-  context: ContextParameter | undefined,
-  fail: Fail,
+  readByBoth: (constant: T) => boolean,
+  { context, fail, readings }: Checking,
 ): void {
-  if (readBy.host !== undefined) {
-    const mutated = mutatedSharedConstant(constants, readBy.both, readBy.host);
-    if (mutated !== undefined) {
-      const named = mutated.declares.map((name) => `\`${name}\``).join(', ');
-      fail(
-        `A collection (${named}) read by both the guard and the host is mutated or passed to a call that may mutate it: each part would hold its own copy, so a write by one would be absent from the other. Keep the collection on one side, or copy its primitive value before the guard.`,
-        mutated.statement,
-      );
-    }
+  const written = readings.writtenConstant(constants, readByBoth);
+  if (written !== undefined) {
+    fail(written.why, written.constant.statement);
   }
-  const alike = alikeOf(context);
+  let alike = alikeOf(context);
   for (const constant of constants) {
-    if (isComputedAlike(constant.statement, alike)) {
-      for (const name of constant.declares) {
-        alike.names.add(name);
-      }
-    } else if (readBy.both(constant)) {
+    const after = afterStatement(constant.statement, alike);
+    if (after === undefined && readByBoth(constant)) {
       fail(computedTwice(constant.declares), constant.statement);
     }
+    alike = after ?? alike;
   }
 }
 
@@ -274,16 +359,7 @@ interface Binding {
   readonly whole: boolean;
   readonly readBy: ContextReaders;
   readonly fail: Fail;
-}
-
-/** Why an object the context hands, which both parts bind, is refused where it is written. */
-function handedTwice(name: string): string {
-  return `\`${name}\`, an object the context hands both the guard — which the authority runs — and what the host runs around each request, is written by the middleware, or handed to a call that may write it: each part is handed one of its own, so a write by one is absent from the other. Read it on one side alone, or copy its primitive value before the guard.`;
-}
-
-/** Why a collection a default of the context's pattern gives, which both parts bind, is refused where it is written. */
-function writtenTwice(name: string): string {
-  return `A default of the context's pattern, \`${name}\`, read by the guard — which the authority runs — and by what the host runs around each request, holds an object or an array the middleware writes, or hands to a call that may write it: each part binds a copy of its own, so a write by one is absent from the other. Read it on one side alone, or copy its primitive value before the guard.`;
+  readonly readings: Checking['readings'];
 }
 
 /** Whether `node`, a default, may make an object or an array there, whose identity each part makes anew. */
@@ -332,17 +408,21 @@ function checkBound(element: BindingElement, binding: Binding): void {
 }
 
 /**
- * Why `name`, which both parts bind, is refused: where it holds an object the context hands, or a
- * collection a default gives, that the middleware writes or hands to a call that may write it.
+ * Why `name`, which both parts bind, is refused, in the words of what answers
+ * (`Readings.middleware.writtenOf`): where it holds an object the context hands, or a collection a
+ * default or a rest gives, that the code may write.
  */
 function writtenReason(
   name: Identifier,
   element: BindingElement,
   binding: Binding,
 ): string | undefined {
-  const held = binding.handed || binding.collected || collection(element.initializer);
-  if (!held || !mutatedCollection(name, element.initializer)) return undefined;
-  return binding.handed ? handedTwice(name.text) : writtenTwice(name.text);
+  // A rest makes a list or an object in each part, as a default of one does, `[first, ...tail]`:
+  // bound by both where the pattern is written whole, it is one part's own where one alone reads it.
+  const { guard, host } = binding.readBy;
+  const rest = element.dotDotDotToken !== undefined && guard(name.text) && host(name.text);
+  const held = binding.handed || binding.collected || collection(element.initializer) || rest;
+  return held ? binding.readings.writtenOf(name) : undefined;
 }
 
 /**
@@ -366,22 +446,24 @@ function bindName(name: Identifier, reason: string | undefined, binding: Binding
  * names, and each would compute the default, once for each, where the middleware computes it once.
  */
 export function checkContextDefaults(
-  context: ContextParameter | undefined,
   readBy: ContextReaders,
-  fail: Fail,
+  { context, fail, readings }: Checking,
 ): void {
   if (context?.kind === 'whole') {
     // The context bound whole, as each part is handed one of its own: a write by one is lost.
     const { name } = context;
-    if (readBy.guard(name.text) && readBy.host(name.text) && mutatedCollection(name, undefined)) {
-      fail(handedTwice(name.text), name);
+    const bound = readBy.guard(name.text) && readBy.host(name.text);
+    const why = bound ? readings.writtenOf(name) : undefined;
+    if (why !== undefined) {
+      fail(why, name);
     }
     return;
   }
   if (context?.kind !== 'pattern') {
     return;
   }
-  const alike: Alike = { context: undefined, names: new Set() };
+  // A default of the context's pattern awaits nothing: an `await` is no expression of a parameter's.
+  const alike: Alike = { awaited: undefined, context: undefined, names: new Set() };
   for (const element of context.pattern.elements) {
     const key = element.propertyName ?? element.name;
     const params = key !== undefined && isIdentifier(key) && key.text === 'params';
@@ -392,6 +474,7 @@ export function checkContextDefaults(
       handed: true,
       params,
       readBy,
+      readings,
       whole: false,
     });
   }

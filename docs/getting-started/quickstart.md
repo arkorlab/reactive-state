@@ -1,11 +1,11 @@
 # Quickstart
 
-Add reactive-state to a Next.js app, write one reactive component, and watch a value change in one
-tab and update by itself in another.
+Add reactive-state to a Next.js app, write one reactive component over a table of your own, and
+watch a value change in one tab and update by itself in another.
 
 > [!NOTE]
 > The package is not on npm yet. Until it is, follow along in the
-> [fixture application](https://github.com/arkorlab/reactive-state/tree/main/fixtures/next-project-todo),
+> [fixture application](https://github.com/arkorlab/reactive-state/tree/main/fixtures/next-reactive-drizzle),
 > which shows every file of a working app; the commands below are the ones you will run once it is.
 
 ```prompt title="Do this quickstart in my Next.js app"
@@ -15,11 +15,11 @@ https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/getting-star
 Rules:
 - Read the whole page before changing anything, and do the steps in order.
 - Check the requirements first. If the app uses webpack, the Pages Router, custom
-  `pageExtensions`, or a Next.js or React version the page does not list, stop and tell me.
+  `pageExtensions`, or a Next.js, React or Node version the page does not list, stop and tell me.
 - @arkorlab/reactive-state is pre-release. If it cannot be installed from the registry, stop and
   tell me. Do not copy the package's sources into the app.
-- Keep my existing files. Where the page creates a file that already exists (`src/db.ts`,
-  `src/auth.ts`, `src/app/page.tsx`), show me the conflict and ask before replacing it.
+- Keep my existing files. Where the page creates a file that already exists (`src/schema.ts`,
+  `src/db.ts`, `src/app/page.tsx`), show me the conflict and ask before replacing it.
 - If the compile refuses a component, fix the component as
   https://raw.githubusercontent.com/arkorlab/reactive-state/main/docs/reference/compiler-rules.md
   explains. Never work around a refusal.
@@ -33,16 +33,19 @@ changed and the commands you ran.
 
 You need:
 
-- a Next.js 16 app that uses the App Router and builds with Turbopack (the default for `next dev`
-  and `next build` in Next.js 16). The package is tested with Next.js 16.4.5;
+- a Next.js 16 app that uses the App Router and builds with Turbopack (the default in Next.js 16),
+  with your code under `src/` and `@/*` pointing at `./src/*`. The package is tested with Next.js
+  16.5.2;
 - React 19.3 (tested with 19.3.1);
 - Node.js 24.15 or later;
-- your code under `src/`, with `@/*` pointing at `./src/*` (another folder is
-  [configurable](../reference/configuration.md));
-- Cache Components: `reactive dev` and the build turn `cacheComponents` on, and refuse a config that
-  sets it `false`. Routes that read the request then render inside `<Suspense>`;
-- the default `pageExtensions` (`tsx`, `ts`, `jsx`, `js`). The compiler reads your app directory by
-  those, and refuses a config that changes them.
+- the default `pageExtensions` (`tsx`, `ts`, `jsx`, `js`).
+
+Nothing else is needed in `next.config.ts`. `reactive dev` runs `next dev` through the package's
+build adapter, which compiles your components, adds the Turbopack rule, and turns Cache Components
+and Partial Prefetching on where your config says nothing of them (it refuses a config that turns
+either off). A `withReactiveState` in the config is for the options in
+[Configuration](../reference/configuration.md), and for a build that does not go through the
+adapter.
 
 <!-- steps -->
 
@@ -51,80 +54,108 @@ You need:
 <!-- tabs -->
 
 ```sh title="pnpm"
-pnpm add @arkorlab/reactive-state
+pnpm add @arkorlab/reactive-state drizzle-orm @electric-sql/pglite
+pnpm add -D drizzle-kit
 ```
 
 ```sh title="npm"
-npm install @arkorlab/reactive-state
+npm install @arkorlab/reactive-state drizzle-orm @electric-sql/pglite
+npm install -D drizzle-kit
 ```
 
 ```sh title="yarn"
-yarn add @arkorlab/reactive-state
+yarn add @arkorlab/reactive-state drizzle-orm @electric-sql/pglite
+yarn add -D drizzle-kit
 ```
 
 <!-- /tabs -->
 
 The package is published as its TypeScript sources; Next.js compiles it with your app. Its peer
 dependencies are `next` and `react`, which your app already has. `drizzle-orm`, `pg` and
-`@electric-sql/pglite` are optional: you need them only to [follow your own
-schema](../guides/drizzle.md).
+`@electric-sql/pglite` are optional peers: this quickstart keeps its table in
+[PGlite](https://pglite.dev/), PostgreSQL inside the dev process, so it needs no database server.
 
-### Point TypeScript at the framework's hook
+### Point TypeScript at your sources
 
-Reactive components import `useReactiveState` from `framework/react`. The compiler replaces that
-import in what it writes; your editor and `tsc` find its types through a path. Components also
-import your own modules through `@/`: the compiler resolves those through the same `paths` entry.
-The package ships its TypeScript sources, which import `.ts` paths: `allowImportingTsExtensions` lets
-`tsc` read them (it needs `noEmit`, which Next.js's tsconfig already sets).
+Components import your own modules through `@/`, and the compiler resolves those through the same
+`paths` entry. The package ships TypeScript sources that import `.ts` paths:
+`allowImportingTsExtensions` lets `tsc` read them (it needs `noEmit`, which Next.js's tsconfig
+already sets).
 
 ```json title="tsconfig.json"
 {
   "compilerOptions": {
     "allowImportingTsExtensions": true,
     "paths": {
-      "@/*": ["./src/*"],
-      "framework/*": ["./node_modules/@arkorlab/reactive-state/src/framework/*.ts"]
+      "@/*": ["./src/*"]
     }
   }
 }
 ```
 
-### Declare the database
+Reactive components import `useReactiveState` from `@arkorlab/reactive-state`. That import is types
+only: the compiler replaces it in what it writes, so no path is needed for it.
 
-The authority keeps your records. Declare the tables in `src/db.ts`; the compiler finds the database
-as the export `db` of `@/db` unless you [configure another](../reference/configuration.md).
+### Declare a table
 
-```ts title="src/db.ts"
-import { database, integer, table, text } from '@arkorlab/reactive-state/server';
+Your records live in your own [Drizzle](https://orm.drizzle.team/) schema. The authority follows the
+tables' change log, so a component that read a table is rendered again when a statement changes it,
+whoever ran the statement.
 
-export const db = database(
-  {
-    boards: table({
-      title: text({ maxLength: 100 }),
-      likes: integer({ min: 0 }),
-    }),
-  },
-  {
-    seed: {
-      boards: { b1: { title: 'Hello, reactive-state', likes: 0 } },
-    },
-  },
-);
+```ts title="src/schema.ts"
+import { integer, pgTable, text } from 'drizzle-orm/pg-core';
+
+export const boards = pgTable('boards', {
+  id: text().primaryKey(),
+  title: text().notNull(),
+  likes: integer().notNull().default(0),
+});
 ```
 
-Every field says what it may hold. The authority refuses a write of anything else, whoever sends it.
-See [Database](../guides/database.md) for every field type and option.
+```ts title="src/db.ts"
+import { reactiveDb } from '@arkorlab/reactive-state/db';
+
+import * as schema from '@/schema';
+
+export const { db, orm } = await reactiveDb(schema);
+```
+
+`orm` is your Drizzle client: read and write with it. `db` is what the authority is given, and what
+a state binds a row through. Where `DATABASE_URL` names no server, `reactiveDb` opens PGlite in
+`.data/pglite`; where it does, it connects to that PostgreSQL server. See
+[Database](../guides/drizzle.md).
+
+Let `drizzle-kit` write the migration, and give the app a first record. `reactive dev` runs the
+migrations in `drizzle/`, then `seed()`, once for a new database.
+
+```ts title="drizzle.config.ts"
+import { defineConfig } from 'drizzle-kit';
+
+export default defineConfig({
+  dialect: 'postgresql',
+  out: './drizzle',
+  schema: './src/schema.ts',
+});
+```
+
+```ts title="src/seed.ts"
+import { orm } from '@/db';
+import { boards } from '@/schema';
+
+export async function seed(): Promise<void> {
+  await orm.insert(boards).values({ id: 'b1', title: 'Hello, reactive-state', likes: 0 });
+}
+```
+
+```sh
+pnpm exec drizzle-kit generate
+```
 
 ### Add sign-in
 
 Until you [connect your own sign-in](../guides/authentication.md), reactive-state brings a demo
 one: a session the authority opens, without a password, for one of three demo users, `alice`, `bob`
 or `carol`. It is for development only.
-
-```ts title="src/auth.ts"
-// The demo sign-in. Replace it before you deploy: see the authentication guide.
-export { requireUser, currentUser } from '@arkorlab/reactive-state/server';
-```
 
 The compiler writes a route at `/api/reactive-state/[...path]`, which includes the demo's
 `POST /api/reactive-state/session`. Add buttons that call it:
@@ -162,29 +193,24 @@ export function SignIn() {
 
 ### Write a reactive component
 
-A file whose name ends in `.reactive.tsx` is a reactive component. This one is a root that checks
-for a session and renders an editor; the editor binds two fields of one record.
+A file whose name ends in `.reactive.tsx` is a reactive component. The statements before its first
+`useReactiveState` are the **server part**: the authority runs them as written, for every render
+and again for every write. This one turns away a visitor who is not signed in, then binds two
+columns of one row.
 
 ```tsx title="src/components/board.reactive.tsx"
-import { currentUser } from '@/auth';
-import BoardEditor from '@/components/board-editor.reactive';
+import { useReactiveState } from '@arkorlab/reactive-state';
+import { currentUser } from '@arkorlab/reactive-state/server';
+import { eq } from 'drizzle-orm';
+
+import { db } from '@/db';
+import { boards } from '@/schema';
 
 export default async function Board({ id }: { id: string }) {
   const user = await currentUser();
-  return user === null ? <p>Sign in to see the board.</p> : <BoardEditor id={id} />;
-}
-```
+  if (user === null) return <p>Sign in to see the board.</p>;
 
-```tsx title="src/components/board-editor.reactive.tsx"
-import { useReactiveState } from 'framework/react';
-
-import { requireUser } from '@/auth';
-import { db } from '@/db';
-
-export default async function BoardEditor({ id }: { id: string }) {
-  await requireUser();
-
-  const board = db.boards.ref(id);
+  const board = db.boards.where(eq(boards.id, id));
   const [title, setTitle] = useReactiveState(board.title);
   const [likes, setLikes] = useReactiveState(board.likes);
 
@@ -205,12 +231,16 @@ export default async function BoardEditor({ id }: { id: string }) {
 
 Three things happen here:
 
-- The lines before the first `useReactiveState` are the **server part**. They run on the authority,
-  for the first render and again for every write.
-- `useReactiveState(board.title)` binds a **field state**: its value is the record's, and its setter
-  writes the record.
-- `setLikes((current) => current + 1)` is an **update**. The compiler registers it, and the authority
-  runs it on the current value, so two people liking at once count twice.
+- `db.boards.where(eq(boards.id, id))` names one row by its primary key, and `board.title` is one of
+  its columns. `useReactiveState(board.title)` binds a **field state**: its value is the row's, and
+  its setter writes the row.
+- `setLikes((current) => current + 1)` is an **update**. The compiler registers it, and the
+  authority runs it on the current value, so two people liking at once count twice.
+- The server part runs again before each write, so a write from someone who may no longer see the
+  board is refused.
+
+The server part reads with your own Drizzle queries (`orm.select()…`) where it needs more than a
+bound row; see [Reactive components](../concepts/reactive-components.md) for what each part may do.
 
 ### Render it from a page
 
@@ -242,9 +272,10 @@ export default function Page() {
 pnpm exec reactive dev
 ```
 
-`reactive dev` compiles your components, starts the authority, and runs `next dev` beside it. It
-takes the same options as `next dev`, and compiles again when a component or a module it reads
-changes. Open the URL `next dev` prints.
+`reactive dev` compiles your components, runs the migrations and the seed, starts the authority, and
+runs `next dev` beside it. It takes the same options as `next dev`, and compiles again when a
+component or a module it reads changes. Open the URL `next dev` prints. See
+[CLI](../reference/cli.md).
 
 ### See it update live
 
@@ -253,11 +284,11 @@ changes. Open the URL `next dev` prints.
 3. Edit the title in one tab. The other tab shows it without a reload.
 4. Choose **Like** in both tabs. The count goes up once for each click.
 
-Sign in as Bob in a private window to see a second user's page update as well.
+To start again from the seed, stop `reactive dev` and delete `.data/`.
 
 <!-- /steps -->
 
-## What the compiler wrote
+## What the compile wrote
 
 The compile writes into `.reactive/` beside `src/`, and one route into your app directory:
 
@@ -272,7 +303,7 @@ The compile writes into `.reactive/` beside `src/`, and one route into your app 
 | `.reactive/durable-object.mjs`                  | The authority as a Cloudflare Durable Object, for a deployment.                         |
 | `src/app/api/reactive-state/[...path]/route.ts` | The route a page follows its roots by and signs in with. Generated: do not edit it.     |
 
-Commit `.reactive/` and the generated route. Add what the compile and the local authority keep for
+Commit `.reactive/` and the generated route. Add what the compile and the local database keep for
 themselves to `.gitignore`:
 
 ```gitignore title=".gitignore"
@@ -284,8 +315,9 @@ themselves to `.gitignore`:
 .data/
 ```
 
-Run the compile with `--check` in CI to fail a build whose committed output is out of
-date: see [CLI](../reference/cli.md#check-the-output-in-ci).
+In CI, run the compile with `--check` to fail a build whose committed output is out of date: see
+[CLI](../reference/cli.md#check-the-output-in-ci). To build for production, see
+[Deployment](../guides/deployment.md).
 
 ## Next steps
 

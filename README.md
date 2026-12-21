@@ -13,18 +13,25 @@ the value updates on its own. You don't write an API route, a second permission 
 rollback, or a websocket channel.
 
 ```tsx
-// src/components/todo-title.reactive.tsx
-import { useReactiveState } from 'framework/react';
+// src/components/task-title.reactive.tsx
+import { useReactiveState } from '@arkorlab/reactive-state';
+import { and, eq } from 'drizzle-orm';
 
-import { requireUser } from '@/auth';
 import { db } from '@/db';
-import { assertCanEditTodo } from '@/permissions';
+import { requireRole } from '@/permissions';
+import { tasks } from '@/schema';
 
-export default async function TodoTitle({ id }: { id: string }) {
-  const user = await requireUser(); // who is asking
-  await assertCanEditTodo(user, id); // your own rule, as plain code
+export default async function TaskTitle({
+  projectId,
+  taskId,
+}: {
+  projectId: string;
+  taskId: string;
+}) {
+  await requireRole(projectId, 'editor'); // who is asking, and what they may do: your own code
 
-  const [title, setTitle] = useReactiveState(db.todos.ref(id).title);
+  const row = db.tasks.where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)));
+  const [title, setTitle] = useReactiveState(row.title);
 
   return <input value={title} onChange={(event) => setTitle(event.currentTarget.value)} />;
 }
@@ -32,19 +39,19 @@ export default async function TodoTitle({ id }: { id: string }) {
 
 That file is the whole feature:
 
-- **Reads are checked.** `requireUser` and `assertCanEditTodo` run on the server before the
-  component renders. A session that fails them sees nothing.
-- **Writes are checked by the same code.** When someone types, the server runs those two lines
-  again, as they are now, before it accepts the new title. You can't forget the write's check,
-  because it is the read's check.
+- **Reads are checked.** `requireRole` runs on the server before the component renders. A session
+  that fails it sees nothing.
+- **Writes are checked by the same code.** When someone types, the server runs that line again, as
+  it is now, before it accepts the new title. You can't forget the write's check, because it is
+  the read's check.
 - **The input feels local.** The new value shows at once, and the server confirms it a moment later.
 - **Other pages stay current.** Every page showing that title, in any tab, for any user allowed to
   see it, shows the new value without a reload.
-- **Nothing private reaches the browser.** `user`, the check and `db` stay on the server. The
-  compiler refuses a component whose browser code would read them.
+- **Nothing private reaches the browser.** The check and `db` stay on the server. The compiler
+  refuses a component whose browser code would read them.
 
 A page renders it like any other component, inside `<Suspense>` as it reads the session:
-`<TodoTitle id="t1" />`.
+`<TaskTitle projectId="p1" taskId="t1" />`.
 
 ## What it is for
 
@@ -57,8 +64,9 @@ may do what matters:
 - forms over records that someone else may be editing too.
 
 It is not for collaborative rich text, cursors or games (writes go through the server's checks,
-one at a time), offline-first apps, state that is only the browser's (use `useState`), or anything
-other than Next.js with the App Router and Turbopack.
+one at a time), offline-first apps, state that is only the browser's (use `useState`), or live
+state outside Next.js with the App Router and Turbopack (other frameworks can compile components
+[without an authority](docs/guides/no-authority.md), and so without live updates).
 
 ## What it replaces
 
@@ -105,7 +113,7 @@ other than Next.js with the App Router and Turbopack.
 
 Requirements:
 
-- Next.js 16 with the App Router, Turbopack and Cache Components (tested with 16.4.5);
+- Next.js 16 with the App Router, Turbopack and Cache Components (tested with 16.5.2);
 - React 19.3 (tested with 19.3.1);
 - Node.js 24.15 or later;
 - your code under `src/`, unless you configure another folder.
@@ -142,8 +150,9 @@ coding agent on every page you act on. `pnpm docs:build` builds it as a site int
   [server operations](docs/concepts/server-operations.md),
   [live updates](docs/concepts/live-updates.md).
 - **Guides:** [adding it to an existing app](docs/guides/adopt-in-existing-app.md),
-  [database](docs/guides/database.md), [Drizzle, PostgreSQL and D1](docs/guides/drizzle.md),
+  [database: Drizzle, PostgreSQL and D1](docs/guides/drizzle.md),
   [authentication](docs/guides/authentication.md), [deployment](docs/guides/deployment.md),
+  [a build without an authority](docs/guides/no-authority.md),
   [troubleshooting](docs/guides/troubleshooting.md).
 - **Reference:** [API](docs/reference/api.md), [CLI](docs/reference/cli.md),
   [compiler rules](docs/reference/compiler-rules.md), [limits](docs/reference/limits.md),

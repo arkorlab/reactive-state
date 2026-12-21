@@ -22,6 +22,7 @@ import { type Held, heldThroughHooks, itemOf, itemsOf } from './hook-items.ts';
 import type { Fed, HookModule, Item } from './hooks.ts';
 import { INTRINSIC } from './imports.ts';
 import { checkParameterKinds } from './kinds.ts';
+import { FRAMEWORK } from './module-names.ts';
 import type { Modules } from './modules.ts';
 import { checkBrowserNode } from './reads.ts';
 import { bindingIdentifiers, declaredWithin, type Space, walk } from './scope.ts';
@@ -124,8 +125,9 @@ export function hookSides(input: HookInput): HookSides {
     sites.set(id, registered.site);
   }
   const items = new Map<string, Item>();
+  const itemContext = { fed, held, names, scope: typeScopeOf(input), writes };
   for (const [key, node] of returned) {
-    items.set(key, itemOf(node, { fed, held, names, writes }));
+    items.set(key, itemOf(key, node, itemContext));
   }
   return { fed, feeds, inputs, items, scope, sites, writes };
 }
@@ -348,7 +350,7 @@ function readHook(input: HookInput, scope: HookScope): ReadonlyMap<string, reado
       global: (identifier) => {
         if (identifier.text === INTRINSIC) {
           fail(
-            `\`${INTRINSIC}\` is imported from \`framework/react\` to declare a state.`,
+            `\`${INTRINSIC}\` is imported from \`${FRAMEWORK}\` to declare a state.`,
             identifier,
           );
         }
@@ -451,13 +453,11 @@ function typeScopeOf(input: HookInput): TypeScope {
 
 /** The type of the value a name of a hook's holds, where the source says it. */
 function typeOf(
-  entry: TopLevel | undefined,
+  entry: TopLevel,
+  name: string,
   context: { readonly fed: ReadonlyMap<string, Fed>; readonly scope: TypeScope },
 ): string | undefined {
   const { fed, scope } = context;
-  if (entry === undefined) {
-    return undefined;
-  }
   switch (entry.kind) {
     case 'param': {
       return entry.parameter.type === undefined
@@ -468,12 +468,15 @@ function typeOf(
       return fed.get(entry.state.value.text)?.type ?? startedType(entry.state, scope);
     }
     case 'hooked': {
-      const value = entry.call.hook.items.get(entry.item)?.value;
-      return value === undefined ? undefined : entry.call.hook.fed.get(value)?.type;
+      const item = entry.call.hook.items.get(entry.item);
+      if (!item) return undefined;
+      if (item.value === undefined) return item.nativeType;
+      return entry.call.hook.fed.get(item.value)?.type;
     }
     case 'constant': {
-      return constantType(entry.declaration, scope);
+      return constantType(entry.declaration, name, scope);
     }
+    case 'file':
     case 'import':
     case 'intrinsic':
     case 'module':
@@ -495,8 +498,9 @@ function captureTypeOf(
   const { fed, input } = context;
   const scope = typeScopeOf(input);
   const entry = input.names.get(identifier.text);
+  const type = entry === undefined ? undefined : typeOf(entry, identifier.text, { fed, scope });
   return (
-    typeOf(entry, { fed, scope }) ??
+    type ??
     input.module.fail(
       `\`${identifier.text}\` is captured by an update, which the authority types by the value's type: annotate it with one of the module's own imports or of the language's — \`const step: number = …\`.`,
       identifier,

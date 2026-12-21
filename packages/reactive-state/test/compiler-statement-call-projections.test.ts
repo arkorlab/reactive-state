@@ -16,6 +16,14 @@ interface Case {
 const HOOK_IN_CONST =
   'refused:`useEstimate` is called on its own, with `const`, as state is declared';
 
+/**
+ * A state's or a hook's call written in a statement of a component, beside the one that declares the
+ * state, refuses the statement wherever it stands outside the types (`nestedStateCall`,
+ * `statements.ts`): in a function too, called or not, as React calls a hook at a component's top level
+ * alone. These rows pinned a walk that followed each function, member and class to tell which runs as
+ * the statement does (the call's form has taken its place), and keep
+ * the answer of the form: what the walk took as never called is refused now (`HOOK_IN_CONST`).
+ */
 const CASES: readonly Case[] = [
   {
     expected: HOOK_IN_CONST,
@@ -24,7 +32,7 @@ const CASES: readonly Case[] = [
     source: 'const regular = (() => { const run = () => useEstimate(0); return run; })()();',
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'factory-return-shadowed-safe-local-allowed',
     mode: 'constant',
     source: `const regular = (() => {
@@ -79,14 +87,14 @@ const CASES: readonly Case[] = [
     source: 'const regular = ({ __proto__: { run() { return useEstimate(0); } } }).run();',
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'object-proto-overridden-method-allowed',
     mode: 'constant',
     source:
       'const regular = ({ __proto__: { run() { return useEstimate(0); } }, run() { return 1; } }).run();',
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'class-override-skips-base-hook-allowed',
     mode: 'constant',
     source: `const regular = (() => {
@@ -104,14 +112,14 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'object-spread-overridden-by-later-method-allowed',
     mode: 'constant',
     source:
       'const regular = ({ ...{ run() { return useEstimate(0); } }, run() { return 1; } }).run();',
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'object-later-safe-spread-overrides-earlier-method-allowed',
     mode: 'constant',
     source:
@@ -226,7 +234,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'object-rest-excludes-extracted-method-on-escape-allowed',
     mode: 'constant',
     source: `const regular = (() => {
@@ -256,7 +264,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'array-length-read-skips-element-callables-allowed',
     mode: 'constant',
     source: 'const regular = Number((() => [() => useEstimate(0)])().length);',
@@ -324,7 +332,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'array-rest-offset-skips-consumed-prefix-allowed',
     mode: 'constant',
     source: `const regular = (() => {
@@ -391,14 +399,14 @@ const CASES: readonly Case[] = [
     source: 'const regular = consume(new class { run = () => useEstimate(0); }());',
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'non-escaped-instance-keeps-callable-field-passive-allowed',
     mode: 'constant',
     source: 'const regular = (() => { new class { run = () => useEstimate(0); }(); return 0; })();',
   },
 ];
 
-describe('scoped synchronous statement call projections and write propagation', () => {
+describe('state calls written in a statement, in projections and writes', () => {
   let api: API;
 
   beforeAll(() => {

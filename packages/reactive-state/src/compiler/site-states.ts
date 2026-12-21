@@ -15,6 +15,7 @@ import { checkStateKinds } from './kinds.ts';
 import { holdsAwait } from './locality.ts';
 import { entryOf, type SideState } from './reads.ts';
 import type { Visitor } from './scope.ts';
+import { canBindField, type ServerInput } from './server-inputs.ts';
 import type { Site } from './sites.ts';
 import type { StateDeclaration } from './statements.ts';
 import { writtenIn } from './writes.ts';
@@ -24,26 +25,6 @@ import { writtenIn } from './writes.ts';
  * one the authority starts of a value of the page's, which the page sends it again as it changes —
  * and a state the browser would start, which a site reads, is the authority's to start instead.
  */
-
-/** A state the authority evaluates: its key, the expression it evaluates, and where it is declared. */
-export interface Evaluated {
-  readonly key: string;
-  readonly input: Expression;
-  readonly state: OwnedState;
-  /**
-   * The type its program writes what it starts from as, which the value itself would widen: the
-   * type argument of a state the browser would start, which the authority evaluates for a dynamic
-   * site that reads it — `useReactiveState<TodoFilter>('all')` — or the type a hook's parameter
-   * gives a local state of the caller's argument. None for any other.
-   */
-  readonly type?: string;
-  /**
-   * Whether it starts from a value of the page's, never a field of the database (`holdsPageValue`):
-   * a local state, whose setter is React's — the compile registers no update of it, and the page
-   * sends nothing of it but what a dynamic site reads.
-   */
-  readonly local: boolean;
-}
 
 /** The names whose values the browser holds. */
 export const BROWSER_VALUES: ReadonlySet<TopLevel['kind']> = new Set([
@@ -127,7 +108,7 @@ export function startOf(input: Expression, { state, walking }: Walking): Start {
  */
 export function checkSiteStates(
   sites: readonly Site[],
-  context: Walking & { readonly evaluated: ReadonlyMap<OwnedState, readonly Evaluated[]> },
+  context: Walking & { readonly evaluated: ReadonlyMap<OwnedState, readonly ServerInput[]> },
 ): ReadonlySet<StateDeclaration> {
   // A hook's state a site reads is one its parameter declares, of a value of the page's, which the
   // derivation checked; the component's own are checked here.
@@ -146,7 +127,7 @@ export function checkSiteStates(
     if (evaluated === undefined) {
       checkStarted(read, context);
       promoted.add(read.state);
-    } else if (evaluated.some((each) => !each.local)) {
+    } else if (evaluated.some((entry) => canBindField(entry))) {
       checkEvaluated(read, context);
     }
     // What the state starts from is refused first, as it is; then what kinds of JSON it holds.

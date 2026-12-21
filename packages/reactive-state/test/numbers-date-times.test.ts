@@ -9,7 +9,7 @@ import {
 import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { frameMemberName } from '../src/compiler/framed-bindings.ts';
+import { constantMemberName } from '../src/compiler/nearest-declarations.ts';
 import { constantNumber } from '../src/compiler/numbers.ts';
 
 /**
@@ -127,7 +127,7 @@ describe('the time of a date the code makes', () => {
 
   it('records no member of a key of the clock', () => {
     const member = withModule('error[new Date().getTime()]', (expression) =>
-      isElementAccessExpression(expression) ? frameMemberName(expression) : 'no member read',
+      isElementAccessExpression(expression) ? constantMemberName(expression) : 'no member read',
     );
 
     expect(member).toBeUndefined();

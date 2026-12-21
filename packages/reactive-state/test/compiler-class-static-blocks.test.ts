@@ -15,9 +15,13 @@ interface Case {
 const HOOK_IN_CONST =
   'refused:`useEstimate` is called on its own, with `const`, as state is declared';
 
+/**
+ * A hook's call written in the statement refuses it by its
+ * form, called or not (`nestedStateCall`, `statements.ts`): a row the walk took as never called says so.
+ */
 const CASES: readonly Case[] = [
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'static-block-constant-key-selects-one-member',
     source: `const regular = (() => {
       class Holder {
@@ -29,7 +33,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'method-body-constant-key-selects-one-member-pin',
     source: `const regular = (() => {
       const run = () => {
@@ -40,7 +44,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'static-block-constant-index-selects-one-element',
     source: `const regular = (() => {
       class Holder {
@@ -52,7 +56,7 @@ const CASES: readonly Case[] = [
     })();`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'method-body-constant-index-selects-one-element-pin',
     source: `const regular = (() => {
       const run = () => {
@@ -181,7 +185,7 @@ const CASES: readonly Case[] = [
     };`,
   },
   {
-    expected: 'constant',
+    expected: HOOK_IN_CONST,
     id: 'static-block-of-a-class-made-by-a-called-function-selects-one-member',
     source: `const regular = (() => {
       const make = () => class {

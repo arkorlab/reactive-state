@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AuthorityClient } from '../src/client/index.ts';
 import { authorityRefusal, renderRoot } from '../src/next/index.ts';
 import { refusedRender } from '../src/next/refusals.ts';
-import { BUILD } from './support/program.ts';
+import { BUILD } from './support/todo-app/build.ts';
 
 /**
  * How an application tells the authority's refusal of a root's render from any other fault: by
@@ -110,6 +110,58 @@ describe('the authority’s refusal of a root’s render', () => {
       code: 'AUTHORITY_UNAVAILABLE',
       status: 503,
     });
+  });
+
+  it('is what an unshared route’s root a private cache keeps throws for an outage', async () => {
+    hoisted.client = {
+      renderShared: vi.fn<AuthorityClient['renderShared']>().mockResolvedValue({
+        code: 'AUTHORITY_UNAVAILABLE',
+        message: 'down',
+        ok: false,
+        status: 503,
+      }),
+    };
+
+    const thrown = await rejection(
+      renderRoot({
+        component: 'components/board',
+        elements: ELEMENTS,
+        prefetchable: true,
+        props: { id: 'p1' },
+        route: '/boards/[id]',
+        sharedRoute: false,
+        update: unanswered,
+        view: unanswered,
+      }),
+    );
+
+    expect(authorityRefusal(decoded(thrown))).toStrictEqual({
+      code: 'AUTHORITY_UNAVAILABLE',
+      status: 503,
+    });
+  });
+
+  it('leaves an unshared route’s root no private cache keeps empty for an outage', async () => {
+    hoisted.client = {
+      renderShared: vi.fn<AuthorityClient['renderShared']>().mockResolvedValue({
+        code: 'AUTHORITY_UNAVAILABLE',
+        message: 'down',
+        ok: false,
+        status: 503,
+      }),
+    };
+
+    await expect(
+      renderRoot({
+        component: 'components/board',
+        elements: ELEMENTS,
+        props: { id: 'p1' },
+        route: '/boards/[id]',
+        sharedRoute: false,
+        update: unanswered,
+        view: unanswered,
+      }),
+    ).resolves.toBeNull();
   });
 
   it('is what a route’s root a private cache keeps throws for an outage', async () => {

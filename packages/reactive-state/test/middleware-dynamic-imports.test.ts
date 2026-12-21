@@ -32,7 +32,7 @@ function application(files: Record<string, string>): Application {
   return { envelope: ['seen'], files, guard: ['counted'], middleware: MIDDLEWARE };
 }
 
-const REFUSED = 'is read by both the guard and the envelope';
+const REFUSED = 'evaluated by both the guard and the envelope';
 
 describe('the modules a split middleware loads as it runs', () => {
   afterEach(cleanUp);
@@ -78,6 +78,15 @@ describe('the modules a split middleware loads as it runs', () => {
       files: {
         'lib/a.ts': helper('counted', "'left-pad'", 'bump'),
         'lib/b.ts': helper('seen', "'left-pad'", 'current'),
+      },
+    },
+    {
+      id: 'the modules a pattern matches, in each helper',
+      files: {
+        'lib/a.ts':
+          "export function counted(): unknown { return import.meta.glob('./*.ts', { eager: true }); }\n",
+        'lib/b.ts': "export function seen(): unknown { return import.meta.glob('./*.ts'); }\n",
+        'lib/state.ts': STATE,
       },
     },
     {

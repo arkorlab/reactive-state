@@ -3,7 +3,6 @@ import { API } from 'typescript/sync';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { isErased, readsCodeGlobal } from '../src/compiler/code-globals.ts';
-import { handedGlobal } from '../src/compiler/handed-globals.ts';
 
 /**
  * What is ambient — written with `declare`, or within a declaration that is: `declare namespace`,
@@ -503,27 +502,5 @@ describe('a name an ambient declaration gives, beside a global of its name', () 
 
   it.each(PINS)('reads $id as the module reads it: $what', ({ lines, reads }) => {
     expect(foundIn(lines, (node) => readsCodeGlobal(node))).toStrictEqual(reads);
-  });
-
-  it('hands on a global of the name an ambient declaration gives', () => {
-    const lines = [
-      'declare const Math: unknown;',
-      "export const pick = () => Reflect.get(Math, 'random');",
-    ];
-    const reached = new Set(['Math.random']);
-
-    expect(foundIn(lines, (node) => handedGlobal(node, reached) !== undefined)).toStrictEqual([
-      '2:Math',
-    ]);
-  });
-
-  it('does not hand on the global where a constant of the name stands', () => {
-    const lines = [
-      'const Math = { random: () => 4 };',
-      "export const pick = () => Reflect.get(Math, 'random');",
-    ];
-    const reached = new Set(['Math.random']);
-
-    expect(foundIn(lines, (node) => handedGlobal(node, reached) !== undefined)).toStrictEqual([]);
   });
 });

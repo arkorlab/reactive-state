@@ -1,0 +1,7 @@
+{
+  // What Waku's build of Workers (`CLOUDFLARE=1`) reads of the Worker it writes in `dist/server`.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "waku-reactive-state",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_als"],
+}

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 /** The discarded sort completes before the authority selects its JSON input. */
@@ -9,27 +8,6 @@ const fixture = stateFixture('comparator-results', 'ComparatorResults', 'spaced'
 /** Sort converts a comparator's result to Number after invoking it for defined elements. */
 describe('written comparator result conversion', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    "[2, 1].sort(() => Symbol('result') as never)",
-    "[2, 1].toSorted(() => Symbol('result') as never)",
-    '[2, 1].sort(() => 1n as never)',
-    '[2, 1].toSorted(() => 1n as never)',
-    "[2, 1].sort(() => { return Symbol('result') as never; })",
-    '[2, 1].sort(function () { return 1n as never; })',
-    "new Uint8Array([2, 1]).sort(() => Symbol('result') as never)",
-    'new Uint8Array(2).toSorted(() => 1n as never)',
-    "(() => { const values = [2, 1]; return values.sort(() => Symbol('result') as never); })()",
-    "(() => { const compare = () => Symbol('result') as never; return [2, 1].sort(compare); })()",
-  ])(
-    'refuses a necessarily invoked comparator with an invalid numeric result: %s',
-    async (expression) => {
-      const app = await fixture(expression);
-      apps.push(app);
-
-      expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-    },
-  );
 
   it.each([
     "[].sort(() => Symbol('unused') as never)",

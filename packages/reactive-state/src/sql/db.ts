@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 import type { DrizzleD1Database } from 'drizzle-orm/d1';
@@ -41,6 +41,8 @@ import { ownChanges } from './sqlite/own-changes.ts';
 const PGLITE_DIR = '.data/pglite';
 /** What PGlite reads as the path of a directory of the file system that follows it. */
 const FILE_URL = 'file://';
+/** PGlite backends that do not use the Node filesystem. */
+const NON_FILE_URL = /^(?:idb|memfs2opfs|memory|opfs-ahp):\/\//u;
 /** The SQLSTATE of a role that may not do what it asked. */
 const PRIVILEGE = '42501';
 /**
@@ -159,7 +161,7 @@ async function noteOf(connection: Queryable, namespace: string): Promise<Note | 
 
 /**
  * Runs `first` unless `connection`'s database says it ran, so that the application's first records
- * are plain inserts, as `database()`'s records are written once. The note is written once `first`
+ * are plain inserts, written once. The note is written once `first`
  * ended, so one that failed runs again; it is kept in the log's schema, which goes with the database
  * as the records do. A role that may not note it runs none, as what it wrote would be written again
  * at the next start, and says so.
@@ -184,31 +186,15 @@ async function seedOnce<S>(
 }
 
 /**
- * The file a directory's lock is, beside the directory where it really is: one directory has one
- * lock, whether it is named with a slash at its end (which would put the file inside it), by a path
- * from the working directory, or by a link to it.
- */
-function lockFileOf(directory: string): string {
-  const resolved = path.resolve(directory);
-  let real = resolved;
-  try {
-    real = realpathSync(resolved);
-  } catch {
-    // Not made yet: PGlite makes it, and no link leads to it.
-  }
-  return `${real}.lock`;
-}
-
-/**
  * Takes a directory's lock, which is held until the process ends or `release` is called. PGlite is
  * one process's: a second that opened the same directory would write over what the first keeps in
- * memory, so that neither could open it again. A lock of SQLite's, of a file beside the directory,
+ * memory, so that neither could open it again. A lock of SQLite's, of a file inside the directory,
  * which the system lets go of as the process ends, however it ends. One of this process's own
  * earlier evaluation of the application's `db` module (a hot reload) holds it as well.
  */
 async function lockOf(directory: string): Promise<() => void> {
   const { DatabaseSync } = await import('node:sqlite');
-  const lock = new DatabaseSync(lockFileOf(directory));
+  const lock = new DatabaseSync(path.join(directory, '.reactive.lock'));
   try {
     lock.exec('BEGIN EXCLUSIVE');
   } catch (error) {
@@ -236,12 +222,11 @@ async function inProcess<S extends Readonly<Record<string, unknown>>>(
     import('drizzle-orm/pglite/migrator'),
   ]);
   const named = process.env['PGLITE_DIR'] ?? PGLITE_DIR;
-  // A file URL is the directory it names, which PGlite opens as it does the path; any other URL of
-  // PGlite's (`memory://`) is of no directory, and one open of it is of its own.
+  // Decode the file URL for the lock. PGlite receives the original setting to validate its path.
   const directory = named.startsWith(FILE_URL) ? named.slice(FILE_URL.length) : named;
-  const onDisk = !directory.includes('://');
-  // PGlite makes its own directory, not the directories above it.
-  if (onDisk) mkdirSync(path.dirname(directory), { recursive: true });
+  const onDisk = directory !== '' && !NON_FILE_URL.test(named);
+  // Keep the process lock on the same writable mount as the database.
+  if (onDisk) mkdirSync(directory, { recursive: true });
   const release = onDisk
     ? await lockOf(directory)
     : () => {
@@ -249,7 +234,7 @@ async function inProcess<S extends Readonly<Record<string, unknown>>>(
       };
   let pg: InstanceType<typeof PGlite>;
   try {
-    pg = await PGlite.create(directory);
+    pg = await PGlite.create(named);
   } catch (error) {
     release();
     throw error;
@@ -433,8 +418,8 @@ export async function reactiveDb<S extends Readonly<Record<string, unknown>>>(
   const follow = followDrizzle(schema, followed) as unknown as
     | DrizzleFollow<S>
     | DrizzleD1Follow<S>;
-  // Before anything is opened: a schema it refuses (a table named as the database's own methods are)
-  // leaves no connection, nor a directory held, which a corrected schema would find taken.
+  // Before anything is opened: a schema it refuses (a table named as the authority's own resources
+  // are) leaves no connection, nor a directory held, which a corrected schema would find taken.
   const db = database(ownInternals(follow).tables);
   if (!('channel' in follow)) {
     const published = publishedD1(name);

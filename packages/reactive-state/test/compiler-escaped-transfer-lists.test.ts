@@ -1,0 +1,113 @@
+import path from 'node:path';
+
+import { ModuleKind, ModuleResolutionKind } from 'typescript/sync';
+import { describe, expect, it } from 'vitest';
+
+import { openTypeScript } from '../src/compiler/index.ts';
+import type { RouteRegistration } from '../src/routing.ts';
+import { application, node, output } from './fixtures/application.ts';
+import { compilerApplications } from './support/compiler-applications.ts';
+
+const LIST = 'const transfer: ArrayBuffer[] = [];';
+const CLONE = "structuredClone('x', { transfer });";
+const CASES = [
+  {
+    name: 'a bound push puts its argument in',
+    call: `${LIST} const push = transfer.push.bind(transfer); push(box.buffer); ${CLONE}`,
+    shared: false,
+  },
+  {
+    name: 'a call bound to the push method puts its argument in',
+    call: `${LIST} const callPush = Function.prototype.call.bind(transfer.push); callPush(transfer, box.buffer); ${CLONE}`,
+    shared: false,
+  },
+  {
+    name: 'a destructured push called with the list puts its argument in',
+    call: `${LIST} const { push } = transfer; push.call(transfer, box.buffer); ${CLONE}`,
+    shared: false,
+  },
+  {
+    name: 'a push read through Reflect get puts its argument in',
+    call: `${LIST} const push = Reflect.get(transfer, 'push') as (...items: ArrayBuffer[]) => number; push.call(transfer, box.buffer); ${CLONE}`,
+    shared: false,
+  },
+  {
+    name: 'a push read in brackets and bound puts its argument in',
+    call: `${LIST} const push = transfer['push'].bind(transfer); push(box.buffer); ${CLONE}`,
+    shared: false,
+  },
+  {
+    // Native code leaves the buffer intact; an escaped list may hold any value a call is given.
+    name: 'an escaped list keeps any value a call is given',
+    call: `${LIST} const push = transfer.push.bind(transfer); push(new ArrayBuffer(8)); void Number(box.buffer.byteLength); ${CLONE}`,
+    nativeDetached: false,
+    shared: false,
+  },
+] as const;
+
+/** A transfer list that escapes into what the scan does not follow may hold any value it meets. */
+describe('native transfer lists that escape', () => {
+  const { apps, compile } = compilerApplications();
+
+  it.each(CASES)('$name', async (row) => {
+    const app = await application({
+      'viewer-box.ts': 'export function box() {} box.buffer = new ArrayBuffer(8);',
+      'viewer-store.ts': [
+        "import { box } from '@/viewer-box';",
+        `export function rememberViewer() { ${row.call} }`,
+      ].join('\n'),
+      'app/api/remember/route.ts':
+        "import { rememberViewer } from '@/viewer-store'; export function GET() { rememberViewer(); return new Response(); }",
+      'app/boards/layout.tsx':
+        "import type { ReactNode } from 'react'; import { box } from '@/viewer-box'; export default function Layout({children}: {children: ReactNode}) { return <section data-size={box.buffer.byteLength}>{children}</section>; }",
+    });
+    apps.push(app);
+    const files = ['viewer-box.ts', 'viewer-store.ts', 'app/api/remember/route.ts'].map((file) =>
+      path.join(app.src, file),
+    );
+    using api = openTypeScript(app.root);
+    using program = api.createProgram(files, {
+      lib: ['lib.es2024.d.ts', 'lib.dom.d.ts'],
+      module: ModuleKind.ESNext,
+      moduleResolution: ModuleResolutionKind.Bundler,
+      noEmit: true,
+      paths: { '@/*': [path.join(app.src, '*')] },
+      skipLibCheck: true,
+      strict: true,
+      types: [],
+    });
+    const diagnostics = files.flatMap((file) => {
+      const syntactic = program.getSyntacticDiagnostics(file);
+      return [...syntactic, ...program.getSemanticDiagnostics(file)];
+    });
+
+    expect(diagnostics.map(({ code, text }) => ({ code, text }))).toStrictEqual([]);
+
+    const native = node(
+      [
+        "import { stripTypeScriptTypes } from 'node:module';",
+        `const call = ${JSON.stringify(row.call)};`,
+        "const code = stripTypeScriptTypes('const box = { buffer: new ArrayBuffer(8) }; ' + call + ' console.log(box.buffer.byteLength);', { mode: 'strip' });",
+        "await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));",
+      ].join('\n'),
+      app.root,
+    );
+
+    const nativeDetached = 'nativeDetached' in row ? row.nativeDetached : !row.shared;
+
+    expect(native.status).toBe(0);
+    expect(native.stdout.trim()).toBe(nativeDetached ? '0' : '8');
+
+    const compiled = compile(app);
+
+    expect(compiled.refusals).toStrictEqual([]);
+
+    const manifest = JSON.parse(output(compiled, app, 'manifest.json')) as {
+      readonly routes: readonly RouteRegistration[];
+    };
+    const board = manifest.routes.find((route) => route.route === '/boards/[projectId]');
+
+    expect(board).toMatchObject({ shared: row.shared });
+    expect(board?.private !== undefined).toBe(!row.shared);
+  });
+});

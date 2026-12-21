@@ -91,6 +91,8 @@ describe('the following of those modules', () => {
     ).toStrictEqual([
       ['/work/shared', false],
       ['/work/application/lib', false],
+      ['/work', false],
+      ['/work/application', false],
     ]);
   });
 
@@ -119,7 +121,7 @@ describe('the following of those modules', () => {
     unfollow();
 
     expect([...directories.values()].map(({ close }) => close.mock.calls.length)).toStrictEqual([
-      1, 1,
+      1, 1, 1, 1,
     ]);
   });
 
@@ -132,6 +134,10 @@ describe('the following of those modules', () => {
     expect(said).toHaveBeenCalledWith(
       expect.stringContaining('[watch] /work/shared: Error: ENOSPC'),
     );
-    expect([...directories.keys()]).toStrictEqual(['/work/application/lib']);
+    expect([...directories.keys()]).toStrictEqual([
+      '/work/application/lib',
+      '/work',
+      '/work/application',
+    ]);
   });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { application, type Application, refusalOf } from './fixtures/application.ts';
+// This suite compiles the fixture's application of D1 (`reactiveDb` of a Drizzle schema of
+// SQLite's tables), its own sources.
+import { type Application, application, refusalOf } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
 /** JSX component identifiers keep their handler semantics beyond ASCII capital letters. */
@@ -66,16 +68,18 @@ async function fixture(tag: string, event: string, handler: string): Promise<App
       : `import { Checkbox as ${tag} } from '@/ui';`;
   return application({
     'components/handler-tags.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { eq } from 'drizzle-orm';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import { requireUser } from '@/auth';",
       "import { db } from '@/db';",
       "import { assertCanEditTodo } from '@/permissions';",
+      "import { todos } from '@/schema';",
       "import TodoCommands from '@/components/todo-commands.reactive';",
       imported,
       'export default async function HandlerTags({ projectId, id }: {projectId: string; id: string}) {',
       '  const user = await requireUser();',
       '  await assertCanEditTodo(user, projectId, id);',
-      '  const ref = db.todos.ref(id);',
+      '  const ref = db.todos.where(eq(todos.id, id));',
       '  const [selected, setSelected] = useReactiveState(ref.completed);',
       '  const change = () => { setSelected(true); };',
       `  return <section><${tag}`,

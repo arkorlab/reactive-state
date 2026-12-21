@@ -46,6 +46,3 @@ export const SCHEMA_3_DATABASE: readonly string[] = [
 
 /** When the authority that made it opened it: Alice’s session lasts a day from then. */
 export const SCHEMA_3_OPENED = Date.UTC(2026, 9, 17);
-
-/** The to-do `op-create` made in it. */
-export const SCHEMA_3_CREATED = 'uSc8TugldMpKsEqo';

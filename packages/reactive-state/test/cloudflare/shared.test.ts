@@ -7,8 +7,8 @@ import {
   type SharedEvent,
   type SharedRenderRequest,
 } from '../../src/routing.ts';
-import { BUILD } from '../support/program.ts';
-import { authority, type AuthorityStub, signIn, valueOf, write } from './helpers.ts';
+import { BUILD } from '../support/todo-app/build.ts';
+import { type AuthorityStub, opened, signIn, valueOf, write } from './helpers.ts';
 
 /**
  * A shared view in the Durable Object: the route its Worker registers (`/counters/[id]`, a counter's
@@ -18,7 +18,7 @@ import { authority, type AuthorityStub, signIn, valueOf, write } from './helpers
  * through where it is shown, a page past what a row of the storage holds rendered for each request;
  * its artifacts asked of the site the Worker binds, a stand-in the test answers for through a
  * stubbed `fetch`; and its event stream, as the object hands it over, read by a reader that is
- * behind.
+ * behind. The counters are the test application's, in its D1, made anew for each test.
  */
 
 const ROUTE = '/counters/[id]';
@@ -56,7 +56,7 @@ describe('a shared view in the Durable Object', () => {
       logged.mockRestore();
       vi.unstubAllGlobals();
     });
-    const stub = authority();
+    const stub = await opened();
     valueOf(await stub.renderShared(null, { ...MAIN, props: { id: 'other' } }));
 
     // Every request the object makes of the generation's document is refused, and given up.
@@ -76,7 +76,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('renders the route’s root for every visitor, and anew once a commit changed what it read', async () => {
-    const stub = authority();
+    const stub = await opened();
     const shown = valueOf(await stub.renderShared(null, MAIN));
 
     expect(shown.kind).toBe('shared');
@@ -130,7 +130,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('refuses at its gate a view its root refuses, and lets a prefetch of one it shows through', async () => {
-    const stub = authority();
+    const stub = await opened();
 
     await expect(
       stub.gate({ headers: {}, method: 'GET', route: ROUTE, url: '/counters/missing' }),
@@ -146,7 +146,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('reads a param at its gate as Next.js hands it to the page, the view’s page asked for at it, and makes no view of one no page is handed', async () => {
-    const stub = authority();
+    const stub = await opened();
     // The guarded counters' page — whose paths no other test here asks for, a request another's
     // object makes after its test ended reaching none of this — rendered of the param Next.js hands
     // it, decoded and encoded again (`support/next-page.ts`), through a stub made in the object's
@@ -216,7 +216,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('lets a generation’s token through for its own view’s artifact alone, while it is asked for — never of another view, nor once its request is over', async () => {
-    const stub = authority();
+    const stub = await opened();
     // The guarded counter `main`'s page — whose paths no other test here asks for — rendered for the
     // generation it is asked for, through a stub made in the object's request; and, while that
     // request is under way, its token asked of the missing counter's view, which its guard refuses.
@@ -268,7 +268,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('answers an artifact only to a question of the deployment that made it, and lets one that names none through', async () => {
-    const stub = authority();
+    const stub = await opened();
     // The guarded counter `main`'s page — whose paths no other test here asks for — rendered for the
     // generation it is asked for, through a stub made in the object's request, as the deployment
     // `dpl_one` of the site answers it.
@@ -310,7 +310,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('asks for an artifact in no coding, and refuses one workerd’s fetch read as it came, as a failed request', async () => {
-    const stub = authority();
+    const stub = await opened();
     // The guarded counter `other`'s page — whose paths no other test here asks for — rendered for
     // the generation it is asked for, through a stub made in the object's request, and deflated: a
     // coding workerd's `fetch` reads as it came, whatever the request asked for.
@@ -358,7 +358,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('tries a followed view whose next generation the site failed to answer again behind a backoff, and tells its page once the site answers', async () => {
-    const stub = authority();
+    const stub = await opened();
     // The guarded counter `main`'s page, rendered for the generation it is asked for through a stub
     // made in the object's request — or 503 while the site is down.
     const site = { down: false };
@@ -433,9 +433,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('renders every route for each request in an application that shares no view, its gate letting each through', async () => {
-    const stub = env.UNSHARED.getByName(
-      `unshared-${crypto.randomUUID()}`,
-    ) as unknown as AuthorityStub;
+    const stub = await opened(env.UNSHARED);
 
     await expect(stub.renderShared(null, MAIN)).resolves.toMatchObject({
       ok: true,
@@ -448,7 +446,7 @@ describe('a shared view in the Durable Object', () => {
   });
 
   it('renders for each request a view whose page is past what a row of its storage holds, never a 503 for good', async () => {
-    const stub = authority();
+    const stub = await opened();
     const other: SharedRenderRequest = { ...MAIN, props: { id: 'other' } };
     // The counter `other`'s page, rendered for the generation it is asked for, as the route's page
     // renders it — through a stub made in the object's request that asks for the page, since workerd

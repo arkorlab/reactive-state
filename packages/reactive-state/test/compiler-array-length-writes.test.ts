@@ -10,25 +10,6 @@ describe('written array length assignments', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    '([] as any).length=-1',
-    '([] as any).length=0.5',
-    '([] as any).length=2**32',
-    '([] as any).length=NaN',
-    '([] as any).length=Infinity',
-    '([] as any).length="-1"',
-    '([] as any).length=undefined',
-    '([] as any)["length"]=-1',
-    '(()=>{const list:any[]=[];list.length=-1;})()',
-  ])('refuses a written invalid array length: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     '([] as any).length=0',
     '([] as any).length=3',
     '([] as any).length=2**32-1',

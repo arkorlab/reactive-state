@@ -12,20 +12,25 @@
   "ignorePatterns": [
     "**/node_modules/**",
     "**/.next/**",
+    "**/.wrangler/**",
     "**/dist/**",
     "**/coverage/**",
     "**/next-env.d.ts",
     // Drizzle Kit's migrations, as it writes them.
     "examples/*/drizzle/**",
+    "fixtures/*/drizzle/**",
     "pnpm-lock.yaml",
     "**/test/fixtures/**",
     // What the compiler writes from an application's components, and the route it writes into the
     // application; `compile --check` compares bytes.
     "examples/*/.reactive/**",
     "examples/*/{app,src/app}/api/reactive-state/**",
+    "fixtures/*/.reactive/**",
+    "fixtures/*/{app,src/app}/api/reactive-state/**",
     // The application the package's tests compile, kept byte for byte: that it compiles as written
     // is the point.
     "fixtures/next-project-todo/**",
+    "fixtures/next-reactive-state/reactive/todo-editor.reactive.tsx",
     // Written by `pnpm oxlint-config:generate`; `oxlint-config:check` compares bytes.
     ".oxlintrc.json",
   ],

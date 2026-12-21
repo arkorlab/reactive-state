@@ -1,19 +1,21 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { AssertedSession } from '../src/asserted.ts';
-import { createAuthorityServer, Engine } from '../src/authority/index.ts';
+import { createAuthorityServer, type Engine } from '../src/authority/index.ts';
 import type { Watched } from '../src/authority/model.ts';
 import {
   MAX_STREAMS,
   MAX_STREAMS_PER_SESSION,
   MAX_STREAMS_PER_USER,
 } from '../src/authority/stream-admission.ts';
+import { nextTurn } from '../src/authority/turns.ts';
 import type { SessionId } from '../src/client/contract.ts';
 import { EventStreams } from '../src/cloudflare/stream.ts';
 import { INTERNAL_HEADER, type RootRequest } from '../src/program.ts';
 import { readEvents } from './support/event-stream.ts';
 import { type PipedReader, pipedReader } from './support/piped-reader.ts';
-import { application, BUILD } from './support/program.ts';
+import { opened as openedEngine } from './support/todo-app/engine.ts';
+import { BUILD } from './support/todo-app/programs.ts';
 
 /** The caps on the event streams one authority holds, where a stream is admitted. */
 
@@ -27,13 +29,13 @@ const REFUSED = { code: 'TOO_MANY_STREAMS', status: 429 };
 /** What a stream of the Durable Object's host says as it opens, and to say it is alive. */
 const OPENING = ': open\n\n';
 const HEARTBEAT = ': heartbeat\n\n';
+/** What an asserted session's stream says after its opening: the user's mark, of no notice yet. */
+const MARK = expect.stringMatching(
+  /^event: notice\ndata: \{"notice":\{"life":"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}","seq":0,"changed":0,"revision":\d+\}\}\n\n$/u,
+) as string;
 
-function open(sessions: 'asserted' | 'demo' = 'demo'): Engine {
-  const engine = new Engine({ ...application, sessions });
-  onTestFinished(async () => {
-    await engine.close();
-  });
-  return engine;
+async function open(sessions: 'asserted' | 'demo' = 'demo'): Promise<Engine> {
+  return openedEngine({ sessions });
 }
 
 /** The `n`th admission of `session`, which a refusal throws. */
@@ -72,13 +74,21 @@ async function pageOf(engine: Engine, user: string, session?: AssertedSession): 
   return { session: presented, subscription: frame.subscription };
 }
 
-/** A stream of `page`'s, opened through `streams`, whose reader has taken its opening comment. */
+/**
+ * A stream of `page`'s, opened through `streams`, whose reader has taken its opening comment — and,
+ * of an asserted session, the user's mark the stream says after it.
+ */
 async function readerOf(streams: EventStreams, page: Page): Promise<PipedReader> {
   const reader = pipedReader(await streams.open(page.session, page.subscription));
   onTestFinished(async () => {
     await reader.stop();
   });
   await reader.opened;
+  // A turn of the event loop at a time, which moves no timer a test made its own.
+  const opening = typeof page.session === 'string' ? 1 : 2;
+  for (let turns = 0; reader.taken.length < opening && turns < 100; turns += 1) {
+    await nextTurn();
+  }
   return reader;
 }
 
@@ -211,7 +221,7 @@ function holdRenders(
 
 describe('the caps on event streams', () => {
   it('admits a session its share of streams and refuses the next with 429', async () => {
-    const engine = open();
+    const engine = await open();
     const { sessionId } = await engine.login('alice');
 
     admitAll(engine, sessionId, MAX_STREAMS_PER_SESSION);
@@ -220,7 +230,7 @@ describe('the caps on event streams', () => {
   });
 
   it('admits another once one is released, and a release counts once', async () => {
-    const engine = open();
+    const engine = await open();
     const { sessionId } = await engine.login('alice');
     const [first, ...rest] = admitAll(engine, sessionId, MAX_STREAMS_PER_SESSION);
 
@@ -234,7 +244,7 @@ describe('the caps on event streams', () => {
   });
 
   it('leaves a second session unaffected', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await engine.login('alice');
     const bob = await engine.login('bob');
     admitAll(engine, alice.sessionId, MAX_STREAMS_PER_SESSION);
@@ -242,14 +252,14 @@ describe('the caps on event streams', () => {
     expect(() => engine.admitStream(bob.sessionId)).not.toThrow();
   });
 
-  it('refuses a session that does not stand as the sign-in it needs, holding no place', () => {
-    const engine = open();
+  it('refuses a session that does not stand as the sign-in it needs, holding no place', async () => {
+    const engine = await open();
 
     expect(() => engine.admitStream('nobody')).toThrow(expect.objectContaining({ status: 401 }));
   });
 
   it('refuses across sessions once the authority holds its total', async () => {
-    const engine = open();
+    const engine = await open();
     const sessions: string[] = [];
     for (let held = 0; held < MAX_STREAMS; held += MAX_STREAMS_PER_SESSION) {
       const { sessionId } = await engine.login(held % 2 === 0 ? 'alice' : 'bob');
@@ -269,8 +279,8 @@ describe('the caps on event streams', () => {
  * authority's total.
  */
 describe('the cap on a user’s streams', () => {
-  it('admits a user its share over its sessions and refuses the next with 429', () => {
-    const engine = open('asserted');
+  it('admits a user its share over its sessions and refuses the next with 429', async () => {
+    const engine = await open('asserted');
     admitUser(engine, 'alice', MAX_STREAMS_PER_USER);
 
     expect(() => engine.admitStream(assertedOf('alice', 'another'))).toThrow(
@@ -278,15 +288,15 @@ describe('the cap on a user’s streams', () => {
     );
   });
 
-  it('admits another user while one is at its cap', () => {
-    const engine = open('asserted');
+  it('admits another user while one is at its cap', async () => {
+    const engine = await open('asserted');
     admitUser(engine, 'alice', MAX_STREAMS_PER_USER);
 
     expect(admitUser(engine, 'bob', MAX_STREAMS_PER_USER)).toHaveLength(MAX_STREAMS_PER_USER);
   });
 
-  it('gives the user’s place back as a stream closes, once', () => {
-    const engine = open('asserted');
+  it('gives the user’s place back as a stream closes, once', async () => {
+    const engine = await open('asserted');
     const [first] = admitUser(engine, 'alice', MAX_STREAMS_PER_USER);
     const another = assertedOf('alice', 'another');
 
@@ -298,7 +308,7 @@ describe('the cap on a user’s streams', () => {
   });
 
   it('gives the user’s places back of every stream of a session that ends', async () => {
-    const engine = open('asserted');
+    const engine = await open('asserted');
     const ending = await pageOf(engine, 'alice', assertedOf('alice', 'ending'));
     const streams = new EventStreams(engine);
     await readersOf(streams, ending, MAX_STREAMS_PER_SESSION);
@@ -318,7 +328,7 @@ describe('the cap on a user’s streams', () => {
   });
 
   it('refuses at once a stream past its user’s cap of a session short of its own, writing to none', async () => {
-    const engine = open('asserted');
+    const engine = await open('asserted');
     const alice = await pageOf(engine, 'alice', assertedOf('alice', 'page'));
     const streams = new EventStreams(engine);
     const readers = await readersOf(streams, alice, 2);
@@ -326,11 +336,11 @@ describe('the cap on a user’s streams', () => {
 
     await expect(streams.open(alice.session, alice.subscription)).rejects.toMatchObject(REFUSED);
 
-    expect(takenBy(readers)).toStrictEqual(each(2, [OPENING]));
+    expect(takenBy(readers)).toStrictEqual(each(2, [OPENING, MARK]));
   });
 
-  it('refuses across users once the authority holds its total', () => {
-    const engine = open('asserted');
+  it('refuses across users once the authority holds its total', async () => {
+    const engine = await open('asserted');
     for (let held = 0; held < MAX_STREAMS; held += MAX_STREAMS_PER_USER) {
       admitUser(engine, `user-${held.toString()}`, MAX_STREAMS_PER_USER);
     }
@@ -341,7 +351,7 @@ describe('the cap on a user’s streams', () => {
   });
 
   it('counts a demo session by no user, whom anybody may sign in as', async () => {
-    const engine = open();
+    const engine = await open();
     const admitted: (() => void)[] = [];
     for (let held = 0; held <= MAX_STREAMS_PER_USER; held += MAX_STREAMS_PER_SESSION) {
       const { sessionId } = await engine.login('alice');
@@ -354,7 +364,7 @@ describe('the cap on a user’s streams', () => {
 
 describe('the caps on the Durable Object host’s streams', () => {
   it('refuses the stream past the cap before it renders or listens, and frees a place as one ends', async () => {
-    const engine = open();
+    const engine = await open();
     const { sessionId } = await engine.login('alice');
     const { frame } = await engine.render(sessionId, PAGE);
     const streams = new EventStreams(engine);
@@ -384,7 +394,7 @@ describe('the caps on the Durable Object host’s streams', () => {
   });
 
   it('frees the place of a stream whose first render is refused', async () => {
-    const engine = open();
+    const engine = await open();
     const { sessionId } = await engine.login('alice');
     const streams = new EventStreams(engine);
 
@@ -414,7 +424,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('admits the stream past the cap once a stream whose reader left unseen fails the heartbeat written to it', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const staying = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION - 1);
@@ -437,7 +447,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('asks for the place once more as soon as a stream gives one back, before the wait is over', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     await readersOf(streams, alice, MAX_STREAMS_PER_SESSION - 1);
@@ -454,7 +464,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('admits each of a page’s streams asked for at once while its session’s streams are written to', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const leaving = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -475,7 +485,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('refuses each of a page’s streams asked for at once where every stream is still read, writing to them once', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const readers = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -487,7 +497,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('writes to the session’s streams where streams still rendering for the first time hold its last places', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const leaving = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION - 2);
@@ -512,13 +522,16 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('has a place given back asked for by the stream first in line alone, each admitted stream refused by its subscription giving its own back in turn', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const [leaving] = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
-    const forged = `${alice.subscription}x`;
+    // Another session's subscription: signed for a session, so the stream takes a place of its
+    // session's first, as it must to be refused by it after — a forged one is read of the token
+    // alone as a visitor of none's (`countsAsVisitor`), which takes the visitors' place instead.
+    const another = (await pageOf(engine, 'bob')).subscription;
     const waiting = Array.from({ length: 4 }, async () =>
-      refusalOf(streams.open(alice.session, forged)),
+      refusalOf(streams.open(alice.session, another)),
     );
     await vi.advanceTimersByTimeAsync(0);
     const asks = vi.spyOn(engine, 'admitStream');
@@ -539,7 +552,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('admits the stream first in line for a place given back, and leaves the others waiting', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const [ending] = await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -565,7 +578,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('has a stream woken for a place another took wait first in line for the next', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const [taken, next] = await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -593,7 +606,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('keeps two displaced streams in arrival order when they both return to the line', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const [left, right, next] = await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -621,7 +634,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('counts a woken stream against the probe cap while it retries', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const [taken] = await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -644,7 +657,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('hands a place on to the next in line where the stream woken for it is refused by its session', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    const engine = open('asserted');
+    const engine = await open('asserted');
     const now = Date.now();
     // One key, asserted twice: once about to expire, once for an hour.
     const asserted = { expires: now + 3_600_000, id: 'k1', user: 'alice' };
@@ -667,7 +680,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('refuses at once a stream past as many waiting as the session may hold', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -690,7 +703,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('refuses a stream waiting for places as its session is refused, once the session ends', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -702,7 +715,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('refuses the stream past the cap as before where every stream is still read, each written a heartbeat', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const readers = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -716,7 +729,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   it('writes to a session’s streams once a second at most, however often it asks', async () => {
     const start = Date.now();
     vi.useFakeTimers({ now: start, toFake: ['Date'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const readers = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -736,7 +749,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('writes nothing to another session’s streams, at its own cap too', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const bob = await pageOf(engine, 'bob');
     const streams = new EventStreams(engine);
@@ -750,7 +763,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('writes nothing where the authority holds its total and the session is short of its own cap', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const readers = await readersOf(streams, alice, 2);
@@ -765,7 +778,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('refuses without probing when both the authority and the holder are at their caps', async () => {
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine);
     const readers = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -780,7 +793,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
   });
 
   it('counts an asserted session’s streams by its key, whatever expiry each was asserted with', async () => {
-    const engine = open('asserted');
+    const engine = await open('asserted');
     const now = Date.now();
     const asserted = { expires: now + 3_600_000, id: 'k1', user: 'alice' };
     const sooner = await pageOf(engine, 'alice', asserted);
@@ -796,13 +809,72 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
     await expect(streams.open(sooner.session, sooner.subscription)).rejects.toMatchObject(REFUSED);
 
-    expect(takenBy(keys)).toStrictEqual(each(MAX_STREAMS_PER_SESSION, [OPENING, HEARTBEAT]));
-    expect(takenBy(others)).toStrictEqual([[OPENING]]);
+    expect(takenBy(keys)).toStrictEqual(each(MAX_STREAMS_PER_SESSION, [OPENING, MARK, HEARTBEAT]));
+    expect(takenBy(others)).toStrictEqual([[OPENING, MARK]]);
+  });
+
+  it('releases an unread stream when its reader’s session expires', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const engine = await open('asserted');
+    const alice = await pageOf(engine, 'alice', {
+      expires: Date.now() + 600,
+      id: 'k1',
+      user: 'alice',
+    });
+    const streams = new EventStreams(engine, 1000);
+    await bodiesOf(streams, alice, 1);
+    await vi.advanceTimersByTimeAsync(610);
+
+    expect(streams.size).toBe(0);
+  });
+
+  it('revokes a stream at its key-end commit even when its assertion has just expired', async () => {
+    const now = { value: Date.now() };
+    const engine = await openedEngine({ clock: () => now.value, sessions: 'asserted' });
+    const session = assertedOf('alice', 'ending');
+    const page = await pageOf(engine, 'alice', session);
+    const streams = new EventStreams(engine);
+    const events = readEvents(new Response(await streams.open(session, page.subscription)));
+    onTestFinished(async () => events.cancel());
+    await events.until((message) => message.event === 'notice');
+
+    now.value = session.expires;
+    await engine.endSession('ending');
+
+    await expect(events.next()).resolves.toMatchObject({
+      data: { code: 'UNAUTHENTICATED', revision: engine.revision() },
+      event: 'revoked',
+    });
+  });
+
+  it('releases a paused reader at sign-out while another session remains open', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const engine = await open();
+    const alice = await pageOf(engine, 'alice');
+    const bob = await pageOf(engine, 'bob');
+    const streams = new EventStreams(engine, 1000);
+    await bodiesOf(streams, bob, 1);
+    const reader = (await streams.open(alice.session, alice.subscription)).getReader();
+    onTestFinished(async () => {
+      await reader.cancel();
+    });
+    await reader.read();
+    await vi.advanceTimersByTimeAsync(1010);
+    await engine.logout(alice.session);
+
+    await vi.waitFor(() => {
+      expect(streams.size).toBe(1);
+    });
+    const decoder = new TextDecoder();
+
+    expect(decoder.decode((await reader.read()).value)).toBe(HEARTBEAT);
+    expect(decoder.decode((await reader.read()).value)).toContain('event: revoked');
+    await expect(reader.read()).resolves.toMatchObject({ done: true });
   });
 
   it('ends a pending pull once a probe heartbeat fills a paused reader’s queue', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine, 1000);
     await bodiesOf(streams, alice, MAX_STREAMS_PER_SESSION - 1);
@@ -835,7 +907,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('releases a paused stream at expiry with its probe heartbeat still queued', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    const engine = open('asserted');
+    const engine = await open('asserted');
     const expires = Date.now() + 600;
     const alice = await pageOf(engine, 'alice', { expires, id: 'k1', user: 'alice' });
     const streams = new EventStreams(engine, 1000);
@@ -847,6 +919,10 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     await reader.read();
     await vi.advanceTimersByTimeAsync(10);
 
+    const mark = await reader.read();
+
+    expect(new TextDecoder().decode(mark.value)).toContain('event: notice');
+
     const refused = refusalOf(streams.open(alice.session, alice.subscription));
     await vi.advanceTimersByTimeAsync(300);
     await refused;
@@ -854,7 +930,8 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
     await vi.advanceTimersByTimeAsync(expires - Date.now() + 10);
 
     expect(during).toBe(MAX_STREAMS_PER_SESSION);
-    expect(streams.size).toBe(MAX_STREAMS_PER_SESSION - 1);
+    // The other unread streams have the same session expiry.
+    expect(streams.size).toBe(0);
 
     const decoder = new TextDecoder();
     const heartbeat = await reader.read();
@@ -867,7 +944,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
   it('says the next heartbeat an interval after the one written to find a reader gone', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-    const engine = open();
+    const engine = await open();
     const alice = await pageOf(engine, 'alice');
     const streams = new EventStreams(engine, 1000);
     const readers = await readersOf(streams, alice, MAX_STREAMS_PER_SESSION);
@@ -893,7 +970,7 @@ describe('the Durable Object host’s writes to a session’s streams at its cap
 
 describe('the caps on the Node host’s streams', () => {
   it('answers the stream past the cap 429 TOO_MANY_STREAMS, and admits one as another closes', async () => {
-    const engine = open();
+    const engine = await open();
     const app = await createAuthorityServer({
       engine,
       internalToken: TOKEN,

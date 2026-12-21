@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Json, RenderScope } from '../src/program.ts';
 import { catalogOf } from '../src/sql/catalog.ts';
 import type { Followed } from '../src/sql/keys.ts';
-import { engineOf, openedWith } from './support/drizzle.ts';
+import { engineOf, openedFromTemplate } from './support/drizzle.ts';
 
 /**
  * A table that inherits from another (`INHERITS`) is no table the log follows: a write through its
@@ -38,7 +38,7 @@ const UNFOLLOWED = /^A render read public\.(?:grand)?child, which reactive-state
 const TEST_TIMEOUT_MS = 20_000;
 
 /** A render that reads `statement`'s rows as text. */
-function reading(setup: Awaited<ReturnType<typeof openedWith>>, statement: string) {
+function reading(setup: Awaited<ReturnType<typeof openedFromTemplate>>, statement: string) {
   return vi.fn(async (_props: Readonly<Record<string, Json>>, $: RenderScope) => {
     const rows = await setup.orm.execute(sql.raw(statement));
     return $.h('p', null, JSON.stringify(rows.rows.map((row) => [row['id'], row['kind']])));
@@ -60,7 +60,7 @@ describe(
     ])(
       'is refused where the schema declares it %s, not served what a write through the parent changes',
       async (_name, declared, refused) => {
-        const setup = await openedWith(declared, INHERITED);
+        const setup = await openedFromTemplate(declared, INHERITED);
         const { engine, render } = await engineOf(
           setup,
           reading(setup, 'SELECT id, kind FROM child ORDER BY id'),
@@ -76,7 +76,7 @@ describe(
     );
 
     it('is refused where it inherits at a second depth', async () => {
-      const setup = await openedWith({ child, grandchild }, INHERITED);
+      const setup = await openedFromTemplate({ child, grandchild }, INHERITED);
       const { render } = await engineOf(
         setup,
         reading(setup, 'SELECT id, kind FROM grandchild ORDER BY id'),
@@ -91,7 +91,7 @@ describe(
     ])(
       'is refused where a render reads the parent whole, as the schema %s',
       async (_name, declared, refused) => {
-        const setup = await openedWith(declared, INHERITED);
+        const setup = await openedFromTemplate(declared, INHERITED);
         const { render } = await engineOf(
           setup,
           reading(setup, 'SELECT id, kind FROM base ORDER BY id'),
@@ -108,7 +108,7 @@ describe(
       'is refused where it is read beside an ordinary table in one render, as the schema declares %s',
       async (_name, declared, refused) => {
         const plain = pgTable('plain', { id: text().primaryKey() });
-        const setup = await openedWith(
+        const setup = await openedFromTemplate(
           { ...declared, plain },
           `${INHERITED} CREATE TABLE plain (id text PRIMARY KEY);`,
         );
@@ -131,7 +131,7 @@ describe(
   { timeout: TEST_TIMEOUT_MS },
   () => {
     it('renders again what read the parent`s own rows alone, as a write to them changes, and not as one to a child does', async () => {
-      const setup = await openedWith({ base, child }, INHERITED);
+      const setup = await openedFromTemplate({ base, child }, INHERITED);
       const evaluate = reading(setup, 'SELECT id, kind FROM ONLY base ORDER BY id');
       const { engine, render } = await engineOf(setup, evaluate);
 
@@ -152,7 +152,7 @@ describe(
 
     it('renders again what read a table nothing inherits from, beside tables that do', async () => {
       const plain = pgTable('plain', { id: text().primaryKey() });
-      const setup = await openedWith(
+      const setup = await openedFromTemplate(
         { base, child, plain },
         `${INHERITED} CREATE TABLE plain (id text PRIMARY KEY); INSERT INTO plain VALUES ('p');`,
       );

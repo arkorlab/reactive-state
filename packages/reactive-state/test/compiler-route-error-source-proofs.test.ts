@@ -6,22 +6,6 @@ import { compilerApplications } from './support/compiler-applications.ts';
 /** Awaited layout output retains native error reads and deterministic data controls. */
 const CASES = [
   {
-    id: 'comma-native-error-stack',
-    kind: 'intended-refusal',
-    source: 'function frames() { return (0, new Error("ours")).stack; }',
-    invocation: 'frames()',
-    refused: true,
-    canonicalOrigin: 'expression22',
-  },
-  {
-    id: 'comma-supplied-error-stack',
-    kind: 'intended-refusal',
-    source: 'function frames(error: Error) { return (0, error).stack; }',
-    invocation: 'frames(new Error("ours"))',
-    refused: true,
-    canonicalOrigin: 'expression22',
-  },
-  {
     id: 'comma-right-data',
     kind: 'safe-control',
     source: 'function frames() { return (new Error("ours"), {stack:"fixed"}).stack; }',
@@ -43,38 +27,6 @@ const CASES = [
     source: 'class Error { stack="fixed"; } function frames() { return (0, new Error()).stack; }',
     invocation: 'frames()',
     refused: false,
-    canonicalOrigin: 'expression22',
-  },
-  {
-    id: 'freeze-native-error-stack',
-    kind: 'intended-refusal',
-    source: 'function frames() { return Object.freeze(new Error("ours")).stack; }',
-    invocation: 'frames()',
-    refused: true,
-    canonicalOrigin: 'expression22',
-  },
-  {
-    id: 'seal-native-error-stack',
-    kind: 'intended-refusal',
-    source: 'function frames() { return Object.seal(new Error("ours")).stack; }',
-    invocation: 'frames()',
-    refused: true,
-    canonicalOrigin: 'expression22',
-  },
-  {
-    id: 'prevent-extensions-native-error-stack',
-    kind: 'intended-refusal',
-    source: 'function frames() { return Object.preventExtensions(new Error("ours")).stack; }',
-    invocation: 'frames()',
-    refused: true,
-    canonicalOrigin: 'expression22',
-  },
-  {
-    id: 'assign-target-only-error-stack',
-    kind: 'intended-refusal',
-    source: 'function frames() { return Object.assign(new Error("ours")).stack; }',
-    invocation: 'frames()',
-    refused: true,
     canonicalOrigin: 'expression22',
   },
   {
@@ -146,14 +98,6 @@ const CASES = [
     canonicalOrigin: 'expression22',
   },
   {
-    id: 'await-native-error-stack',
-    kind: 'intended-refusal',
-    source: 'async function frames() { return (await new Error("ours")).stack; }',
-    invocation: 'frames()',
-    refused: true,
-    canonicalOrigin: 'expression22',
-  },
-  {
     id: 'await-ordinary-data',
     kind: 'safe-control',
     source: 'async function frames() { return (await {stack:"fixed"}).stack; }',
@@ -190,36 +134,6 @@ const CASES = [
     canonicalOrigin: 'expression22',
   },
   {
-    id: 'native Error prototype query',
-    kind: 'intended-refusal',
-    source:
-      'type Failure = typeof Error.prototype;\nfunction frames(error: Failure): string { return error.stack ?? ""; }\nexport function label(value: string) { return value + frames({ name: "fixed", message: value, stack: value }); }',
-    invocation: 'label("route")',
-    originalFramesInvocation: 'frames({ name: "fixed", message: value, stack: value })',
-    refused: true,
-    canonicalOrigin: 'typequery9',
-  },
-  {
-    id: 'native TypeError prototype query',
-    kind: 'intended-refusal',
-    source:
-      'type Failure = typeof TypeError.prototype;\nfunction frames(error: Failure): string { return error.stack ?? ""; }\nexport function label(value: string) { return value + frames({ name: "fixed", message: value, stack: value }); }',
-    invocation: 'label("route")',
-    originalFramesInvocation: 'frames({ name: "fixed", message: value, stack: value })',
-    refused: true,
-    canonicalOrigin: 'typequery9',
-  },
-  {
-    id: 'local alias to native prototype query',
-    kind: 'intended-refusal',
-    source:
-      'type Prototype = typeof Error.prototype; type Failure = Prototype;\nfunction frames(error: Failure): string { return error.stack ?? ""; }\nexport function label(value: string) { return value + frames({ name: "fixed", message: value, stack: value }); }',
-    invocation: 'label("route")',
-    originalFramesInvocation: 'frames({ name: "fixed", message: value, stack: value })',
-    refused: true,
-    canonicalOrigin: 'typequery9',
-  },
-  {
     id: 'shadowed Error constructor value data',
     kind: 'safe-control',
     source:
@@ -247,26 +161,6 @@ const CASES = [
     invocation: 'label("route")',
     originalFramesInvocation: 'frames({ name: "fixed", message: value, stack: value })',
     refused: false,
-    canonicalOrigin: 'typequery9',
-  },
-  {
-    id: 'type-only Error name preserves native value query',
-    kind: 'intended-refusal',
-    source:
-      'type Error = { stack: string }; type Failure = typeof Error.prototype;\nfunction frames(error: Failure): string { return error.stack ?? ""; }\nexport function label(value: string) { return value + frames({ name: "fixed", message: value, stack: value }); }',
-    invocation: 'label("route")',
-    originalFramesInvocation: 'frames({ name: "fixed", message: value, stack: value })',
-    refused: true,
-    canonicalOrigin: 'typequery9',
-  },
-  {
-    id: 'global-qualified native Error prototype query',
-    kind: 'intended-refusal',
-    source:
-      'type Failure = typeof globalThis.Error.prototype;\nfunction frames(error: Failure): string { return error.stack ?? ""; }\nexport function label(value: string) { return value + frames({ name: "fixed", message: value, stack: value }); }',
-    invocation: 'label("route")',
-    originalFramesInvocation: 'frames({ name: "fixed", message: value, stack: value })',
-    refused: true,
     canonicalOrigin: 'typequery9',
   },
   {

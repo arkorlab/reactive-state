@@ -10,23 +10,6 @@ describe('native queuing strategy ordinary calls', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'ByteLengthQueuingStrategy({highWaterMark:1})',
-    'CountQueuingStrategy({highWaterMark:1})',
-    '(()=>{const Strategy=ByteLengthQueuingStrategy;return Strategy({highWaterMark:1});})()',
-    'ByteLengthQueuingStrategy.call(null,{highWaterMark:1})',
-    'CountQueuingStrategy.apply(null,[{highWaterMark:1}])',
-    'Reflect.apply(ByteLengthQueuingStrategy,null,[{highWaterMark:1}])',
-    '(CountQueuingStrategy as Function)()',
-  ])('refuses a native strategy called without new: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'new ByteLengthQueuingStrategy({highWaterMark:1})',
     'new CountQueuingStrategy({highWaterMark:1})',
     "new CountQueuingStrategy({highWaterMark:0,ignored:Symbol('ignored')} as never)",

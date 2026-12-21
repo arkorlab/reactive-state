@@ -9,10 +9,11 @@ import { checkServerNode } from '../src/compiler/prefix.ts';
  * `namespace` or `module` that holds anything but types — `interface`s, type aliases and namespaces
  * of those — with `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`, as it refuses an `enum` and a parameter
  * property, and an `import … =` and an `export =` written in a function with
- * `ERR_INVALID_TYPESCRIPT_SYNTAX`; it runs a `declare`d namespace and a namespace of types alone.
+ * `ERR_INVALID_TYPESCRIPT_SYNTAX`, and an assertion in angle brackets with the first of these; it
+ * runs a `declare`d namespace and a namespace of types alone.
  * Each row is the server part's code, written in a function's body, where it is, and whether the
- * compiler refuses it. Node 24.22 ran each row's code as it is written; the namespace, alias and
- * `export =` rows ran on 24.14 and 26.13 too, with the same answers.
+ * compiler refuses it. Node 24.22 ran each row's code as it is written, but the assertions', which ran
+ * on 26.13; the namespace, alias and `export =` rows ran on 24.14 and 26.13 too, with the same answers.
  */
 const CASES: readonly {
   readonly code: string;
@@ -150,6 +151,18 @@ const CASES: readonly {
     refusal: 'parameter property',
     what: 'a parameter property',
   },
+  {
+    code: 'const x = <string>y;',
+    refusal: 'angle brackets',
+    what: 'an assertion in angle brackets',
+  },
+  {
+    code: '(<any>y).z = 1;',
+    refusal: 'angle brackets',
+    what: 'one around what a member is assigned of',
+  },
+  { code: 'const x = y as string;', refusal: undefined, what: 'an assertion by `as`' },
+  { code: 'const f = <T>(x: T): T => x;', refusal: undefined, what: 'a type parameter' },
   { code: 'const x = 1;', refusal: undefined, what: 'plain code' },
 ];
 

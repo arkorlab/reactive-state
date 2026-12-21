@@ -68,6 +68,40 @@ async function localize(connection: Awaited<ReturnType<typeof held>>) {
 describe.skipIf(SERVER_URL === undefined)(
   'a pool whose connection holds a setting of its own',
   () => {
+    it.each(['callback', 'promise'])(
+      'discards the checkout after a client-side %s timeout',
+      async (form) => {
+        const setup = await pooled();
+        const connection = await setup.tracked.connect();
+        const pid = 'SELECT pg_backend_pid() AS id';
+        const first = await connection.query<{ id: number }>(pid);
+        // Hold the query on the server until the callback or promise has reported its deadline.
+        await setup.owner.query('SELECT pg_advisory_lock(1)');
+        try {
+          const query = { text: 'SELECT pg_advisory_xact_lock(1)', query_timeout: 50 };
+          const outcome =
+            form === 'callback'
+              ? new Promise<void>((resolve, reject) => {
+                  connection.query(query, (error: Error | null) => {
+                    if (error === null) resolve();
+                    else reject(error);
+                  });
+                })
+              : connection.query(query);
+
+          await expect(outcome).rejects.toThrow('Query read timeout');
+        } finally {
+          connection.release();
+          await setup.owner.query('SELECT pg_advisory_unlock(1)');
+        }
+        const next = await held(setup);
+        const second = await next.query<{ id: number }>(pid);
+
+        expect(second.rows[0]?.id).not.toBe(first.rows[0]?.id);
+      },
+      SERVER_TIMEOUT_MS,
+    );
+
     it(
       'renders through another connection beside it, of the plan of the default search path',
       async () => {

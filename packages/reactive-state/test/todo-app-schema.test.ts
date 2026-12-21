@@ -36,8 +36,9 @@ function defaultOf(column: Column): string | null {
 }
 
 /**
- * Each bound of the old declaration (`test/support/app/db.ts`): a row of a table, a column, the
- * last value it took, and the first it refused — of a length in code points, the database's unit.
+ * Each bound the old application's fields were declared of, as they were declared: a row of a
+ * table, a column, the last value it took, and the first it refused — of a length in code points,
+ * the database's unit.
  */
 const BOUNDS = [
   ['a project’s owner', 'projects', 'p1', 'owner_id', text(64), text(65)],

@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ComponentProgram } from '../src/program.ts';
 import { generationOf } from '../src/sql/generations.ts';
 import { followDrizzle } from '../src/sql/index.ts';
-import { engineOf, openedWith } from './support/drizzle.ts';
+import { engineOf, openedFromTemplate } from './support/drizzle.ts';
 
 const tasks = pgTable('tasks', { id: text().primaryKey(), title: text() });
 const otherTasks = pgSchema('other').table('tasks', { id: text().primaryKey(), title: text() });
@@ -60,7 +60,7 @@ class Task<T> extends Promise<T> {}
 
 describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () => {
   it('refuses a captured method of a nested extension namespace, though its caller catches it', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const run = vi.fn(async () => setup.pg.query('SELECT title FROM tasks'));
     const original = Object.assign(setup.pg, {
       extension: Object.freeze({ nested: Object.freeze({ query: run }) }),
@@ -86,7 +86,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('retains namespace guards through valueOf and methods returning their receiver', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const rows = [{ title: 'outside' }];
     const extension = new SelfReturning(
       vi.fn(async () => setup.pg.query('SELECT title FROM tasks')),
@@ -117,7 +117,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("settles a render's await of a connection's promise", async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const { render } = await engineOf(setup, async (_props, $) => {
       await client.waitReady;
@@ -128,7 +128,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("answers a render the rejection of the connection's `waitReady`", async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     Object.assign(setup.pg, { waitReady: handledRejection('never opened') });
     const { render } = await engineOf(setup, async (_props, $) => {
@@ -151,7 +151,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
       (work: () => Promise<unknown>) => Object.assign(Promise.resolve(), thenable(work)),
     ],
   ])('refuses a render awaiting %s, by the rejection it was handed', async (_name, make) => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const run = vi.fn(async () => setup.pg.query('SELECT title FROM tasks'));
     const client = setup.follow.client(
       Object.assign(setup.pg, { extension: { lazy: make(run) as unknown as Promise<unknown> } }),
@@ -172,7 +172,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('refuses a promise an accessor made as the render read it', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const read = vi.fn(async () => setup.pg.query('SELECT title FROM tasks'));
     const extension = {
       get held() {
@@ -200,7 +200,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("refuses a promise of the connection's own accessor", async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const read = vi.fn(async () => setup.pg.query('SELECT title FROM tasks'));
     Object.defineProperty(setup.pg, 'latest', { configurable: true, get: read });
     const client = setup.follow.client(setup.pg) as typeof setup.pg & {
@@ -221,7 +221,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("keeps a promise's class and members outside a render", async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const cancel = vi.fn();
     const extension = {
       own: Object.assign(Promise.resolve(1), { cancel }),
@@ -241,7 +241,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('faults a render for a refused call it never awaits, with no unhandled rejection', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const run = vi.fn(async () => setup.pg.query('SELECT title FROM tasks'));
     const client = setup.follow.client(
       Object.assign(setup.pg, { extension: { held: Promise.resolve(), query: run } }),
@@ -273,7 +273,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('refuses a render awaiting a connection with a `then` of its own', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const run = vi.fn(() => Promise.resolve());
     const client = setup.follow.client(Object.assign(setup.pg, thenable(run)));
     const held = { awaited: client as unknown as Promise<unknown> };
@@ -293,7 +293,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('retains root client tracking through valueOf', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const escaped = client.valueOf() as typeof client;
     const { engine, render } = await engineOf(setup, async (_props, $) => {
@@ -313,7 +313,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('forwards namespace assignments and deletions to the original registry outside renders', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const registry: Record<string, (value: unknown) => string> = { text: () => 'old' };
     const client = setup.follow.client(Object.assign(setup.pg, { registry }));
     client.registry['text'] = replacement;
@@ -332,7 +332,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
     "SELECT pg_catalog.\"set_config\"('search_path', 'other', true)",
     String.raw`SELECT U&"set\005fconfig"('search_path', 'other', true)`,
   ])('refuses a render that changes its own query context: %s', async (statement) => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const { render } = await engineOf(setup, async (_props, $) => {
       await client.transaction(async (tx) => {
@@ -349,7 +349,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('keeps ordinary strings, quoted columns and supported transactions', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const { render } = await engineOf(setup, async (_props, $) => {
       const result = await client.transaction(async (tx) => {
@@ -364,7 +364,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('admits ordinary unquoted literal operators using the server keyword categories', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const { render } = await engineOf(setup, async (_props, $) => {
       const found: string[] = [];
       for (const statement of [
@@ -383,7 +383,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
 
   it('admits the SIMILAR separator in substring and in an unrelated SQL function body', async () => {
     const statement = `SELECT substring('abc' SIMILAR '%#"b#"%' ESCAPE '#')`;
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE FUNCTION stored_substring() RETURNS text LANGUAGE sql AS $$ ${statement} $$;
@@ -398,7 +398,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('admits native DEC aliases in casts and SQL function bodies', async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE FUNCTION native_dec() RETURNS numeric LANGUAGE sql AS $$ SELECT CAST(1 AS DEC) $$;
@@ -416,7 +416,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
 
   it('admits native scalar JSON PASSING and known RETURNING types, including SQL bodies', async () => {
     const statement = `SELECT json_value('{"a":"v"}'::jsonb, '$.a' PASSING 'v' AS x RETURNING text)`;
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL} CREATE FUNCTION stored_json() RETURNS text LANGUAGE sql AS $$ ${statement} $$;`,
     );
@@ -432,7 +432,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
     `SELECT * FROM json_table('{"v":"a"}', '$' COLUMNS(v text PATH '$.v')) AS x`,
     `SELECT * FROM xmltable('/x' PASSING XMLPARSE(DOCUMENT '<x><v>a</v></x>') COLUMNS v text PATH 'v') AS x`,
   ])('refuses unproven JSON/XML typed table clauses: %s', async (statement) => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const { render } = await engineOf(setup, async (_props, $) => {
       const result = await setup.orm.execute(sql.raw(statement));
       return $.h('p', null, JSON.stringify(result.rows));
@@ -442,7 +442,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('invalidates cached reads for an observed context change and change back within a digest interval', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const evaluate = vi.fn<ComponentProgram['evaluate']>(async (_props, $) => {
       const rows = await client.query<{ title: string }>('SELECT title FROM tasks WHERE id = $1', [
@@ -470,7 +470,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
     'execProtocolRawSync',
     'execProtocolStream',
   ])('invalidates cached reads for a context change through %s', async (method) => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const evaluate = vi.fn<ComponentProgram['evaluate']>(async (_props, $) => {
       const rows = await client.query<{ title: string }>('SELECT title FROM tasks WHERE id = $1', [
@@ -502,7 +502,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   ])(
     'invalidates cached reads for a context change a channel of %s holds',
     async (_method, call) => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const client = setup.follow.client(setup.pg);
       const evaluate = vi.fn<ComponentProgram['evaluate']>(async (_props, $) => {
         const rows = await client.query<{ title: string }>(
@@ -526,7 +526,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   );
 
   it.each(['set', 'reset', 'x'])('keeps cached reads for the channel %s', async (channel) => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const evaluate = vi.fn<ComponentProgram['evaluate']>(async (_props, $) => {
       const rows = await client.query<{ title: string }>('SELECT title FROM tasks WHERE id = $1', [
@@ -548,7 +548,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('refuses a namespace a render reads by its descriptor', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const run = vi.fn(async () => setup.pg.query('SELECT title FROM tasks'));
     const original = Object.assign(setup.pg, { extension: { query: run } });
     const client = setup.follow.client(original);
@@ -569,7 +569,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("answers an accessor of the connection's own, by its descriptor, as by its name", async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const run = vi.fn(async () => setup.pg.query('SELECT title FROM tasks'));
     const extension = { query: run };
     const original = Object.defineProperty(setup.pg, 'extension', {
@@ -594,7 +594,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('refuses a fixed member a render reads by its descriptor, which the connection may write', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const run = vi.fn(async () => setup.pg.query('SELECT title FROM tasks'));
     const original = Object.defineProperty(setup.pg, 'extension', {
       configurable: false,
@@ -620,7 +620,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('answers a member the connection fixed and may not write as it stands', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const fixed = { label: 'fixed' };
     const original = Object.defineProperty(setup.pg, 'extension', {
       configurable: false,
@@ -634,7 +634,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('reports no getter of a member that has none', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const written = Object.fromEntries([
       ['configurable', true],
       ['set', vi.fn()],
@@ -648,7 +648,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("refuses a transaction's method a render reads by its descriptor", async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const { render } = await engineOf(setup, async (_props, $) => {
       await client.transaction(async (tx) => {
@@ -668,7 +668,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('keeps a member by its descriptor outside a render', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const original = Object.assign(setup.pg, { extension: { label: 'kept' } });
     const client = setup.follow.client(original);
 
@@ -680,7 +680,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('answers the synchronous protocol call at once', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
 
     expect(client.execProtocolRawSync(protocol.serialize.query('SELECT 1'))).toBeInstanceOf(
@@ -689,7 +689,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('asks a warmed query for its new relation after an observed search path change', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const { engine, render } = await engineOf(setup, async (_props, $) => {
       const result = await client.query<{ title: string }>(
@@ -717,7 +717,10 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
     "SELECT (ROW('p1', 'p2')::staging).y",
     "SELECT (CAST(ROW('p1', 'p2') AS staging)).y",
   ])('refuses a direct temporary table row type: %s', async (statement) => {
-    const setup = await openedWith(schema, `${DDL} CREATE TEMP TABLE staging (x text, y text);`);
+    const setup = await openedFromTemplate(
+      schema,
+      `${DDL} CREATE TEMP TABLE staging (x text, y text);`,
+    );
     const { render } = await engineOf(setup, async (_props, $) => {
       const result = await setup.orm.execute(sql.raw(statement));
       return $.h('p', null, JSON.stringify(result.rows));
@@ -735,7 +738,10 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
     "SELECT 'pg_temp.staging'::text::regtype::text AS v",
     'SELECT tableoid::regclass::text AS v FROM tasks',
   ])('refuses a type a render names by text: %s', async (statement) => {
-    const setup = await openedWith(schema, `${DDL} CREATE TEMP TABLE staging (x text, y text);`);
+    const setup = await openedFromTemplate(
+      schema,
+      `${DDL} CREATE TEMP TABLE staging (x text, y text);`,
+    );
     const { render } = await engineOf(setup, async (_props, $) => {
       const result = await setup.orm.execute(sql.raw(statement));
       return $.h('p', null, JSON.stringify(result.rows));
@@ -745,7 +751,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('refuses known string-body SQL functions that reference a temporary table row type', async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE TEMP TABLE staging (x text, y text);
@@ -783,7 +789,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   ])(
     'admits a temporary type whose changes the schema count follows: %s',
     async (made, statement) => {
-      const setup = await openedWith(
+      const setup = await openedFromTemplate(
         schema,
         `${DDL} CREATE TYPE status AS ENUM ('open'); ${made};`,
       );
@@ -803,7 +809,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   ])(
     'refuses a temporary table row type no counted domain, range, function or composite type is of: %s',
     async (holder) => {
-      const setup = await openedWith(
+      const setup = await openedFromTemplate(
         schema,
         `${DDL} CREATE TEMP TABLE staging (x text, y text); ${holder};`,
       );
@@ -819,7 +825,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   );
 
   it('refuses a temporary table row type a domain of the log schema is of, a keyword its name', async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE TEMP TABLE staging (x text, y text);
@@ -837,7 +843,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("renders as a role that may not use another log's schema", async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const other = followDrizzle(schema, { namespace: 'log_two' });
     for (const statement of other.captureSql()) await setup.pg.query(statement);
     await setup.pg.exec(`
@@ -858,7 +864,10 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   it.each(['log_two', 'user'])(
     "refuses a temporary table row type only another log's function is of: %s",
     async (namespace) => {
-      const setup = await openedWith(schema, `${DDL} CREATE TEMP TABLE staging (x text, y text);`);
+      const setup = await openedFromTemplate(
+        schema,
+        `${DDL} CREATE TEMP TABLE staging (x text, y text);`,
+      );
       const other = followDrizzle(schema, { namespace });
       for (const statement of other.captureSql()) await setup.pg.query(statement);
       await setup.pg.exec(`
@@ -877,7 +886,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   );
 
   it('refuses a temporary table row type again once nothing it names is of it', async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE TEMP TABLE staging (x text, y text);
@@ -913,7 +922,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
     "SELECT title FROM tasks WHERE title::character varying LIKE 'F%'",
     "SELECT title FROM tasks WHERE CASE WHEN true THEN title END LIKE 'F%'",
   ])('admits the literal of a clause that only a keyword precedes: %s', async (statement) => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const { render } = await engineOf(setup, async (_props, $) => {
       const result = await setup.orm.execute(sql.raw(statement));
       return $.h('p', null, JSON.stringify(result.rows));
@@ -923,7 +932,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('admits a render beside a string-body function that sets its time zone', async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE FUNCTION zoned() RETURNS void LANGUAGE sql AS $$ SET LOCAL TIME ZONE 'UTC'; SELECT 1 $$;
@@ -938,7 +947,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("admits a render beside a string-body function that writes a keyword's column", async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE TABLE notes (name text);
@@ -956,7 +965,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it("knows the log's own functions, made where an application's type stands before PostgreSQL's", async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE DOMAIN public.text AS pg_catalog.text;
@@ -975,7 +984,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   it.each(['keys', 'gone', 'n'])(
     "admits a render beside a staging table of a word of the log's own functions: %s",
     async (name) => {
-      const setup = await openedWith(schema, `${DDL} CREATE TEMP TABLE ${name} (x text);`);
+      const setup = await openedFromTemplate(schema, `${DDL} CREATE TEMP TABLE ${name} (x text);`);
       const other = followDrizzle(schema, { namespace: 'log_two' });
       for (const statement of other.captureSql()) await setup.pg.query(statement);
       const { render } = await engineOf(setup, async (_props, $) => {
@@ -1005,7 +1014,10 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
          LANGUAGE sql AS $$ SELECT (ROW('p1', 'p2')::pg_temp.staging).y $$;`,
     ],
   ])("reads the body of an application's function in the log's schema, %s", async (_what, made) => {
-    const setup = await openedWith(schema, `${DDL} CREATE TEMP TABLE staging (x text, y text);`);
+    const setup = await openedFromTemplate(
+      schema,
+      `${DDL} CREATE TEMP TABLE staging (x text, y text);`,
+    );
     await setup.pg.exec(made);
     const { render } = await engineOf(setup, async (_props, $) => {
       const result = await setup.orm.select().from(tasks);
@@ -1023,7 +1035,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
      CREATE EVENT TRIGGER audit_note ON ddl_command_end EXECUTE FUNCTION audit.note_ddl();
      CREATE FUNCTION audit.ddl_count() RETURNS text LANGUAGE sql AS $$ SELECT (ROW('p1', 'p2')::pg_temp.staging).y $$`,
   ])("reads the body of an application's function of a log function's name: %s", async (made) => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL} CREATE TEMP TABLE staging (x text, y text); ${made};`,
     );
@@ -1036,7 +1048,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('admits ordinary reads beside a temporary staging table', async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL} CREATE TEMP TABLE staging (LIKE tasks INCLUDING ALL);`,
     );
@@ -1049,7 +1061,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('admits unrelated permanent enum and domain casts in string-body SQL functions', async () => {
-    const setup = await openedWith(
+    const setup = await openedFromTemplate(
       schema,
       `${DDL}
       CREATE TYPE ignored_status AS ENUM ('ok');
@@ -1072,7 +1084,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   ])(
     'plans a render again once the query context changes as it is planned: %i times',
     async (changes, title) => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       const exec = setup.pg.exec.bind(setup.pg);
       let left = changes;
       vi.spyOn(setup.pg, 'exec').mockImplementation(async (...args) => {
@@ -1093,7 +1105,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   );
 
   it('refuses a render whose query context changes each time it is planned', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const exec = setup.pg.exec.bind(setup.pg);
     vi.spyOn(setup.pg, 'exec').mockImplementation(async (...args) => {
       const answered = await exec(...args);
@@ -1109,7 +1121,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('admits a transaction while the first main-connection catalog is waiting for its mutex', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const client = setup.follow.client(setup.pg);
     const { promise: mainPlanned, resolve: planned } = Promise.withResolvers<undefined>();
     const { promise: transactionStarted, resolve: started } = Promise.withResolvers<undefined>();
@@ -1158,7 +1170,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   ])(
     'refuses an unknown row type introduced after the first catalog without re-reading that catalog: %s',
     async (nextStatement) => {
-      const setup = await openedWith(schema, DDL);
+      const setup = await openedFromTemplate(schema, DDL);
       let statement = 'SELECT title FROM tasks';
       const { engine, render } = await engineOf(setup, async (_props, $) => {
         const result = await setup.orm.execute(sql.raw(statement));
@@ -1177,7 +1189,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   );
 
   it('counts a temporary row type shadowing a built-in type after the first catalog', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     const evaluate = vi.fn<ComponentProgram['evaluate']>(async (_props, $) => {
       const result = await setup.orm.select().from(tasks);
       return $.h('p', null, result[0]?.title ?? '');
@@ -1195,7 +1207,7 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
   });
 
   it('refuses a late temporary type named double, whose bare name is no builtin alias', async () => {
-    const setup = await openedWith(schema, DDL);
+    const setup = await openedFromTemplate(schema, DDL);
     let statement = 'SELECT title FROM tasks';
     const { engine, render } = await engineOf(setup, async (_props, $) => {
       const result = await setup.orm.execute(sql.raw(statement));
@@ -1220,7 +1232,10 @@ describe('the boundaries of a followed PGlite client', { timeout: 20_000 }, () =
     async (extra) => {
       const inherited = pgTable('inherited', { id: text(), title: text() });
       const partitioned = pgTable('partitioned', { id: text(), title: text() });
-      const setup = await openedWith({ ...schema, inherited, partitioned }, `${DDL} ${extra};`);
+      const setup = await openedFromTemplate(
+        { ...schema, inherited, partitioned },
+        `${DDL} ${extra};`,
+      );
       const { render } = await engineOf(setup, async (_props, $) => {
         const result = await setup.orm.select().from(inherited);
         return $.h('p', null, JSON.stringify(result));

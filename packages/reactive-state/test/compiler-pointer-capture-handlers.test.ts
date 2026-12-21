@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { application, type Application, refusalOf } from './fixtures/application.ts';
+// This suite compiles the fixture's application of D1 (`reactiveDb` of a Drizzle schema of
+// SQLite's tables), its own sources.
+import { type Application, application, refusalOf } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
 /** Pointer capture is an event name itself, independently of React's capture-phase suffix. */
@@ -63,15 +65,17 @@ describe('pointer capture writing handlers', () => {
 async function fixture(tag: string, event: string, handler: string): Promise<Application> {
   return application({
     'components/pointer-capture.reactive.tsx': [
-      "import { useReactiveState } from 'framework/react';",
+      "import { eq } from 'drizzle-orm';",
+      "import { useReactiveState } from '@arkorlab/reactive-state';",
       "import { requireUser } from '@/auth';",
       "import { db } from '@/db';",
       "import { assertCanEditTodo } from '@/permissions';",
+      "import { todos } from '@/schema';",
       "import { Checkbox as Widget } from '@/ui';",
       'export default async function PointerCapture({projectId, id}: {projectId: string; id: string}) {',
       '  const user = await requireUser();',
       '  await assertCanEditTodo(user, projectId, id);',
-      '  const ref = db.todos.ref(id);',
+      '  const ref = db.todos.where(eq(todos.id, id));',
       '  const [selected, setSelected] = useReactiveState(ref.completed);',
       '  const change = () => { setSelected(true); };',
       `  return <${tag} checked=`,

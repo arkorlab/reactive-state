@@ -1,5 +1,5 @@
 import { Suspense, type ReactNode } from 'react';
-import { useReactiveState } from 'framework/react';
+import { useReactiveState } from '@arkorlab/reactive-state';
 import { requireUser } from '@/auth';
 import { requireProjectAccess } from '@/permissions';
 import type { TodoFilter } from '@/navigation';

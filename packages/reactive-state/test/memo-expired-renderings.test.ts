@@ -8,7 +8,7 @@ const TTL_MS = 1000;
 
 /** A rendering of its own, told apart from another by identity. */
 function rendering(): MemoEntry {
-  return { dependencies: new Dependencies(), instances: 1, output: { kind: 'refused' } };
+  return { dependencies: new Dependencies(), instances: 1, output: { kind: 'refused' }, depth: 0 };
 }
 
 describe('the memo at its limit', () => {

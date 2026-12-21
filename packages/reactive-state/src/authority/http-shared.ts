@@ -1,32 +1,42 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import {
+  GATE_ACCEPT_HEADER,
   GATE_ANSWER_HEADER,
+  GATE_CAPTURE,
+  GATE_CAPTURE_HEADER,
   GATE_DEPLOYMENT_HEADER,
   GATE_PASS,
+  GATE_SCOPE_DOCUMENTS,
+  GATE_SCOPE_HEADER,
   GATE_ROUTE_HEADER,
+  GATE_SHELL,
   type GateAnswer,
   GENERATION_HEADER,
   type SharedEvent,
+  SHELL_TYPE,
 } from '../routing.ts';
 import { HTTP_BAD_REQUEST, HTTP_OK } from '../status.ts';
 import type { AuthorityEngine as Engine } from './engine.ts';
 import { refusal } from './errors.ts';
-import { json, presentedSession, readJson } from './respond.ts';
+import { answerRendered, json, presentedSession, readJson, sessionOf } from './respond.ts';
 import { SHARED_HEARTBEAT, SHARED_OPENING, SharedBacklog } from './shared-events.ts';
+import { shellPack } from './shell-pack.ts';
 
 /**
  * A shared view's routes on the Node authority, behind the internal token as every `/api/` and
  * `/internal/` route is: a page's render of a route's root (`/api/shared/render`), a gate's question
  * as JSON (`/api/gate`, for the application's server) and as the request itself (`/internal/gate`,
- * the edge's route gate's protocol: the visitor's request, its URL in `x-upwind-gate-url`), and a
- * shared view's event stream (`/api/shared/events?view=`).
+ * the edge's route gate's protocol: the visitor's request, its URL in `x-upwind-gate-url`), a
+ * shell's resume (`/api/shell/resume`), and a shared view's event stream (`/api/shared/events?view=`).
+ * A gate is asked of the session the request's cookie names, which decides a shell route's.
  */
 
 /** The header the edge's gate is told the visitor's URL in, by the host that forwards it. */
 const GATE_URL_HEADER = 'x-upwind-gate-url';
 /** The visitor's headers a gate reads. */
 const GATE_HEADERS: readonly string[] = [
+  GATE_ACCEPT_HEADER,
   'if-none-match',
   'next-router-prefetch',
   'next-router-segment-prefetch',
@@ -91,8 +101,23 @@ function forwardedQuestion(req: IncomingMessage, method: string): unknown {
  */
 function answerForwarded(res: ServerResponse, answer: GateAnswer): void {
   if (answer.kind === 'pass') {
-    res.writeHead(HTTP_NO_CONTENT, { [GATE_ANSWER_HEADER]: GATE_PASS });
+    res.writeHead(HTTP_NO_CONTENT, {
+      [GATE_ANSWER_HEADER]: GATE_PASS,
+      ...(answer.capture === true && { [GATE_CAPTURE_HEADER]: GATE_CAPTURE }),
+      ...(answer.documents === true && { [GATE_SCOPE_HEADER]: GATE_SCOPE_DOCUMENTS }),
+    });
     res.end();
+    return;
+  }
+  if (answer.kind === 'shell') {
+    const pack = shellPack(answer.shell);
+    res.writeHead(HTTP_OK, {
+      'Cache-Control': 'private, no-store',
+      'Content-Length': String(pack.byteLength),
+      'Content-Type': SHELL_TYPE,
+      [GATE_ANSWER_HEADER]: GATE_SHELL,
+    });
+    res.end(pack);
     return;
   }
   // Node's raw form: names and values in one list, a name and then its value.
@@ -196,21 +221,41 @@ async function stream(exchange: SharedExchange): Promise<void> {
   res.once('close', end);
 }
 
-/** Answers a shared view's route; `false` for a request of any other. */
+/**
+ * Answers a shared view's route; `false` for a request of any other. A gate's question and a resume
+ * are told whether their client still waits (`alive`): one that hung up as it waited its turn is
+ * decided, and rendered, for nobody. Its response tells, open on a connection open — the request's
+ * connection, where the response has none yet, behind another the client pipelined: not the request
+ * itself, which Node lets go of once its body is read.
+ */
 export async function handleShared(exchange: SharedExchange): Promise<boolean> {
   const { engine, method, req, res, url } = exchange;
+  const alive = (): boolean => !res.destroyed && !(res.socket ?? req.socket).destroyed;
   switch (`${method} ${url.pathname}`) {
     case 'POST /api/shared/render': {
-      json(res, HTTP_OK, await engine.renderShared(presentedSession(req), await readJson(req)));
+      const answer = await engine.renderShared(presentedSession(req), await readJson(req));
+      const { parts, ...result } = answer.result;
+      await answerRendered(res, { ...answer, result }, parts);
       return true;
     }
     case 'POST /api/gate': {
-      json(res, HTTP_OK, await engine.gate(await readJson(req)));
+      json(res, HTTP_OK, await engine.gate(await readJson(req), presentedSession(req), alive));
       return true;
     }
     case 'GET /internal/gate':
     case 'HEAD /internal/gate': {
-      answerForwarded(res, await engine.gate(forwardedQuestion(req, method)));
+      const question = forwardedQuestion(req, method);
+      // The visitor's own request, as the edge's gate hands it on: the session its cookie names alone,
+      // never one a header asserts, which the visitor could write (`presentedSession`).
+      answerForwarded(res, await engine.gate(question, sessionOf(req), alive));
+      return true;
+    }
+    case 'POST /api/shell/resume': {
+      json(
+        res,
+        HTTP_OK,
+        await engine.shellResume(presentedSession(req), await readJson(req), alive),
+      );
       return true;
     }
     case 'GET /api/shared/events': {

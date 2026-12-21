@@ -51,6 +51,10 @@ const DIVERGENT: Readonly<Record<string, string>> = {
   'no-unsafe-optional-chaining': '3, in one test file',
   // oxlint has no `n` plugin, and takes a directive naming one of its rules for one naming none.
   'unicorn/no-abusive-eslint-disable': '2: an `eslint-disable` naming an `n/` rule',
+  // The rule's per-file exemption (`ignores` in an override) has no oxlint equivalent, so the one file
+  // that is allowed to import `isTypeNode` from `typescript/ast` was reported for doing so.
+  'no-restricted-imports':
+    '1: `src/compiler/type-nodes.ts`, exempted from it, which an oxlint override cannot express',
 };
 
 /**

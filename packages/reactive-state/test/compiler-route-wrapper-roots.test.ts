@@ -4,7 +4,7 @@ import { application } from './fixtures/application.ts';
 import { compilerApplications } from './support/compiler-applications.ts';
 
 /** Applicable layouts, templates and loading files retain their route's guard association checks. */
-const SIDE_ROOT = `import { useReactiveState } from 'framework/react';
+const SIDE_ROOT = `import { useReactiveState } from '@arkorlab/reactive-state';
 export default function Sidebar({ projectId }: { projectId: string }) {
   const [selected, setSelected] = useReactiveState<string>(projectId);
   return <section><button onClick={() => setSelected('next')}>{String(selected)}</button></section>;

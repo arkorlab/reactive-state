@@ -89,7 +89,7 @@ const CHILD = `export default function Child({ n }: { n: unknown }) {
  * `parameter`, after `imports`.
  */
 function hook(name: string, update: string, imports = '', parameter = 'current'): string {
-  return `import { useReactiveState } from 'framework/react';
+  return `import { useReactiveState } from '@arkorlab/reactive-state';
 import type { FieldRef } from '@arkorlab/reactive-state/program';
 ${imports}
 export function ${name}(ref: FieldRef<number>) {
@@ -132,16 +132,18 @@ function lab(parts: Parts = {}): string {
     (_, index) =>
       `      <button type="button" onClick={bump${String(index)}}>{value${String(index)}}</button>`,
   );
-  return `import { useReactiveState } from 'framework/react';
+  return `import { useReactiveState } from '@arkorlab/reactive-state';
+import { eq } from 'drizzle-orm';
 import { requireUser } from '@/auth';
-import { db } from '@/db';
+import { db, orm } from '@/db';
 import { assertCanEditTodo } from '@/permissions';
+import { todos } from '@/schema';
 ${(parts.hooks ?? ['useCount']).map((name) => `import { ${name} } from '@/hooks/${name}';`).join('\n')}
 ${parts.imports ?? ''}
 export default async function Lab({ projectId, id }: { projectId: string; id: string }) {
   const user = await requireUser();
   await assertCanEditTodo(user, projectId, id);
-${parts.server ?? ''}  const ref = db.todos.ref(id);
+${parts.server ?? ''}  const ref = db.todos.where(eq(todos.id, id));
   const [title, setTitle] = useReactiveState(ref.title);
 ${calls.join('\n')}
 ${parts.more ?? ''}  return (
@@ -161,14 +163,17 @@ const TSCONFIG = JSON.stringify({
 /** The owner `collectWrites` reads the component's writes of, as the compile builds it. */
 function ownerOf(component: Component, sides: Sides): Owner {
   const evaluated = new Set(sides.evaluated.map((state) => state.key));
-  const local = new Set(sides.evaluated.filter((state) => state.local).map((state) => state.key));
   const held = heldThroughHooks(component.states);
-  for (const state of component.states) {
-    const key = state.kind === 'state' ? state.value.text : '';
-    if (state.kind === 'state' && state.setter !== undefined && evaluated.has(key)) {
+  for (const entry of sides.evaluated) {
+    if (entry.kind !== 'subscription') continue;
+    const { state, key } = entry;
+    if (state.kind === 'state' && state.setter !== undefined) {
       const set = updaterId(component.id, key, 'set');
       const setter = { key, set, site: key, type: undefined };
-      held.setters.set(state.setter.text, local.has(key) ? { ...setter, local: true } : setter);
+      held.setters.set(
+        state.setter.text,
+        entry.lookup === 'local' ? { ...setter, local: true } : setter,
+      );
     }
   }
   const scope = { names: component.names, sourceFile: component.sourceFile };
@@ -186,7 +191,9 @@ function ownerOf(component: Component, sides: Sides): Owner {
       const key = value === undefined ? undefined : `${entry.call.prefix}${value}`;
       return key !== undefined && evaluated.has(key) ? `States[${literal(key)}]` : undefined;
     }
-    return entry?.kind === 'constant' ? constantType(entry.declaration, scope) : undefined;
+    return entry?.kind === 'constant'
+      ? constantType(entry.declaration, identifier.text, scope)
+      : undefined;
   };
   const holdsFunction = (identifier: Identifier): boolean => {
     if (held.setters.has(identifier.text) || held.writing.has(identifier.text)) {
@@ -205,6 +212,7 @@ function ownerOf(component: Component, sides: Sides): Owner {
       return (
         member !== undefined &&
         isPropertySignatureDeclaration(member) &&
+        member.type !== undefined &&
         isFunctionTypeNode(member.type)
       );
     }
@@ -264,6 +272,7 @@ function program(files: Readonly<Record<string, string>>): string {
     buildId: 'build',
     component: analyzed,
     propTypes: typeNames(analyzed.propsType),
+    shareable: false,
     sides,
     updaters: writes.updaters,
     writable: sides.evaluated.map((state) => state.key).filter((key) => written.has(key)),
@@ -284,7 +293,8 @@ function readOf(text: string): {
       !line.includes('@/components/') &&
       !line.includes('@/auth') &&
       !line.includes('@/db') &&
-      !line.includes('@/permissions')
+      !line.includes('@/permissions') &&
+      !line.includes('@/schema')
     );
   });
   const updates: Record<string, string> = {};
@@ -624,7 +634,7 @@ describe('the imports of a program for the authority, beside the globals its upd
       },
       { name: 'Date', read: 'new Date(todo.estimate).getTime()' },
     ] as const;
-    const TODO = '  const todo = await db.todos.get(id);\n';
+    const TODO = '  const [todo] = await orm.select().from(todos).where(eq(todos.id, id));\n';
     const CHILD_IMPORT = "import Child from '@/components/child.reactive';";
     /** The program of a component whose body reads a global as `place` puts it, and a hook that imports a helper of its name. */
     function body(
@@ -711,7 +721,7 @@ describe('the imports of a program for the authority, beside the globals its upd
             imports: "import Child from '@/components/child.reactive';",
             jsx: '      <Child n={probe} />\n',
             server:
-              '  const todo = await db.todos.get(id);\n  const probe = parseInt(String(todo.estimate), 10);\n',
+              '  const [todo] = await orm.select().from(todos).where(eq(todos.id, id));\n  const probe = parseInt(String(todo.estimate), 10);\n',
             update: '(current) => current',
           }),
           'hooks/useCount.ts': hook(
@@ -735,7 +745,7 @@ describe('the imports of a program for the authority, beside the globals its upd
             imports: "import Child from '@/components/child.reactive';",
             jsx: '      <Child n={probe} />\n',
             server:
-              '  const todo = await db.todos.get(id);\n  const probe = Number(todo.estimate) + 1;\n',
+              '  const [todo] = await orm.select().from(todos).where(eq(todos.id, id));\n  const probe = Number(todo.estimate) + 1;\n',
             update: '(current) => current',
           }),
           'hooks/useCount.ts': importing('useCount', '@/numbers'),
@@ -756,7 +766,7 @@ describe('the imports of a program for the authority, beside the globals its upd
               "import Child from '@/components/child.reactive';\nimport { parseInt } from '@/numbers';",
             jsx: '      <Child n={probe} />\n',
             server:
-              '  const todo = await db.todos.get(id);\n  const probe = parseInt(String(todo.estimate), 10);\n',
+              '  const [todo] = await orm.select().from(todos).where(eq(todos.id, id));\n  const probe = parseInt(String(todo.estimate), 10);\n',
             update: '(current) => current',
           }),
           'hooks/useCount.ts': importing('useCount', '@/numbers'),
@@ -775,7 +785,7 @@ describe('the imports of a program for the authority, beside the globals its upd
           'components/lab.reactive.tsx': lab({
             imports: "import Child from '@/components/child.reactive';",
             jsx: '      <Child n={todo.estimate} />\n',
-            server: '  const todo = await db.todos.get(id);\n',
+            server: '  const [todo] = await orm.select().from(todos).where(eq(todos.id, id));\n',
             update: '(current) => current',
           }),
           'hooks/useCount.ts': hook(
@@ -795,7 +805,7 @@ describe('the imports of a program for the authority, beside the globals its upd
   });
 
   describe("a component's import the program keeps under its own name is refused where an update reads a global of it", () => {
-    const TODO = '  const todo = await db.todos.get(id);\n';
+    const TODO = '  const [todo] = await orm.select().from(todos).where(eq(todos.id, id));\n';
     const CHILD_IMPORT = "import Child from '@/components/child.reactive';";
     /** The program of a component that imports `name` from the shared module for what the program writes as it is, and a hook whose update reads the global `name`. */
     function withImport(
@@ -993,7 +1003,7 @@ describe('the imports of a program for the authority, beside the globals its upd
             imports: `${CHILD_IMPORT}\nimport { DELTA } from '@/delta';`,
             jsx: '      <Child n={probe} />\n',
             server:
-              '  const todo = await db.todos.get(id);\n  const probe = DELTA + todo.estimate;\n',
+              '  const [todo] = await orm.select().from(todos).where(eq(todos.id, id));\n  const probe = DELTA + todo.estimate;\n',
             update: '(current) => current',
           }),
           'delta.ts': DELTA,
@@ -1042,7 +1052,7 @@ describe('the imports of a program for the authority, beside the globals its upd
   });
 
   describe("a component's import the program keeps under its own name is refused where the program's own text reads a global of it", () => {
-    const TODO = '  const todo = await db.todos.get(id);\n';
+    const TODO = '  const [todo] = await orm.select().from(todos).where(eq(todos.id, id));\n';
     const CHILD_IMPORT = "import Child from '@/components/child.reactive';";
     /** A shared module of a function named `Object` and a constant `none`, which a component imports under another name too. */
     const OWN = `${helperNamed('Object')}export const none = 7;\n`;

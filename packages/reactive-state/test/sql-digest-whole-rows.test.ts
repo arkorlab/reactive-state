@@ -1,7 +1,8 @@
-import { PGlite } from '@electric-sql/pglite';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import type { PGlite } from '@electric-sql/pglite';
+import { describe, expect, it } from 'vitest';
 
 import { SchemaDigest } from '../src/sql/digest.ts';
+import { isolatedPGlite } from './support/isolated-pglite.ts';
 
 /**
  * The schema's digest of what the catalog records of the session's temporary schema and of the roles
@@ -57,10 +58,7 @@ async function readNow(digest: SchemaDigest): Promise<{ changed: boolean; digest
 
 /** A PGlite with `BASE` and `setup`, closed when the test is over. */
 async function opened(setup: string): Promise<PGlite> {
-  const pg = await PGlite.create();
-  onTestFinished(async () => {
-    await pg.close();
-  });
+  const pg = await isolatedPGlite();
   await pg.exec(BASE + setup);
   return pg;
 }

@@ -7,7 +7,6 @@ import type {
   RenderResult,
   Result,
   RootRequest,
-  Value,
   ViewRequest,
 } from '../program.ts';
 import type {
@@ -17,6 +16,8 @@ import type {
   GuardRequest,
   SharedRenderAnswer,
   SharedRenderRequest,
+  ShellResumeAnswer,
+  ShellResumeRequest,
 } from '../routing.ts';
 
 /**
@@ -30,7 +31,7 @@ import type {
  */
 
 /**
- * The one object that is the authority on Cloudflare: every session, record and change of the
+ * The one object that is the authority on Cloudflare: every session, operation and view of the
  * application is in it, and every deployment of the application reaches it by this name.
  */
 export const AUTHORITY_OBJECT_NAME = 'authority';
@@ -48,23 +49,10 @@ export interface SignedIn {
 }
 
 /**
- * A record's public fields, as anyone may see them: what a page rendered without a session shows,
- * and the revision it shows them at.
+ * Whose kept views `expireKept` marks dirty: the user of a session — the request's, as every call
+ * names it — or a user the application's server names, as its session source asserts it.
  */
-export interface PublicView {
-  readonly table: string;
-  readonly id: string;
-  readonly revision: number;
-  readonly values: Readonly<Record<string, Value>>;
-  /** A digest of the values, which names what a page rendered from them shows. */
-  readonly resultVersion: string;
-}
-
-/** Which deployment of the application is asking, for the authority to catch its pages up. */
-export interface Caller {
-  /** `NEXT_DEPLOYMENT_ID`, as the platform binds it on a deployment's Functions. */
-  readonly deployment?: string | undefined;
-}
+export type KeptReader = { readonly session: SessionId } | { readonly user: string };
 
 export interface AuthorityClient {
   login: (user: string) => Promise<Result<SignedIn>>;
@@ -78,24 +66,28 @@ export interface AuthorityClient {
   /**
    * A root and every reactive component it renders, evaluated at one revision: the tree, and the
    * frame it was rendered at. A session that may not see the root is answered with the root's
-   * status and an empty tree, and a frame to follow it with all the same.
+   * status and an empty tree, and a frame to follow it with all the same. Asked to defer
+   * (`defer`), it may answer without the parts the session's render inside a `<Suspense>` is not
+   * ready with, which come after the answer on the same call (`RenderResult.parts`).
    */
-  render: (session: SessionId, root: RootRequest, caller?: Caller) => Promise<Result<RenderResult>>;
+  render: (session: SessionId, root: RootRequest) => Promise<Result<RenderResult>>;
   /**
    * The root a frame's signed subscription names, rendered again for the view a page shows: each
    * dynamic site it names with its inputs, at one revision, as `render` renders the root.
    */
-  view: (
-    session: SessionId,
-    request: ViewRequest,
-    caller?: Caller,
-  ) => Promise<Result<RenderResult>>;
+  view: (session: SessionId, request: ViewRequest) => Promise<Result<RenderResult>>;
   /** One write to a field; its `value`, for a `set`, crosses as it is — `false`, `0` and `''` included. */
   update: (session: SessionId, operation: FieldOperation) => Promise<Result<FieldReceipt>>;
   /** One server operation, run once however often it is sent under one operation id. */
   operate: (session: SessionId, call: OperationCall) => Promise<Result<OperationReceipt>>;
-  /** A record's public fields; a table with none is not found. */
-  publicView: (table: string, id: string) => Promise<Result<PublicView>>;
+  /**
+   * Marks every view the authority keeps of the reader's user dirty, so that each is evaluated as
+   * it is next rendered: what the application's server asks where it changed what the user may
+   * see, or wrote the user's data itself, before it expires the roots its deployment's cache keeps
+   * (`./next`'s `expireKeptRoots`, `expireKeptRootsOfUser`). Of a session that names none, it does
+   * nothing. Internal: the application's server's, not an application's.
+   */
+  expireKept: (reader: KeptReader) => Promise<Result<null>>;
   /**
    * The session's server-sent events for a rendered root, by the frame's signed subscription: a
    * `frame` event saying the revision of each newer render that shows something else, and
@@ -106,17 +98,26 @@ export interface AuthorityClient {
   /**
    * A route's root as the route's page renders it: the shared view every visitor is answered with —
    * the generation the authority asked for, where the request carries its token — or, for a route
-   * whose render is the request's and for props of no view, the session's render of it. Named by
-   * its deployment, as `render` is: a deployment whose pages render registered routes alone is one
-   * the authority hears of too.
+   * whose render is the request's and for props of no view, the session's render of it.
    */
   renderShared: (
     session: SessionId,
     request: SharedRenderRequest,
-    caller?: Caller,
   ) => Promise<Result<SharedRenderAnswer>>;
-  /** A route's gate's answer to a request for its page: the response, or to pass it on. */
-  gate: (request: GateRequest) => Promise<Result<GateAnswer>>;
+  /**
+   * A route's gate's answer to a request for its page: the response, a shell, or to pass it on — of
+   * the session the request names, where it names one, which decides a shell route's.
+   */
+  gate: (request: GateRequest, session?: SessionId) => Promise<Result<GateAnswer>>;
+  /**
+   * A shell's resume, for the session: the parts the shell left to come and the frame of the whole
+   * they complete (`parts`); that the shell is no more current (`moved`); or that the visitor may
+   * see the root no more (`denied`). A token that is no shell's the gate answered is refused (403).
+   */
+  shellResume: (
+    session: SessionId,
+    request: ShellResumeRequest,
+  ) => Promise<Result<ShellResumeAnswer>>;
   /**
    * A route's guards, run for the session as a render of the route's root runs them, of the params
    * the authority reads of the URL: `pass`, `refused`, or the response a guard answered itself. A
@@ -126,14 +127,18 @@ export interface AuthorityClient {
   /**
    * A shared view's server-sent events, by the view token its page holds: `ready` for each newer
    * generation published, `denied` once the view is refused. No session reads it. The optional
-   * `head` flag is the internal bridge's token check alone: no view is admitted or followed.
+   * `head` flag is the compile's route's `HEAD` (`./next/route`), a check of the token alone: no
+   * view is admitted or followed.
    */
   sharedEvents: (view: string, head?: true) => Promise<Result<ReadableStream<Uint8Array>>>;
 }
 
-/** The RPC shape of a render for a Durable Object that supports streaming render parts. */
+/**
+ * A render as it crosses the Durable Object's RPC, which carries no promise: the parts it deferred
+ * on a stream of their own (`partsStream`), one line of JSON, which the binding client reads into
+ * `RenderResult.parts`.
+ */
 export type RenderWire = Omit<RenderResult, 'parts'> & {
-  /** The stream of parts when the Durable Object sends them separately. */
   readonly partsStream?: ReadableStream<Uint8Array>;
 };
 
@@ -145,12 +150,14 @@ type Wired<Answer> = Answer extends { readonly result: RenderResult }
 /** A route's render as it crosses the RPC (`SharedRenderAnswer`). */
 export type SharedRenderWire = Wired<SharedRenderAnswer>;
 
-/** The Durable Object RPC contract for a host that supports streaming render parts. */
+/**
+ * The Durable Object's RPC methods: the contract's own — a call is the method called on its stub —
+ * but for the renders, whose parts come on a stream (`RenderWire`).
+ */
 export type AuthorityRpc = Omit<AuthorityClient, 'render' | 'renderShared'> & {
-  render: (session: SessionId, root: RootRequest, caller?: Caller) => Promise<Result<RenderWire>>;
+  render: (session: SessionId, root: RootRequest) => Promise<Result<RenderWire>>;
   renderShared: (
     session: SessionId,
     request: SharedRenderRequest,
-    caller?: Caller,
   ) => Promise<Result<SharedRenderWire>>;
 };

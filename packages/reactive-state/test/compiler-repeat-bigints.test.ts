@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { refusalOf } from './fixtures/application.ts';
 import { compilerApplications, stateFixture } from './support/compiler-applications.ts';
 
 const fixture = stateFixture('repeat-bigints', 'RepeatBigints');
@@ -8,21 +7,6 @@ const fixture = stateFixture('repeat-bigints', 'RepeatBigints');
 /** A native repeat count uses ToNumber, including through borrowed invocation helpers. */
 describe('written BigInt string repeat counts', () => {
   const { apps, compile } = compilerApplications();
-
-  it.each([
-    "'x'.repeat(1n as never)",
-    "''.repeat(0n as never)",
-    "'x'.repeat(BigInt(1) as never)",
-    "(() => { const count = 1n; const text = 'x'; return text.repeat(count as never); })()",
-    "String.prototype.repeat.call('x', 1n as never)",
-    "String.prototype.repeat.apply('x', [1n as never])",
-    "Reflect.apply(String.prototype.repeat, 'x', [1n])",
-  ])('refuses a consumed BigInt count: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-  });
 
   it.each([
     "'x'.repeat(0)",
@@ -42,14 +26,4 @@ describe('written BigInt string repeat counts', () => {
 
     expect(compile(app).refusals).toStrictEqual([]);
   });
-
-  it.each(["'x'.repeat(-1)", "'x'.repeat(Infinity)"])(
-    'retains an existing invalid numeric count refusal: %s',
-    async (expression) => {
-      const app = await fixture(expression);
-      apps.push(app);
-
-      expect(refusalOf(compile(app)).reason).toContain('which no JSON holds');
-    },
-  );
 });

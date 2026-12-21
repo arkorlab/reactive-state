@@ -1,7 +1,10 @@
-import { sharedRender, streamedRender, type TableRead, tableReads } from '../../server/context.ts';
+import { readUntracked, streamedRender, type TableRead, tableReads } from '../../server/context.ts';
 import { ownNow } from '../../server/untracked.ts';
+import { noteClockRead } from '../clock-reads.ts';
 import { columnTypesOf, instructionsOf, rowsIn, schemaOf } from './answers.ts';
+import { batchedOwn, calledOwn, preparedOwn, ranOwn } from './binding-calls.ts';
 import { bytecodeReads, type SchemaEntry } from './bytecode.ts';
+import { clockOfBytecode, clockOfWords, type ClockRead, eitherClock, readsClock } from './clock.ts';
 import type { SqliteKeyColumn } from './keys.ts';
 import {
   candidateOf,
@@ -15,9 +18,10 @@ import {
   wheresOf,
   wheresTogether,
 } from './reads.ts';
+import { noteFault, refusedInRender } from './refused-calls.ts';
 import { planSchemaSql } from './schema-read.ts';
 import { type StatementRead, statementRead } from './scopes.ts';
-import { keepText, READS_ONLY, sentBy, sentCall, sessionText } from './sent.ts';
+import { keepText, readsBesidePlan, sentCall, sessionText } from './sent.ts';
 import {
   COLLATED,
   type ColumnTypes,
@@ -27,9 +31,15 @@ import {
   type TableSource,
 } from './sources.ts';
 import { TRACKED } from './tracked.ts';
-import { jsonTablesCalled, type StatementText, textOf, unplannedRead } from './unplanned.ts';
+import {
+  jsonTablesCalled,
+  type StatementText,
+  textOf,
+  UNPLANNED_READ,
+  unplannedRead,
+} from './unplanned.ts';
 import { holdsKind } from './values.ts';
-import { leadingWord, readsAlone, type Term } from './where.ts';
+import type { Term } from './where.ts';
 import { refusalOf, writes } from './words.ts';
 
 /**
@@ -44,6 +54,13 @@ import { refusalOf, writes } from './words.ts';
  * before it runs, and so is a text of several statements, which D1 runs each of. The plans are of
  * one database: every binding a follow is given is of the database its store reads. Outside a
  * render, the binding is as it is.
+ *
+ * Each call the client makes of the binding — `prepare`, `bind`, a statement's run, a batch, the
+ * asks of a plan and of candidates — is the client's own (`binding-calls.ts`): what the binding
+ * reads as it runs one, a transport's `fetch` of its URL, the clock and chance, times no render and
+ * binds none to the request. The client hands it texts, values and D1's own statements, none of the
+ * render's code: what Drizzle makes of an answer runs once the call settled, as the render's, and a
+ * statement that reads the database's own clock or chance is noted of its plan, outside the call.
  */
 
 /** A followed table of SQLite, as a render's reads name it. */
@@ -70,11 +87,6 @@ export interface D1Binding {
   batch(statements: unknown[]): Promise<readonly unknown[]>;
 }
 
-/** A statement of D1's, as `all` runs it alone. */
-interface D1Run {
-  readonly all: () => Promise<unknown>;
-}
-
 /**
  * The tables a statement reads, as its plan says, and of a table it reads by its keys, how it reads
  * it each time: a read of no term and no candidate is of the table whole.
@@ -86,9 +98,15 @@ interface Plan {
   readonly until?: number | undefined;
   /**
    * What a render every visitor shares reads of the request by the statement, which no plan said
-   * the tables of, where its words do not say it reads followed tables alone (`unplannedRead`).
+   * the tables of, where its words do not say it reads followed tables alone (`unplannedRead`): what
+   * times a session's render too (`UNPLANNED_READ`).
    */
   readonly requestBound?: string | undefined;
+  /**
+   * What the statement reads of the database's own clock or chance (`clock.ts`), as its bytecode
+   * says, or its words of no plan: what each render that runs it is noted of, by its values.
+   */
+  readonly clock?: ClockRead;
 }
 
 /**
@@ -98,16 +116,6 @@ interface Plan {
 const LIMITS = { keptPlans: 1024, shownText: 80, unexplainedMs: 60_000 } as const;
 /** How many answers of a plan's batch come before its tables' columns: `EXPLAIN`, the schema. */
 const PLAN_ANSWERS = 2;
-
-/**
- * Whether `sql`, a render's statement past its refusals, writes nothing by its words: it begins
- * with `SELECT`, past the comments before it too, or reads alone (`WITH … SELECT`). Such a
- * statement runs beside its plan, and is a read where no plan says it is not (D1 answers no
- * `EXPLAIN`, or its batch failed). Of any other, the plan says first whether it writes.
- */
-function readsBesidePlan(sql: string): boolean {
-  return READS_ONLY.test(sql) || leadingWord(sql) === 'select' || readsAlone(sql);
-}
 
 /**
  * The plans of one binding's statements, by their texts — each kept while the schema stays as it
@@ -151,11 +159,13 @@ class SqlitePlans {
 
   /**
    * Every followed table, read whole, of `sql`, whose tables no plan says, with what a render every
-   * visitor shares reads of the request by it, as its words say (`unplannedRead`).
+   * visitor shares reads of the request by it, as its words say (`unplannedRead`), and what it reads
+   * of the clock or chance, as they say too (`clockOfWords`).
    */
   #unplanned(sql: string, text = textOf(sql)): Plan {
     return {
       ...this.#everyTable(),
+      clock: clockOfWords(sql),
       requestBound: unplannedRead(sql, text, this.#followed.byName.keys()),
     };
   }
@@ -207,7 +217,7 @@ class SqlitePlans {
   /** Whether D1 answers `EXPLAIN SELECT 1`; of no answer, D1 answers no `EXPLAIN` lately. */
   async #probe(binding: D1Binding): Promise<boolean> {
     try {
-      await (binding.prepare('EXPLAIN SELECT 1') as D1Run).all();
+      await ranOwn(preparedOwn(binding, 'EXPLAIN SELECT 1'), 'all', []);
       return true;
     } catch (error) {
       this.#unexplainedAt = ownNow();
@@ -252,19 +262,18 @@ class SqlitePlans {
       return undefined;
     }
     const text = textOf(sql);
-    const statement = (asking: string): D1Statement => binding.prepare(asking) as D1Statement;
     // The schema's tables and indexes, by their root pages, and the statements of the tables the
     // statement names alone, which a collation and a virtual table are read of.
     const asked = [
-      statement(`EXPLAIN ${sql}`).bind(...values),
-      statement(planSchemaSql(text.named)),
+      preparedOwn(binding, `EXPLAIN ${sql}`, values),
+      preparedOwn(binding, planSchemaSql(text.named)),
     ];
     for (const table of text.named) {
-      asked.push(statement(`PRAGMA table_info(${quoted(table)})`));
+      asked.push(preparedOwn(binding, `PRAGMA table_info(${quoted(table)})`));
     }
     let answers: readonly unknown[];
     try {
-      answers = await binding.batch(asked);
+      answers = await batchedOwn(binding, asked);
     } catch (error) {
       if (!(await this.#explains(binding))) return this.#asked(sql, values, binding);
       // The statement's own failure, or the batch's: of one that writes nothing by its words — a
@@ -276,7 +285,9 @@ class SqlitePlans {
       }
       throw error;
     }
-    return this.#planned(sql, text, answers);
+    const plan = this.#planned(sql, text, answers);
+    // What it reads of the clock or chance, as its bytecode says, and its words of one not read.
+    return { ...plan, clock: clockOfBytecode(instructionsOf(answers[0]), plan.clock) };
   }
 
   /** The plan of `sql` of its batch's `answers`. */
@@ -292,8 +303,9 @@ class SqlitePlans {
     const sources = read.virtuals === 0 ? scoped : (scoped ?? statementRead(sql, 'catalog'));
     const called = read.virtuals === 0 ? 0 : jsonTablesCalled(sql, sources);
     if (read.virtuals > called || (read.virtuals > 0 && namesVirtualTable(sql, catalog, sources))) {
+      // As `#unplanned` has it (the clock its words read, too), but of the request alone.
       return {
-        ...this.#everyTable(),
+        ...this.#unplanned(sql, text),
         requestBound: `a statement whose plan may read a virtual table (\`${sql.slice(0, LIMITS.shownText)}\`)`,
       };
     }
@@ -367,10 +379,10 @@ class SqlitePlans {
     if (failed !== undefined && ownNow() - failed < LIMITS.unexplainedMs) return new Map();
     try {
       const statements = asked.map(({ candidate }) => {
-        const statement = binding.prepare(candidate.sql) as D1Statement;
-        return statement.bind(...candidate.params.map((at) => values[at]));
+        const bound = candidate.params.map((at) => values[at]);
+        return preparedOwn(binding, candidate.sql, bound);
       });
-      const answers = await binding.batch(statements);
+      const answers = await batchedOwn(binding, statements);
       return new Map(
         asked.map((each, at) => [each, wheresNamed(rowsIn(answers[at]), each.candidate)]),
       );
@@ -414,9 +426,11 @@ class SqlitePlans {
       return kept;
     }
     const plan = await this.#shared(sql, values, binding);
-    // A plan asked as the schema changed may say what it is no more: read whole, and kept not.
+    // A plan asked as the schema changed may say what it is no more: read whole, and kept not —
+    // of what its bytecode said of the clock or chance besides what the words say.
     if (plan === undefined || this.#followed.schema.generation !== generation) {
-      return this.#unplanned(sql);
+      const unplanned = this.#unplanned(sql);
+      return { ...unplanned, clock: eitherClock(unplanned.clock, plan?.clock) };
     }
     if (this.#kept.size >= LIMITS.keptPlans) {
       const [oldest] = this.#kept.keys();
@@ -435,8 +449,10 @@ class SqlitePlans {
   ): Promise<readonly TableRead[]> {
     const kept = this.#kept.get(sql);
     const plan = await this.#planOf(sql, values, binding);
-    // Noted of each render that takes the plan, kept or of another render's ask, not of the ask.
-    if (plan.requestBound !== undefined) sharedRender()?.boundToRequest(plan.requestBound);
+    // Noted of each render that takes the plan, kept or of another render's ask, not of the ask:
+    // a session's render by the kind of read alone, which no text of the statement goes with.
+    if (plan.requestBound !== undefined) readUntracked(UNPLANNED_READ, plan.requestBound);
+    if (readsClock(plan.clock, values)) noteClockRead(sql);
     // Of a plan asked now, a candidate would be one round trip more, after the statement beside it.
     const asked: ReadonlyMap<SourceRead, readonly Where[]> =
       streamed && plan === kept ? await this.#named(plan, values, binding) : new Map();
@@ -502,7 +518,8 @@ async function noted<T>(
   if (beside) {
     // Both settled: a run that fails first answers once its reads are noted, so that a component
     // that catches the failure depends on what it read all the same.
-    const [noting, answer] = await Promise.allSettled([note(reads), run()]);
+    const record = async (): Promise<void> => note(reads);
+    const [answer, noting] = await Promise.allSettled([run(), record()]);
     if (noting.status === 'rejected') throw noting.reason;
     if (answer.status === 'rejected') throw answer.reason;
     return answer.value;
@@ -517,11 +534,7 @@ function tracked(prepared: Prepared, plans: SqlitePlans, binding: D1Binding): D1
   const answered = (name: string) => {
     return (...args: unknown[]): Promise<unknown> => {
       const run = async (): Promise<unknown> => {
-        const answer: unknown = await Reflect.apply(
-          Reflect.get(statement, name) as (...given: unknown[]) => unknown,
-          statement,
-          args,
-        );
+        const answer: unknown = await ranOwn(statement, name, args);
         return answer;
       };
       return noted([prepared], plans, binding, { args, name, run });
@@ -530,7 +543,8 @@ function tracked(prepared: Prepared, plans: SqlitePlans, binding: D1Binding): D1
   const own: D1Statement & Record<string, unknown> = {
     all: answered('all'),
     bind: (...values: unknown[]) => {
-      const bound = { sql: prepared.sql, statement: statement.bind(...values), values };
+      const made = calledOwn(statement, 'bind', values) as D1Statement;
+      const bound = { sql: prepared.sql, statement: made, values };
       return tracked(bound, plans, binding);
     },
     first: answered('first'),
@@ -539,41 +553,6 @@ function tracked(prepared: Prepared, plans: SqlitePlans, binding: D1Binding): D1
   };
   PREPARED.set(own, prepared);
   return own;
-}
-
-/** What notes a render's reads (`tableReads`), in a render. */
-type Note = NonNullable<ReturnType<typeof tableReads>>;
-
-/**
- * Notes `refused` as the render's fault, through `note`: what the evaluation answers of it is the
- * render's outcome, whatever its code does with the refusal it is answered.
- */
-function noteFault(note: Note, refused: Error): void {
-  const fault = (): Promise<never> => Promise.reject(refused);
-  void note(fault).catch(() => {
-    // Noted as the render's: the call's own answer is the refusal.
-  });
-}
-
-/**
- * A method a render may not call: a fault of the render's, whatever its code does with it, noted
- * as such and thrown as the method is called, of a method that answers at once (`prepare`) too.
- */
-function refusedInRender(
-  target: unknown,
-  name: PropertyKey,
-  value: (...args: unknown[]) => unknown,
-) {
-  return (...args: unknown[]): unknown => {
-    const note = tableReads();
-    if (note === undefined)
-      return sentBy(target, name, args, () => Reflect.apply(value, target, args));
-    const refused = new Error(
-      `A render runs no D1 \`${String(name)}\`: query by statements, which are followed.`,
-    );
-    noteFault(note, refused);
-    throw refused;
-  };
 }
 
 /** What each object of a session's stands for — the session, a statement of it — D1's own. */
@@ -635,7 +614,7 @@ export function trackedD1<B extends D1Binding>(binding: B, followed: FollowedSql
     get: (target, key) => {
       if (key === 'prepare') {
         return (sql: string) => {
-          const statement = target.prepare(sql) as D1Statement;
+          const statement = preparedOwn(target, sql) as D1Statement;
           return tracked({ sql, statement, values: [] }, plans, target);
         };
       }
@@ -661,10 +640,11 @@ export function trackedD1<B extends D1Binding>(binding: B, followed: FollowedSql
             noteFault(note, refused);
             return Promise.reject(refused);
           }
+          const sent = own.map((each) => each.statement);
           return noted(own, plans, target, {
             args: [statements],
             name: key,
-            run: () => target.batch(own.map((each) => each.statement)),
+            run: async () => batchedOwn(target, sent),
           });
         };
       }

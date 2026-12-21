@@ -7,6 +7,7 @@ import { rowChange } from '../../src/authority/row-writes.ts';
 import type { AuthorityObject } from '../../src/cloudflare/object.ts';
 import type { BoundRow, FieldRef } from '../../src/program.ts';
 import { followDrizzle, followedDb } from '../../src/sql/index.ts';
+import { ownChanges } from '../../src/sql/sqlite/own-changes.ts';
 import { clientOf } from '../support/frames.ts';
 import { rendered } from './d1-drizzle-render.ts';
 import {
@@ -14,6 +15,7 @@ import {
   ROW_UPDATES,
   rowCased,
   rowGhosts,
+  rowLoose,
   rowNotes,
   rowsDatabase,
   rowsFollow,
@@ -43,9 +45,27 @@ async function held(column: string, id = 1): Promise<unknown> {
   return db.prepare(`SELECT "${column}" AS v FROM where_tasks WHERE id = ?`).bind(id).first('v');
 }
 
+/** How many entries the change log holds. */
+async function logged(): Promise<unknown> {
+  return db.prepare('SELECT count(*) AS n FROM _rs_changes').first('n');
+}
+
+/** How many updates of a task the application's own trigger kept. */
+async function audited(): Promise<unknown> {
+  return db.prepare('SELECT count(*) AS n FROM where_audit').first('n');
+}
+
 /** The tables, their log and their rows, made anew. */
 async function prepare(): Promise<void> {
-  const tables = ['where_cased', 'where_notes', 'where_tasks', 'where_members'];
+  const tables = [
+    'where_tried',
+    'where_audit',
+    'where_loose',
+    'where_cased',
+    'where_notes',
+    'where_tasks',
+    'where_members',
+  ];
   for (const name of [...tables, '_rs_changes', '_rs_meta']) {
     await db.exec(`DROP TABLE IF EXISTS ${name}`);
   }
@@ -70,12 +90,22 @@ async function prepare(): Promise<void> {
       `CREATE TRIGGER where_notes_raised BEFORE UPDATE ON where_notes WHEN NEW.body = 'raised'
         BEGIN SELECT RAISE(ABORT, 'No such body'); END`,
       'CREATE TABLE where_cased (ID TEXT PRIMARY KEY NOT NULL, Title TEXT NOT NULL, DONE INTEGER NOT NULL)',
+      'CREATE TABLE where_loose (id TEXT PRIMARY KEY NOT NULL, rank NOT NULL)',
+      // A trigger of the application's that notes an update it is asked, and keeps the row from it.
+      'CREATE TABLE where_tried (label TEXT NOT NULL)',
+      `CREATE TRIGGER where_notes_kept BEFORE UPDATE OF label ON where_notes WHEN NEW.label = 'kept'
+        BEGIN INSERT INTO where_tried VALUES (NEW.label); SELECT RAISE(IGNORE); END`,
+      // The application's own: what it keeps of each update of a task, whatever it changes.
+      'CREATE TABLE where_audit (title TEXT NOT NULL)',
+      `CREATE TRIGGER where_tasks_audited AFTER UPDATE ON where_tasks
+        BEGIN INSERT INTO where_audit VALUES (NEW.title); END`,
       ...rowsFollow.captureSql(),
       "INSERT INTO where_members VALUES ('alice')",
       "INSERT INTO where_tasks VALUES (1, 'p1', 'Write docs', 'first', 3, 0, 'bug')",
       "INSERT INTO where_tasks VALUES (2, 'p1', 'Ship it', 'second', 5, 1, 'chore')",
       "INSERT INTO where_notes VALUES ('n1', 1, 'a', 'Kept')",
       "INSERT INTO where_cased VALUES ('c1', 'Held', 1)",
+      "INSERT INTO where_loose VALUES ('l1', 1)",
     ].map((statement) => db.prepare(statement)),
   );
 }
@@ -157,6 +187,120 @@ describe('a row of a table in D1', () => {
 
     await expect(row.write('label', 'A!', 'A')).resolves.toBe('absent');
     await expect(row.write('label', 'a!', 'a')).resolves.toBe('written');
+  });
+
+  it.each([
+    ['text', 'title', 'Write docs'],
+    ['a boolean', 'done', false],
+    ['an integer', 'estimate', 3],
+  ] as const)('leaves a row that holds %s as it is, of a write of it', async (_, field, value) => {
+    const row = rowOf(firstTask().title);
+    const before = { audited: await audited(), logged: await logged() };
+
+    await expect(row.write(field, value)).resolves.toBe('written');
+
+    // No trigger of the table ran: the log's, nor the application's own.
+    expect({ audited: await audited(), logged: await logged() }).toStrictEqual(before);
+  });
+
+  it('writes a row that holds another value, which the log and a trigger tell of', async () => {
+    const row = rowOf(firstTask().title);
+    const before = { audited: Number(await audited()), logged: Number(await logged()) };
+
+    await expect(row.write('title', 'Rewritten')).resolves.toBe('written');
+
+    expect({ audited: await audited(), logged: await logged() }).toStrictEqual({
+      audited: before.audited + 1,
+      logged: before.logged + 1,
+    });
+  });
+
+  it('writes text the column’s collation finds equal, of other bytes', async () => {
+    const row = rowOf(firstNote().label);
+    const before = Number(await logged());
+
+    await expect(row.write('label', 'A')).resolves.toBe('written');
+
+    await expect(logged()).resolves.toBe(before + 1);
+    await expect(
+      db.prepare("SELECT label FROM where_notes WHERE id = 'n1'").first('label'),
+    ).resolves.toBe('A');
+  });
+
+  it('answers no row of one a trigger keeps from the update, and runs the trigger once', async () => {
+    const row = rowOf(firstNote().label);
+
+    await expect(row.write('label', 'kept')).resolves.toBe('absent');
+
+    // What the trigger does beside keeping the row is done once: nothing is sent again.
+    await expect(db.prepare('SELECT count(*) AS n FROM where_tried').first('n')).resolves.toBe(1);
+    await expect(
+      db.prepare("SELECT label FROM where_notes WHERE id = 'n1'").first('label'),
+    ).resolves.toBe('a');
+  });
+
+  it.each([
+    ['another value', 'Rewritten', 1, 'written'],
+    ['the value the row holds', 'Write docs', 1, 'written'],
+    ['no row', 'Gone', 9, 'absent'],
+  ] as const)(
+    'sends a write of %s as one batch, and nothing beside it',
+    async (_, value, id, answer) => {
+      const sent: string[] = [];
+      // D1, each statement it is asked to make and each batch it is sent noted.
+      const noting = new Proxy(db, {
+        get: (target, key) => {
+          const own: unknown = Reflect.get(target, key);
+          if (typeof own !== 'function') return own;
+          return (...args: unknown[]): unknown => {
+            if (key === 'prepare') sent.push(String(args[0]).split(' ', 1)[0] ?? '');
+            else if (key === 'batch') {
+              sent.push(`batch of ${String((args[0] as unknown[]).length)}`);
+            }
+            return Reflect.apply(own, target, args);
+          };
+        },
+      });
+      const follow = followDrizzle({ rowTasks });
+      follow.client(noting);
+      const { title } = followedDb(follow).rowTasks.where(eq(rowTasks.id, id));
+
+      await expect(rowOf(title).write('title', value)).resolves.toBe(answer);
+
+      expect(sent).toStrictEqual(['update', 'select', 'batch of 2']);
+    },
+  );
+
+  it('answers its one batch through a binding that counts a statement’s own changes', async () => {
+    const follow = followDrizzle({ rowNotes, rowTasks });
+    follow.client(ownChanges(db));
+    const followed = followedDb(follow);
+    const row = rowOf(followed.rowTasks.where(eq(rowTasks.id, 1)).title);
+    const note = rowOf(followed.rowNotes.where(eq(rowNotes.id, 'n1')).label);
+    const none = rowOf(followed.rowTasks.where(eq(rowTasks.id, 9)).title);
+    const before = Number(await logged());
+
+    // The value it holds; another; one a unique key holds; a row a trigger keeps; no row.
+    await expect(row.write('estimate', 3)).resolves.toBe('written');
+    await expect(logged()).resolves.toBe(before);
+    await expect(row.write('estimate', 4)).resolves.toBe('written');
+    await expect(logged()).resolves.toBe(before + 1);
+    await expect(row.write('slug', 'second')).resolves.toBe('taken');
+    await expect(note.write('label', 'kept')).resolves.toBe('absent');
+    await expect(db.prepare('SELECT count(*) AS n FROM where_tried').first('n')).resolves.toBe(1);
+    await expect(none.write('title', 'Gone')).resolves.toBe('absent');
+  });
+
+  it('writes a number a column of no type holds as an integer, which D1 binds as a real', async () => {
+    const follow = followDrizzle({ rowLoose });
+    follow.client(db);
+    const row = rowOf(followedDb(follow).rowLoose.where(eq(rowLoose.id, 'l1')).rank);
+    const rank = async () =>
+      db.prepare("SELECT typeof(rank) || ':' || rank AS v FROM where_loose").first('v');
+
+    await expect(rank()).resolves.toBe('integer:1');
+    await expect(row.write('rank', 1)).resolves.toBe('written');
+    await expect(rank()).resolves.toBe('real:1.0');
   });
 
   it.each([
@@ -270,6 +414,37 @@ describe('a state bound to a row in D1, through a Durable Object', () => {
     expect(frame.revision).toBeGreaterThanOrEqual(receipt.committedRevision);
     expect(frame.fields[field]).toBe('Rewritten');
     await expect(held('title')).resolves.toBe('Rewritten');
+  });
+
+  it('commits a `set` of the value the row holds once, and logs nothing', async () => {
+    const { render, stateOf, stub, write } = authority();
+    const { field } = await stateOf('title');
+    // The first read of the log begins its epoch, a commit of its own.
+    await stub.poke();
+    const before = { audited: await audited(), logged: await logged() };
+    const { revision } = (await render()).frame;
+
+    const receipt = valueOf(await write('title', ROW_UPDATES.title, { value: 'Write docs' }));
+    await stub.poke();
+    const { frame } = await render();
+
+    expect(receipt.committedRevision).toBe(revision + 1);
+    // Of its own commit alone: the log tells of no change, as the row took none.
+    expect(frame.revision).toBe(revision + 1);
+    expect(frame.fields[field]).toBe('Write docs');
+    expect({ audited: await audited(), logged: await logged() }).toStrictEqual(before);
+  });
+
+  it('commits a `set` of another value, and again as the log tells of it', async () => {
+    const { render, stub, write } = authority();
+    await render();
+    await stub.poke();
+    const { revision } = (await render()).frame;
+
+    valueOf(await write('title', ROW_UPDATES.title, { value: 'Rewritten' }));
+    await stub.poke();
+
+    expect((await render()).frame.revision).toBe(revision + 2);
   });
 
   it('computes an `apply` from what the row holds, a boolean too', async () => {

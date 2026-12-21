@@ -1,4 +1,4 @@
-import { identifierOf, quotedRuns, sqlTokens } from './lex.ts';
+import { identifierOf, type QuotedRun, quotedRuns, sqlTokens, type StringSyntax } from './lex.ts';
 
 /** The query context changes that a text can make directly, outside its quoted literal values. */
 const CONTEXT_COMMANDS = new Set(['abort', 'commit', 'discard', 'end', 'reset', 'rollback', 'set']);
@@ -42,18 +42,6 @@ function setsConstraints(tokens: readonly string[], at: number): boolean {
   return tokens[at] === 'set' && tokens[at + 1] === 'constraints' && tokens[at + 2] !== '.';
 }
 
-/**
- * The tokens of `sql` as each string syntax the session may have reads them: of one known on
- * (`conforming`), that alone; of one not known, both, as a backslash in a string is a letter of it
- * in the one and may end it in the other. None where the text cannot be read in any of them.
- */
-function readingsOf(sql: string, conforming: boolean): readonly (readonly string[])[] | undefined {
-  const readings = (conforming ? [true] : [true, false])
-    .map((each) => sqlTokens(sql, each))
-    .filter((tokens) => tokens !== undefined);
-  return readings.length === 0 ? undefined : readings;
-}
-
 /** What the code of a `DO` block may do of the settings of the session (`readBody`). */
 interface Block {
   /** A setting that stays beyond the transaction: `SET`, `RESET`, `DISCARD`, `set_config(…, false)`. */
@@ -79,23 +67,23 @@ function joined(first: Block, second: Block): Block {
   };
 }
 
-/**
- * What `EXECUTE` is followed by where it is no statement built as it runs but a trigger's:
- * `CREATE TRIGGER … EXECUTE FUNCTION f()`, which a block of DDL holds. Anywhere else the word is
- * the dynamic statement of PL/pgSQL — after `FOR … IN` and `OPEN … FOR` as well as at the start of
- * a statement.
- */
-const EXECUTES_TRIGGER: ReadonlySet<string> = new Set(['function', 'procedure']);
+const SQL_STARTS: ReadonlySet<string> = new Set([';']);
 
 /** What a statement of a `DO` block's code may follow: the words that open one in PL/pgSQL. */
 const BODY_STARTS: ReadonlySet<string> = new Set([';', 'begin', 'else', 'loop', 'then']);
+
+/** A query supplied to FOR … IN, OPEN … FOR or RETURN QUERY may itself be dynamic. */
+function acceptsDynamicQuery(tokens: readonly string[], at: number): boolean {
+  const before = tokens[at - 1];
+  return before === 'in' || before === 'for' || (before === 'query' && tokens[at - 2] === 'return');
+}
 
 /**
  * What the code of a `DO` block, `body`, does of the settings at a statement of its own (`SET`,
  * `RESET`, `DISCARD`) or by `set_config`, read as outside a block: not `UPDATE … SET`.
  */
-function readBody(body: string, conforming: boolean): Block {
-  const tokens = sqlTokens(body, conforming);
+function readBody(body: string, conforming: StringSyntax): Block {
+  const tokens = settingsTokens(body, conforming, BODY_STARTS);
   if (tokens === undefined) return UNREAD_BLOCK;
   let block = NO_BLOCK;
   for (const [at, token] of tokens.entries()) {
@@ -106,7 +94,8 @@ function readBody(body: string, conforming: boolean): Block {
       SESSION_COMMANDS.has(token) &&
       !setsTransaction(tokens, at) &&
       !setsConstraints(tokens, at);
-    if (token === 'execute' && !EXECUTES_TRIGGER.has(tokens[at + 1] ?? '')) {
+    // Ordinary SQL may also use this word as a table or column name, or in a trigger definition.
+    if (token === 'execute' && (starts || acceptsDynamicQuery(tokens, at))) {
       block = { ...block, dynamic: true };
     } else if (configures && setsForTransaction(tokens, at + 1)) {
       block = { ...block, local: true };
@@ -138,6 +127,22 @@ function quotesIn(
   return quotes;
 }
 
+/** The initial classification of a DO statement's language. String literals are read with its body. */
+function blockLanguage(tokens: readonly string[], start: number): Block {
+  for (let at = start + 1; at < tokens.length && tokens[at] !== ';'; at += 1) {
+    if (tokens[at] !== 'language') continue;
+    const name = tokens[at + 1];
+    if (name !== "'" && identifierOf(name) !== 'plpgsql') return UNREAD_BLOCK;
+  }
+  return NO_BLOCK;
+}
+
+/** The part of a DO statement supplied as a string, either its language name or its body. */
+function blockString(run: QuotedRun | undefined, language: boolean, syntax: StringSyntax): Block {
+  if (language) return run?.text === 'plpgsql' ? NO_BLOCK : UNREAD_BLOCK;
+  return run?.dollar === true ? readBody(run.text, syntax) : UNREAD_BLOCK;
+}
+
 /**
  * What each `DO` statement of `sql`, read as `tokens` in the string syntax `syntax`, does of the
  * settings, by the index of its first token. A dollar-quoted body is a string to the lexer, which
@@ -147,13 +152,15 @@ function quotesIn(
  */
 function blocksOf(
   sql: string,
-  syntax: boolean,
+  syntax: StringSyntax,
   tokens: readonly string[],
 ): ReadonlyMap<number, Block> {
   const blocks = new Map<number, Block>();
   if (!DO_WORD.test(sql)) return blocks;
   for (const [at, word] of tokens.entries()) {
-    if (word === 'do' && (at === 0 || tokens[at - 1] === ';')) blocks.set(at, NO_BLOCK);
+    if (word === 'do' && (at === 0 || tokens[at - 1] === ';')) {
+      blocks.set(at, blockLanguage(tokens, at));
+    }
   }
   const runs = quotedRuns(sql, syntax) ?? [];
   const quotes = quotesIn(tokens);
@@ -161,20 +168,11 @@ function blocksOf(
   const aligned = quotes.length === runs.length;
   for (const [index, { language, start }] of quotes.entries()) {
     const block = blocks.get(start);
-    if (block === undefined || language) continue;
-    const run = runs[index];
-    const read = aligned && run?.dollar === true ? readBody(run.text, syntax) : UNREAD_BLOCK;
-    blocks.set(start, joined(block, read));
+    if (block === undefined || block.unread) continue;
+    const run = aligned ? runs[index] : undefined;
+    blocks.set(start, joined(block, blockString(run, language, syntax)));
   }
   return blocks;
-}
-
-/** What each `DO` statement of `sql` does of the settings, read by each syntax the session may have. */
-function blocksIn(sql: string, conforming: boolean): readonly Block[] {
-  return (conforming ? [true] : [true, false]).flatMap((syntax) => {
-    const tokens = sqlTokens(sql, syntax);
-    return tokens === undefined ? [] : [...blocksOf(sql, syntax, tokens).values()];
-  });
 }
 
 /**
@@ -212,8 +210,8 @@ function changesIn(tokens: readonly string[]): boolean {
 /**
  * Whether SQL changes the settings of the session it runs on: of a pool, one connection of many,
  * which the others and the store would not share. A Unicode-escaped identifier may spell `set_config`
- * as `changesContext` says. Read by each string syntax the session may have, a change either finds
- * counts; a text that cannot be read in any may change one, and is refused with it: what is let run
+ * as `changesContext` says. With an unknown string syntax, both settings must find the same quote boundaries.
+ * A text that cannot be read may change one and is refused: what is let run
  * on a pool's connection may be given to the next to take it, which the text cannot say it leaves
  * as it was. A checked-out connection runs such a text and is closed as it is given back. The code
  * of a `DO` block is read for a statement that changes one (`readBody`), and a block whose code is
@@ -221,12 +219,13 @@ function changesIn(tokens: readonly string[]): boolean {
  * its end, and refused; what a function of the database's, named by a text, does is not seen.
  */
 export function changesSession(sql: string, conforming: boolean): boolean {
-  const readings = readingsOf(sql, conforming);
-  return (
-    readings === undefined ||
-    readings.some((tokens) => changesIn(tokens)) ||
-    blocksIn(sql, conforming).some((block) => changesBlock(block))
-  );
+  const syntax = conforming ? true : 'matching';
+  const tokens = settingsTokens(sql, syntax);
+  if (tokens === undefined || changesIn(tokens)) return true;
+  for (const block of blocksOf(sql, syntax, tokens).values()) {
+    if (changesBlock(block)) return true;
+  }
+  return false;
 }
 
 /**
@@ -272,19 +271,91 @@ function leavesIn(tokens: readonly string[]): boolean {
  * Whether SQL changes the settings of the session beyond the transaction it runs in, which stay
  * with the connection after it: any change `changesSession` says but those of `SET LOCAL` and of
  * `set_config(…, true)`, which end with the transaction. A third argument of `set_config` that is
- * not the word `true` is read as a session's. Read by each string syntax the session may have, a
- * change either finds counts; a text that cannot be read in any may change one, as a connection
+ * not the word `true` is read as a session's. With an unknown string syntax, both readings must agree
+ * on quote boundaries. An unreadable text may change one, as a connection
  * that is closed as it is given back loses nothing but its reconnection. The code of a `DO` block
  * is read as `changesSession` reads it, and a statement it builds at run time (`EXECUTE`), or code
  * no reading reads, may too.
  */
 export function leavesSession(sql: string, conforming: boolean): boolean {
-  const readings = readingsOf(sql, conforming);
-  return (
-    readings === undefined ||
-    readings.some((tokens) => leavesIn(tokens)) ||
-    blocksIn(sql, conforming).some((block) => leavesBlock(block))
-  );
+  const syntax = conforming ? true : 'matching';
+  const tokens = settingsTokens(sql, syntax);
+  if (tokens === undefined || leavesIn(tokens)) return true;
+  for (const block of blocksOf(sql, syntax, tokens).values()) {
+    if (leavesBlock(block)) return true;
+  }
+  return false;
+}
+
+/** Whether the statement starting at `at` declares a SQL routine, which may have an atomic body. */
+function declaresRoutine(tokens: readonly string[], at: number): boolean {
+  if (tokens[at] !== 'create') return false;
+  let kindAt = at + 1;
+  if (tokens[kindAt] === 'or' && tokens[kindAt + 1] === 'replace') kindAt += 2;
+  const kind = tokens[kindAt];
+  return kind === 'function' || kind === 'procedure';
+}
+
+/**
+ * The end of the routine declaration starting at `from`, past any statement separators inside
+ * SQL-standard atomic bodies. An unclosed body has no known end.
+ */
+function routineEnd(tokens: readonly string[], from: number): number | undefined {
+  let start = from;
+  let parentheses = 0;
+  let bodies = 0;
+  for (let at = from; at < tokens.length; at += 1) {
+    const word = tokens[at];
+    if (word === '(') parentheses += 1;
+    else if (word === ')') parentheses -= 1;
+    else if (
+      word === 'begin' &&
+      parentheses === 0 &&
+      tokens[at + 1] === 'atomic' &&
+      declaresRoutine(tokens, start)
+    ) {
+      bodies += 1;
+      start = at + 2;
+    } else if (word === ';') {
+      if (bodies === 0) return at;
+      start = at + 1;
+    } else if (at === start && word === 'end' && bodies > 0) {
+      bodies -= 1;
+    }
+  }
+  return bodies === 0 ? tokens.length : undefined;
+}
+
+/** Keep quote placeholders aligned with the original strings that `blocksOf` reads. */
+function omitDeclaration(tokens: string[], start: number, end: number): void {
+  for (let at = start; at < end; at += 1) {
+    if (tokens[at] !== "'") tokens[at] = '';
+  }
+}
+
+/** Routine declarations store their bodies and parameter defaults for a later call. */
+function settingsTokens(
+  sql: string,
+  syntax: StringSyntax,
+  statementStarts: ReadonlySet<string> = SQL_STARTS,
+): readonly string[] | undefined {
+  const tokens = sqlTokens(sql, syntax);
+  if (tokens === undefined) return undefined;
+  let commands: string[] | undefined;
+  let start = tokens.indexOf('create');
+  while (start !== -1) {
+    let next = start + 1;
+    const before = tokens[start - 1];
+    if ((before === undefined || statementStarts.has(before)) && declaresRoutine(tokens, start)) {
+      const end = routineEnd(tokens, start);
+      if (end === undefined) break;
+      commands ??= [...tokens];
+      omitDeclaration(commands, start, end);
+      next = end + 1;
+    }
+    start = tokens.indexOf('create', next);
+  }
+  return commands ?? tokens;
 }
 
 /** The words a statement that ends the transaction under way begins with. */
@@ -348,19 +419,18 @@ export interface Scoped {
  * go of where a statement of it ends the transaction, whichever way it is written (`COMMIT;`,
  * `END`, `COMMIT AND CHAIN`), in the order the text has them. Let go of only where the text ran to
  * its end (`ran`): while it goes, or where it fails part-way, the transaction may be as it was
- * (`sent`), and holds what it held. Read by each string syntax the session may have, they are held
- * where either reading holds them; of a text that cannot be read in any, they may be, as a render
+ * (`sent`), and holds what it held. With an unknown string syntax, both readings must agree on quote boundaries.
+ * An unreadable text may set a local setting, as a render
  * through the connection is refused only while its transaction is open. A `DO` block sets them
  * where its code does, or may: by `SET LOCAL`, `set_config(…, true)`, a statement built at run time
  * or code no reading reads.
  */
 export function scopedAfter(sql: string, conforming: boolean, before: boolean): Scoped {
-  const each = (conforming ? [true] : [true, false]).flatMap((syntax) => {
-    const tokens = sqlTokens(sql, syntax);
-    return tokens === undefined ? [] : [scopedOver(tokens, before, blocksOf(sql, syntax, tokens))];
-  });
-  if (each.length === 0) return { ran: true, sent: true };
-  return { ran: each.some((one) => one.ran), sent: each.some((one) => one.sent) };
+  const syntax = conforming ? true : 'matching';
+  const tokens = settingsTokens(sql, syntax);
+  return tokens === undefined
+    ? { ran: true, sent: true }
+    : scopedOver(tokens, before, blocksOf(sql, syntax, tokens));
 }
 
 /**
@@ -391,12 +461,12 @@ function opensIn(tokens: readonly string[]): boolean {
  * Whether SQL leaves a transaction open on the connection it runs on: of a pool, one that is given
  * to the next to take it, who would write into a transaction no one commits. A text that opens one
  * and ends it (`BEGIN; …; COMMIT`) leaves none, one that chains (`COMMIT AND CHAIN`) leaves another
- * open. Read by each string syntax the session may have; a
- * text that cannot be read in any is for `changesSession` to refuse.
+ * open. A text with uncertain quote boundaries
+ * is for `changesSession` to refuse.
  */
 export function leavesTransactionOpen(sql: string, conforming: boolean): boolean {
-  const readings = readingsOf(sql, conforming);
-  return readings?.some((tokens) => opensIn(tokens)) === true;
+  const tokens = settingsTokens(sql, conforming ? true : 'matching');
+  return tokens !== undefined && opensIn(tokens);
 }
 
 /** A temporary table's row type, which ordinary staging-table DDL intentionally does not follow. */

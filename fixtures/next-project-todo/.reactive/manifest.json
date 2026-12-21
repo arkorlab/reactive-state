@@ -1,0 +1,711 @@
+{
+  "buildId": "b_ecee6b2826945572c39f",
+  "components": {
+    "components/board-contents": {
+      "client": false,
+      "name": "BoardContents",
+      "nodes": [],
+      "renders": [],
+      "shareable": true,
+      "sites": {},
+      "slots": [],
+      "source": "components/board-contents.reactive.tsx",
+      "states": [],
+      "updaters": {},
+      "writable": []
+    },
+    "components/hub-contents": {
+      "client": false,
+      "name": "HubContents",
+      "nodes": [],
+      "renders": [
+        "components/board-contents",
+        "components/personal-workspace"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/hub-contents.reactive.tsx",
+      "states": [],
+      "unshared": "`components/personal-workspace` reads the session's identity (`currentUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/member-editor": {
+      "client": true,
+      "name": "MemberEditor",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/member-editor.reactive.tsx",
+      "states": [
+        "canEdit"
+      ],
+      "unshared": "`components/member-editor` reads the session's identity (`requireUser`)",
+      "updaters": {
+        "u_7f54764bb241b039e192": {
+          "keys": [
+            "canEdit"
+          ],
+          "kind": "set"
+        }
+      },
+      "writable": [
+        "canEdit"
+      ]
+    },
+    "components/member-workspace": {
+      "client": false,
+      "name": "MemberWorkspace",
+      "nodes": [],
+      "renders": [
+        "components/own-project-note",
+        "components/project-workspace"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/member-workspace.reactive.tsx",
+      "states": [],
+      "unshared": "`components/member-workspace` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/own-project-note": {
+      "client": true,
+      "name": "OwnProjectNote",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/own-project-note.reactive.tsx",
+      "states": [
+        "memo",
+        "noteUser"
+      ],
+      "unshared": "`components/own-project-note` reads the session's identity (`requireUser`)",
+      "updaters": {
+        "u_811ff34a59783bd9804b": {
+          "keys": [
+            "memo"
+          ],
+          "kind": "set"
+        }
+      },
+      "writable": [
+        "memo"
+      ]
+    },
+    "components/personal-workspace": {
+      "client": false,
+      "name": "PersonalWorkspace",
+      "nodes": [],
+      "renders": [
+        "components/member-workspace"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/personal-workspace.reactive.tsx",
+      "states": [],
+      "unshared": "`components/personal-workspace` reads the session's identity (`currentUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/project": {
+      "client": false,
+      "name": "Project",
+      "nodes": [],
+      "renders": [
+        "components/project-access",
+        "components/project-content"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/project.reactive.tsx",
+      "states": [],
+      "unshared": "`components/project-access` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/project-access": {
+      "client": false,
+      "name": "ProjectAccess",
+      "nodes": [
+        "children"
+      ],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/project-access.reactive.tsx",
+      "states": [],
+      "unshared": "`components/project-access` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/project-commands": {
+      "client": false,
+      "name": "ProjectCommands",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/project-commands.reactive.tsx",
+      "states": [],
+      "unshared": "`components/project-commands` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/project-content": {
+      "client": false,
+      "name": "ProjectContent",
+      "nodes": [],
+      "renders": [
+        "components/member-editor",
+        "components/project-commands",
+        "components/project-layout",
+        "components/project-summary",
+        "components/project-workspace"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/project-content.reactive.tsx",
+      "states": [],
+      "unshared": "`components/project-content` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/project-hub": {
+      "client": false,
+      "name": "ProjectHub",
+      "nodes": [],
+      "renders": [
+        "components/hub-contents"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/project-hub.reactive.tsx",
+      "states": [],
+      "unshared": "`components/personal-workspace` reads the session's identity (`currentUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/project-layout": {
+      "client": false,
+      "name": "ProjectLayout",
+      "nodes": [
+        "children"
+      ],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/project-layout.reactive.tsx",
+      "states": [],
+      "unshared": "`components/project-layout` is handed nodes (`children`), which its parent renders for its own session",
+      "updaters": {},
+      "writable": []
+    },
+    "components/project-summary": {
+      "client": false,
+      "name": "ProjectSummary",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/project-summary.reactive.tsx",
+      "states": [],
+      "unshared": "`components/project-summary` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/project-workspace": {
+      "client": true,
+      "name": "ProjectWorkspace",
+      "nodes": [
+        "children"
+      ],
+      "renders": [
+        "components/todo-details",
+        "components/todo-results"
+      ],
+      "shareable": false,
+      "sites": {
+        "d0": {
+          "guard": [],
+          "inputs": [
+            "useTodoFilter#0.filter"
+          ]
+        },
+        "d1": {
+          "guard": [],
+          "inputs": [
+            "useTodoPanels#0.panels"
+          ],
+          "list": true
+        }
+      },
+      "slots": [
+        "s0"
+      ],
+      "source": "components/project-workspace.reactive.tsx",
+      "states": [
+        "useTodoFilter#0.filter",
+        "useTodoPanels#0.panels"
+      ],
+      "unshared": "`components/project-workspace` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/public-board": {
+      "client": false,
+      "name": "PublicBoard",
+      "nodes": [],
+      "renders": [
+        "components/public-board-layout",
+        "components/public-board-stats",
+        "components/public-board-todos"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/public-board.reactive.tsx",
+      "states": [],
+      "unshared": "`components/public-board-layout` is handed nodes (`children`), which its parent renders for its own session",
+      "updaters": {},
+      "writable": []
+    },
+    "components/public-board-layout": {
+      "client": false,
+      "name": "PublicBoardLayout",
+      "nodes": [
+        "children"
+      ],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/public-board-layout.reactive.tsx",
+      "states": [],
+      "unshared": "`components/public-board-layout` is handed nodes (`children`), which its parent renders for its own session",
+      "updaters": {},
+      "writable": []
+    },
+    "components/public-board-stats": {
+      "client": false,
+      "name": "PublicBoardStats",
+      "nodes": [],
+      "renders": [],
+      "shareable": true,
+      "sites": {},
+      "slots": [],
+      "source": "components/public-board-stats.reactive.tsx",
+      "states": [],
+      "updaters": {},
+      "writable": []
+    },
+    "components/public-board-todos": {
+      "client": false,
+      "name": "PublicBoardTodos",
+      "nodes": [],
+      "renders": [],
+      "shareable": true,
+      "sites": {},
+      "slots": [],
+      "source": "components/public-board-todos.reactive.tsx",
+      "states": [],
+      "updaters": {},
+      "writable": []
+    },
+    "components/publication-settings": {
+      "client": true,
+      "name": "PublicationSettings",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/publication-settings.reactive.tsx",
+      "states": [
+        "title",
+        "published",
+        "internalNote"
+      ],
+      "unshared": "`components/publication-settings` reads the session's identity (`requireUser`)",
+      "updaters": {
+        "u_57c7401f23cf190f8378": {
+          "keys": [
+            "title"
+          ],
+          "kind": "set"
+        },
+        "u_44d6705b9b50506cb8e2": {
+          "keys": [
+            "internalNote"
+          ],
+          "kind": "set"
+        }
+      },
+      "writable": [
+        "title",
+        "internalNote"
+      ]
+    },
+    "components/team-hub": {
+      "client": false,
+      "name": "TeamHub",
+      "nodes": [],
+      "renders": [
+        "components/hub-contents"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/team-hub.reactive.tsx",
+      "states": [],
+      "unshared": "`components/team-hub` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/todo-commands": {
+      "client": false,
+      "name": "TodoCommands",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/todo-commands.reactive.tsx",
+      "states": [],
+      "unshared": "`components/todo-commands` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/todo-details": {
+      "client": false,
+      "name": "TodoDetails",
+      "nodes": [],
+      "renders": [
+        "components/todo-editor",
+        "components/todo-readonly"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/todo-details.reactive.tsx",
+      "states": [],
+      "unshared": "`components/todo-details` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/todo-editor": {
+      "client": true,
+      "name": "TodoEditor",
+      "nodes": [],
+      "renders": [
+        "components/todo-commands"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [
+        "s0"
+      ],
+      "source": "components/todo-editor.reactive.tsx",
+      "states": [
+        "title",
+        "completed",
+        "useEstimate#0.estimate"
+      ],
+      "unshared": "`components/todo-editor` reads the session's identity (`requireUser`)",
+      "updaters": {
+        "u_b3066f29c422bd9567c5": {
+          "keys": [
+            "title"
+          ],
+          "kind": "set"
+        },
+        "u_1d832454dedbf6f79a34": {
+          "keys": [
+            "completed"
+          ],
+          "kind": "set"
+        },
+        "u_c2cd30b4ef63a36fdead": {
+          "keys": [
+            "useEstimate#0.estimate"
+          ],
+          "kind": "apply"
+        }
+      },
+      "writable": [
+        "title",
+        "completed",
+        "useEstimate#0.estimate"
+      ]
+    },
+    "components/todo-list": {
+      "client": false,
+      "name": "TodoList",
+      "nodes": [],
+      "renders": [
+        "components/todo-row"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/todo-list.reactive.tsx",
+      "states": [],
+      "unshared": "`components/todo-row` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/todo-readonly": {
+      "client": true,
+      "name": "TodoReadOnly",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/todo-readonly.reactive.tsx",
+      "states": [
+        "title",
+        "completed",
+        "estimate"
+      ],
+      "unshared": "`components/todo-readonly` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/todo-results": {
+      "client": false,
+      "name": "TodoResults",
+      "nodes": [],
+      "renders": [
+        "components/todo-list"
+      ],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/todo-results.reactive.tsx",
+      "states": [],
+      "unshared": "`components/todo-results` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    },
+    "components/todo-row": {
+      "client": true,
+      "name": "TodoRow",
+      "nodes": [],
+      "renders": [],
+      "shareable": false,
+      "sites": {},
+      "slots": [],
+      "source": "components/todo-row.reactive.tsx",
+      "states": [
+        "title",
+        "completed",
+        "estimate"
+      ],
+      "unshared": "`components/todo-row` reads the session's identity (`requireUser`)",
+      "updaters": {},
+      "writable": []
+    }
+  },
+  "database": "@/db#db",
+  "elements": [
+    "react#Suspense"
+  ],
+  "hooks": {
+    "hooks/use-estimate": {
+      "hooks": [
+        "useEstimate"
+      ],
+      "source": "hooks/use-estimate.ts"
+    },
+    "hooks/use-todo-filter": {
+      "hooks": [
+        "useTodoFilter"
+      ],
+      "source": "hooks/use-todo-filter.ts"
+    },
+    "hooks/use-todo-panels": {
+      "hooks": [
+        "useTodoPanels"
+      ],
+      "source": "hooks/use-todo-panels.ts"
+    }
+  },
+  "limitations": [
+    "packages-outside-build-id",
+    "hook-state-parameters-from-the-server",
+    "reactive-children-in-slots-or-sites",
+    "site-inputs-checked-by-json-kind"
+  ],
+  "middleware": [],
+  "modules": {
+    "@/actions/publication": "operations",
+    "@/actions/todos": "operations",
+    "@/auth": "server",
+    "@/components/board-contents.reactive": "component",
+    "@/components/hub-contents.reactive": "component",
+    "@/components/member-editor.reactive": "component",
+    "@/components/member-workspace.reactive": "component",
+    "@/components/own-project-note.reactive": "component",
+    "@/components/personal-workspace.reactive": "component",
+    "@/components/project-access.reactive": "component",
+    "@/components/project-commands.reactive": "component",
+    "@/components/project-content.reactive": "component",
+    "@/components/project-layout.reactive": "component",
+    "@/components/project-summary.reactive": "component",
+    "@/components/project-workspace.reactive": "component",
+    "@/components/public-board-layout.reactive": "component",
+    "@/components/public-board-stats.reactive": "component",
+    "@/components/public-board-todos.reactive": "component",
+    "@/components/todo-commands.reactive": "component",
+    "@/components/todo-details.reactive": "component",
+    "@/components/todo-editor.reactive": "component",
+    "@/components/todo-list.reactive": "component",
+    "@/components/todo-readonly.reactive": "component",
+    "@/components/todo-results.reactive": "component",
+    "@/components/todo-row.reactive": "component",
+    "@/controls/disclosure": "client",
+    "@/controls/todo-panels": "client",
+    "@/controls/workspace-controls": "client",
+    "@/db": "server",
+    "@/domain/estimate": "shared",
+    "@/domain/todo-filter": "shared",
+    "@/domain/todo-panels": "shared",
+    "@/hooks/use-estimate": "hooks",
+    "@/hooks/use-todo-filter": "hooks",
+    "@/hooks/use-todo-panels": "hooks",
+    "@/hub-access": "server",
+    "@/navigation": "shared",
+    "@/permissions": "server",
+    "@/publication": "server",
+    "@/schema": "package",
+    "@/ui": "client",
+    "@arkorlab/reactive-state/program": "package",
+    "@arkorlab/reactive-state/server": "server",
+    "drizzle-orm": "package",
+    "next/link": "element",
+    "react": "element"
+  },
+  "operations": {
+    "actions/publication": {
+      "exports": [
+        "publishBoard",
+        "withdrawBoard"
+      ],
+      "source": "actions/publication.ts"
+    },
+    "actions/todos": {
+      "exports": [
+        "createTodo",
+        "deleteTodo",
+        "moveTodo",
+        "completeProject"
+      ],
+      "source": "actions/todos.ts"
+    }
+  },
+  "protocol": 7,
+  "routes": [
+    {
+      "blocking": true,
+      "middleware": [],
+      "page": "boards/[projectId]/page.tsx",
+      "params": [
+        "projectId"
+      ],
+      "props": {
+        "projectId": "projectId"
+      },
+      "root": "components/public-board",
+      "route": "/boards/[projectId]",
+      "shared": true
+    },
+    {
+      "blocking": true,
+      "middleware": [],
+      "page": "hubs/[projectId]/page.tsx",
+      "params": [
+        "projectId"
+      ],
+      "private": "`components/personal-workspace` reads the session's identity (`currentUser`)",
+      "props": {
+        "projectId": "projectId"
+      },
+      "root": "components/project-hub",
+      "route": "/hubs/[projectId]",
+      "shared": false,
+      "shell": {
+        "child": "components/hub-contents",
+        "props": {
+          "projectId": "projectId"
+        }
+      }
+    },
+    {
+      "blocking": false,
+      "middleware": [],
+      "page": "projects/[projectId]/page.tsx",
+      "params": [
+        "projectId"
+      ],
+      "private": "`components/project` is given props beside its route's params (`filter`, `selectedId`)",
+      "props": {
+        "projectId": "projectId"
+      },
+      "root": "components/project",
+      "route": "/projects/[projectId]",
+      "shared": false
+    },
+    {
+      "blocking": false,
+      "middleware": [],
+      "page": "projects/[projectId]/publication/page.tsx",
+      "params": [
+        "projectId"
+      ],
+      "private": "`components/publication-settings` reads the session's identity (`requireUser`)",
+      "props": {
+        "projectId": "projectId"
+      },
+      "root": "components/publication-settings",
+      "route": "/projects/[projectId]/publication",
+      "shared": false,
+      "unshelled": "`components/publication-settings` holds a state, which each session’s frame carries"
+    },
+    {
+      "blocking": true,
+      "middleware": [],
+      "page": "teams/[projectId]/hub/page.tsx",
+      "params": [
+        "projectId"
+      ],
+      "private": "`components/team-hub` reads the session's identity (`requireUser`)",
+      "props": {
+        "projectId": "projectId"
+      },
+      "root": "components/team-hub",
+      "route": "/teams/[projectId]/hub",
+      "shared": false,
+      "shell": {
+        "child": "components/hub-contents",
+        "props": {
+          "projectId": "projectId"
+        }
+      }
+    }
+  ]
+}

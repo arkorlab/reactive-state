@@ -15,7 +15,6 @@ import {
   isIdentifier,
   isObjectBindingPattern,
   isOmittedExpression,
-  isParenthesizedExpression,
   isTypeAssertion,
   isVariableStatement,
   type Node,
@@ -26,10 +25,11 @@ import {
   type VariableStatement,
 } from 'typescript/ast';
 
-import { unwrapped } from './bounded.ts';
+import { unwrapExpression, unwrapped } from './bounded.ts';
+import { isReactUseState } from './browser-only.ts';
 import type { Fail } from './errors.ts';
+import { firstIn } from './first-runs.ts';
 import { INTRINSIC } from './imports.ts';
-import { forEachSynchronousCall } from './statement-calls.ts';
 
 /**
  * The statements that declare state, in a component or in a custom hook: `useReactiveState` itself,
@@ -37,8 +37,8 @@ import { forEachSynchronousCall } from './statement-calls.ts';
  * refused where it stands rather than read past.
  */
 
-/** `const [value, setValue] = useReactiveState(input)`, or `const [value] = …`. */
-export interface StateDeclaration {
+/** The original tuple and its bindings, shared by both state APIs. */
+interface DirectState {
   readonly kind: 'state';
   readonly statement: VariableStatement;
   readonly call: CallExpression;
@@ -46,6 +46,14 @@ export interface StateDeclaration {
   readonly value: Identifier;
   readonly setter: Identifier | undefined;
 }
+
+export type ReactState = DirectState & {
+  readonly api: 'react';
+  /** Prop types resolved at the original call before crossing the boundary. */
+  readonly typeQueries: ReadonlyMap<Node, string>;
+};
+export type ReactiveState = DirectState & { readonly api: 'reactive' };
+export type StateDeclaration = ReactState | ReactiveState;
 
 /** How a custom hook's call names what the hook returns. */
 type HookBinding =
@@ -129,27 +137,29 @@ function directStateCall(
   if (!isIdentifier(expression)) {
     return undefined;
   }
-  const intrinsic = expression.text === INTRINSIC;
+  const intrinsic = expression.text === INTRINSIC && !isReactUseState(expression);
   return intrinsic || reading.isHook(expression)
     ? { call: initializer, callee: expression, intrinsic }
     : undefined;
 }
 
-/** Any synchronous state or custom-hook call within `root`, other than `allowed` itself. */
+/**
+ * Any state or custom-hook call written within `root`, other than `allowed` itself, wherever it stands
+ * outside the types: in a function too, called or not, as React calls a hook at a component's top
+ * level alone.
+ */
 function nestedStateCall(
   root: Node,
   reading: Reading,
   allowed: CallExpression | undefined,
 ): CalledState | undefined {
-  let found: CalledState | undefined;
-  forEachSynchronousCall(root, (call) => {
-    if (call === allowed) {
-      return false;
-    }
-    found = calledState(call, reading);
-    return found !== undefined;
-  });
-  return found;
+  const declares = new Set<Node>(allowed === undefined ? [] : [allowed]);
+  return firstIn(
+    [root],
+    (node) =>
+      isCallExpression(node) && !declares.has(node) ? calledState(node, reading) : undefined,
+    () => false,
+  );
 }
 
 /** The state or custom-hook call `call` makes, unwrapping parentheses or assertions on its callee. */
@@ -161,7 +171,7 @@ function calledState(call: CallExpression, reading: Reading): CalledState | unde
   if (!isIdentifier(callee)) {
     return undefined;
   }
-  const intrinsic = callee.text === INTRINSIC;
+  const intrinsic = callee.text === INTRINSIC && !isReactUseState(callee);
   return intrinsic || reading.isHook(callee) ? { call, callee, intrinsic } : undefined;
 }
 
@@ -187,7 +197,7 @@ function declaredStateOf(
   if (names === null || input === undefined || more.length > 0) {
     return fail(STATE_ALONE, statement);
   }
-  return { ...names, call, input, kind: 'state', statement };
+  return { ...names, api: 'reactive', call, input, kind: 'state', statement };
 }
 
 function hookAlone(name: string): string {
@@ -202,7 +212,7 @@ export function isConstant(statement: VariableStatement): boolean {
   return (flags & NodeFlags.Const) !== 0 && (flags & NodeFlags.Using) === 0;
 }
 
-function pairOf(
+export function pairOf(
   pattern: ArrayBindingPattern,
 ): { value: Identifier; setter: Identifier | undefined } | null {
   const names = pattern.elements.map((element) => {
@@ -260,7 +270,7 @@ function hookBindingOf(name: BindingName, hook: string, fail: Fail): HookBinding
 }
 
 const AFTER_STATE =
-  'After the state come `const` declarations, which the browser computes, and one `return` — nothing else: an authorization written there would run in the browser alone, where it authorizes nothing, so it is refused rather than moved.';
+  'After the state or another client hook, use only `const` declarations, React `useEffect` statements and value returns. After the last hook you can use `if` and `else`. Keep authorization before the first client hook so it runs on the server.';
 
 /**
  * A statement after the state: a `const` the browser computes — a value derived from the state, a
@@ -283,12 +293,9 @@ export function constantOf(statement: Statement, reading: Reading, fail: Fail): 
 export function functionOf(
   declaration: VariableDeclaration,
 ): ArrowFunction | FunctionExpression | undefined {
-  let initializer = declaration.initializer;
-  while (initializer !== undefined && isParenthesizedExpression(initializer)) {
-    initializer = initializer.expression;
-  }
-  return initializer !== undefined &&
-    (isArrowFunction(initializer) || isFunctionExpression(initializer))
+  if (declaration.initializer === undefined) return;
+  const initializer = unwrapExpression(declaration.initializer);
+  return isArrowFunction(initializer) || isFunctionExpression(initializer)
     ? initializer
     : undefined;
 }

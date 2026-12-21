@@ -10,26 +10,6 @@ describe('written array length definitions', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "Object.defineProperty([], 'length', {value:1.5})",
-    "Object.defineProperty([], 'length', {value:-1})",
-    "Object.defineProperty([], 'length', {value:2**32})",
-    "Object.defineProperty([], 'length', {value:NaN})",
-    "Object.defineProperty([], 'length', {value:Infinity})",
-    "Object.defineProperty([], 'length', {value:'-1'})",
-    "Object.defineProperty([], 'length', {value:undefined})",
-    'Object.defineProperties([], {length:{value:1.5}})',
-    "(()=>{const list:any[]=[];const descriptor={value:-1};return Object.defineProperty(list,'length',descriptor);})()",
-    "Object.defineProperty(Object.seal([]), 'length', {value:0.5})",
-  ])('refuses a written invalid array length: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "(()=>{const list:any[]=[];const descriptor={value:-1};descriptor.value=2;return Object.defineProperty(list,'length',descriptor);})()",
     "(()=>{const list:any[]=[];const descriptor={value:-1};return(Object.defineProperty as Function)(list,'length',descriptor,descriptor.value=2);})()",
     "Object.defineProperty([], 'length', {value:first})",

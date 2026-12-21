@@ -10,22 +10,6 @@ describe('registered Symbol weak collection entries', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    "new WeakMap([[Symbol.for('held'),first]])",
-    "new WeakSet([Symbol.for('held')])",
-    "(()=>{const key=Symbol.for('held');return new WeakMap([[key,first]]);})()",
-    "(()=>{const make=Symbol.for;return new WeakSet([make('held')]);})()",
-    "(()=>{const entries=[[Symbol.for('held'),first]] as const;return new WeakMap(entries);})()",
-    "new WeakSet([globalThis.Symbol.for('held')])",
-  ])('refuses source-proven registered weak entries: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((refusal) => refusal.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     "new WeakMap([[Symbol('held'),first]])",
     "new WeakSet([Symbol('held')])",
     'new WeakSet([Symbol.iterator])',

@@ -1,10 +1,15 @@
 import type { Json } from '../program.ts';
-import type { GateRequest, SharedRenderRequest, SiteShape } from '../routing.ts';
+import type {
+  GateRequest,
+  SharedRenderRequest,
+  ShellResumeRequest,
+  SiteShape,
+} from '../routing.ts';
 import { readSiteShape } from '../site-paths.ts';
 import { HTTP_BAD_REQUEST } from '../status.ts';
 import { canonicalJson, carried } from './canonical.ts';
 import { refusal } from './errors.ts';
-import { isRootProps } from './requests.ts';
+import { deferOf, isRootProps } from './requests.ts';
 
 /**
  * What the authority reads of a shared render and of a gate's question before either joins its
@@ -80,7 +85,7 @@ export function sharedRequestOf(value: unknown): SharedRenderRequest {
       'A shared render names a route, its root’s props and the build.',
     );
   }
-  const { admission, build, generation, route } = value;
+  const { admission, build, generation, projection, route } = value;
   const tokenGiven = generation === undefined || typeof generation === 'string';
   if (
     typeof route !== 'string' ||
@@ -98,13 +103,46 @@ export function sharedRequestOf(value: unknown): SharedRenderRequest {
   }
   const props = propsOf(value['props']);
   const site = siteOf(value['site']);
+  const defer = deferOf(value['defer'], 'INVALID_ROUTE');
   return {
     build,
     props,
     route,
+    ...(typeof projection === 'string' && { projection }),
     ...(admission !== undefined && { admission }),
     ...(generation !== undefined && { generation }),
     ...(site !== undefined && { site }),
+    ...(defer !== undefined && { defer }),
+  };
+}
+
+/**
+ * A shell's resume, as the page's server asks for one: the token the gate handed the visitor's
+ * resume, the route, its root's props, the build, and the deployment the page is of, where it is of
+ * one — each of its kind and within its bounds.
+ */
+export function shellResumeRequestOf(value: unknown): ShellResumeRequest {
+  const { build, deployment, route, token } = isObject(value) ? value : {};
+  if (
+    typeof token !== 'string' ||
+    typeof route !== 'string' ||
+    typeof build !== 'string' ||
+    token.length > MAX_TOKEN ||
+    route.length > MAX_ROUTE ||
+    (deployment !== undefined &&
+      (typeof deployment !== 'string' || deployment.length > MAX_DEPLOYMENT))
+  ) {
+    throw invalid(
+      'INVALID_RESUME',
+      'A resume names its token, a route, its root’s props and the build.',
+    );
+  }
+  return {
+    build,
+    props: propsOf(isObject(value) ? value['props'] : undefined),
+    route,
+    token,
+    ...(deployment !== undefined && { deployment }),
   };
 }
 

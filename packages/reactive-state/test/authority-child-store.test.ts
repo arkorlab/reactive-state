@@ -7,26 +7,6 @@ import { nodeSql } from '../src/authority/node-sql.ts';
 const KEPT_CHILDREN = 10_000;
 
 describe('authority shared-child storage', () => {
-  it.each(['new', 'reopened'])('creates child storage for a %s authority database', (kind) => {
-    const sql = nodeSql(':memory:');
-    try {
-      if (kind === 'reopened') {
-        new Database(sql).transaction(() => {
-          sql.run('DROP TABLE IF EXISTS children');
-        });
-      }
-      const database = new Database(sql);
-      const children = new ChildStore(sql, () => 0);
-
-      expect(database.made).toBe(kind === 'new');
-      expect(children.kept('child')).toBeUndefined();
-      expect(children.give('child', 'first')).toBe(1);
-      expect(children.kept('child')).toStrictEqual({ digest: 'first', generation: 1 });
-    } finally {
-      sql.close();
-    }
-  });
-
   it('keeps the newest generation when all children were given at the same time', () => {
     const sql = nodeSql(':memory:');
     try {

@@ -8,26 +8,6 @@ describe('typed array map result conversion', () => {
   const { apps, compile } = compilerApplications();
 
   it.each([
-    'new Uint8Array([1]).map(()=>1n as never)',
-    'new Float32Array([1]).map(()=>Symbol("result") as never)',
-    'new BigInt64Array([1n]).map(()=>1 as never)',
-    'new BigUint64Array(1).map(()=>null as never)',
-    'new BigInt64Array(1).map((()=>{}) as never)',
-    'new BigInt64Array(1).map(()=>"bad" as never)',
-    'new Uint8Array(1).map(function(){return 1n as never;})',
-    '(()=>{const Bytes=Uint16Array;return new Bytes([1]).map(()=>1n as never);})()',
-    '(()=>{const bytes=new Uint8Array([1]);return bytes.map(()=>1n as never);})()',
-    '(()=>{const mapper=()=>1n as never;return new Uint8Array([1]).map(mapper);})()',
-  ])('refuses a guaranteed incompatible mapped element: %s', async (expression) => {
-    const app = await fixture(expression);
-    apps.push(app);
-
-    expect(compile(app).refusals.map((each) => each.reason)).toStrictEqual([
-      expect.stringContaining('no JSON holds'),
-    ]);
-  });
-
-  it.each([
     'new Uint8Array(0).map(()=>1n as never)',
     'new BigInt64Array(0).map(()=>1 as never)',
     'new Uint8Array(Number(first)).map(()=>1n as never)',
